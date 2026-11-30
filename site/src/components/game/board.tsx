@@ -2,16 +2,22 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  ACESFilmicToneMapping,
+  AdditiveBlending,
   AmbientLight,
   BoxGeometry,
+  CanvasTexture,
   DirectionalLight,
   Group,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
   OrthographicCamera,
+  PCFShadowMap,
   Scene,
   SphereGeometry,
+  Sprite,
+  SpriteMaterial,
   Vector3,
   WebGLRenderer,
   type BufferGeometry,
@@ -61,22 +67,33 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
   const renderer = new WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
   renderer.setClearColor(0x000000, 0);
+  renderer.toneMapping = ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.3;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = PCFShadowMap;
   mount.appendChild(renderer.domElement);
   const scene = new Scene();
   const camera = new OrthographicCamera();
-  camera.position.set(1.7, 12.5, 10.3);
-  camera.lookAt(0, -0.16, 0.15);
+  camera.position.set(3.1, 12, 11.7);
+  camera.lookAt(0.38, -0.42, 0.02);
   camera.updateMatrixWorld();
 
-  scene.add(new AmbientLight(0xc1d5ff, 2.0));
-  const key = new DirectionalLight(0xffe5d0, 3.0);
-  key.position.set(-5, 8, 6);
-  const rim = new DirectionalLight(0x7eadff, 2.4);
-  rim.position.set(3, 4, -6);
+  scene.add(new AmbientLight(0xd4c9ff, 1.65));
+  const key = new DirectionalLight(0xffdfc2, 3.1);
+  key.position.set(-6, 10, 4);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.left = -8;
+  key.shadow.camera.right = 8;
+  key.shadow.camera.top = 7;
+  key.shadow.camera.bottom = -7;
+  key.shadow.normalBias = 0.035;
+  const rim = new DirectionalLight(0x9acbff, 1.75);
+  rim.position.set(2, 4, -7);
   scene.add(key, rim);
 
-  const cableIdle = new MeshStandardMaterial({ color: 0x334666, roughness: 0.6 });
-  const cableLive = new MeshStandardMaterial({ color: 0x7196b0, emissive: 0x2a5162, roughness: 0.5 });
+  const cableIdle = new MeshStandardMaterial({ color: 0x4c5678, roughness: 0.68 });
+  const cableLive = new MeshStandardMaterial({ color: 0x86a9c8, emissive: 0x397584, roughness: 0.48 });
   const cableRequest = new MeshBasicMaterial({ color: 0x55e7d2 });
   const cableReply = new MeshBasicMaterial({ color: 0xffbd7b });
   const cables = links.map(([from, to]) => {
@@ -89,22 +106,47 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
     return { from, to, segment };
   });
   const packetShape = new SphereGeometry(0.125, 16, 10);
-  const packetHalo = new SphereGeometry(0.205, 16, 10);
+  const glowCanvas = document.createElement("canvas");
+  glowCanvas.width = glowCanvas.height = 64;
+  const glowContext = glowCanvas.getContext("2d")!;
+  const fade = glowContext.createRadialGradient(32, 32, 0, 32, 32, 32);
+  fade.addColorStop(0, "#fff");
+  fade.addColorStop(0.24, "#ffffffbc");
+  fade.addColorStop(0.55, "#ffffff35");
+  fade.addColorStop(1, "#ffffff00");
+  glowContext.fillStyle = fade;
+  glowContext.fillRect(0, 0, 64, 64);
+  const glowTexture = new CanvasTexture(glowCanvas);
   const packetColors = { request: 0x83ffdc, reply: 0xffc982 };
   const packets = ["robot-a", "robot-b"].map((id) => {
     const holder = new Group();
-    const core = new Mesh(packetShape, new MeshBasicMaterial());
-    const halo = new Mesh(packetHalo, new MeshBasicMaterial({ opacity: 0.22, transparent: true, depthWrite: false }));
+    const core = new Mesh(packetShape, new MeshBasicMaterial({ toneMapped: false }));
+    const halo = new Sprite(new SpriteMaterial({
+      map: glowTexture,
+      blending: AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      toneMapped: false,
+    }));
+    halo.scale.setScalar(1.45);
+    const tail = [0.56, 0.35, 0.21].map((scale) => {
+      const trail = new Mesh(packetShape, new MeshBasicMaterial({ toneMapped: false }));
+      trail.scale.setScalar(scale);
+      scene.add(trail);
+      return trail;
+    });
     holder.add(core, halo);
     holder.visible = false;
     scene.add(holder);
-    return { id, holder, core, halo };
+    return { id, holder, core, halo, tail };
   });
 
   let models: Group | undefined;
   let source: Group | undefined;
   let state: BoardState | undefined;
   let frame: Frame | undefined;
+  let openDocks = new Set<DockId>();
   let requestAnimation = 0;
   let closed = false;
   const render = () => renderer.render(scene, camera);
@@ -113,7 +155,7 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
     const { clientWidth: width, clientHeight: height } = mount;
     if (!width || !height) return;
     renderer.setSize(width, height, false);
-    const viewWidth = Math.max(12.2, 7.8 * width / height);
+    const viewWidth = Math.max(13, 8.1 * width / height);
     const viewHeight = viewWidth * height / width;
     camera.left = -viewWidth / 2;
     camera.right = viewWidth / 2;
@@ -149,6 +191,12 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
       if (!template) throw new Error(`The Blender export has no ${name} model.`);
       const model = template.clone(true);
       model.position.set(x, model.position.y, z);
+      model.traverse((object) => {
+        if (object instanceof Mesh) {
+          object.castShadow = name !== "Board";
+          object.receiveShadow = true;
+        }
+      });
       layout.add(model);
       return model;
     }
@@ -172,7 +220,7 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
     scene.add(layout);
   }
 
-  void new GLTFLoader().loadAsync("/game/colony.glb").then(({ scene: asset }) => {
+  void new GLTFLoader().loadAsync("/game/station.glb").then(({ scene: asset }) => {
     if (closed) {
       dispose(asset);
       return;
@@ -186,31 +234,46 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
 
   function displayFrame(next?: Frame) {
     cancelAnimationFrame(requestAnimation);
-    for (const dock of dockIds) {
-      const panel = models?.getObjectByName(dock)?.getObjectByName("GatePanel");
-      if (panel) {
-        const open = next?.openDocks.includes(dock);
-        panel.position.y = open ? 0.58 : 0;
-        panel.scale.y = open ? 0.29 : 1;
-      }
-    }
+    const priorOpenDocks = openDocks;
+    openDocks = new Set(next?.openDocks);
+    const panels = dockIds.map((dock) => ({ dock, panel: models?.getObjectByName(dock)?.getObjectByName("GatePanel") }));
     const starts = performance.now();
     const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const motions = next?.motions ?? [];
 
     function animate(time: number) {
-      const progress = reducedMotion ? 1 : Math.min((time - starts) / (tickDuration * 0.83), 1);
+      const progress = reducedMotion ? 1 : Math.min((time - starts) / (tickDuration * 0.94), 1);
+      const distance = Math.min(progress / 0.72, 1);
+      const gateMotion = motions.length ? Math.max(0, (progress - 0.72) / 0.28) : 1;
+      for (const { dock, panel } of panels) {
+        if (!panel) continue;
+        const wasOpen = priorOpenDocks.has(dock) ? 1 : 0;
+        const open = openDocks.has(dock) ? 1 : 0;
+        const height = wasOpen + (open - wasOpen) * gateMotion;
+        panel.position.y = height * 0.58;
+        panel.scale.y = 1 - height * 0.71;
+      }
       for (const packet of packets) {
         const motion = motions.find((move) => move.id === packet.id);
         packet.holder.visible = Boolean(motion);
+        for (const trail of packet.tail) trail.visible = false;
         if (!motion) continue;
         const held = motion.from === motion.to;
         const from = point(motion.from, 0.69);
         const to = point(motion.to, 0.69);
-        packet.holder.position.copy(from).lerp(to, progress);
+        packet.holder.position.copy(from).lerp(to, distance);
         const color = held ? 0xff9e65 : packetColors[motion.kind];
         packet.core.material.color.setHex(color);
         packet.halo.material.color.setHex(color);
+        packet.halo.material.opacity = held ? 0.65 : 0.88;
+        if (!held && distance < 1) {
+          packet.tail.forEach((trail, index) => {
+            const position = distance - (index + 1) * 0.09;
+            trail.visible = position > 0;
+            trail.position.copy(from).lerp(to, Math.max(0, position));
+            trail.material.color.setHex(color);
+          });
+        }
       }
       render();
       if (motions.length && progress < 1) requestAnimation = requestAnimationFrame(animate);
@@ -244,6 +307,8 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
       cableLive.dispose();
       cableRequest.dispose();
       cableReply.dispose();
+      for (const packet of packets) packet.halo.material.dispose();
+      glowTexture.dispose();
       renderer.dispose();
       renderer.domElement.remove();
     },
