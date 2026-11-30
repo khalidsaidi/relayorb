@@ -16,7 +16,7 @@
   justify-content: space-between;
   align-items: end;
   gap: 2rem;
-  margin-bottom: 1.45rem;
+  margin-bottom: 1.25rem;
 }
 
 .game-brief h1 {
@@ -27,14 +27,9 @@
   font-weight: 720;
 }
 
-.game-brief h1 em {
-  color: var(--signal);
-  font-style: normal;
-}
-
 .game-brief p {
   width: max-content;
-  max-width: 17rem;
+  max-width: 19rem;
   margin: 0 0 0.22rem;
   color: var(--muted);
   font-size: 1rem;
@@ -122,22 +117,13 @@
 
 .game-stage {
   position: relative;
-  min-height: 23.5rem;
-  aspect-ratio: 2.08;
+  min-height: 25rem;
+  aspect-ratio: 1.93;
   overflow: hidden;
   background:
-    radial-gradient(ellipse at 49% 61%, #29374d88 0%, #18233722 64%, transparent 79%),
-    linear-gradient(144deg, #1a2540, #111a2c 63%, #192336);
-}
-
-.game-stage::before {
-  position: absolute;
-  inset: 0;
-  content: "";
-  pointer-events: none;
-  background-image: radial-gradient(#8ba0ce55 1px, transparent 1px);
-  background-size: 24px 24px;
-  mask-image: linear-gradient(#0008, #0004);
+    linear-gradient(180deg, #0a0b1824 0%, transparent 46%, #07081653 100%),
+    url("/game/orbit.webp") center / cover,
+    #080e23;
 }
 
 .game-canvas {
@@ -167,10 +153,10 @@
 .game-board-label {
   z-index: 1;
   padding: 0.17rem 0.39rem;
-  border: 1px solid #44526f;
+  border: 1px solid #657396;
   border-radius: 0.33rem;
   color: #e3edff;
-  background: #141e31ef;
+  background: #11152bf2;
   white-space: nowrap;
   font: 600 clamp(0.65rem, 0.9vw, 0.8rem)/1.35 var(--font-mono), monospace;
   pointer-events: none;

@@ -37,8 +37,8 @@ export function RelayGame() {
   return (
     <main className="relay-game">
       <section className="game-brief" aria-labelledby="game-title">
-        <h1 id="game-title">Build the network.<br /><em>Bring the reply home.</em></h1>
-        <p>RelayOrb is a puzzle game about routing requests and replies through a robot colony.</p>
+        <h1 id="game-title">Orbital routing puzzles</h1>
+        <p>Build the network that carries requests and replies through a robot colony.</p>
       </section>
 
       <nav className="game-puzzles" aria-label="Puzzles">
@@ -141,7 +141,7 @@ function PuzzleGame({ puzzle, nextPuzzle }: { puzzle: Puzzle; nextPuzzle?: Puzzl
       <section className="game-board-panel" aria-label="Colony board">
         <header className="game-board-header">
           <div>
-            <p>Colony network</p>
+            <p>Orbital station</p>
             <h2>{puzzle.title}</h2>
           </div>
           <button className="game-icon-button" type="button" aria-label={copied ? "Puzzle link copied" : "Copy puzzle link"} onClick={share}>
