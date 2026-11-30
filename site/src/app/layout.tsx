@@ -96,13 +96,12 @@ export default function RootLayout({
             </TrackedLink>
             <nav className="flex items-center gap-3 text-sm text-slate-300 sm:gap-4">
               <TrackedLink
-                href="/#commands"
+                href="/tools"
                 variant="link"
-                className="hidden sm:inline"
                 eventName="cta_click"
-                eventParams={{ cta: "nav_commands", location: "header" }}
+                eventParams={{ cta: "nav_tools", location: "header" }}
               >
-                Commands
+                Tools
               </TrackedLink>
               <TrackedLink
                 href="/guides"
