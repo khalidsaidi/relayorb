@@ -3,7 +3,8 @@ export const nodes = {
   "robot-b": { label: "Robot B", x: -4.35, z: 1.65 },
   broker: { label: "Broker", x: -2.85, z: 0 },
   junction: { label: "Junction", x: -1.05, z: 0 },
-  upper: { label: "North relay", x: 1.05, z: -1.65 },
+  express: { label: "North express", x: -0.64, z: -1.63 },
+  upper: { label: "North relay", x: 1.05, z: -1.1 },
   lower: { label: "South relay", x: 1.05, z: 1.65 },
   bypass: { label: "Bypass", x: -0.65, z: 2.6 },
   "dock-a": { label: "Dock A", x: 3.4, z: -1.65 },
@@ -11,7 +12,7 @@ export const nodes = {
 } as const;
 
 export type NodeId = keyof typeof nodes;
-export const relaySlots = ["junction", "upper", "lower", "bypass"] as const;
+export const relaySlots = ["junction", "express", "upper", "lower", "bypass"] as const;
 export type RelaySlot = (typeof relaySlots)[number];
 export type DockId = "dock-a" | "dock-b";
 export type RobotId = "robot-a" | "robot-b";
@@ -21,6 +22,8 @@ export const links: ReadonlyArray<readonly [NodeId, NodeId]> = [
   ["robot-a", "broker"],
   ["robot-b", "broker"],
   ["broker", "junction"],
+  ["broker", "express"],
+  ["express", "dock-a"],
   ["junction", "upper"],
   ["junction", "lower"],
   ["upper", "dock-a"],
@@ -49,7 +52,7 @@ export const puzzles: readonly Puzzle[] = [
     id: "first-request",
     title: "First request",
     objective: "Open Gate-7 and return the reply to Robot A.",
-    instruction: "The network is connected. Press Run to watch the broker deliver its first request.",
+    instruction: "Send Robot A’s request, then try moving a relay to find a faster route.",
     requests: [{ robot: "robot-a", gate: "Gate-7" }],
     gateLocations: { "Gate-7": "dock-a" },
     initialBindings: { "Gate-7": "dock-a" },
@@ -61,7 +64,7 @@ export const puzzles: readonly Puzzle[] = [
     id: "gate-on-the-move",
     title: "Gate on the move",
     objective: "Deliver the same request after Gate-7 moves to Dock B.",
-    instruction: "Update Gate-7’s dock in the broker. Take a relay off the old route and place it on the route to Dock B.",
+    instruction: "The gate has a new home. The broker still has its old address.",
     requests: [{ robot: "robot-a", gate: "Gate-7" }],
     gateLocations: { "Gate-7": "dock-b" },
     initialBindings: { "Gate-7": "dock-a" },
@@ -73,7 +76,7 @@ export const puzzles: readonly Puzzle[] = [
     id: "rush-hour",
     title: "Rush hour",
     objective: "Get both replies home in eight ticks with three relays.",
-    instruction: "Run the starting network to see where it queues. Each relay sends one packet per tick. Look for a second route out of the broker.",
+    instruction: "Two robots send at once. Each relay can forward one packet per tick.",
     requests: [
       { robot: "robot-a", gate: "Gate-7" },
       { robot: "robot-b", gate: "Gate-9" },
@@ -99,6 +102,7 @@ export type Frame = {
   events: TraceEvent[];
   openDocks: DockId[];
   delivered: number;
+  arrivals: Partial<Record<RobotId, number>>;
 };
 export type Simulation = { frames: Frame[]; won: boolean };
 
@@ -135,9 +139,10 @@ export function withinRelayBudget(relays: ReadonlySet<RelaySlot>, puzzle: Puzzle
 export function simulate(puzzle: Puzzle, relays: ReadonlySet<RelaySlot>, bindings: Bindings): Simulation {
   if (!withinRelayBudget(relays, puzzle)) throw new Error("Too many relays for this puzzle.");
 
-  const frames: Frame[] = [{ tick: 0, motions: [], events: [], openDocks: [], delivered: 0 }];
+  const frames: Frame[] = [{ tick: 0, motions: [], events: [], openDocks: [], delivered: 0, arrivals: {} }];
   const openDocks = new Set<DockId>();
   let delivered = 0;
+  const arrivals: Partial<Record<RobotId, number>> = {};
   let packets: Packet[] = puzzle.requests.map(({ robot, gate }) => ({
     id: robot,
     gate,
@@ -199,6 +204,7 @@ export function simulate(puzzle: Puzzle, relays: ReadonlySet<RelaySlot>, binding
         events.push({ node: to, tone: "reply", message: `${packet.gate} opened. Reply sent to ${nodes[packet.id].label}.` });
       } else if (packet.kind === "reply" && packet.route.length === 0) {
         delivered += 1;
+        arrivals[packet.id] = tick;
         events.push({ node: to, tone: "reply", message: `${nodes[to].label} received ${packet.gate}’s reply.` });
         continue;
       }
@@ -215,7 +221,7 @@ export function simulate(puzzle: Puzzle, relays: ReadonlySet<RelaySlot>, binding
         });
       }
     }
-    frames.push({ tick, motions, events, openDocks: [...openDocks], delivered });
+    frames.push({ tick, motions, events, openDocks: [...openDocks], delivered, arrivals: { ...arrivals } });
     packets = pending;
   }
 
