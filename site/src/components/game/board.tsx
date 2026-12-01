@@ -30,6 +30,8 @@ import {
   nodes,
   relaySlots,
   type DockId,
+  type GateId,
+  type Bindings,
   type Frame,
   type NodeId,
   type Puzzle,
@@ -37,7 +39,19 @@ import {
 } from "./network";
 
 type BoardState = { puzzle: Puzzle; relays: ReadonlySet<RelaySlot>; frame?: Frame };
-type BoardProps = BoardState & { running: boolean; toggleRelay: (slot: RelaySlot) => void };
+type BoardProps = BoardState & {
+  running: boolean;
+  carried: RelaySlot | null;
+  bindings: Bindings;
+  bindingGate: GateId | null;
+  brokerOpen: boolean;
+  onRelay: (slot: RelaySlot) => void;
+  onMove: (from: RelaySlot, to: RelaySlot) => void;
+  onBroker: () => void;
+  onSelectGate: (gate: GateId) => void;
+  onDock: (dock: DockId) => void;
+};
+
 type Point = { left: string; top: string };
 type Positions = Partial<Record<NodeId, { control: Point; label: Point }>>;
 
@@ -315,11 +329,16 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
   };
 }
 
-export function Board({ puzzle, relays, frame, running, toggleRelay }: BoardProps) {
+export function Board({
+  puzzle, relays, frame, running, carried, bindings, bindingGate, brokerOpen,
+  onRelay, onMove, onBroker, onSelectGate, onDock,
+}: BoardProps) {
   const mount = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof createBoard> | null>(null);
+  const dragSource = useRef<RelaySlot | null>(null);
   const [positions, setPositions] = useState<Positions>({});
   const [loadError, setLoadError] = useState(false);
+  const [dropTarget, setDropTarget] = useState<RelaySlot | null>(null);
 
   useEffect(() => {
     const element = mount.current;
@@ -341,13 +360,25 @@ export function Board({ puzzle, relays, frame, running, toggleRelay }: BoardProp
 
   const alerts = frame?.events.filter(({ tone }) => tone === "wait" || tone === "error");
 
+  function location(id: NodeId) {
+    if (!loadError || positions[id]) return positions[id];
+    const { x, z } = nodes[id];
+    const left = `${50 + x * 8}%`;
+    return { control: { left, top: `${49 + z * 10}%` }, label: { left, top: `${57 + z * 10}%` } };
+  }
+
+  function dragEnded() {
+    dragSource.current = null;
+    setDropTarget(null);
+  }
+
   return (
-    <div className="game-stage">
+    <div className="game-stage" data-binding={Boolean(bindingGate)}>
       <div className="game-canvas" ref={mount} aria-hidden />
-      {loadError && <p className="game-canvas-error">The 3D board could not load. Use the relay controls in the console.</p>}
+      {loadError && <p className="game-render-note">3D is unavailable in this browser. Use the labelled sockets and docks.</p>}
       {relaySlots.map((slot) => {
-        const at = positions[slot];
-        if (!at || loadError) return null;
+        const at = location(slot);
+        if (!at) return null;
         const installed = relays.has(slot);
         const problem = alerts?.find(({ node }) => node === slot);
         return (
@@ -356,26 +387,88 @@ export function Board({ puzzle, relays, frame, running, toggleRelay }: BoardProp
               className="game-slot-target"
               style={at.control}
               type="button"
-              disabled={running}
+              disabled={running || Boolean(bindingGate)}
               data-installed={installed}
+              data-selected={carried === slot}
+              data-drop={dropTarget === slot}
               data-alert={problem?.tone}
-              aria-label={`${installed ? "Remove relay from" : "Place relay at"} ${nodes[slot].label}`}
-              onClick={() => toggleRelay(slot)}
+              aria-pressed={carried === slot}
+              aria-label={`${installed ? "Pick up relay at" : "Place relay at"} ${nodes[slot].label}`}
+              draggable={installed && !running && !bindingGate}
+              onClick={() => onRelay(slot)}
+              onDragStart={(event) => {
+                dragSource.current = slot;
+                event.dataTransfer.setData("text/plain", nodes[slot].label);
+                event.dataTransfer.effectAllowed = "move";
+              }}
+              onDragEnd={dragEnded}
+              onDragOver={(event) => {
+                if (!dragSource.current || installed) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                setDropTarget(slot);
+              }}
+              onDragLeave={() => setDropTarget(null)}
+              onDrop={(event) => {
+                if (!dragSource.current) return;
+                event.preventDefault();
+                onMove(dragSource.current, slot);
+                dragEnded();
+              }}
             />
             <span className="game-board-label" data-inactive={!installed} style={at.label}>{nodes[slot].label}</span>
           </div>
         );
       })}
       {(["robot-a", "robot-b", "broker", "dock-a", "dock-b"] as const).map((id) => {
-        const at = positions[id];
-        if (!at || loadError) return null;
+        const at = location(id);
+        if (!at) return null;
         if (id.startsWith("robot") && !puzzle.requests.some(({ robot }) => robot === id)) return null;
         const gate = Object.entries(puzzle.gateLocations).find(([, dock]) => dock === id)?.[0];
         const problem = alerts?.find(({ node }) => node === id);
+
+        if (id === "broker") {
+          return (
+            <div key={id}>
+              <button
+                type="button"
+                className="game-node-target game-broker-target"
+                style={at.control}
+                disabled={running}
+                aria-label="Edit broker bindings"
+                aria-expanded={brokerOpen}
+                onClick={onBroker}
+              />
+              <span className="game-board-label" data-alert={problem?.tone} style={at.label}>Broker</span>
+              {brokerOpen && (
+                <div className="game-broker-menu" style={at.label} aria-label="Broker bindings">
+                  <strong>Choose a gate</strong>
+                  {puzzle.requests.map(({ gate }) => (
+                    <button key={gate} type="button" onClick={() => onSelectGate(gate)}>
+                      {gate}<span>{bindings[gate] ? nodes[bindings[gate]].label : "Unassigned"}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        }
+
         return (
-          <span key={id} className="game-board-label" data-alert={problem?.tone} style={at.label}>
-            {nodes[id].label}{gate && <b> / {gate}</b>}
-          </span>
+          <div key={id}>
+            {bindingGate && (id === "dock-a" || id === "dock-b") && (
+              <button
+                type="button"
+                className="game-node-target game-dock-target"
+                style={at.control}
+                aria-label={`Bind ${bindingGate} to ${nodes[id].label}`}
+                onClick={() => onDock(id)}
+              />
+            )}
+            <span className="game-board-label" data-alert={problem?.tone} style={at.label}>
+              {nodes[id].label}{gate && <b> / {gate}</b>}
+            </span>
+          </div>
         );
       })}
     </div>
