@@ -201,50 +201,41 @@
   box-shadow: 0 0 1rem #9b82f676;
 }
 
-.game-slot-target[data-lifted="true"] {
-  border: 1px dashed #ad9acf9c;
-  background-color: #1e183c58;
+.game-slot-target[data-installed="true"][data-lifted="true"] {
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none;
 }
 
-.game-slot-target[data-lifted="true"]::after { display: none; }
+.game-slot-target[data-lifted="true"]::after,
+.relay-pointer-grabbing .game-slot-target::after { display: none; }
 
 .game-slot-target[data-drag-valid="true"] {
-  border: 2px dashed #aafcdd;
-  background-color: #40e7bb38;
-  box-shadow: 0 0 1.05rem #40e7bb80, inset 0 0 .55rem #40e7bb5a;
+  border: 1px dashed #a8eddb;
+  border-radius: .48rem;
+  background-color: #3fbfa821;
 }
 
 .game-slot-target[data-drag-target="true"] {
-  border: 3px solid #d4fff0;
-  background-color: #56ffd778;
-  box-shadow: 0 0 1.28rem #64ffd9bd, inset 0 0 .65rem #64ffd9af;
-}
-
-.game-slot-target[data-drag-target="true"]::before {
-  position: absolute;
-  inset: -.68rem;
-  content: "";
-  border: 2px solid #d4fff0;
-  border-radius: 50%;
-  box-shadow: 0 0 .72rem #64ffd9af;
-  pointer-events: none;
+  border: 2px solid #c6ffeb;
+  border-radius: .48rem;
+  background-color: #75e9c94f;
+  box-shadow: 0 0 .7rem #64ffd981;
 }
 
 .game-board-label[data-drag-target="true"] {
-  z-index: 9;
-  transform: translate(-50%, calc(-50% - 3.55rem));
-  border-color: #d4fff0;
-  color: #102f2d;
-  background: #a9fce0;
-  box-shadow: 0 0 .6rem #64ffd9a2;
+  z-index: 3;
+  border-color: #c6ffeb;
+  color: #0f2926;
+  background: #b1f5df;
 }
 
 .game-relay-marker {
   position: fixed;
   z-index: 80;
-  width: 4.75rem;
-  height: 4.75rem;
-  transform: translate(-50%, -50%) scale(1.1);
+  width: 3.6rem;
+  height: 3.6rem;
+  transform: translate(-50%, -50%);
   background: url("/game/relay-marker.png") center / contain no-repeat;
   filter: drop-shadow(0 .28rem .3rem #0c051bd9) drop-shadow(0 0 .38rem #c9a3ff9c);
   pointer-events: none;
@@ -496,8 +487,7 @@
   .game-stage { height: clamp(18rem, 47vh, 27rem); }
   .game-field-header, .game-action { padding-inline: .72rem; }
   .game-slot-target { width: 2.4rem; height: 2.4rem; }
-  .game-relay-marker { width: 3.85rem; height: 3.85rem; }
-  .game-board-label[data-drag-target="true"] { transform: translate(-50%, calc(-50% - 3.05rem)); }
+  .game-relay-marker { width: 2.55rem; height: 2.55rem; }
   .game-broker-target { width: 3.3rem; height: 3.3rem; }
   .game-dock-target { width: 3.7rem; height: 3.1rem; }
   .game-controls-hint { font-size: .66rem; }

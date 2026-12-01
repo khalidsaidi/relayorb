@@ -15,10 +15,13 @@ import {
   MeshStandardMaterial,
   OrthographicCamera,
   PCFShadowMap,
+  Plane,
+  Raycaster,
   Scene,
   SphereGeometry,
   Sprite,
   SpriteMaterial,
+  Vector2,
   Vector3,
   WebGLRenderer,
   type BufferGeometry,
@@ -61,18 +64,21 @@ type BoardProps = BoardState & {
 
 type Point = { left: string; top: string };
 type Pixels = { x: number; y: number };
-type Gesture = { pointerId: number; source: RelaySlot; origin: Pixels; active: boolean };
+type Gesture = { pointerId: number; source: RelaySlot; origin: Pixels; active: boolean; outside: boolean };
 type DragMarker = {
   source: RelaySlot;
   position: Pixels;
   target: RelaySlot | null;
   phase: "dragging" | "snapping" | "returning";
   duration: number;
+  outside: boolean;
 };
 type Positions = Partial<Record<NodeId, { control: Point; label: Point }>>;
 
 const nodeIds = Object.keys(nodes) as NodeId[];
 const dockIds: readonly DockId[] = ["dock-a", "dock-b"];
+const relayGripHeight = 0.32;
+const touchClearance = 22;
 export const tickDuration = 585;
 
 function point(id: NodeId, height = 0.1) {
@@ -93,7 +99,12 @@ function dispose(root: Object3D) {
   for (const material of materials) material.dispose();
 }
 
-function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) => void, onError: () => void) {
+function createBoard(
+  mount: HTMLDivElement,
+  onPositions: (positions: Positions) => void,
+  onReady: () => void,
+  onError: () => void,
+) {
   const renderer = new WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
   renderer.setClearColor(0x000000, 0);
@@ -179,6 +190,14 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
   let frame: Frame | undefined;
   let openDocks = new Set<DockId>();
   let requestAnimation = 0;
+  let dragAnimation = 0;
+  let movingRelay: Object3D | undefined;
+  let lastDrag: DragMarker | null = null;
+  const lift = 0.46;
+  const pickupPlane = new Plane(new Vector3(0, 1, 0), -(relayGripHeight + lift));
+  const raycaster = new Raycaster();
+  const pointer = new Vector2();
+  const projected = new Vector3();
   let closed = false;
   const render = () => renderer.render(scene, camera);
 
@@ -203,7 +222,7 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
     for (const id of nodeIds) {
       const label = point(id);
       label.z += id === "bypass" ? 0.38 : 0.61;
-      positions[id] = { control: screen(point(id, 0.32)), label: screen(label) };
+      positions[id] = { control: screen(point(id, relayGripHeight)), label: screen(label) };
     }
     onPositions(positions);
     render();
@@ -260,14 +279,66 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
     }
   }
 
+  function updateDrag(marker: DragMarker | null) {
+    lastDrag = marker;
+    cancelAnimationFrame(dragAnimation);
+    if (!movingRelay) return;
+    const relay = movingRelay;
+    if (!marker || marker.outside) {
+      if (relay.visible) {
+        relay.visible = false;
+        render();
+      }
+      return;
+    }
+
+    if (marker.phase === "dragging") {
+      const bounds = mount.getBoundingClientRect();
+      pointer.set(
+        (marker.position.x - bounds.left) / bounds.width * 2 - 1,
+        1 - (marker.position.y - bounds.top) / bounds.height * 2,
+      );
+      raycaster.setFromCamera(pointer, camera);
+      if (raycaster.ray.intersectPlane(pickupPlane, projected)) {
+        relay.position.set(projected.x, lift, projected.z);
+        relay.visible = true;
+        render();
+      }
+      return;
+    }
+
+    const from = relay.position.clone();
+    const destination = point(marker.target ?? marker.source, 0);
+    const start = performance.now();
+    const duration = marker.duration;
+    function land(now: number) {
+      const progress = duration ? Math.min(1, (now - start) / duration) : 1;
+      relay.position.lerpVectors(from, destination, 1 - (1 - progress) ** 3);
+      relay.visible = true;
+      render();
+      if (progress < 1) dragAnimation = requestAnimationFrame(land);
+    }
+    land(start);
+  }
+
   void new GLTFLoader().loadAsync("/game/station.glb").then(({ scene: asset }) => {
     if (closed) {
       dispose(asset);
       return;
     }
+    const relayTemplate = asset.getObjectByName("Relay");
+    if (!relayTemplate) throw new Error("The Blender export has no relay.");
     source = asset;
+    movingRelay = relayTemplate.clone(true);
+    movingRelay.visible = false;
+    movingRelay.traverse((part) => {
+      if (part instanceof Mesh) part.castShadow = true;
+    });
+    scene.add(movingRelay);
     if (state) syncModels(state);
     displayFrame(frame);
+    if (lastDrag) updateDrag(lastDrag);
+    onReady();
   }).catch(() => {
     if (!closed) onError();
   });
@@ -322,6 +393,7 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
   }
 
   return {
+    updateDrag,
     update(current: BoardState) {
       if (state?.puzzle !== current.puzzle) syncModels(current);
       updateRelays(current);
@@ -342,6 +414,7 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
       closed = true;
       observer.disconnect();
       cancelAnimationFrame(requestAnimation);
+      cancelAnimationFrame(dragAnimation);
       if (source) dispose(source);
       dispose(scene);
       cableIdle.dispose();
@@ -368,6 +441,7 @@ export function Board({
   const settleTimer = useRef<number | undefined>(undefined);
   const [positions, setPositions] = useState<Positions>({});
   const [loadError, setLoadError] = useState(false);
+  const [relayReady, setRelayReady] = useState(false);
   const [marker, setMarker] = useState<DragMarker | null>(null);
   const lifted = marker?.source;
   const dragging = marker?.phase === "dragging";
@@ -376,7 +450,7 @@ export function Board({
     const element = mount.current;
     if (!element) return;
     try {
-      controller.current = createBoard(element, setPositions, () => setLoadError(true));
+      controller.current = createBoard(element, setPositions, () => setRelayReady(true), () => setLoadError(true));
     } catch {
       queueMicrotask(() => setLoadError(true));
     }
@@ -389,6 +463,10 @@ export function Board({
   useEffect(() => {
     controller.current?.update({ puzzle, relays, frame, lifted });
   }, [puzzle, relays, frame, lifted]);
+
+  useEffect(() => {
+    controller.current?.updateDrag(marker);
+  }, [marker]);
 
   useEffect(() => () => window.clearTimeout(settleTimer.current), []);
 
@@ -422,6 +500,7 @@ export function Board({
       source: slot,
       origin: { x: event.clientX, y: event.clientY },
       active: false,
+      outside: false,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
   }
@@ -435,12 +514,16 @@ export function Board({
       suppressClick.current = true;
       onDragBusy(true);
     }
+    const bounds = mount.current!.getBoundingClientRect();
+    const { clientX: x, clientY: y } = event;
+    current.outside = x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom;
     setMarker({
       source: current.source,
-      position: { x: event.clientX, y: event.clientY },
-      target: socketAt(event.clientX, event.clientY),
+      position: { x, y: y - (event.pointerType === "touch" ? touchClearance : 0) },
+      target: socketAt(x, y),
       phase: "dragging",
       duration: 0,
+      outside: current.outside,
     });
   }
 
@@ -455,13 +538,14 @@ export function Board({
 
     const anchor = buttons.current[target ?? current.source]!.getBoundingClientRect();
     const position = { x: anchor.left + anchor.width / 2, y: anchor.top + anchor.height / 2 };
-    const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180;
+    const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220;
     setMarker({
       source: current.source,
       position,
       target,
       phase: target ? "snapping" : "returning",
       duration,
+      outside: !target && current.outside,
     });
     settleTimer.current = window.setTimeout(() => {
       if (target) onMove(current.source, target);
@@ -582,7 +666,7 @@ export function Board({
           </div>
         );
       })}
-      {marker && createPortal(
+      {marker && (!relayReady || marker.outside) && createPortal(
         <div
           aria-hidden
           className="game-relay-marker"
