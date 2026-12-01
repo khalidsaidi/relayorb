@@ -1,5 +1,6 @@
 "use client";
 
+import { preload } from "react-dom";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, ChevronLeft, ChevronRight, CircleAlert, Link2, Radio, RotateCcw, X } from "lucide-react";
 import { Board, tickDuration } from "./board";
@@ -26,6 +27,7 @@ function readPuzzle() {
 }
 
 export function RelayGame() {
+  preload("/game/relay-marker.png", { as: "image" });
   const id = useSyncExternalStore(subscribeToPuzzle, readPuzzle, () => "");
   const index = Math.max(0, puzzles.findIndex((puzzle) => puzzle.id === id));
   const puzzle = puzzles[index];
@@ -52,6 +54,7 @@ function PuzzleGame({ puzzle, nextPuzzle }: { puzzle: Puzzle; nextPuzzle?: Puzzl
   const [relays, setRelays] = useState(() => new Set(puzzle.initialRelays));
   const [bindings, setBindings] = useState(puzzle.initialBindings);
   const [carried, setCarried] = useState<RelaySlot | null>(null);
+  const [dragBusy, setDragBusy] = useState(false);
   const [brokerOpen, setBrokerOpen] = useState(false);
   const [bindingGate, setBindingGate] = useState<GateId | null>(null);
   const [simulation, setSimulation] = useState<Simulation>();
@@ -70,7 +73,8 @@ function PuzzleGame({ puzzle, nextPuzzle }: { puzzle: Puzzle; nextPuzzle?: Puzzl
   ) ?? [];
   const latest = frame?.events.at(-1);
   const fault = [...events].reverse().find((event) => event.tone === "error");
-  const mode = bindingGate ? `Choose a dock for ${bindingGate}.`
+  const mode = dragBusy ? "Drop on a highlighted socket."
+    : bindingGate ? `Choose a dock for ${bindingGate}.`
     : carried ? "Choose an empty socket."
     : brokerOpen ? "Choose an object in the broker."
     : note;
@@ -190,7 +194,7 @@ function PuzzleGame({ puzzle, nextPuzzle }: { puzzle: Puzzle; nextPuzzle?: Puzzl
               {copied ? <Check size={17} /> : <Link2 size={17} />}
               <span>{copied ? "Copied" : "Share"}</span>
             </button>
-            <button className="game-icon-button" type="button" disabled={playing} onClick={reset} aria-label="Reset puzzle" title="Reset puzzle">
+            <button className="game-icon-button" type="button" disabled={playing || dragBusy} onClick={reset} aria-label="Reset puzzle" title="Reset puzzle">
               <RotateCcw size={17} aria-hidden />
             </button>
           </div>
@@ -209,6 +213,10 @@ function PuzzleGame({ puzzle, nextPuzzle }: { puzzle: Puzzle; nextPuzzle?: Puzzl
             brokerOpen={brokerOpen}
             onRelay={selectRelay}
             onMove={move}
+            onDragBusy={(busy) => {
+              setDragBusy(busy);
+              if (busy) cancelMove();
+            }}
             onBroker={toggleBroker}
             onSelectGate={(gate) => { setBindingGate(gate); setBrokerOpen(false); }}
             onDock={bind}
@@ -243,7 +251,7 @@ function PuzzleGame({ puzzle, nextPuzzle }: { puzzle: Puzzle; nextPuzzle?: Puzzl
             {(carried || bindingGate || brokerOpen) && (
               <button type="button" className="game-icon-button" aria-label="Cancel move" onClick={cancelMove}><X size={17} /></button>
             )}
-            <button className={result === "won" && nextPuzzle ? "game-icon-button" : "game-run"} type="button" disabled={playing} onClick={run}>
+            <button className={result === "won" && nextPuzzle ? "game-icon-button" : "game-run"} type="button" disabled={playing || dragBusy} onClick={run}>
               <Radio size={19} aria-hidden />{playing ? "In flight…" : "Send requests"}
             </button>
             {result === "won" && nextPuzzle && <a className="game-run" href={`#${nextPuzzle.id}`}>Next puzzle</a>}
