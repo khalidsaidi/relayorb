@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   ACESFilmicToneMapping,
   AdditiveBlending,
@@ -38,7 +39,12 @@ import {
   type RelaySlot,
 } from "./network";
 
-type BoardState = { puzzle: Puzzle; relays: ReadonlySet<RelaySlot>; frame?: Frame };
+type BoardState = {
+  puzzle: Puzzle;
+  relays: ReadonlySet<RelaySlot>;
+  frame?: Frame;
+  lifted?: RelaySlot;
+};
 type BoardProps = BoardState & {
   running: boolean;
   carried: RelaySlot | null;
@@ -47,12 +53,22 @@ type BoardProps = BoardState & {
   brokerOpen: boolean;
   onRelay: (slot: RelaySlot) => void;
   onMove: (from: RelaySlot, to: RelaySlot) => void;
+  onDragBusy: (busy: boolean) => void;
   onBroker: () => void;
   onSelectGate: (gate: GateId) => void;
   onDock: (dock: DockId) => void;
 };
 
 type Point = { left: string; top: string };
+type Pixels = { x: number; y: number };
+type Gesture = { pointerId: number; source: RelaySlot; origin: Pixels; active: boolean };
+type DragMarker = {
+  source: RelaySlot;
+  position: Pixels;
+  target: RelaySlot | null;
+  phase: "dragging" | "snapping" | "returning";
+  duration: number;
+};
 type Positions = Partial<Record<NodeId, { control: Point; label: Point }>>;
 
 const nodeIds = Object.keys(nodes) as NodeId[];
@@ -157,6 +173,7 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
   });
 
   let models: Group | undefined;
+  const relayModels = new Map<RelaySlot, { installed: Object3D; empty: Object3D }>();
   let source: Group | undefined;
   let state: BoardState | undefined;
   let frame: Frame | undefined;
@@ -221,8 +238,10 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
       put("Robot", nodes[robot].x, nodes[robot].z);
     }
     for (const slot of relaySlots) {
-      put(current.relays.has(slot) ? "Relay" : "Socket", nodes[slot].x, nodes[slot].z);
+      const { x, z } = nodes[slot];
+      relayModels.set(slot, { installed: put("Relay", x, z), empty: put("Socket", x, z) });
     }
+    updateRelays(current);
     for (const dock of dockIds) {
       const { x, z } = nodes[dock];
       put("Dock", x, z);
@@ -232,6 +251,13 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
       }
     }
     scene.add(layout);
+  }
+
+  function updateRelays(current: BoardState) {
+    for (const [slot, parts] of relayModels) {
+      parts.installed.visible = current.relays.has(slot) && current.lifted !== slot;
+      parts.empty.visible = !parts.installed.visible;
+    }
   }
 
   void new GLTFLoader().loadAsync("/game/station.glb").then(({ scene: asset }) => {
@@ -297,7 +323,8 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
 
   return {
     update(current: BoardState) {
-      if (state?.puzzle !== current.puzzle || state.relays !== current.relays) syncModels(current);
+      if (state?.puzzle !== current.puzzle) syncModels(current);
+      updateRelays(current);
       state = current;
       frame = current.frame;
       const active = new Set<NodeId>(["broker", ...dockIds, ...current.relays, ...current.puzzle.requests.map(({ robot }) => robot)]);
@@ -331,14 +358,19 @@ function createBoard(mount: HTMLDivElement, onPositions: (positions: Positions) 
 
 export function Board({
   puzzle, relays, frame, running, carried, bindings, bindingGate, brokerOpen,
-  onRelay, onMove, onBroker, onSelectGate, onDock,
+  onRelay, onMove, onDragBusy, onBroker, onSelectGate, onDock,
 }: BoardProps) {
   const mount = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof createBoard> | null>(null);
-  const dragSource = useRef<RelaySlot | null>(null);
+  const buttons = useRef<Partial<Record<RelaySlot, HTMLButtonElement>>>({});
+  const gesture = useRef<Gesture | null>(null);
+  const suppressClick = useRef(false);
+  const settleTimer = useRef<number | undefined>(undefined);
   const [positions, setPositions] = useState<Positions>({});
   const [loadError, setLoadError] = useState(false);
-  const [dropTarget, setDropTarget] = useState<RelaySlot | null>(null);
+  const [marker, setMarker] = useState<DragMarker | null>(null);
+  const lifted = marker?.source;
+  const dragging = marker?.phase === "dragging";
 
   useEffect(() => {
     const element = mount.current;
@@ -355,8 +387,16 @@ export function Board({
   }, []);
 
   useEffect(() => {
-    controller.current?.update({ puzzle, relays, frame });
-  }, [puzzle, relays, frame]);
+    controller.current?.update({ puzzle, relays, frame, lifted });
+  }, [puzzle, relays, frame, lifted]);
+
+  useEffect(() => () => window.clearTimeout(settleTimer.current), []);
+
+  useEffect(() => {
+    if (!dragging) return;
+    document.documentElement.classList.add("relay-pointer-grabbing");
+    return () => document.documentElement.classList.remove("relay-pointer-grabbing");
+  }, [dragging]);
 
   const alerts = frame?.events.filter(({ tone }) => tone === "wait" || tone === "error");
 
@@ -367,13 +407,83 @@ export function Board({
     return { control: { left, top: `${49 + z * 10}%` }, label: { left, top: `${57 + z * 10}%` } };
   }
 
-  function dragEnded() {
-    dragSource.current = null;
-    setDropTarget(null);
+  function socketAt(x: number, y: number) {
+    const hit = document.elementFromPoint(x, y)?.closest<HTMLButtonElement>("[data-relay-slot]");
+    if (!hit) return null;
+    const slot = relaySlots.find((name) => buttons.current[name] === hit);
+    return slot && !relays.has(slot) ? slot : null;
+  }
+
+  function startGesture(event: PointerEvent<HTMLButtonElement>, slot: RelaySlot) {
+    suppressClick.current = false;
+    if (!relays.has(slot) || running || bindingGate || marker || gesture.current || !event.isPrimary || event.button !== 0) return;
+    gesture.current = {
+      pointerId: event.pointerId,
+      source: slot,
+      origin: { x: event.clientX, y: event.clientY },
+      active: false,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function moveGesture(event: PointerEvent<HTMLDivElement>) {
+    const current = gesture.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    if (!current.active) {
+      if (Math.hypot(event.clientX - current.origin.x, event.clientY - current.origin.y) < 5) return;
+      current.active = true;
+      suppressClick.current = true;
+      onDragBusy(true);
+    }
+    setMarker({
+      source: current.source,
+      position: { x: event.clientX, y: event.clientY },
+      target: socketAt(event.clientX, event.clientY),
+      phase: "dragging",
+      duration: 0,
+    });
+  }
+
+  function settleGesture(pointerId: number, target: RelaySlot | null) {
+    const current = gesture.current;
+    if (!current || current.pointerId !== pointerId) return;
+    gesture.current = null;
+
+    const sourceButton = buttons.current[current.source];
+    if (sourceButton?.hasPointerCapture(pointerId)) sourceButton.releasePointerCapture(pointerId);
+    if (!current.active) return;
+
+    const anchor = buttons.current[target ?? current.source]!.getBoundingClientRect();
+    const position = { x: anchor.left + anchor.width / 2, y: anchor.top + anchor.height / 2 };
+    const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180;
+    setMarker({
+      source: current.source,
+      position,
+      target,
+      phase: target ? "snapping" : "returning",
+      duration,
+    });
+    settleTimer.current = window.setTimeout(() => {
+      if (target) onMove(current.source, target);
+      setMarker(null);
+      onDragBusy(false);
+    }, duration);
   }
 
   return (
-    <div className="game-stage" data-binding={Boolean(bindingGate)}>
+    <div
+      className="game-stage"
+      data-binding={Boolean(bindingGate)}
+      onPointerMove={moveGesture}
+      onPointerUp={(event) => settleGesture(event.pointerId, socketAt(event.clientX, event.clientY))}
+      onPointerCancel={(event) => settleGesture(event.pointerId, null)}
+      onLostPointerCapture={(event) => settleGesture(event.pointerId, null)}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !gesture.current) return;
+        event.stopPropagation();
+        settleGesture(gesture.current.pointerId, null);
+      }}
+    >
       <div className="game-canvas" ref={mount} aria-hidden />
       {loadError && <p className="game-render-note">3D is unavailable in this browser. Use the labelled sockets and docks.</p>}
       {relaySlots.map((slot) => {
@@ -390,33 +500,34 @@ export function Board({
               disabled={running || Boolean(bindingGate)}
               data-installed={installed}
               data-selected={carried === slot}
-              data-drop={dropTarget === slot}
+              data-relay-slot={slot}
+              data-lifted={lifted === slot}
+              data-drag-valid={dragging && !installed}
+              data-drag-target={marker?.target === slot}
               data-alert={problem?.tone}
               aria-pressed={carried === slot}
               aria-label={`${installed ? "Pick up relay at" : "Place relay at"} ${nodes[slot].label}`}
-              draggable={installed && !running && !bindingGate}
-              onClick={() => onRelay(slot)}
-              onDragStart={(event) => {
-                dragSource.current = slot;
-                event.dataTransfer.setData("text/plain", nodes[slot].label);
-                event.dataTransfer.effectAllowed = "move";
+              ref={(button) => {
+                if (button) buttons.current[slot] = button;
+                else delete buttons.current[slot];
               }}
-              onDragEnd={dragEnded}
-              onDragOver={(event) => {
-                if (!dragSource.current || installed) return;
-                event.preventDefault();
-                event.dataTransfer.dropEffect = "move";
-                setDropTarget(slot);
-              }}
-              onDragLeave={() => setDropTarget(null)}
-              onDrop={(event) => {
-                if (!dragSource.current) return;
-                event.preventDefault();
-                onMove(dragSource.current, slot);
-                dragEnded();
+              onPointerDown={(event) => startGesture(event, slot)}
+              onClick={(event) => {
+                if (event.detail && suppressClick.current) {
+                  suppressClick.current = false;
+                  return;
+                }
+                if (!marker) onRelay(slot);
               }}
             />
-            <span className="game-board-label" data-inactive={!installed} style={at.label}>{nodes[slot].label}</span>
+            <span
+              className="game-board-label"
+              data-inactive={!installed}
+              data-drag-target={marker?.target === slot}
+              style={at.label}
+            >
+              {nodes[slot].label}
+            </span>
           </div>
         );
       })}
@@ -434,7 +545,7 @@ export function Board({
                 type="button"
                 className="game-node-target game-broker-target"
                 style={at.control}
-                disabled={running}
+                disabled={running || Boolean(marker)}
                 aria-label="Edit broker bindings"
                 aria-expanded={brokerOpen}
                 onClick={onBroker}
@@ -471,6 +582,15 @@ export function Board({
           </div>
         );
       })}
+      {marker && createPortal(
+        <div
+          aria-hidden
+          className="game-relay-marker"
+          data-phase={marker.phase}
+          style={{ left: marker.position.x, top: marker.position.y, transitionDuration: `${marker.duration}ms` }}
+        />,
+        document.body,
+      )}
     </div>
   );
 }
