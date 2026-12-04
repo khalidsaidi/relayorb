@@ -1,7 +1,7 @@
 {
   "name": "@khalidsaidi/relayorb",
   "version": "0.0.0-dev",
-  "description": "Turn real AI agent sessions into tests for MCP servers: record what Claude Code, Cursor, or Codex sends to an MCP server, then check new builds against it or replay it offline.",
+  "description": "Local LLM gateway for OpenAI and Claude with model routing, per-app rate limits, and spending budgets.",
   "keywords": [
     "mcp",
     "mcp-server",

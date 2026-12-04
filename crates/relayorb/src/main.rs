@@ -5,6 +5,7 @@
 
 mod check;
 mod diff;
+mod gateway;
 mod message;
 mod record;
 mod replay;
@@ -22,11 +23,11 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "relayorb",
     version,
-    about = "A flight recorder for AI agents: record, replay, and regression-check MCP tool calls.",
+    about = "Local LLM gateway and MCP flight recorder.",
     after_help = "Example (MCP client config):\n  \"command\": \"relayorb\",\n  \"args\": [\"record\", \"--name\", \"fs\", \"--\", \"npx\", \"-y\", \"@modelcontextprotocol/server-filesystem\", \"/tmp\"]"
 )]
 struct Cli {
-    /// Recordings database [default: ~/.relayorb/recordings.db]
+    /// Database path [defaults: ~/.relayorb/gateway.db or ~/.relayorb/recordings.db]
     #[arg(long, global = true, env = "RELAYORB_DB")]
     db: Option<PathBuf>,
 
@@ -36,6 +37,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Run and inspect the local LLM gateway
+    Gateway(gateway::Command),
     /// Run an MCP server and record everything that passes between it and the agent
     Record {
         /// Label for this recording
@@ -128,8 +131,15 @@ fn main() {
 }
 
 async fn run(cli: Cli) -> Result<i32> {
+    if let Cmd::Gateway(command) = cli.command {
+        let db = cli
+            .db
+            .unwrap_or_else(|| store::default_db_path().with_file_name("gateway.db"));
+        return gateway::run(command, db).await.map(|_| 0);
+    }
     let db = cli.db.unwrap_or_else(store::default_db_path);
     match cli.command {
+        Cmd::Gateway(_) => unreachable!(),
         Cmd::Record { name, command } => record::run(&db, name, command).await,
         Cmd::List { limit } => show::list(&db, limit).map(|_| 0),
         Cmd::Show { session, json } => {

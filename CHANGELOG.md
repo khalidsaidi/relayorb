@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.0
+
+- `relayorb gateway serve` provides one local Chat Completions endpoint for OpenAI and Claude, with per-app keys, model routes, rate limits, and spending budgets.
+- RelayOrb reserves funds before dispatch and settles from the provider's reported usage. `relayorb gateway usage` shows spend and outstanding reservations. Use `relayorb gateway reconcile` when a provider charge needs to be entered manually.
+
 ## v0.3.3
 
 - `list` and `show` mark sessions as "killed" when the recorder was stopped abruptly and never finished (Cursor and Codex force-kill their MCP servers). Until now those stayed "running" forever. Recorders hold an OS file lock while they run, which the OS releases even on SIGKILL.

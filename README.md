@@ -1,18 +1,35 @@
 # RelayOrb
 
-**Turn real AI agent sessions into tests for MCP servers.**
+**A local LLM gateway for OpenAI and Claude.** Give each app one endpoint, its own key, allowed model routes, a request rate limit, and a spending budget.
 
-RelayOrb records the messages between an AI agent (Claude Code, Cursor, Codex, Claude Desktop) and an MCP server. Save a recording, and RelayOrb can:
+## Gateway
 
-- **Check** every new build of your MCP server against it in CI, and fail if any answer changed (`relayorb check`).
-- **Replay** it in place of the real server, so agent tests run offline with the same answers every time (`relayorb replay`).
-- **Show** the raw JSON-RPC traffic when a tool call goes wrong: every request, response, error, and latency (`relayorb show`).
+The gateway uses your OpenAI and Anthropic API keys. Your providers bill you directly. RelayOrb stores usage and cost estimates in local SQLite and leaves keys, prompts, and responses out of the gateway ledger.
 
-**Who it's for:** people who build MCP servers (the main use), people who build agents or apps on top of MCP tools, and anyone who needs the exact protocol messages to debug a tool call.
+1. Install `npm install -g @khalidsaidi/relayorb`.
+2. Save [gateway.example.json](site/public/gateway.example.json) as `relayorb.json`. Check the configured [OpenAI model limits and prices](https://developers.openai.com/api/docs/models/gpt-5.4-mini) and [Claude model limits and prices](https://platform.claude.com/docs/en/models/sonnet-5-5/overview) against your accounts.
+3. Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and an app key in `RELAYORB_APP_KEY`. Generate the app key with `openssl rand -hex 32`.
+4. Run `relayorb gateway serve --config relayorb.json`.
 
-**When you don't need it:** if you only want to see what your agent did once, Claude Code, Cursor, and other agent apps already show tool calls. RelayOrb also only works with local (stdio) MCP servers, not remote HTTP ones.
+```bash
+curl -sS http://127.0.0.1:8787/v1/chat/completions \
+  -H "Authorization: Bearer $RELAYORB_APP_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"openai","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_completion_tokens":64}'
+```
 
-It's a single local binary. No account, no cloud, no telemetry, and free (Apache-2.0).
+Use `"model":"claude"` to switch providers. Use `"stream":true` and `curl -N` for streaming. The API accepts text chat, client-side function tools, and the output options shared by the configured route. `GET /v1/models` lists allowed aliases and model names for the supplied app key.
+
+```bash
+relayorb gateway usage --config relayorb.json --app my-app
+relayorb gateway usage --config relayorb.json --json
+```
+
+Budgets are total USD micros per app. Requests count toward a rolling 60-second rate limit after admission. Use the provider's documented context limit in `context_tokens`. RelayOrb reserves against that input ceiling at the highest configured input rate plus the requested output cap, so even short prompts need funds for the full reservation. Reported usage releases the unused portion. Unresolved reservations remain held across restarts. Once you know the provider charge, settle an unresolved request with `relayorb gateway reconcile <request-id> --cost-micros <amount>`.
+
+## MCP recording
+
+RelayOrb also records the messages between an AI agent and an MCP server. Use `relayorb show` to inspect them, `relayorb replay` to serve recorded replies, and `relayorb check` to compare a live server against a recording.
 
 Website: https://relayorb.com
 
