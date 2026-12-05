@@ -39,6 +39,8 @@ The [RelayOrb plugin](plugins/relayorb) helps you configure the local gateway, d
 
 Connect any client that supports Streamable HTTP MCP to `https://relayorb-mcp.vercel.app/mcp` for configuration generation and reservation estimates. The gateway and recorder run through the separately installed RelayOrb CLI.
 
+The OpenAI directory ZIP packages `plugin.json`, `mcp.json`, and `assets/icon.svg` from `plugins/relayorb` with the repository license at the ZIP root.
+
 <!-- tested:start -->
 ## Tested
 
