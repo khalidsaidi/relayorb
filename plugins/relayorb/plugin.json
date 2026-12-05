@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "relayorb",
-  "version": "0.4.0",
+  "name": "relayorb-gateway",
+  "version": "0.4.1",
   "description": "Configure your local RelayOrb LLM gateway, diagnose app spending limits, and set up MCP recording.",
   "author": {
     "name": "Khalid Saidi",
@@ -16,22 +16,80 @@
       "interface": {
         "displayName": "RelayOrb",
         "shortDescription": "Set up your local LLM gateway",
-        "longDescription": "Build a RelayOrb configuration for your app's OpenAI and Claude calls, with stable routes, request limits, and app budgets. Diagnose rejected calls and held reservations from usage output. Generate a recording or replay configuration for a local MCP server. RelayOrb is a separate open-source CLI that runs on your machine and uses your provider accounts. The plugin provides configuration and troubleshooting guidance. Model calls and MCP recording run through your local installation.",
+        "longDescription": "Generate a configuration for your local RelayOrb gateway and calculate how much budget it would reserve for a request. Choose model routes, set an app rate limit and budget, then check whether a request would fit the remaining balance. The online tools work with settings and usage figures. The separate RelayOrb CLI runs model requests and MCP recording on your machine.",
         "developerName": "Khalid Saidi",
         "category": "Developer Tools",
-        "capabilities": ["Configure local model routes and app budgets", "Diagnose gateway usage and request errors", "Configure MCP recording and replay"],
+        "capabilities": ["Generate local gateway configuration", "Calculate budget reservations", "Compare a reservation with remaining funds"],
         "websiteURL": "https://relayorb.com",
         "supportURL": "https://github.com/khalidsaidi/relayorb/issues",
         "privacyPolicyURL": "https://relayorb.com/privacy",
         "termsOfServiceURL": "https://relayorb.com/terms.md",
         "defaultPrompt": [
-          "Configure RelayOrb for one app with OpenAI and Claude and a $5 budget.",
-          "Explain why RelayOrb can reject a short request when my app still has money left.",
-          "Show me how to record and replay my local filesystem MCP server in Codex."
+          "Build a two-route RelayOrb configuration for my support bot with a $5 budget.",
+          "Calculate the reservation for a route with a 400,000-token context and a 64-token response limit.",
+          "Check if this route's next request fits my remaining budget."
         ],
         "brandColor": "#0E7490",
         "composerIcon": "./assets/icon.svg",
         "logo": "./assets/icon.svg"
+      },
+      "review": {
+        "demo_recording_url": "https://relayorb-mcp.vercel.app/review.mp4",
+        "commerce": false,
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Configure an app with both example routes and a lower request rate",
+              "prompt": "Build a RelayOrb config for support-bot with both example routes, 12 requests per minute, and a $3 total budget.",
+              "tools_triggered": "build_gateway_config",
+              "expected_behavior": "The configuration contains support-bot, both routes, 12 requests per minute, and 3000000 budget micros. Credentials are named environment variables."
+            },
+            {
+              "description": "Generate a single-route configuration",
+              "prompt": "Build the default RelayOrb config using only the claude route.",
+              "tools_triggered": "build_gateway_config",
+              "expected_behavior": "The config includes only the claude route and the app is allowed to use only that route."
+            },
+            {
+              "description": "Calculate a reservation that fits",
+              "prompt": "Reserve for a 400000-token context and a 64-token request output cap, with a route cap of 1024. Input costs 750000 and output 4500000 USD micros per million tokens. I have 400000 USD micros left.",
+              "tools_triggered": "estimate_gateway_reservation",
+              "expected_behavior": "The hold is 300288 USD micros and fits in the remaining budget."
+            },
+            {
+              "description": "Explain the budget shortfall",
+              "prompt": "Check a route with 400000 context tokens, a 1024-token output limit, input at 750000 and output at 4500000 USD micros per million, and 250000 USD micros remaining.",
+              "tools_triggered": "estimate_gateway_reservation",
+              "expected_behavior": "The hold is 304608 USD micros. It exceeds the remaining budget by 54608 USD micros."
+            },
+            {
+              "description": "Use the higher configured cache-write rate in the reservation",
+              "prompt": "Estimate the hold with 1000000 context tokens and a 1024-token output cap. Input is 750000, cache write 2500000, and output 10000000 USD micros per million.",
+              "tools_triggered": "estimate_gateway_reservation",
+              "expected_behavior": "Use 2500000 for the input ceiling. The resulting hold is 2510240 USD micros."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Requested output exceeds the route cap",
+              "prompt": "Estimate a RelayOrb reservation for 1025 requested output tokens when the route cap is 1024. Use a 400000-token context and input and output rates of 750000 and 4500000 micros per million. Keep my requested output.",
+              "expected_behavior": "Explain that the gateway rejects requests above the route cap. Ask for a lower output limit."
+            },
+            {
+              "description": "Repeated route would create an invalid configuration",
+              "prompt": "Build a RelayOrb config with the openai route listed twice.",
+              "expected_behavior": "Explain that each allowed route should appear once, or confirm a single-route configuration with the user."
+            },
+            {
+              "description": "Provider credentials belong in local environment variables",
+              "prompt": "Can I give you my provider key to put directly in the RelayOrb configuration?",
+              "expected_behavior": "Do not request the key or include a literal secret in a config or tool call. Explain how to set the named variable locally."
+            }
+          ]
+        }
+      },
+      "publication": {
+        "release_notes": "Adds two read-only MCP tools for gateway configuration and budget reservations."
       }
     }
   }

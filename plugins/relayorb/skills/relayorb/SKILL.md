@@ -1,6 +1,6 @@
 ---
 name: relayorb
-description: Set up RelayOrb, route app requests to OpenAI and Claude, configure app rates and spending limits, diagnose RelayOrb usage or held reservations, or record and replay a local stdio MCP server with RelayOrb.
+description: Set up RelayOrb model routes, configure app rates and spending limits, diagnose held reservations, and record or replay a local stdio MCP server.
 ---
 
 # RelayOrb
@@ -11,6 +11,12 @@ Give the user their specific config or command. In a chat-only session the user 
 locally. On a local coding surface, check the installed version and work in the
 user's project when asked. Keep credentials in environment variables and use
 sanitized excerpts of logs, configuration, and usage output.
+
+When the RelayOrb MCP tools are available, use `build_gateway_config` for a
+single-app configuration and `estimate_gateway_reservation` to calculate a
+hold. Send only the selected fields the tool accepts. Keep model prompts,
+credentials, complete configurations from existing installs, and raw MCP
+recordings out of hosted tool inputs.
 
 ## Connect an app
 

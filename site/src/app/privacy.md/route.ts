@@ -11,6 +11,10 @@ Canonical source: https://relayorb.com/privacy
 - The gateway sends requests to the provider selected in your configuration. The local ledger stores request metadata, usage and cost estimates. It omits provider keys, prompts and responses.
 - The MCP recorder saves full tool messages locally. Review recordings before sharing because tool messages can contain file contents or secrets.
 
+## Hosted MCP companion
+
+The companion uses the app label, selected routes, request limits, token prices and budget numbers to generate a configuration or calculate a reservation. It discards tool inputs after responding. Use a generic label and keep API keys, prompts, responses and recordings on your machine. Your MCP client sends the inputs to the endpoint hosted on Vercel. Vercel processes routine connection metadata and exposes one hour of runtime logs on the Hobby plan. The companion has no account or database and does not write tool inputs to runtime logs. Use the local CLI to keep these checks on your machine.
+
 ## Website analytics
 
 - relayorb.com uses Google Analytics 4 in consent mode: before you accept, only cookie-free pings are sent; accepting allows analytics cookies.
