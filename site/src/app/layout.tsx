@@ -24,9 +24,9 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
-const defaultTitle = "RelayOrb: record, replay & test MCP servers";
+const defaultTitle = "RelayOrb | Local LLM gateway for OpenAI and Claude";
 const defaultDescription =
-  "Free, open-source CLI that turns real AI agent sessions into tests for MCP servers: record Claude Code, Cursor, or Codex, then check or replay in CI.";
+  "Route OpenAI and Claude through one local endpoint. Set per-app rate limits and spending budgets, stream replies, and see token usage and costs.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://relayorb.com"),
@@ -37,15 +37,12 @@ export const metadata: Metadata = {
   description: defaultDescription,
   applicationName: "RelayOrb",
   keywords: [
-    "MCP server",
-    "MCP",
-    "Model Context Protocol",
-    "Claude Code MCP",
-    "Cursor MCP",
-    "Codex MCP",
-    "MCP testing",
-    "MCP debugging",
-    "AI agents",
+    "LLM gateway",
+    "AI gateway",
+    "model routing",
+    "LLM spending limits",
+    "OpenAI",
+    "Claude",
   ],
   robots: { index: true, follow: true, "max-image-preview": "large", "max-snippet": -1 },
   openGraph: {
@@ -54,14 +51,12 @@ export const metadata: Metadata = {
     url: "https://relayorb.com",
     siteName: "RelayOrb",
     locale: "en_US",
-    images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "RelayOrb: a flight recorder for AI agents" }],
     type: "website",
   },
   twitter: {
-    card: "summary_large_image",
+    card: "summary",
     title: defaultTitle,
     description: defaultDescription,
-    images: ["/og-image.png"],
   },
 };
 
