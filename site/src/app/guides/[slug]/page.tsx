@@ -110,7 +110,7 @@ export default async function GuidePage({ params }: Props) {
             <h2 className="text-xl font-semibold">Install RelayOrb</h2>
             <p className="mt-2 text-slate-300">
               Free and open source (Apache-2.0). A single binary for macOS, Linux, and Windows.
-              No account, no cloud, no telemetry.
+              MCP recordings stay on your machine.
             </p>
             <div className="mt-4 min-w-0">
               <CodeBlock title="macOS / Linux" code={installCommand} snippetId={`install_${guide.slug}`} />

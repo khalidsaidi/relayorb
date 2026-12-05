@@ -7,6 +7,20 @@ export const links = {
 
 export const installCommand = "curl -fsSL https://relayorb.com/install.sh | sh";
 
+export const npmInstallCommand = "npm install -g @khalidsaidi/relayorb";
+export const gatewayStartCommand = "relayorb gateway serve --config relayorb.json";
+export const gatewayUsageCommand = "relayorb gateway usage --config relayorb.json";
+export const gatewayRequest = String.raw`curl -sS http://127.0.0.1:8787/v1/chat/completions \
+  -H "Authorization: Bearer $RELAYORB_APP_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"openai","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_completion_tokens":64}'`;
+
+export const gatewayCommands = [
+  { usage: gatewayStartCommand, summary: "Start the local HTTP gateway for OpenAI and Claude." },
+  { usage: `${gatewayUsageCommand} [--app NAME] [--json]`, summary: "Inspect request outcomes, token usage, reservations, and remaining budgets." },
+  { usage: "relayorb gateway reconcile <request-id> --cost-micros <amount>", summary: "Settle an unresolved request using the provider’s charge in USD micros." },
+];
+
 export const cargoInstallCommand =
   "cargo install --git https://github.com/khalidsaidi/relayorb relayorb";
 

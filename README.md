@@ -7,7 +7,7 @@
 The gateway uses your OpenAI and Anthropic API keys. Your providers bill you directly. RelayOrb stores usage and cost estimates in local SQLite and leaves keys, prompts, and responses out of the gateway ledger.
 
 1. Install `npm install -g @khalidsaidi/relayorb`.
-2. Save [gateway.example.json](site/public/gateway.example.json) as `relayorb.json`. Check the configured [OpenAI model limits and prices](https://developers.openai.com/api/docs/models/gpt-5.4-mini) and [Claude model limits and prices](https://platform.claude.com/docs/en/models/sonnet-5-5/overview) against your accounts.
+2. Save [gateway.example.json](https://relayorb.com/gateway.example.json) as `relayorb.json`. Check the configured [OpenAI model limits and prices](https://developers.openai.com/api/docs/models/gpt-5.4-mini) and [Claude model limits and prices](https://platform.claude.com/docs/en/models/sonnet-5-5/overview) against your accounts.
 3. Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and an app key in `RELAYORB_APP_KEY`. Generate the app key with `openssl rand -hex 32`.
 4. Run `relayorb gateway serve --config relayorb.json`.
 
@@ -31,10 +31,18 @@ Budgets are total USD micros per app. Requests count toward a rolling 60-second 
 
 RelayOrb also records the messages between an AI agent and an MCP server. Use `relayorb show` to inspect them, `relayorb replay` to serve recorded replies, and `relayorb check` to compare a live server against a recording.
 
-Website: https://relayorb.com
+[Gateway setup](https://relayorb.com/docs#gateway) · [MCP for Codex](https://relayorb.com/guides/codex-mcp) · [MCP for Claude Code](https://relayorb.com/guides/claude-code-mcp) · [MCP for Claude Desktop](https://relayorb.com/guides/claude-desktop-mcp)
+
+## Plugin
+
+The [RelayOrb plugin](plugins/relayorb) helps you configure the local gateway, diagnose spending limits, and set up MCP recording. From a checkout of this repository, load it in Claude Code with `claude --plugin-dir ./plugins/relayorb`. The gateway and recorder run through the separately installed RelayOrb CLI.
 
 <!-- tested:start -->
 ## Tested
+
+RelayOrb 0.4.0 was verified with live requests to both providers. The [0.4.0 compatibility run](https://github.com/khalidsaidi/relayorb/actions/runs/47450459240) passed on five platforms.
+
+### Historical MCP results
 
 RelayOrb 0.3.3 is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, crashes and kills, batches, unicode, and notification floods. They run on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64:
 

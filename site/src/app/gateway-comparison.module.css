@@ -1,0 +1,255 @@
+.playback {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: #d3e0f2;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.playback input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: #9eeaff;
+}
+
+.panel {
+  border: 1px solid #283548;
+  border-radius: 1.25rem;
+  overflow: hidden;
+  background: #0a1220;
+}
+
+.api {
+  --accent: #ffd399;
+  --leader: #a8825c;
+}
+
+.llm {
+  --accent: #9eeaff;
+  --leader: #4999b7;
+}
+
+.panelHeader {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1.15rem;
+  align-items: center;
+  padding: 0.85rem 1.2rem;
+  border-bottom: 1px solid #263749;
+}
+
+.panelTitle {
+  margin: 0;
+  color: var(--accent);
+  font-size: clamp(1.2rem, 3vw, 1.65rem);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+
+.routes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.route {
+  min-height: 2.2rem;
+  border: 1px solid #33455b;
+  border-radius: 0.55rem;
+  padding: 0.3rem 0.65rem;
+  background: #101c2c;
+  color: #cbd9ec;
+  font-size: 0.82rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.route:hover,
+.route[data-active="true"] {
+  border-color: var(--route-color);
+  color: var(--route-color);
+}
+
+.route[data-active="true"] {
+  background: color-mix(in srgb, var(--route-color) 12%, #101c2c);
+}
+
+.activity {
+  margin: 0;
+  color: #d4e2f5;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage {
+  position: relative;
+}
+
+.scene {
+  position: relative;
+  aspect-ratio: 2 / 1;
+}
+
+.scene::before,
+.traffic {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.scene::before {
+  background-image: url("/gateway-comparison.webp");
+  background-repeat: no-repeat;
+  background-size: 100% 200%;
+  content: "";
+}
+
+.api .scene::before {
+  background-position: center top;
+  filter: brightness(0.86);
+}
+
+.llm .scene::before {
+  background-position: center bottom;
+  filter: saturate(0.48) brightness(0.77);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .playback {
+    display: none;
+  }
+}
+
+.callouts {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+  padding: 1rem 1.2rem 1.4rem;
+  list-style: none;
+}
+
+.callout {
+  min-width: 0;
+  border-inline-start: 1px solid var(--leader);
+  padding-inline-start: 0.7rem;
+}
+
+.callout h4 {
+  margin: 0;
+  color: var(--accent);
+  font-size: 0.9rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.callout p {
+  margin: 0.3rem 0 0;
+  max-width: 27ch;
+  color: #e5efff;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+@media (min-width: 36rem) {
+  .callouts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 56rem) {
+  .panelHeader {
+    padding-inline: 1.65rem;
+  }
+
+  .activity {
+    margin-inline-start: auto;
+    min-width: 13rem;
+    text-align: end;
+  }
+
+  .llm .stage {
+    padding-block: 2.7rem 1.35rem;
+  }
+
+  .stage::after {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(#07101ce8 0%, #07101c00 27%, #07101c00 70%, #07101ce8 100%);
+    content: "";
+  }
+
+  .callouts {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: auto 1fr auto;
+    column-gap: 2rem;
+    padding: 1.15rem 1.65rem 1.45rem;
+    pointer-events: none;
+  }
+
+  .callout {
+    position: relative;
+    justify-self: center;
+    max-width: 15rem;
+    border: 0;
+    padding: 0;
+  }
+
+  .callout::after {
+    position: absolute;
+    left: 0.25rem;
+    width: 1px;
+    height: 1.65rem;
+    background: var(--leader);
+    content: "";
+  }
+
+  .topStart,
+  .topCenter,
+  .topEnd {
+    grid-row: 1;
+    align-self: start;
+  }
+
+  .topStart::after,
+  .topCenter::after,
+  .topEnd::after {
+    top: calc(100% + 0.4rem);
+  }
+
+  .bottomStart,
+  .bottomCenter,
+  .bottomEnd {
+    grid-row: 3;
+    align-self: end;
+  }
+
+  .bottomStart::after,
+  .bottomCenter::after,
+  .bottomEnd::after {
+    bottom: calc(100% + 0.4rem);
+  }
+
+  .topStart,
+  .bottomStart {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .topCenter,
+  .bottomCenter {
+    grid-column: 2;
+  }
+
+  .topEnd,
+  .bottomEnd {
+    grid-column: 3;
+    justify-self: end;
+  }
+}

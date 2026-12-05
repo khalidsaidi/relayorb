@@ -3,7 +3,7 @@
   "canonical_base_url": "https://relayorb.com",
   "product": {
     "name": "RelayOrb",
-    "description": "A flight recorder for AI agents: an open-source Rust CLI that records MCP tool calls over stdio to local SQLite and replays or regression-checks them.",
+    "description": "Open-source local LLM gateway for OpenAI and Claude with per-app budgets, plus MCP recording and replay.",
     "home_url": "https://relayorb.com"
   },
   "legal": {

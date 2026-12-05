@@ -1,6 +1,8 @@
 # Security Policy
 
-RelayOrb runs locally and makes no network calls of its own. It forwards bytes between an MCP client and the server it launches, and stores what it sees in a local SQLite file (`~/.relayorb/recordings.db` by default).
+The gateway listens on loopback and sends each admitted request over TLS to its selected provider. The local SQLite ledger (`~/.relayorb/gateway.db` by default) stores request metadata, usage and cost estimates. It omits provider keys, prompts and responses.
+
+The MCP recorder forwards bytes between a client and the server it launches, and stores the messages in a local SQLite file (`~/.relayorb/recordings.db` by default). The server can make its own network requests.
 
 Things to keep in mind:
 

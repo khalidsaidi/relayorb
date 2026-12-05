@@ -4,18 +4,21 @@ import { CodeBlock } from "@/components/CodeBlock";
 import { JsonLd } from "@/components/JsonLd";
 import { guides } from "@/lib/guides";
 import { breadcrumbs, siteName, siteUrl } from "@/lib/seo";
-import { cargoInstallCommand, commands, installCommand, links } from "@/lib/site";
+import {
+  cargoInstallCommand, commands, gatewayCommands, gatewayRequest, gatewayStartCommand,
+  gatewayUsageCommand, installCommand, links, npmInstallCommand,
+} from "@/lib/site";
 
-const title = "RelayOrb docs: record, replay & test MCP servers";
+const title = "RelayOrb docs | LLM gateway and MCP recorder";
 const description =
-  "RelayOrb documentation: install, record MCP tool calls from any agent, inspect sessions, replay them offline, and regression-test MCP servers in CI.";
+  "Set up a local gateway for OpenAI and Claude, configure app budgets, and record or replay MCP tool calls.";
 
 export const metadata: Metadata = {
   title: { absolute: title },
   description,
   alternates: { canonical: "/docs" },
-  openGraph: { url: "/docs", title, description, type: "article", images: ["/og-image.png"] },
-  twitter: { card: "summary_large_image", title, description, images: ["/og-image.png"] },
+  openGraph: { url: "/docs", title, description, type: "article", images: ["/gateway-comparison.webp"] },
+  twitter: { card: "summary_large_image", title, description, images: ["/gateway-comparison.webp"] },
 };
 
 const agentGuides = ["claude-code-mcp", "cursor-mcp", "codex-mcp", "claude-desktop-mcp", "github-mcp-server"];
@@ -70,25 +73,53 @@ export default function DocsPage() {
       <main className="mx-auto w-full max-w-3xl px-4 pt-10 pb-16 sm:px-8 sm:pt-16">
         <h1 className="text-3xl font-semibold sm:text-5xl">RelayOrb docs</h1>
         <p className="mt-4 text-lg text-slate-300">
-          RelayOrb is a flight recorder for AI agents: a single CLI that records the MCP traffic
-          between an agent and its tool servers, then lets you inspect, replay, and regression-test it.
+          RelayOrb routes model requests to OpenAI and Claude through one local endpoint.
+          The same CLI can record, inspect, and replay MCP tool calls.
         </p>
 
         <section id="install" className="mt-10 scroll-mt-20">
           <h2 className="text-2xl font-semibold">Install</h2>
           <div className="mt-4 min-w-0">
+            <CodeBlock title="npm" code={npmInstallCommand} snippetId="docs_npm_install" />
+          </div>
+          <div className="mt-4 min-w-0">
             <CodeBlock title="macOS / Linux" code={installCommand} snippetId="docs_install" />
           </div>
           <ul className="mt-3 list-disc space-y-1.5 pl-6 text-sm text-slate-300">
             <li>Installs to <code>~/.local/bin</code>. Set <code>RELAYORB_INSTALL_DIR</code> to change it, or <code>RELAYORB_VERSION</code> to pin a release.</li>
-            <li>npm (any OS): <code>npm install -g @khalidsaidi/relayorb</code>, or <code>npx @khalidsaidi/relayorb</code> without installing.</li>
+            <li>Use <code>npx @khalidsaidi/relayorb</code> to run without a global install.</li>
             <li>Windows: download the zip from <a className="text-cyan-200" href={links.releases}>GitHub Releases</a>.</li>
             <li className="break-words">From source: <code>{cargoInstallCommand}</code></li>
           </ul>
         </section>
 
-        <section className="mt-10">
-          <h2 className="text-2xl font-semibold">Set up your agent</h2>
+        <section id="gateway" className="mt-10 scroll-mt-20">
+          <h2 className="text-2xl font-semibold">Local LLM gateway</h2>
+          <div className="mt-3 space-y-4 text-slate-300">
+            <p>
+              Save the <a className="text-cyan-200" href="/gateway.example.json" download="relayorb.json">example configuration</a> as <code>relayorb.json</code>.
+              Set <code>OPENAI_API_KEY</code> and <code>ANTHROPIC_API_KEY</code> in your shell.
+              Generate a separate secret for <code>RELAYORB_APP_KEY</code> with <code>openssl rand -hex 32</code>.
+            </p>
+            <CodeBlock title="Start the gateway" code={gatewayStartCommand} snippetId="docs_gateway_start" />
+            <CodeBlock title="Send a request from a second shell" code={gatewayRequest} snippetId="docs_gateway_request" />
+            <p>
+              Set the same <code>RELAYORB_APP_KEY</code> in the second shell. Use <code>claude</code> as the model to route to Anthropic.
+              For streaming, add <code>&quot;stream&quot;: true</code> and use <code>curl -N</code>.
+              <code className="ml-1">GET /v1/models</code> lists models and aliases available to the app key.
+            </p>
+            <CodeBlock title="Inspect usage and remaining budget" code={gatewayUsageCommand} snippetId="docs_gateway_usage" />
+            <p>
+              Each app has a separate key, list of allowed routes, rolling 60-second request limit, and total budget in USD micros.
+              Check model limits and prices against your providers before use. The gateway reserves against the model&apos;s context limit and
+              the request&apos;s capped output. It releases unused funds when provider usage arrives. An unresolved request retains its
+              reservation across restarts, until you reconcile the charge.
+            </p>
+          </div>
+        </section>
+
+        <section id="mcp" className="mt-10 scroll-mt-20">
+          <h2 className="text-2xl font-semibold">Set up MCP recording</h2>
           <ul className="mt-3 list-disc space-y-1.5 pl-6 text-slate-300">
             {guides
               .filter(g => agentGuides.includes(g.slug))
@@ -111,7 +142,7 @@ export default function DocsPage() {
         <section id="reference" className="mt-10 scroll-mt-20">
           <h2 className="text-2xl font-semibold">Command reference</h2>
           <ul className="mt-4 divide-y divide-slate-800 rounded-2xl border border-slate-700/70 bg-slate-950/70">
-            {commands.map(command => (
+            {[...gatewayCommands, ...commands].map(command => (
               <li key={command.usage} className="p-4">
                 <code className="text-sm break-words text-cyan-100">{command.usage}</code>
                 <p className="mt-1 text-sm text-slate-300">{command.summary}</p>
@@ -127,9 +158,10 @@ export default function DocsPage() {
         <section id="storage" className="mt-10 scroll-mt-20">
           <h2 className="text-2xl font-semibold">Storage and privacy</h2>
           <p className="mt-3 text-slate-300">
-            Recordings are stored in <code>~/.relayorb/recordings.db</code> (SQLite). Override it
-            with <code>--db &lt;path&gt;</code> or <code>RELAYORB_DB</code>. RelayOrb makes no network
-            calls of its own. Recordings contain everything the tools received and returned,
+            The gateway sends each admitted request to its selected provider and keeps accounting metadata
+            in <code>~/.relayorb/gateway.db</code>. MCP recordings are stored in <code>~/.relayorb/recordings.db</code>.
+            Override either path with <code>--db &lt;path&gt;</code> or <code>RELAYORB_DB</code>.
+            Recordings contain everything the tools received and returned,
             including file contents and secrets passed as arguments, so review exported session
             files before sharing or committing them.
           </p>

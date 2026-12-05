@@ -3,7 +3,7 @@ import { links } from "@/lib/site";
 
 export const siteUrl = "https://relayorb.com";
 export const siteName = "RelayOrb";
-export const latestVersion = "0.2.0";
+export const latestVersion = "0.4.0";
 
 export const softwareApplication = {
   "@context": "https://schema.org",
@@ -11,9 +11,9 @@ export const softwareApplication = {
   name: siteName,
   url: siteUrl,
   description:
-    "Open-source CLI that turns real AI agent sessions into tests for MCP servers: it records the messages between an agent and an MCP server, then checks new server builds against the recording or replays it offline.",
+    "Open-source LLM gateway for OpenAI and Claude with per-app spending limits, plus local MCP recording and replay.",
   applicationCategory: "DeveloperApplication",
-  applicationSubCategory: "MCP debugging and testing",
+  applicationSubCategory: "LLM gateway and MCP debugging",
   operatingSystem: "macOS, Linux, Windows",
   softwareVersion: latestVersion,
   license: "https://www.apache.org/licenses/LICENSE-2.0",
@@ -23,7 +23,7 @@ export const softwareApplication = {
   isAccessibleForFree: true,
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   keywords:
-    "MCP, MCP server, Model Context Protocol, Claude Code MCP, Cursor MCP, Codex MCP, MCP testing, MCP debugging, AI agents",
+    "LLM gateway, AI gateway, OpenAI, Claude, model routing, LLM budgets, MCP, MCP recording, MCP replay",
 };
 
 export const website = {
