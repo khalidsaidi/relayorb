@@ -7,9 +7,8 @@ description: Set up RelayOrb model routes, configure app rates and spending limi
 
 Use the [gateway docs](https://relayorb.com/docs#gateway) and
 [example configuration](https://relayorb.com/gateway.example.json) for RelayOrb 0.4.0.
-Give the user their specific config or command. In a chat-only session the user runs it
-locally. On a local coding surface, check the installed version and work in the
-user's project when asked. Keep credentials in environment variables and use
+Give the user their specific config or a command to run locally. Ask for the CLI
+version when it matters. Keep credentials in environment variables and use
 sanitized excerpts of logs, configuration, and usage output.
 
 When the RelayOrb MCP tools are available, use `build_gateway_config` for a
