@@ -1,12 +1,14 @@
 {
   "name": "relayorb",
-  "version": "0.4.0",
-  "description": "Configure your local RelayOrb LLM gateway, diagnose app spending limits, and set up MCP recording.",
+  "version": "0.4.2",
+  "displayName": "RelayOrb",
+  "description": "Generate RelayOrb gateway configurations, check request reservations against app budgets, and set up local MCP recording.",
   "author": {
     "name": "Khalid Saidi",
     "url": "https://github.com/khalidsaidi"
   },
   "homepage": "https://relayorb.com",
+  "privacyPolicyUrl": "https://relayorb.com/privacy",
   "repository": "https://github.com/khalidsaidi/relayorb",
   "license": "Apache-2.0"
 }

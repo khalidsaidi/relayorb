@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "relayorb": {
+      "type": "http",
+      "url": "https://relayorb-mcp.vercel.app/mcp"
+    }
+  }
+}
