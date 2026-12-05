@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "relayorb",
+  "name": "relayorb-gateway",
   "version": "0.4.1",
   "description": "Configure your local RelayOrb LLM gateway, diagnose app spending limits, and set up MCP recording.",
   "author": {
