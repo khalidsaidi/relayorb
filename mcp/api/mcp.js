@@ -6,6 +6,8 @@ const exampleUrl = "https://relayorb.com/gateway.example.json";
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const usdMicros = z.number().int().nonnegative();
 const tokenCount = z.number().int().min(1).max(4_294_967_295);
+const buildTitle = "Build a RelayOrb gateway configuration";
+const estimateTitle = "Estimate a RelayOrb budget reservation";
 
 function result(value) {
   return {
@@ -22,7 +24,7 @@ function createServer() {
   const server = new McpServer({ name: "relayorb", version: "0.1.0" });
 
   server.registerTool("build_gateway_config", {
-    title: "Build a RelayOrb gateway configuration",
+    title: buildTitle,
     description: "Generate relayorb.json for one app using RelayOrb’s published example routes. Set a request rate and total spending budget. Returns configuration text with environment variable names so the developer can save and run it locally.",
     inputSchema: z.strictObject({
       app_name: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/).default("my-app")
@@ -33,7 +35,7 @@ function createServer() {
       budget_micros: usdMicros.positive().default(5_000_000)
         .describe("Total app budget in USD micros. One dollar equals 1,000,000 micros."),
     }),
-    annotations: { ...readOnly, openWorldHint: true },
+    annotations: { ...readOnly, title: buildTitle, openWorldHint: true },
   }, async ({ app_name, routes, requests_per_minute, budget_micros }) => {
     if (new Set(routes).size !== routes.length) {
       return toolError("Choose each route once.");
@@ -61,7 +63,7 @@ function createServer() {
   });
 
   server.registerTool("estimate_gateway_reservation", {
-    title: "Estimate a RelayOrb budget reservation",
+    title: estimateTitle,
     description: "Calculate the preflight reserve for a single model request from the route’s configured context limit and rates. Compare it with an app’s remaining budget when supplied. The result estimates the admission hold, while the provider bills from actual usage.",
     inputSchema: z.strictObject({
       context_tokens: tokenCount.describe("The route’s configured context token limit."),
@@ -73,7 +75,7 @@ function createServer() {
       cache_write_micros_per_million: usdMicros.optional(),
       remaining_micros: usdMicros.optional().describe("Budget remaining after existing spend and holds, from relayorb gateway usage."),
     }),
-    annotations: readOnly,
+    annotations: { ...readOnly, title: estimateTitle },
   }, (input) => {
     if (input.max_output_tokens > input.context_tokens) {
       return toolError("The route’s maximum output tokens must fit its context limit.");
