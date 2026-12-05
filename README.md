@@ -33,6 +33,10 @@ RelayOrb also records the messages between an AI agent and an MCP server. Use `r
 
 [Gateway setup](https://relayorb.com/docs#gateway) · [MCP for Codex](https://relayorb.com/guides/codex-mcp) · [MCP for Claude Code](https://relayorb.com/guides/claude-code-mcp) · [MCP for Claude Desktop](https://relayorb.com/guides/claude-desktop-mcp)
 
+## Plugin
+
+The [RelayOrb plugin](plugins/relayorb) helps you configure the local gateway, diagnose spending limits, and set up MCP recording. From a checkout of this repository, load it in Claude Code with `claude --plugin-dir ./plugins/relayorb`. The gateway and recorder run through the separately installed RelayOrb CLI.
+
 <!-- tested:start -->
 ## Tested
 
