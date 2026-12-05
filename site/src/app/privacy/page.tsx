@@ -44,6 +44,22 @@ export default function PrivacyPage() {
         </p>
       </section>
 
+      <section className="mt-8 space-y-4 text-slate-300">
+        <h2 className="text-xl font-medium text-slate-100">Hosted MCP companion</h2>
+        <p>
+          The companion receives the app label, selected routes, request limits, token prices and budget numbers
+          you submit. It uses those inputs to generate a configuration or calculate a reservation and discards
+          them after returning the result. Use a generic label and provide only the settings you want it to process.
+          Keep API keys, prompts, responses and recordings on your machine.
+        </p>
+        <p>
+          Your MCP client sends the settings to our endpoint on Vercel. Vercel processes routine connection
+          metadata such as IP address, user agent and requested path to operate the service. The Hobby plan
+          exposes one hour of runtime logs. The companion has no account or database and does not write tool inputs
+          to runtime logs. Use the local CLI if you prefer to keep configuration and budget checks on your machine.
+        </p>
+      </section>
+
       <section className="mt-8 space-y-4 text-slate-300" data-analytics-section="privacy_intro">
         <h2 className="text-xl font-medium text-slate-100">Website analytics</h2>
         <p>

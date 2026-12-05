@@ -35,7 +35,9 @@ RelayOrb also records the messages between an AI agent and an MCP server. Use `r
 
 ## Plugin
 
-The [RelayOrb plugin](plugins/relayorb) helps you configure the local gateway, diagnose spending limits, and set up MCP recording. From a checkout of this repository, load it in Claude Code with `claude --plugin-dir ./plugins/relayorb`. The gateway and recorder run through the separately installed RelayOrb CLI.
+The [RelayOrb plugin](plugins/relayorb) helps you configure the local gateway, diagnose spending limits, and set up MCP recording. From a checkout of this repository, load the skill in Claude Code with `claude --plugin-dir ./plugins/relayorb`.
+
+Connect any client that supports Streamable HTTP MCP to `https://relayorb-mcp.vercel.app/mcp` for configuration generation and reservation estimates. The gateway and recorder run through the separately installed RelayOrb CLI.
 
 <!-- tested:start -->
 ## Tested
