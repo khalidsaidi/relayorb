@@ -3,7 +3,10 @@
   "mcpServers": {
     "relayorb": {
       "type": "streamable-http",
-      "url": "https://relayorb-mcp.vercel.app/mcp"
+      "url": "https://relayorb-mcp.vercel.app/mcp",
+      "extensions": {
+        "com.openai": { "auth": { "type": "none" } }
+      }
     }
   }
 }
