@@ -32,7 +32,7 @@ export default async function Image({ params }: { params: Promise<{ slug: string
         <div style={{ fontSize: 64, fontWeight: 700, lineHeight: 1.15, maxWidth: 1000 }}>
           {guide?.h1 ?? "MCP guides"}
         </div>
-        <div style={{ fontSize: 30, color: "#94a3b8" }}>relayorb.com · a flight recorder for AI agents</div>
+        <div style={{ fontSize: 30, color: "#94a3b8" }}>relayorb.com · MCP recording and replay</div>
       </div>
     ),
     size,

@@ -52,11 +52,13 @@ export const metadata: Metadata = {
     siteName: "RelayOrb",
     locale: "en_US",
     type: "website",
+    images: ["/gateway-comparison.webp"],
   },
   twitter: {
-    card: "summary",
+    card: "summary_large_image",
     title: defaultTitle,
     description: defaultDescription,
+    images: ["/gateway-comparison.webp"],
   },
 };
 
@@ -91,7 +93,7 @@ export default function RootLayout({
             </TrackedLink>
             <nav className="flex items-center gap-3 text-sm text-slate-300 sm:gap-4">
               <TrackedLink
-                href="/#commands"
+                href="/docs#reference"
                 variant="link"
                 className="hidden sm:inline"
                 eventName="cta_click"

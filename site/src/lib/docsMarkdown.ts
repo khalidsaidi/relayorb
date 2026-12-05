@@ -2,14 +2,19 @@ import {
   cargoInstallCommand,
   ciExample,
   commands,
+  gatewayCommands,
+  gatewayRequest,
+  gatewayStartCommand,
+  gatewayUsageCommand,
   installCommand,
   links,
   mcpConfigExample,
+  npmInstallCommand,
   audiences,
 } from "@/lib/site";
 
-const commandList = commands
-  .map(command => `- \`${command.usage}\`: ${command.summary}`)
+const commandList = [...gatewayCommands, ...commands]
+  .map(command => `- \`${command.usage}\` — ${command.summary}`)
   .join("\n");
 
 const useCaseList = audiences
@@ -18,14 +23,9 @@ const useCaseList = audiences
 
 export const docsMarkdown = `# RelayOrb
 
-Turn real AI agent sessions into tests for MCP servers.
-
-RelayOrb records the messages between an AI agent (Claude Code, Cursor, Codex,
-Claude Desktop) and an MCP server. Save a recording, and RelayOrb can check every
-new build of the server against it, or replay it so agent tests run without the
-real server. It's a single open-source CLI (Apache-2.0).
-
-It runs locally or in CI. No account, no cloud, no telemetry. Free.
+RelayOrb is an open-source local LLM gateway for OpenAI and Claude. It routes
+model calls, streams replies, and enforces per-app request rates and spending
+budgets. The same CLI can record and replay MCP tool calls.
 
 - Website: https://relayorb.com
 - Source: ${links.github}
@@ -35,15 +35,19 @@ It runs locally or in CI. No account, no cloud, no telemetry. Free.
 
 ## Install
 
-macOS and Linux:
+\`\`\`sh
+${npmInstallCommand}
+\`\`\`
+
+On macOS and Linux, you can also use the install script.
 
 \`\`\`sh
 ${installCommand}
 \`\`\`
 
 The script downloads the prebuilt binary for your platform from GitHub Releases
-into \`~/.local/bin\` (override with \`RELAYORB_INSTALL_DIR\`; pin a release with
-\`RELAYORB_VERSION\`, e.g. \`v0.2.0\`).
+into \`~/.local/bin\`. Set \`RELAYORB_INSTALL_DIR\` to change it or
+\`RELAYORB_VERSION\` to pin a release such as \`v0.4.0\`.
 
 Alternatives:
 
@@ -54,7 +58,36 @@ Alternatives:
   ${cargoInstallCommand}
   \`\`\`
 
-## How it works
+## Connect an app to the gateway
+
+Save the [example configuration](https://relayorb.com/gateway.example.json) as
+\`relayorb.json\`. Set \`OPENAI_API_KEY\`, \`ANTHROPIC_API_KEY\`, and a separate
+\`RELAYORB_APP_KEY\` in your shell. Generate the app key with \`openssl rand -hex 32\`.
+
+\`\`\`sh
+${gatewayStartCommand}
+\`\`\`
+
+Set the same app key in a second terminal and send a request.
+
+\`\`\`sh
+${gatewayRequest}
+\`\`\`
+
+Use \`claude\` as the model to route to Anthropic. Add \`"stream": true\` and use
+\`curl -N\` to stream the reply. \`GET /v1/models\` lists routes available to the app key.
+
+\`\`\`sh
+${gatewayUsageCommand}
+\`\`\`
+
+Check the configured model limits and prices against your provider accounts.
+RelayOrb reserves part of each app's budget before forwarding the request and
+settles using provider-reported usage. An unresolved request retains its
+reservation across restarts until reconciled. Providers bill you directly. The
+gateway ledger stores usage and cost metadata in \`~/.relayorb/gateway.db\`.
+
+## How MCP recording works
 
 \`\`\`
 agent (MCP client) <--stdio--> relayorb record <--stdio--> MCP server

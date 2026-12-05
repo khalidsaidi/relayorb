@@ -31,7 +31,21 @@ export default function PrivacyPage() {
     <main className="mx-auto min-h-screen w-full max-w-3xl px-6 py-20 sm:px-8">
       <h1 className="text-4xl font-semibold">Privacy</h1>
 
-      <section className="mt-6 space-y-4 text-slate-300" data-analytics-section="privacy_intro">
+      <section className="mt-6 space-y-4 text-slate-300">
+        <h2 className="text-xl font-medium text-slate-100">RelayOrb CLI</h2>
+        <p>
+          The gateway sends admitted requests to the provider you configure. The provider processes
+          those requests under your provider account. The local gateway ledger stores request metadata,
+          usage and cost estimates. It omits provider keys, prompts and responses.
+        </p>
+        <p>
+          The MCP recorder saves full tool messages locally. Recordings can include file contents
+          and secrets supplied to tools. Review them before sharing.
+        </p>
+      </section>
+
+      <section className="mt-8 space-y-4 text-slate-300" data-analytics-section="privacy_intro">
+        <h2 className="text-xl font-medium text-slate-100">Website analytics</h2>
         <p>
           relayorb.com uses Google Analytics 4 (GA4) to understand how the site is
           used: page views, non-identifying interaction events (for example link

@@ -31,8 +31,8 @@ export const metadata: Metadata = {
 
 const homeFaq = [
   {
-    q: "What is RelayOrb?",
-    a: "A free, open-source tool that turns real AI agent sessions into tests for MCP servers. It records the messages between an agent (Claude Code, Cursor, Codex, Claude Desktop) and an MCP server, then lets you check new server builds against the recording, replay it so agent tests run offline, or read the raw messages.",
+    q: "What does RelayOrb’s MCP recorder do?",
+    a: "It records the messages between an agent (Claude Code, Cursor, Codex, Claude Desktop) and an MCP server. You can check new server builds against the recording, replay it so agent tests run offline, or read the raw messages.",
   },
   {
     q: "Do I need RelayOrb just to see what my agent did?",
@@ -51,8 +51,8 @@ const homeFaq = [
     a: "Any client that starts MCP servers over stdio, including Claude Code, Claude Desktop, Cursor, OpenAI Codex, and VS Code.",
   },
   {
-    q: "Does RelayOrb send my data anywhere?",
-    a: "No. It has no account, no cloud, and no telemetry. Recordings stay in a local SQLite file at ~/.relayorb/recordings.db.",
+    q: "Where are MCP recordings stored?",
+    a: "Recordings stay in a local SQLite file at ~/.relayorb/recordings.db. The MCP server you launch can still make its own network requests.",
   },
   {
     q: "Is RelayOrb free?",
