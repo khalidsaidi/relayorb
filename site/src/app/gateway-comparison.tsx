@@ -8,6 +8,17 @@ type Cable = { points: readonly Point[]; distances: number[]; length: number };
 
 const dimensions = { width: 1254, height: 627 };
 const cycleMs = 3800;
+// The illuminated ticks already drawn on the gateway's budget meter.
+const budgetMeter = [
+  [591, 298, 599, 301],
+  [594, 287, 603, 291],
+  [600, 275, 608, 281],
+  [609, 265, 616, 272],
+  [619, 258, 626, 267],
+  [630, 253, 634, 263],
+  [642, 251, 643, 261],
+  [655, 251, 653, 261],
+] as const;
 
 function cable(...points: Point[]): Cable {
   let length = 0;
@@ -97,22 +108,27 @@ function positionAt(wire: Cable, distance: number): Point {
   return [x + (nextX - x) * progress, y + (nextY - y) * progress];
 }
 
+function cableSegment(context: CanvasRenderingContext2D, wire: Cable, from: number, to: number) {
+  const [x, y] = positionAt(wire, from);
+  context.beginPath();
+  context.moveTo(x, y);
+  for (let index = 1; index < wire.points.length && wire.distances[index] < to; index++) {
+    if (wire.distances[index] > from) {
+      const [nextX, nextY] = wire.points[index];
+      context.lineTo(nextX, nextY);
+    }
+  }
+  const [endX, endY] = positionAt(wire, to);
+  context.lineTo(endX, endY);
+}
+
 function trace(
   context: CanvasRenderingContext2D, wire: Cable, progress: number, color: string,
 ) {
   if (progress <= 0) return;
-  const distance = progress * wire.length;
-  const [x, y] = wire.points[0];
-  context.beginPath();
-  context.moveTo(x, y);
-  for (let index = 1; index < wire.points.length && wire.distances[index] < distance; index++) {
-    const [nextX, nextY] = wire.points[index];
-    context.lineTo(nextX, nextY);
-  }
-  const [endX, endY] = positionAt(wire, distance);
-  context.lineTo(endX, endY);
+  cableSegment(context, wire, 0, progress * wire.length);
   context.strokeStyle = color;
-  for (const [width, alpha] of [[25, 0.12], [15, 0.22], [7, 0.96]]) {
+  for (const [width, alpha] of [[17, 0.14], [8, 0.25], [3.5, 0.64]]) {
     context.lineWidth = width;
     context.globalAlpha = alpha;
     context.stroke();
@@ -120,23 +136,50 @@ function trace(
   context.globalAlpha = 1;
 }
 
-function packet(
-  context: CanvasRenderingContext2D, wire: Cable, progress: number, color: string,
+function pulse(
+  context: CanvasRenderingContext2D, wire: Cable, progress: number, color: string, direction = 1,
 ) {
   if (progress <= 0 || progress >= 1) return;
-  const [x, y] = positionAt(wire, wire.length * progress);
-  context.beginPath();
-  context.arc(x, y, 10, 0, 2 * Math.PI);
-  context.fillStyle = color;
-  context.fill();
-  context.beginPath();
-  context.arc(x, y, 5, 0, 2 * Math.PI);
-  context.fillStyle = "#fffefa";
-  context.fill();
+  const head = wire.length * (direction === 1 ? progress : 1 - progress);
+  const tail = Math.max(0, Math.min(wire.length, head - direction * 44));
+  const gradient = context.createLinearGradient(...positionAt(wire, tail), ...positionAt(wire, head));
+  gradient.addColorStop(0, `${color}00`);
+  gradient.addColorStop(0.68, color);
+  gradient.addColorStop(1, "#fff9ed");
+  cableSegment(context, wire, Math.min(head, tail), Math.max(head, tail));
+  context.strokeStyle = gradient;
+  context.lineWidth = 11;
+  context.globalAlpha = 0.34;
+  context.stroke();
+  context.lineWidth = 4.5;
+  context.globalAlpha = 1;
+  context.stroke();
 }
 
 function ramp(time: number, from: number, to: number) {
   return Math.max(0, Math.min(1, (time - from) / (to - from)));
+}
+
+function paintBudgetMeter(context: CanvasRenderingContext2D, progress: number, color: string) {
+  if (progress <= 0.19 || progress >= 0.41) return;
+  const fade = 1 - ramp(progress, 0.31, 0.41);
+  const fill = ramp(progress, 0.19, 0.31) * budgetMeter.length;
+  for (const [index, [x, y, endX, endY]] of budgetMeter.entries()) {
+    const level = Math.max(0, Math.min(1, fill - index)) * fade;
+    if (level === 0) break;
+    context.beginPath();
+    context.moveTo(x, y);
+    context.lineTo(endX, endY);
+    context.strokeStyle = color;
+    context.lineWidth = 9;
+    context.globalAlpha = 0.23 * level;
+    context.stroke();
+    context.strokeStyle = "#eefffc";
+    context.lineWidth = 3;
+    context.globalAlpha = 0.93 * level;
+    context.stroke();
+  }
+  context.globalAlpha = 1;
 }
 
 function paint(
@@ -156,29 +199,21 @@ function paint(
     glow.addColorStop(0, color);
     glow.addColorStop(1, `${color}00`);
     context.fillStyle = glow;
-    context.globalAlpha = 0.48 * ramp(progress, 0.52, 0.64);
+    context.globalAlpha = 0.3 * ramp(progress, 0.52, 0.64);
     context.fillRect(nodeX - radius, nodeY - radius, radius * 2, radius * 2);
     context.globalAlpha = 1;
   }
   trace(context, gateway.input, inbound, color);
   trace(context, path, outbound, color);
-  trace(context, gateway.reply, toApp, color);
-  packet(context, gateway.input, inbound, color);
-  packet(context, path, outbound, color);
-  packet(context, path, 1 - reply, color);
+  trace(context, gateway.reply, toApp > 0 ? 1 : 0, color);
+  pulse(context, gateway.input, inbound, color);
+  pulse(context, path, outbound, color);
+  pulse(context, path, reply, color, -1);
   if (gateway.kind === "llm") {
-    packet(context, path, 1 - ramp(progress, 0.63, 0.84), color);
-    if (progress > 0.19 && progress < 0.35) {
-      context.strokeStyle = color;
-      context.globalAlpha = Math.sin(((progress - 0.19) / 0.16) * Math.PI);
-      context.lineWidth = 5;
-      context.beginPath();
-      context.arc(631, 312, 57, 0, 2 * Math.PI);
-      context.stroke();
-      context.globalAlpha = 1;
-    }
+    pulse(context, path, ramp(progress, 0.65, 0.87), color, -1);
+    paintBudgetMeter(context, progress, color);
   }
-  packet(context, gateway.reply, 1 - toApp, color);
+  pulse(context, gateway.reply, toApp, color, -1);
 }
 
 function activity(gateway: Gateway, route: number, progress: number) {
