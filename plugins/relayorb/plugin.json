@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "relayorb-gateway",
+  "name": "relayorb-gateway-replay",
   "version": "0.4.3",
   "description": "Replay a real denial from your RelayOrb gateway and check whether different app limits would have admitted the request.",
   "author": {
@@ -39,6 +39,18 @@
         "test_cases": {
           "positive": [
             {
+              "description": "Replay the exact budget denial at a proposed higher cap",
+              "prompt": "Replay this RelayOrb receipt with a new budget of $0.35: {\"schema\":\"relayorb.admission.v1\",\"outcome\":\"over_budget\",\"requests_per_minute\":4,\"requests_in_window\":0,\"budget_micros\":\"250000\",\"spent_micros\":\"0\",\"held_micros\":\"0\",\"required_micros\":\"300288\"}",
+              "tools_triggered": "replay_gateway_denial",
+              "expected_behavior": "The request needed $0.300288 and had $0.25 available. Show the $0.050288 shortfall and confirm that a $0.35 budget would have admitted it."
+            },
+            {
+              "description": "Show that a higher rate does not resolve a simultaneous budget shortfall",
+              "prompt": "Replay this RelayOrb receipt with a new rate limit of 5 per minute: {\"schema\":\"relayorb.admission.v1\",\"outcome\":\"rate_limited\",\"requests_per_minute\":4,\"requests_in_window\":4,\"budget_micros\":\"250000\",\"spent_micros\":\"0\",\"held_micros\":\"0\",\"required_micros\":\"300288\"}",
+              "tools_triggered": "replay_gateway_denial",
+              "expected_behavior": "Four requests exhausted the original four-per-minute limit. Raising the limit to five clears the rate check, but the $0.25 budget still falls $0.050288 short."
+            },
+            {
               "description": "Configure an app with both example routes and a lower request rate",
               "prompt": "Build a RelayOrb config for support-bot with both example routes, 12 requests per minute, and a $3 total budget.",
               "tools_triggered": "build_gateway_config",
@@ -49,18 +61,6 @@
               "prompt": "Build the default RelayOrb config using only the claude route.",
               "tools_triggered": "build_gateway_config",
               "expected_behavior": "The config includes only the claude route and the app is allowed to use only that route."
-            },
-            {
-              "description": "Replay the exact budget denial at a proposed higher cap",
-              "prompt": "Replay this RelayOrb receipt with a new budget of $0.35: {\"schema\":\"relayorb.admission.v1\",\"outcome\":\"over_budget\",\"requests_per_minute\":4,\"requests_in_window\":0,\"budget_micros\":\"250000\",\"spent_micros\":\"0\",\"held_micros\":\"0\",\"required_micros\":\"300288\"}",
-              "tools_triggered": "replay_gateway_denial",
-              "expected_behavior": "The request needed 300288 USD micros and was denied with 250000 available. It would have been admitted with the proposed budget."
-            },
-            {
-              "description": "Show that a higher rate does not resolve a simultaneous budget shortfall",
-              "prompt": "Replay this RelayOrb receipt with a new rate limit of 5 per minute: {\"schema\":\"relayorb.admission.v1\",\"outcome\":\"rate_limited\",\"requests_per_minute\":4,\"requests_in_window\":4,\"budget_micros\":\"250000\",\"spent_micros\":\"0\",\"held_micros\":\"0\",\"required_micros\":\"300288\"}",
-              "tools_triggered": "replay_gateway_denial",
-              "expected_behavior": "Rate limited under the original settings. The rate change alone leaves an over-budget denial."
             },
             {
               "description": "Use the higher configured cache-write rate in the reservation",
