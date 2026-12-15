@@ -1,6 +1,16 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
+    {
+      "source": "/.well-known/openai-apps-challenge",
+      "has": [{ "type": "host", "value": "mcp.relayorb.com" }],
+      "destination": "/.well-known/openai-apps-challenge-relayorb"
+    },
+    {
+      "source": "/.well-known/openai-apps-challenge",
+      "has": [{ "type": "host", "value": "relayorb-mcp.vercel.app" }],
+      "destination": "/.well-known/openai-apps-challenge-vercel"
+    },
     { "source": "/", "has": [{ "type": "host", "value": "mcp.relayorb.com" }], "destination": "/api/mcp" },
     { "source": "/mcp", "destination": "/api/mcp" }
   ],
