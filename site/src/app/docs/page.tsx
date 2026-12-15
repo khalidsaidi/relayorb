@@ -115,6 +115,12 @@ export default function DocsPage() {
               the request&apos;s capped output. It releases unused funds when provider usage arrives. An unresolved request retains its
               reservation across restarts, until you reconcile the charge.
             </p>
+            <p>
+              To diagnose a blocked request, export its denial receipt from a current source build.
+              Connect your Streamable HTTP MCP client to <code className="break-all">https://mcp.relayorb.com</code> and share the receipt.
+              The companion can check whether a different budget or rate limit would have admitted that request.
+              See the <a className="text-cyan-200" href="https://github.com/khalidsaidi/relayorb#replay-a-blocked-request">export command</a> and <a className="text-cyan-200" href="https://mcp.relayorb.com/review-0.4.3.mp4">watch the replay</a>.
+            </p>
           </div>
         </section>
 

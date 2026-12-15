@@ -56,9 +56,9 @@ export default function PrivacyPage() {
         </p>
         <p>
           Your MCP client sends the settings to our endpoint on Vercel. Vercel processes routine connection
-          metadata such as IP address, user agent and requested path to operate the service. The Hobby plan
-          exposes one hour of runtime logs. The companion has no account or database and does not write tool inputs
-          to runtime logs. Use the local CLI if you prefer to keep configuration and budget checks on your machine.
+          metadata such as IP address, user agent and requested path to operate the service. Vercel retains
+          runtime logs for one hour on our Hobby plan. The companion does not store tool inputs or write
+          them to runtime logs. Use the local CLI to keep configuration and budget checks on your machine.
         </p>
       </section>
 
@@ -85,6 +85,10 @@ export default function PrivacyPage() {
         <p>
           Rejecting keeps analytics cookies denied for good; the cookie-free pings
           described above still apply.
+        </p>
+        <p>
+          Google Analytics deletes user-level and event-level data according to the retention period
+          configured for our GA4 property. Standard aggregated reports do not use that retention period.
         </p>
         <p>
           You can revoke by clearing site data/local storage for this domain.
