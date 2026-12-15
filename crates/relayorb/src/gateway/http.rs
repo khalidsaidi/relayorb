@@ -222,13 +222,16 @@ async fn run_request(state: Arc<Gateway>, headers: HeaderMap, body: Bytes) -> Re
     };
     let id = match reservation {
         Ok(Admission::Accepted(id)) => id,
-        Ok(Admission::RateLimited) => {
+        Ok(Admission::RateLimited(id)) => {
             let mut response = error(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "This app has reached its requests-per-minute limit.");
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
-            return response;
+            return with_request_id(response, &id);
         }
-        Ok(Admission::OverBudget) => return error(StatusCode::PAYMENT_REQUIRED, "over_budget",
-            "This app's remaining budget cannot cover the request and its outstanding reservations."),
+        Ok(Admission::OverBudget(id)) => return with_request_id(
+            error(StatusCode::PAYMENT_REQUIRED, "over_budget",
+                "This app's remaining budget cannot cover the request and its outstanding reservations."),
+            &id,
+        ),
         Err(_) => return internal(),
     };
     let charge = Charge {
@@ -237,9 +240,11 @@ async fn run_request(state: Arc<Gateway>, headers: HeaderMap, body: Bytes) -> Re
         route: route.clone(),
         reserve,
     };
-    let response = upstream(&state, prepared, charge.clone()).await;
-    let mut response = response;
-    if let Ok(id) = HeaderValue::from_str(&charge.id) {
+    with_request_id(upstream(&state, prepared, charge.clone()).await, &charge.id)
+}
+
+fn with_request_id(mut response: Response, id: &str) -> Response {
+    if let Ok(id) = HeaderValue::from_str(id) {
         response.headers_mut().insert("x-relayorb-request-id", id);
     }
     response

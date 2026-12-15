@@ -38,6 +38,21 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Explain the latest recorded request and show outstanding holds in the local ledger
+    Diagnose {
+        /// Inspect requests for this app instead of the most recent app
+        #[arg(long)]
+        app: Option<String>,
+    },
+    /// Export one budget or rate denial as a shareable JSON receipt
+    ExportDenial {
+        /// Export the latest denial for this app
+        #[arg(long)]
+        app: Option<String>,
+        /// Select the request returned in the x-relayorb-request-id response header
+        #[arg(long)]
+        request_id: Option<String>,
+    },
     /// Settle an unresolved request using the provider's charge in USD micros
     Reconcile {
         request_id: String,
@@ -57,6 +72,27 @@ struct AppUsage<'a> {
 
 fn usd(micros: i64) -> String {
     format!("${:.6}", micros as f64 / 1_000_000.0)
+}
+
+fn explain_outcome(outcome: &str) -> &str {
+    match outcome {
+        "invalid_json" => "RelayOrb rejected the request because its body was not valid JSON.",
+        "missing_model" => "RelayOrb rejected the request because it lacked a model or route.",
+        "route_denied" => "RelayOrb rejected the request because this app cannot use the requested model or route.",
+        "unsupported_request" => "RelayOrb rejected the request because a parameter was invalid or unsupported for this route. The client response contains the details.",
+        "unpriced_request" => "RelayOrb could not estimate a reliable reservation and rejected the request.",
+        "rate_limited" => "RelayOrb rejected the request because the app reached its rolling 60-second request limit.",
+        "over_budget" => "RelayOrb rejected the request because its required reservation exceeded the app's available budget at admission.",
+        "provider_rejected" => "The provider rejected the request. RelayOrb released the reservation.",
+        "provider_error" => "The provider returned an error. RelayOrb accounted for the reported usage.",
+        "interrupted" => "The stream ended before completion. RelayOrb accounted for the reported usage.",
+        "unresolved" => "RelayOrb could not settle the request. Its reservation remains held until reconciliation.",
+        "pending" => "The request is awaiting settlement and its reservation is held.",
+        "completed" => "RelayOrb recorded this request as completed and settled its usage.",
+        "over_reservation" => "The estimated charge exceeded the reservation. RelayOrb recorded the reported usage.",
+        "reconciled" => "The owner reconciled this request and released its reservation.",
+        _ => "The ledger contains an outcome this build does not recognize.",
+    }
 }
 
 pub async fn run(command: Command, db: PathBuf) -> Result<()> {
@@ -168,6 +204,27 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
         } => {
             Ledger::open(&db)?.reconcile(&request_id, cost_micros)?;
             println!("Reconciled {request_id} at {}", usd(cost_micros));
+        }
+        Action::Diagnose { app } => {
+            let (request, holds) = Ledger::diagnose(&db, app.as_deref())?;
+            let explanation = request
+                .as_ref()
+                .map(|request| explain_outcome(&request.outcome))
+                .unwrap_or("No request was recorded for this selection.");
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "latest_request": request,
+                    "explanation": explanation,
+                    "current_app_holds": holds,
+                }))?
+            );
+        }
+        Action::ExportDenial { app, request_id } => {
+            println!(
+                "{}",
+                Ledger::admission_receipt(&db, app.as_deref(), request_id.as_deref())?
+            );
         }
     }
     Ok(())

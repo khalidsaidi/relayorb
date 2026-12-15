@@ -49,7 +49,9 @@ export default function PrivacyPage() {
         <p>
           The companion receives the app label, selected routes, request limits, token prices and budget numbers
           you submit. It uses those inputs to generate a configuration or calculate a reservation and discards
-          them after returning the result. Use a generic label and provide only the settings you want it to process.
+          them after returning the result. For denial replay, it uses only the decision, limits, counts and money
+          amounts from a receipt you choose to share. Receipts omit app and request identifiers.
+          Use a generic label and provide only the settings you want it to process.
           Keep API keys, prompts, responses and recordings on your machine.
         </p>
         <p>

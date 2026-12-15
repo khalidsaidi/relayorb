@@ -27,6 +27,16 @@ relayorb gateway usage --config relayorb.json --json
 
 Budgets are total USD micros per app. Requests count toward a rolling 60-second rate limit after admission. Use the provider's documented context limit in `context_tokens`. RelayOrb reserves against that input ceiling at the highest configured input rate plus the requested output cap, so even short prompts need funds for the full reservation. Reported usage releases the unused portion. Unresolved reservations remain held across restarts. Once you know the provider charge, settle an unresolved request with `relayorb gateway reconcile <request-id> --cost-micros <amount>`.
 
+### Replay a blocked request
+
+The gateway records the budget, spend, holds, and request count when it denies a call for budget or rate. With this source build running, export the latest denial for your app:
+
+```sh
+cargo run --quiet --bin relayorb -- gateway export-denial --app my-app
+```
+
+To select a specific denial, pass `--request-id` with the value from the request's `x-relayorb-request-id` response header. The exported JSON contains only the decision, limits, counts, and money amounts. Hand it to the RelayOrb MCP tool `replay_gateway_denial` to check whether a proposed app budget or rate limit would have changed that decision. The replay keeps the recorded conditions and makes no model calls.
+
 ## MCP recording
 
 RelayOrb also records the messages between an AI agent and an MCP server. Use `relayorb show` to inspect them, `relayorb replay` to serve recorded replies, and `relayorb check` to compare a live server against a recording.
@@ -37,7 +47,7 @@ RelayOrb also records the messages between an AI agent and an MCP server. Use `r
 
 The [RelayOrb plugin](plugins/relayorb) helps you configure the local gateway, diagnose spending limits, and set up MCP recording. From a checkout of this repository, load the plugin in Claude Code with `claude --plugin-dir ./plugins/relayorb`.
 
-Connect any client that supports Streamable HTTP MCP to `https://relayorb-mcp.vercel.app/mcp` for configuration generation and reservation estimates. The gateway and recorder run through the separately installed RelayOrb CLI.
+Connect a client that supports Streamable HTTP MCP to `https://relayorb-mcp.vercel.app/mcp` to replay a recorded denial, generate a configuration, or estimate a reservation. The gateway and recorder run through the separately installed RelayOrb CLI.
 
 The OpenAI directory ZIP packages `plugin.json`, `mcp.json`, and `assets/icon.svg` from `plugins/relayorb` with the repository license at the ZIP root.
 

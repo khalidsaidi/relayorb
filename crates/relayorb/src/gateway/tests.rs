@@ -283,19 +283,38 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .unwrap();
     assert!(first.data.contains("First token"));
     assert_eq!(ledger.totals("burst").unwrap().held_micros, 220);
+    let denial = request("burst", "fast", "hi", false).send().await.unwrap();
+    assert_eq!(denial.status(), StatusCode::PAYMENT_REQUIRED);
+    let denial_id = denial.headers()["x-relayorb-request-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let receipt = Ledger::admission_receipt(&path, Some("burst"), Some(&denial_id)).unwrap();
     assert_eq!(
-        request("burst", "fast", "hi", false)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::PAYMENT_REQUIRED
+        serde_json::from_str::<Value>(&receipt).unwrap(),
+        json!({
+            "schema":"relayorb.admission.v1", "outcome":"over_budget",
+            "requests_per_minute":10, "requests_in_window":1,
+            "budget_micros":"250", "spent_micros":"0", "held_micros":"220", "required_micros":"220",
+        })
     );
+    assert!(Ledger::admission_receipt(&path, Some("limited"), Some(&denial_id)).is_err());
     assert_eq!(mock_state.calls.load(Ordering::Relaxed), 1);
+    let (latest, holds) = Ledger::diagnose(&path, Some("burst")).unwrap();
+    let latest = latest.unwrap();
+    assert_eq!(latest.outcome, "over_budget");
+    assert_eq!(latest.provider_status, None);
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].outcome, "pending");
+    assert_eq!(holds[0].reserved_micros, Some(220));
     mock_state.release.notify_one();
     assert_eq!(events.next().await.unwrap().unwrap().data, "[DONE]");
     let totals = ledger.totals("burst").unwrap();
     assert_eq!((totals.spent_micros, totals.held_micros), (12, 0));
+    assert_eq!(
+        Ledger::admission_receipt(&path, None, Some(&denial_id)).unwrap(),
+        receipt
+    );
     assert!(request("burst", "openai-test-model", "hi", false)
         .send()
         .await
@@ -310,13 +329,19 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .status()
         .is_success());
     let before = mock_state.calls.load(Ordering::Relaxed);
+    let denied = request("limited", "fast", "hi", false)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::TOO_MANY_REQUESTS);
+    let receipt = Ledger::admission_receipt(&path, Some("limited"), None).unwrap();
     assert_eq!(
-        request("limited", "fast", "hi", false)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::TOO_MANY_REQUESTS
+        serde_json::from_str::<Value>(&receipt).unwrap(),
+        json!({
+            "schema":"relayorb.admission.v1", "outcome":"rate_limited",
+            "requests_per_minute":1, "requests_in_window":1,
+            "budget_micros":"1000", "spent_micros":"12", "held_micros":"0", "required_micros":"220",
+        })
     );
     assert_eq!(mock_state.calls.load(Ordering::Relaxed), before);
 
@@ -377,6 +402,11 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .await
         .unwrap()
         .contains("provider rejected"));
+    let (latest, holds) = Ledger::diagnose(&path, Some("client")).unwrap();
+    let latest = latest.unwrap();
+    assert_eq!(latest.outcome, "provider_rejected");
+    assert_eq!(latest.provider_status, Some(429));
+    assert!(holds.is_empty());
     let broken = request("client", "fast", "interrupt", true)
         .send()
         .await
@@ -398,6 +428,11 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .unwrap();
     assert_eq!(lost.outcome, "unresolved");
     assert_eq!(reopened.totals("client").unwrap().held_micros, 220);
+    let (latest, holds) = Ledger::diagnose(&path, Some("client")).unwrap();
+    assert_eq!(latest.unwrap().id, id);
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].id, id);
+    assert_eq!(holds[0].outcome, "unresolved");
     reopened.reconcile(&id, 15).unwrap();
     let totals = reopened.totals("client").unwrap();
     assert_eq!((totals.spent_micros, totals.held_micros), (102, 0));

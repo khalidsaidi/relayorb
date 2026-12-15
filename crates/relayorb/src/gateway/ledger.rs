@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -17,8 +17,20 @@ pub struct Ledger(PathBuf);
 
 pub enum Admission {
     Accepted(String),
-    RateLimited,
-    OverBudget,
+    RateLimited(String),
+    OverBudget(String),
+}
+
+#[derive(Serialize)]
+struct AdmissionReceipt {
+    schema: &'static str,
+    outcome: &'static str,
+    requests_per_minute: u32,
+    requests_in_window: u32,
+    budget_micros: String,
+    spent_micros: String,
+    held_micros: String,
+    required_micros: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,7 +82,11 @@ impl Ledger {
                 output_tokens INTEGER
             );
             CREATE INDEX IF NOT EXISTS gateway_requests_app_time
-                ON gateway_requests(app, started_ms DESC);",
+                ON gateway_requests(app, started_ms DESC);
+            CREATE TABLE IF NOT EXISTS gateway_admission_receipts (
+                request_id TEXT PRIMARY KEY,
+                receipt TEXT NOT NULL
+            );",
         )?;
         Ok(ledger)
     }
@@ -132,22 +148,45 @@ impl Ledger {
             params![app_name, now - 60_000],
             |row| row.get(0),
         )?;
-        let (decision, outcome, held) = if calls >= app.requests_per_minute {
-            (Admission::RateLimited, "rate_limited", None)
+        let rate_limited = calls >= app.requests_per_minute;
+        let totals = if rate_limited {
+            // The rate decision does not depend on budget accounting.
+            totals(&tx, app_name).ok()
         } else {
-            let totals = totals(&tx, app_name)?;
-            let committed = i128::from(totals.spent_micros) + i128::from(totals.held_micros);
-            if committed + i128::from(reserve) > i128::from(app.budget_micros) {
-                (Admission::OverBudget, "over_budget", None)
-            } else {
-                (Admission::Accepted(id.clone()), "pending", Some(reserve))
-            }
+            Some(totals(&tx, app_name)?)
+        };
+        let over_budget = totals.as_ref().is_some_and(|totals| {
+            i128::from(totals.spent_micros) + i128::from(totals.held_micros) + i128::from(reserve)
+                > i128::from(app.budget_micros)
+        });
+        let (decision, outcome, held) = if rate_limited {
+            (Admission::RateLimited(id.clone()), "rate_limited", None)
+        } else if over_budget {
+            (Admission::OverBudget(id.clone()), "over_budget", None)
+        } else {
+            (Admission::Accepted(id.clone()), "pending", Some(reserve))
         };
         tx.execute(
             "INSERT INTO gateway_requests (id, started_ms, app, route, provider, model, outcome, reserved_micros)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![id, now, app_name, name, route.provider.name(), route.model, outcome, held],
         )?;
+        if let Some(totals) = totals.filter(|_| held.is_none()) {
+            let receipt = AdmissionReceipt {
+                schema: "relayorb.admission.v1",
+                outcome,
+                requests_per_minute: app.requests_per_minute,
+                requests_in_window: calls,
+                budget_micros: app.budget_micros.to_string(),
+                spent_micros: totals.spent_micros.to_string(),
+                held_micros: totals.held_micros.to_string(),
+                required_micros: reserve.to_string(),
+            };
+            tx.execute(
+                "INSERT INTO gateway_admission_receipts (request_id, receipt) VALUES (?1, ?2)",
+                params![id, serde_json::to_string(&receipt)?],
+            )?;
+        }
         tx.commit()?;
         Ok(decision)
     }
@@ -197,46 +236,103 @@ impl Ledger {
     }
 
     pub fn report(&self, app: Option<&str>, limit: u32) -> Result<Vec<RequestRow>> {
-        let conn = self.connect()?;
-        let mut statement = conn.prepare(
-            "SELECT id, started_ms, app, route, provider, model, outcome, provider_status,
-                provider_request_id, reserved_micros, cost_micros, input_tokens,
-                cache_read_tokens, cache_write_tokens, output_tokens
-             FROM gateway_requests WHERE (?1 IS NULL OR app=?1) ORDER BY started_ms DESC, rowid DESC LIMIT ?2",
+        report(&self.connect()?, app, i64::from(limit), false)
+    }
+
+    pub fn diagnose(
+        path: &Path,
+        app: Option<&str>,
+    ) -> Result<(Option<RequestRow>, Vec<RequestRow>)> {
+        let mut conn = open_read_only(path)?;
+        // Read the request and its app's outstanding holds from one snapshot.
+        let tx = conn.transaction()?;
+        let latest = report(&tx, app, 1, false)?.pop();
+        let holds = match &latest {
+            Some(request) => report(&tx, Some(&request.app), -1, true)?,
+            None => Vec::new(),
+        };
+        tx.commit()?;
+        Ok((latest, holds))
+    }
+
+    pub fn admission_receipt(
+        path: &Path,
+        app: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<String> {
+        let conn = open_read_only(path)?;
+        let has_receipts: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='gateway_admission_receipts')",
+            [],
+            |row| row.get(0),
         )?;
-        let records = statement.query_map(params![app, limit], |row| {
-            let input: Option<u64> = row.get(11)?;
-            let usage = if let Some(input) = input {
-                Some(Usage {
-                    input,
-                    cache_read: row.get(12)?,
-                    cache_write: row.get(13)?,
-                    output: row.get(14)?,
-                })
-            } else {
-                None
-            };
-            Ok(RequestRow {
-                id: row.get(0)?,
-                started_ms: row.get(1)?,
-                app: row.get(2)?,
-                route: row.get(3)?,
-                provider: row.get(4)?,
-                model: row.get(5)?,
-                outcome: row.get(6)?,
-                provider_status: row.get(7)?,
-                provider_request_id: row.get(8)?,
-                reserved_micros: row.get(9)?,
-                cost_micros: row.get(10)?,
-                usage,
-            })
-        })?;
-        Ok(records.collect::<rusqlite::Result<Vec<_>>>()?)
+        ensure!(has_receipts, "this ledger predates admission receipts; run the updated gateway to capture a new denial");
+        conn.query_row(
+            "SELECT receipt FROM gateway_admission_receipts AS receipts
+             JOIN gateway_requests AS requests ON requests.id=receipts.request_id
+             WHERE (?1 IS NULL OR requests.app=?1) AND (?2 IS NULL OR requests.id=?2)
+             ORDER BY requests.started_ms DESC, requests.rowid DESC LIMIT 1",
+            params![app, request_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .context("no budget or rate denial with a captured receipt matched this selection")
     }
 
     pub fn totals(&self, app: &str) -> Result<Totals> {
         totals(&self.connect()?, app)
     }
+}
+
+fn open_read_only(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("open existing gateway ledger {}", path.display()))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+fn report(
+    conn: &Connection,
+    app: Option<&str>,
+    limit: i64,
+    holds_only: bool,
+) -> Result<Vec<RequestRow>> {
+    let mut statement = conn.prepare(
+        "SELECT id, started_ms, app, route, provider, model, outcome, provider_status,
+            provider_request_id, reserved_micros, cost_micros, input_tokens,
+            cache_read_tokens, cache_write_tokens, output_tokens
+         FROM gateway_requests WHERE (?1 IS NULL OR app=?1)
+         AND (NOT ?3 OR outcome IN ('pending','unresolved'))
+         ORDER BY started_ms DESC, rowid DESC LIMIT ?2",
+    )?;
+    let records = statement.query_map(params![app, limit, holds_only], |row| {
+        let input: Option<u64> = row.get(11)?;
+        let usage = if let Some(input) = input {
+            Some(Usage {
+                input,
+                cache_read: row.get(12)?,
+                cache_write: row.get(13)?,
+                output: row.get(14)?,
+            })
+        } else {
+            None
+        };
+        Ok(RequestRow {
+            id: row.get(0)?,
+            started_ms: row.get(1)?,
+            app: row.get(2)?,
+            route: row.get(3)?,
+            provider: row.get(4)?,
+            model: row.get(5)?,
+            outcome: row.get(6)?,
+            provider_status: row.get(7)?,
+            provider_request_id: row.get(8)?,
+            reserved_micros: row.get(9)?,
+            cost_micros: row.get(10)?,
+            usage,
+        })
+    })?;
+    Ok(records.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn totals(conn: &Connection, app: &str) -> Result<Totals> {
