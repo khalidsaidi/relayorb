@@ -8,6 +8,11 @@ const usdMicros = z.number().int().nonnegative();
 const tokenCount = z.number().int().min(1).max(4_294_967_295);
 const buildTitle = "Build a RelayOrb gateway configuration";
 const estimateTitle = "Estimate a RelayOrb budget reservation";
+const replayTitle = "Replay a recorded RelayOrb denial";
+const exactMicros = z.string().regex(/^(0|[1-9][0-9]{0,18})$/)
+  .refine(value => value.length < 19 || value <= "9223372036854775807", "Use a valid RelayOrb USD micros amount.");
+const positiveMicros = exactMicros.refine(value => value !== "0", "Use a positive amount.");
+const requestRate = z.number().int().min(1).max(4_294_967_295);
 
 function result(value) {
   return {
@@ -20,8 +25,65 @@ function toolError(text) {
   return { isError: true, content: [{ type: "text", text }] };
 }
 
+function replayDenial({ receipt, budget_micros, requests_per_minute }) {
+  const spentAndHeld = BigInt(receipt.spent_micros) + BigInt(receipt.held_micros);
+  const required = spentAndHeld + BigInt(receipt.required_micros);
+  const check = (budget, rate) => {
+    if (receipt.requests_in_window >= rate) return "rate_limited";
+    if (required > BigInt(budget)) return "over_budget";
+    return "admitted";
+  };
+  const recorded = check(receipt.budget_micros, receipt.requests_per_minute);
+  if (recorded !== receipt.outcome) {
+    return toolError("The receipt contradicts its recorded decision. Export the original denial again.");
+  }
+  const budget = budget_micros ?? receipt.budget_micros;
+  const rate = requests_per_minute ?? receipt.requests_per_minute;
+  const remaining = BigInt(receipt.budget_micros) - spentAndHeld;
+  return result({
+    original: {
+      outcome: recorded,
+      remaining_micros: (remaining > 0n ? remaining : 0n).toString(),
+      required_reservation_micros: receipt.required_micros,
+      spent_micros: receipt.spent_micros,
+      held_micros: receipt.held_micros,
+      requests_in_window: receipt.requests_in_window,
+    },
+    replay: {
+      outcome: check(budget, rate),
+      budget_micros: budget,
+      requests_per_minute: rate,
+    },
+    admission_requirements_at_recorded_state: {
+      budget_micros: required.toString(),
+      requests_per_minute: receipt.requests_in_window + 1,
+    },
+    scope: "The replay reuses the conditions recorded at denial time. It does not send a model request, predict the current balance, or change the gateway.",
+  });
+}
+
 function createServer() {
   const server = new McpServer({ name: "relayorb", version: "0.1.0" });
+
+  server.registerTool("replay_gateway_denial", {
+    title: replayTitle,
+    description: "Replay a real budget or rate-limit denial from the user's RelayOrb gateway export-denial receipt. Show why the recorded request was blocked and whether a proposed app budget or rate cap would have admitted that same request. Use a receipt supplied by the user.",
+    inputSchema: z.strictObject({
+      receipt: z.strictObject({
+        schema: z.literal("relayorb.admission.v1"),
+        outcome: z.enum(["over_budget", "rate_limited"]),
+        requests_per_minute: requestRate,
+        requests_in_window: z.number().int().nonnegative().max(4_294_967_295),
+        budget_micros: positiveMicros,
+        spent_micros: exactMicros,
+        held_micros: exactMicros,
+        required_micros: positiveMicros,
+      }),
+      budget_micros: positiveMicros.optional().describe("Proposed total budget in USD micros, as a decimal string."),
+      requests_per_minute: requestRate.optional().describe("Proposed requests-per-minute cap."),
+    }),
+    annotations: { ...readOnly, title: replayTitle },
+  }, replayDenial);
 
   server.registerTool("build_gateway_config", {
     title: buildTitle,
