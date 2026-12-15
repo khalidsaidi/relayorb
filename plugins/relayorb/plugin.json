@@ -34,6 +34,7 @@
         "logo": "./assets/icon.svg"
       },
       "review": {
+        "demo_recording_url": "https://relayorb-mcp.vercel.app/review-0.4.3.mp4",
         "commerce": false,
         "test_cases": {
           "positive": [
