@@ -51,6 +51,8 @@ Connect a client that supports Streamable HTTP MCP to `https://mcp.relayorb.com`
 
 The OpenAI directory ZIP packages `plugin.json`, `mcp.json`, and `assets/icon.svg` from `plugins/relayorb` with the repository license at the ZIP root.
 
+The [GitHub Copilot plugin](plugins/relayorb-copilot) works in your own repository, in VS Code agent mode and the Copilot CLI, and uses no hosted service. One skill routes a repository's OpenAI and Anthropic chat completion calls through the local gateway, sizes each app budget against the code's real concurrency, and verifies the key, route and request rules without spending. The other records the stdio MCP server you develop and adds a `relayorb check` regression step to CI. From a checkout, try it with `copilot --plugin-dir ./plugins/relayorb-copilot`.
+
 <!-- tested:start -->
 ## Tested
 
@@ -214,7 +216,7 @@ Recordings are stored in `~/.relayorb/recordings.db`. Override this with `--db <
 
 - **Recordings contain everything the tools saw and returned**, including file contents, API responses, and any secrets passed as arguments. Treat exported session files accordingly before committing them.
 - RelayOrb supports the stdio transport, which is what local MCP servers use. Streamable HTTP servers aren't supported yet.
-- `check` answers server-initiated requests (sampling, roots) with a "not supported" error, so servers that depend on them won't check cleanly.
+- `check` answers server-initiated requests (sampling, roots, elicitation) the way the agent did in the recording. A request the recording has no answer for gets a JSON-RPC error, so record a session in which the agent answered it.
 
 ## Development
 
