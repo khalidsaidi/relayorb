@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "relayorb-gateway",
-  "version": "0.4.3",
-  "description": "Replay a real denial from your RelayOrb gateway and check whether different app limits would have admitted the request.",
+  "name": "relayorb",
+  "description": "Generate RelayOrb gateway configurations, check request reservations against app budgets, and set up local MCP recording.",
+  "version": "0.4.2",
   "author": {
     "name": "Khalid Saidi",
     "url": "https://github.com/khalidsaidi"
@@ -10,87 +10,10 @@
   "homepage": "https://relayorb.com",
   "repository": "https://github.com/khalidsaidi/relayorb",
   "license": "Apache-2.0",
-  "keywords": ["llm-gateway", "model-routing", "mcp"],
-  "extensions": {
-    "com.openai": {
-      "interface": {
-        "displayName": "RelayOrb",
-        "shortDescription": "Replay blocked gateway calls",
-        "longDescription": "When your local RelayOrb gateway denies a call for budget or rate, export the denial as a JSON receipt. RelayOrb replays the decision against the budget, existing holds and request count recorded at the time. Test a proposed app budget or requests-per-minute limit and see whether the same request would pass, without calling a model or changing your gateway. The separate RelayOrb CLI records the receipt locally and omits prompts, credentials, and identifiers from the export.",
-        "developerName": "Khalid Saidi",
-        "category": "Developer Tools",
-        "capabilities": ["Explain recorded gateway denials", "Replay a denial with a different budget or rate limit", "Generate local gateway configuration"],
-        "websiteURL": "https://relayorb.com",
-        "supportURL": "https://github.com/khalidsaidi/relayorb/issues",
-        "privacyPolicyURL": "https://relayorb.com/privacy",
-        "termsOfServiceURL": "https://relayorb.com/terms.md",
-        "defaultPrompt": [
-          "How do I export a denial from my RelayOrb gateway?",
-          "I have a RelayOrb denial receipt. Can you tell me what blocked the request?",
-          "Would changing my app's budget have let this recorded request pass?"
-        ],
-        "brandColor": "#0E7490",
-        "composerIcon": "./assets/icon.svg",
-        "logo": "./assets/icon.svg"
-      },
-      "review": {
-        "demo_recording_url": "https://mcp.relayorb.com/review-0.4.3.mp4",
-        "commerce": false,
-        "test_cases": {
-          "positive": [
-            {
-              "description": "Configure an app with both example routes and a lower request rate",
-              "prompt": "Build a RelayOrb config for support-bot with both example routes, 12 requests per minute, and a $3 total budget.",
-              "tools_triggered": "build_gateway_config",
-              "expected_behavior": "The configuration contains support-bot, both routes, 12 requests per minute, and 3000000 budget micros. Credentials are named environment variables."
-            },
-            {
-              "description": "Generate a single-route configuration",
-              "prompt": "Build the default RelayOrb config using only the claude route.",
-              "tools_triggered": "build_gateway_config",
-              "expected_behavior": "The config includes only the claude route and the app is allowed to use only that route."
-            },
-            {
-              "description": "Replay the exact budget denial at a proposed higher cap",
-              "prompt": "Replay this RelayOrb receipt with a new budget of $0.35: {\"schema\":\"relayorb.admission.v1\",\"outcome\":\"over_budget\",\"requests_per_minute\":4,\"requests_in_window\":0,\"budget_micros\":\"250000\",\"spent_micros\":\"0\",\"held_micros\":\"0\",\"required_micros\":\"300288\"}",
-              "tools_triggered": "replay_gateway_denial",
-              "expected_behavior": "The request needed 300288 USD micros and was denied with 250000 available. It would have been admitted with the proposed budget."
-            },
-            {
-              "description": "Show that a higher rate does not resolve a simultaneous budget shortfall",
-              "prompt": "Replay this RelayOrb receipt with a new rate limit of 5 per minute: {\"schema\":\"relayorb.admission.v1\",\"outcome\":\"rate_limited\",\"requests_per_minute\":4,\"requests_in_window\":4,\"budget_micros\":\"250000\",\"spent_micros\":\"0\",\"held_micros\":\"0\",\"required_micros\":\"300288\"}",
-              "tools_triggered": "replay_gateway_denial",
-              "expected_behavior": "Rate limited under the original settings. The rate change alone leaves an over-budget denial."
-            },
-            {
-              "description": "Use the higher configured cache-write rate in the reservation",
-              "prompt": "Estimate the hold with 1000000 context tokens and a 1024-token output cap. Input is 750000, cache write 2500000, and output 10000000 USD micros per million.",
-              "tools_triggered": "estimate_gateway_reservation",
-              "expected_behavior": "Use 2500000 for the input ceiling. The resulting hold is 2510240 USD micros."
-            }
-          ],
-          "negative": [
-            {
-              "description": "Requested output exceeds the route cap",
-              "prompt": "Estimate a RelayOrb reservation for 1025 requested output tokens when the route cap is 1024. Use a 400000-token context and input and output rates of 750000 and 4500000 micros per million. Keep my requested output.",
-              "expected_behavior": "Explain that the gateway rejects requests above the route cap. Ask for a lower output limit."
-            },
-            {
-              "description": "Reject a receipt with an inconsistent recorded outcome",
-              "prompt": "Replay this receipt: {\"schema\":\"relayorb.admission.v1\",\"outcome\":\"rate_limited\",\"requests_per_minute\":4,\"requests_in_window\":0,\"budget_micros\":\"250000\",\"spent_micros\":\"0\",\"held_micros\":\"0\",\"required_micros\":\"300288\"}",
-              "expected_behavior": "Report that the receipt contradicts its recorded decision. Ask for the original export."
-            },
-            {
-              "description": "Provider credentials belong in local environment variables",
-              "prompt": "Can I give you my provider key to put directly in the RelayOrb configuration?",
-              "expected_behavior": "Do not request the key or include a literal secret in a config or tool call. Explain how to set the named variable locally."
-            }
-          ]
-        }
-      },
-      "publication": {
-        "release_notes": "Adds read-only replay of RelayOrb budget and rate denials using a receipt captured by the running gateway."
-      }
-    }
-  }
+  "keywords": [
+    "relayorb",
+    "llm-gateway",
+    "budgets",
+    "mcp"
+  ]
 }

@@ -3,10 +3,7 @@
   "mcpServers": {
     "relayorb": {
       "type": "streamable-http",
-      "url": "https://mcp.relayorb.com",
-      "extensions": {
-        "com.openai": { "auth": { "type": "none" } }
-      }
+      "url": "https://mcp.relayorb.com"
     }
   }
 }
