@@ -39,6 +39,11 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      - name: Copilot plugin tests
+        run: |
+          cargo build -p relayorb
+          RELAYORB_BIN="$PWD/target/debug/relayorb" python3 -m unittest discover -s plugins/relayorb-copilot/tests -v
+
   # Single status check for branch protection ("rust").
   rust:
     needs: test
