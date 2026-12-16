@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Size RelayOrb app budgets against real concurrency.
+
+Reads a RelayOrb gateway config and computes, with the gateway's own formula,
+how much each route holds per in-flight request and the smallest app budget
+that admits a given number of concurrent requests.
+
+Standard library only. No network access. Reads the config and, optionally,
+the output of `relayorb gateway usage --json`; writes nothing.
+
+Exit status: 0 every app fits, 1 at least one app budget is too small,
+2 the config could not be read or sized.
+"""
+
+import argparse
+import json
+import sys
+
+MILLION = 1_000_000
+
+
+class ConfigError(Exception):
+    pass
+
+
+def reserve_micros(route):
+    """USD micros held for one in-flight request on this route.
+
+    Mirrors Prices::reserve in crates/relayorb/src/gateway/config.rs:
+    the whole context window at the highest of the input, cache-read and
+    cache-write rates, plus the output cap at the output rate, rounded up.
+    """
+    prices = route["prices"]
+    input_ceiling = max(
+        prices["input_micros_per_million"],
+        prices.get("cache_read_micros_per_million") or 0,
+        prices.get("cache_write_micros_per_million") or 0,
+    )
+    total = (
+        route["context_tokens"] * input_ceiling
+        + route["max_output_tokens"] * prices["output_micros_per_million"]
+    )
+    return (total + MILLION - 1) // MILLION
+
+
+def _positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def check_route(name, route):
+    if not isinstance(route, dict) or not isinstance(route.get("prices"), dict):
+        raise ConfigError(f"route {name}: expected an object with a prices object")
+    for field in ("context_tokens", "max_output_tokens"):
+        if not _positive_int(route.get(field)):
+            raise ConfigError(
+                f"route {name}: {field} is not filled in; "
+                "copy it from the provider's model page"
+            )
+    if route["max_output_tokens"] > route["context_tokens"]:
+        raise ConfigError(f"route {name}: max_output_tokens exceeds context_tokens")
+    prices = route["prices"]
+    for field in ("input_micros_per_million", "output_micros_per_million"):
+        if not _positive_int(prices.get(field)):
+            raise ConfigError(
+                f"route {name}: {field} is not filled in; "
+                "copy it from the provider's price page"
+            )
+    for field in ("cache_read_micros_per_million", "cache_write_micros_per_million"):
+        value = prices.get(field)
+        if value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or value < 0
+        ):
+            raise ConfigError(f"route {name}: {field} must be a nonnegative integer")
+
+
+def size(config, concurrency, usage=None):
+    """Return one report per app. `concurrency` maps app name to a count."""
+    apps = config.get("apps")
+    routes = config.get("routes")
+    if not isinstance(apps, dict) or not apps or not isinstance(routes, dict) or not routes:
+        raise ConfigError("the config needs at least one app and one route")
+    reserves = {}
+    for name, route in routes.items():
+        check_route(name, route)
+        reserves[name] = reserve_micros(route)
+    usage = usage or {}
+    reports = []
+    for name, app in apps.items():
+        budget = app.get("budget_micros") if isinstance(app, dict) else None
+        allowed = app.get("allowed_routes") if isinstance(app, dict) else None
+        if not _positive_int(budget):
+            raise ConfigError(f"app {name}: budget_micros must be a positive integer")
+        if not isinstance(allowed, list) or not allowed:
+            raise ConfigError(f"app {name}: allowed_routes must list at least one route")
+        unknown = [route for route in allowed if route not in reserves]
+        if unknown:
+            raise ConfigError(f"app {name}: unknown route {unknown[0]}")
+        worst_route = max(allowed, key=lambda route: reserves[route])
+        worst = reserves[worst_route]
+        spent = usage.get(name, {}).get("spent_micros", 0)
+        held = usage.get(name, {}).get("reserved_micros", 0)
+        wanted = concurrency.get(name, concurrency.get(None, 1))
+        required = spent + held + wanted * worst
+        free = budget - spent - held
+        reports.append(
+            {
+                "app": name,
+                "budget_micros": budget,
+                "spent_micros": spent,
+                "held_micros": held,
+                "routes": {route: reserves[route] for route in allowed},
+                "worst_route": worst_route,
+                "worst_reserve_micros": worst,
+                "max_concurrent_now": max(free, 0) // worst,
+                "concurrency": wanted,
+                "required_budget_micros": required,
+                "shortfall_micros": max(required - budget, 0),
+                "spend_headroom_micros": max(budget - required, 0),
+                "fits": required <= budget,
+            }
+        )
+    return reports
+
+
+def usd(micros):
+    return f"${micros / MILLION:.6f}"
+
+
+def render(reports):
+    lines = []
+    for report in reports:
+        lines.append(
+            f"app {report['app']}: budget {report['budget_micros']} micros "
+            f"({usd(report['budget_micros'])}), spent {report['spent_micros']}, "
+            f"held {report['held_micros']}"
+        )
+        for route, held in report["routes"].items():
+            lines.append(
+                f"  route {route}: holds {held} micros ({usd(held)}) per in-flight request"
+            )
+        lines.append(
+            f"  admits {report['max_concurrent_now']} concurrent request(s) on "
+            f"its most expensive route ({report['worst_route']})"
+        )
+        verdict = (
+            f"OK, {report['spend_headroom_micros']} micros can be spent before "
+            "this concurrency is denied"
+            if report["fits"]
+            else f"TOO SMALL by {report['shortfall_micros']} micros"
+        )
+        lines.append(
+            f"  concurrency {report['concurrency']} needs a budget of at least "
+            f"{report['required_budget_micros']} micros "
+            f"({usd(report['required_budget_micros'])}): {verdict}"
+        )
+    return "\n".join(lines)
+
+
+def parse_concurrency(default, overrides):
+    result = {None: default}
+    for item in overrides:
+        name, separator, count = item.rpartition("=")
+        if not separator or not name or not count.isdigit() or int(count) < 1:
+            raise ConfigError(f"--app expects NAME=COUNT with COUNT >= 1, got {item!r}")
+        result[name] = int(count)
+    return result
+
+
+def load_usage(path):
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    return {row["app"]: row for row in data.get("apps", [])}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("config", help="path to relayorb.json")
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="requests each app can have in flight at once (default 1)",
+    )
+    parser.add_argument(
+        "--app",
+        action="append",
+        default=[],
+        metavar="NAME=COUNT",
+        help="concurrency for one app; repeatable; overrides --concurrency",
+    )
+    parser.add_argument(
+        "--usage",
+        metavar="FILE",
+        help="output of `relayorb gateway usage --json`, to count what the "
+        "ledger has already spent and still holds",
+    )
+    parser.add_argument("--json", action="store_true", help="print JSON")
+    args = parser.parse_args(argv)
+    try:
+        if args.concurrency < 1:
+            raise ConfigError("--concurrency must be at least 1")
+        with open(args.config, encoding="utf-8") as handle:
+            config = json.load(handle)
+        if not isinstance(config, dict):
+            raise ConfigError("the config must be a JSON object")
+        concurrency = parse_concurrency(args.concurrency, args.app)
+        unknown = [name for name in concurrency if name and name not in config.get("apps", {})]
+        if unknown:
+            raise ConfigError(f"--app names an app that is not in the config: {unknown[0]}")
+        usage = load_usage(args.usage) if args.usage else None
+        reports = size(config, concurrency, usage)
+    except (OSError, ValueError, KeyError, TypeError, ConfigError) as error:
+        print(f"size_budget: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(reports, indent=2) if args.json else render(reports))
+    return 0 if all(report["fits"] for report in reports) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
