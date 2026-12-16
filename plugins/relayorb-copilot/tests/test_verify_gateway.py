@@ -1,0 +1,100 @@
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import support  # noqa: E402
+
+RELAYORB = support.relayorb()
+
+
+@unittest.skipUnless(RELAYORB and shutil.which("curl"), "needs the relayorb CLI and curl")
+class VerifyGatewayTest(unittest.TestCase):
+    """Runs the script against a real local gateway. Nothing reaches a provider."""
+
+    def setUp(self):
+        self.work = tempfile.TemporaryDirectory()
+        self.addCleanup(self.work.cleanup)
+        config = support.example_config()
+        config["listen"] = f"127.0.0.1:{support.free_port()}"
+        self.config = config
+        self.path = support.write_json(Path(self.work.name) / "relayorb.json", config)
+
+    def verify(self, *args):
+        return subprocess.run(
+            ["sh", str(support.VERIFY_GATEWAY), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "RELAYORB_BIN": RELAYORB},
+        )
+
+    def request(self, name, body):
+        return support.write_json(Path(self.work.name) / name, body)
+
+    def test_policy_checks_pass_on_the_example(self):
+        result = self.verify(self.path, "RELAYORB_APP_KEY", "openai", "claude")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual([line[:4] for line in lines[:4]], ["PASS"] * 4)
+        self.assertIn("401 invalid_api_key", result.stdout)
+        self.assertIn("403 route_denied", result.stdout)
+        self.assertNotIn("FAIL", result.stdout)
+
+    def test_alias_the_app_cannot_use_fails(self):
+        self.config["apps"]["my-app"]["allowed_routes"] = ["openai"]
+        support.write_json(self.path, self.config)
+        result = self.verify(self.path, "RELAYORB_APP_KEY", "openai", "claude")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not listed for this app: claude", result.stdout)
+
+    def test_supported_request_is_refused_only_for_budget(self):
+        body = {
+            "model": "claude",
+            "messages": [{"role": "user", "content": "Say hello."}],
+            "max_tokens": 64,
+            "temperature": 0.2,
+        }
+        result = self.verify("-r", self.request("ok.json", body), self.path, "RELAYORB_APP_KEY")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("402 over_budget", result.stdout)
+
+    def test_unsupported_field_and_output_limit_are_reported(self):
+        field = {
+            "model": "openai",
+            "messages": [{"role": "user", "content": "Say hello."}],
+            "response_format": {"type": "json_object"},
+        }
+        limit = {
+            "model": "openai",
+            "messages": [{"role": "user", "content": "Say hello."}],
+            "max_completion_tokens": 4096,
+        }
+        result = self.verify(
+            "-r", self.request("field.json", field),
+            "-r", self.request("limit.json", limit),
+            self.path, "RELAYORB_APP_KEY",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unsupported request field for priced chat completions", result.stdout)
+        self.assertIn("output limit is outside the configured route range", result.stdout)
+
+    def test_config_the_gateway_refuses_fails_at_start(self):
+        self.config["routes"]["openai"]["prices"]["input_micros_per_million"] = 0
+        support.write_json(self.path, self.config)
+        result = self.verify(self.path, "RELAYORB_APP_KEY")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL  start", result.stdout)
+        self.assertIn("route openai: token prices must be positive", result.stdout)
+
+    def test_unknown_app_key_variable_is_a_usage_error(self):
+        result = self.verify(self.path, "NOT_IN_CONFIG")
+        self.assertEqual(result.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
