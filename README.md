@@ -90,6 +90,8 @@ relayorb gateway quickstart --listen 0.0.0.0:8787 --allow-remote
 
 The dashboard at `/admin` shows spend, keys and requests, and can create, edit and revoke keys. It needs the admin key, which can't make model calls. With `gateway serve`, name the variable in the config as `"admin_key_env": "RELAYORB_ADMIN_KEY"`. RelayOrb speaks plain HTTP, so put it behind a TLS proxy or a private network.
 
+Quickstart also creates a key named `default`, with a $20 daily budget and every model, and prints it. Once your own keys exist, remove it with `relayorb gateway key revoke default`.
+
 ### Providers
 
 | `provider` | Route settings | Credentials |

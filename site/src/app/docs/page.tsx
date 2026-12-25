@@ -132,6 +132,10 @@ export default function DocsPage() {
               the admin key and shows spend, keys and requests. RelayOrb speaks plain HTTP, so put it behind a TLS proxy or
               on a private network.
             </p>
+            <p>
+              Quickstart also creates a key named <code>default</code>, with a $20 daily budget and every model, and prints
+              it. Once your own keys exist, remove it with <code>relayorb gateway key revoke default</code>.
+            </p>
 
             <h3 id="providers" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Providers</h3>
             <p>

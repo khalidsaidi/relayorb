@@ -138,6 +138,10 @@ Without \`--allow-remote\`, only your own machine can connect. The dashboard at
 \`/admin\` needs the admin key. RelayOrb speaks plain HTTP, so put it behind a TLS
 proxy or on a private network.
 
+Quickstart also creates a key named \`default\`, with a $20 daily budget and every
+model, and prints it. Once your own keys exist, remove it with
+\`relayorb gateway key revoke default\`.
+
 ### Providers
 
 Routes in \`relayorb.json\` name a provider, a model, token limits and prices in

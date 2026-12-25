@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The dashboard shows which routes a pool allows when you create or edit a key.
+
 ## v0.5.0
 
 ### Added
