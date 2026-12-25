@@ -290,7 +290,14 @@ function edit(app) {
     field.cache.value = app.cache_ttl_seconds;
   }
   const names = [...Object.keys(overview.pools), ...overview.routes.map((route) => route.name)];
-  $("#choices").replaceChildren(...names.map((name) => el("label", {}, el("input", { type: "checkbox", name: "route", value: name, checked: app ? app.allowed_routes.includes(name) : true }), name)));
+  $("#choices").replaceChildren(...names.map((name) => {
+    const pool = overview.pools[name];
+    const box = el("input", { type: "checkbox", name: "route", value: name, checked: app ? app.allowed_routes.includes(name) : true });
+    if (!pool) return el("label", {}, box, name);
+    // A pool grants everything in it, whether or not those routes are ticked.
+    const members = [...Object.keys(pool.routes), ...(pool.fallbacks ?? [])].join(", ");
+    return el("label", {}, box, name, el("small", { textContent: `pool, allows ${members}` }));
+  }));
   form.hidden = false;
   (app ? field.rpm : field.name).focus();
 }

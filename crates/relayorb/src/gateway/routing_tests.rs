@@ -1426,3 +1426,17 @@ fn a_key_never_reaches_a_fallback_it_is_not_allowed() {
     assert_eq!(fallbacks(json!(["one"])), 0);
     assert_eq!(fallbacks(json!(["one", "two"])), 1);
 }
+
+#[test]
+fn a_pool_grants_its_routes_and_fallbacks_only_through_the_pool() {
+    let config = config(|value| {
+        value["pools"] = json!({"fast":{"routes":{"one":1},"fallbacks":["two"]}});
+    })
+    .unwrap();
+    let app: App = serde_json::from_value(json!({"allowed_routes":["fast"],
+        "requests_per_minute":1,"budget_micros":1}))
+    .unwrap();
+    assert_eq!(config.target(&app, "fast").unwrap().fallbacks, ["two"]);
+    assert!(config.target(&app, "one").is_none());
+    assert!(config.target(&app, "two").is_none());
+}

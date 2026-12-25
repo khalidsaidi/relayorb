@@ -213,12 +213,13 @@ docker run -d --name relayorb --restart unless-stopped \\
         heading: "Give each person a key",
         body: [
           "Open /admin, sign in with the admin key and create keys there, or use the command line. A key is shown once and stored as a hash. Revoking it takes effect on the next request.",
+          "The first start also creates a key named default, with a $20 daily budget and every model, and prints it to the container log. Revoke it once your own keys exist.",
         ],
         code: {
           title: "On the server",
           code: `docker exec relayorb relayorb gateway key create alice \\
   --daily-usd 10 --monthly-usd 100
-docker exec relayorb relayorb gateway key revoke alice`,
+docker exec relayorb relayorb gateway key revoke default`,
         },
       },
       {

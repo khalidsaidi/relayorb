@@ -132,6 +132,10 @@ export default function DocsPage() {
               the admin key and shows spend, keys and requests. RelayOrb speaks plain HTTP, so put it behind a TLS proxy or
               on a private network.
             </p>
+            <p>
+              Quickstart also creates a key named <code>default</code>, with a $20 daily budget and every model, and prints
+              it. Once your own keys exist, remove it with <code>relayorb gateway key revoke default</code>.
+            </p>
 
             <h3 id="providers" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Providers</h3>
             <p>
@@ -152,7 +156,7 @@ export default function DocsPage() {
             <h3 id="routing" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Load balancing and fallbacks</h3>
             <CodeBlock title="Spread requests by weight" code={poolExample} snippetId="docs_gateway_pool" />
             <p>
-              Use the pool name as the model. Temporary failures are retried once by default, then the next route and the
+              Use the pool name as the model. A key allowed to use a pool can use every route in it, including its fallbacks. Temporary failures are retried once by default, then the next route and the
               fallbacks are tried. A failing route is tried last for 30 seconds. Set <code>retries</code>,{" "}
               <code>fallbacks</code> and <code>cooldown_seconds</code> on a route to change this.
             </p>

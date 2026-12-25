@@ -90,6 +90,8 @@ relayorb gateway quickstart --listen 0.0.0.0:8787 --allow-remote
 
 The dashboard at `/admin` shows spend, keys and requests, and can create, edit and revoke keys. It needs the admin key, which can't make model calls. With `gateway serve`, name the variable in the config as `"admin_key_env": "RELAYORB_ADMIN_KEY"`. RelayOrb speaks plain HTTP, so put it behind a TLS proxy or a private network.
 
+Quickstart also creates a key named `default`, with a $20 daily budget and every model, and prints it. Once your own keys exist, remove it with `relayorb gateway key revoke default`.
+
 ### Providers
 
 | `provider` | Route settings | Credentials |
@@ -122,7 +124,7 @@ Prices are USD micros per million tokens, so $2.00 is `2000000`. Optional prices
 }
 ```
 
-Use a pool name as the model. Requests are spread by weight. A route that fails is tried last for `cooldown_seconds`, 30 by default. After a connection failure, rate limit or outage, RelayOrb retries the route once by default (`retries`), then moves to the next route and the fallbacks. If a short budget rules out one route in a pool, it tries the others. Every attempt reserves its own funds. The `x-relayorb-route` response header names the route that answered. A stream that fails partway isn't retried.
+Use a pool name as the model. A key allowed to use a pool can use every route in it, including its fallbacks. Requests are spread by weight. A route that fails is tried last for `cooldown_seconds`, 30 by default. After a connection failure, rate limit or outage, RelayOrb retries the route once by default (`retries`), then moves to the next route and the fallbacks. If a short budget rules out one route in a pool, it tries the others. Every attempt reserves its own funds. The `x-relayorb-route` response header names the route that answered. A stream that fails partway isn't retried.
 
 ### Response cache
 
