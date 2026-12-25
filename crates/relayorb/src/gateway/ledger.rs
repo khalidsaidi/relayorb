@@ -60,6 +60,16 @@ pub struct Totals {
     pub held_micros: i64,
 }
 
+/// What one provider attempt asks of an app's budget.
+pub struct Claim {
+    pub retry_of: Option<String>,
+    pub alias: String,
+    pub route: Route,
+    pub reserve: i64,
+    /// Whether to keep a denial for lack of budget. Another route may still fit the request.
+    pub record_shortfall: bool,
+}
+
 impl Totals {
     fn remaining(&self, budget: i64, spent: i64) -> i128 {
         i128::from(budget) - i128::from(spent) - i128::from(self.held_micros)
@@ -237,26 +247,16 @@ impl Ledger {
         Ok(())
     }
 
-    /// Whether a reservation would fit right now, without making or recording one.
-    pub fn fits(&self, app_name: &str, app: &App, reserve: i64) -> Result<bool> {
-        let totals = totals(&self.connection(), app_name)?;
-        let fits = totals
-            .budgets(app)
-            .all(|(_, budget, spent)| totals.fits(budget, spent, reserve));
-        Ok(fits)
-    }
-
     /// Reserves funds for one provider attempt. The client's request counts toward the rate
     /// limit once, so attempts that name an earlier one in `retry_of` skip that check.
-    pub fn admit(
-        &self,
-        retry_of: Option<&str>,
-        app_name: &str,
-        app: &App,
-        name: &str,
-        route: &Route,
-        reserve: i64,
-    ) -> Result<Admission> {
+    pub fn admit(&self, app_name: &str, app: &App, claim: &Claim) -> Result<Admission> {
+        let Claim {
+            retry_of,
+            alias,
+            route,
+            reserve,
+            record_shortfall,
+        } = claim;
         let mut conn = self.connection();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
@@ -286,11 +286,14 @@ impl Ledger {
             .zip(tightest)
             .and_then(|(totals, tightest)| {
                 let (period, budget, spent) = tightest;
-                (!totals.fits(budget, spent, reserve)).then_some(period)
+                (!totals.fits(budget, spent, *reserve)).then_some(period)
             });
         let (decision, outcome, held) = if rate_limited {
             (Admission::RateLimited(id.clone()), "rate_limited", None)
         } else if let Some(period) = exhausted {
+            if !record_shortfall {
+                return Ok(Admission::OverBudget(id, period));
+            }
             (
                 Admission::OverBudget(id.clone(), period),
                 "over_budget",
@@ -302,7 +305,7 @@ impl Ledger {
         tx.execute(
             "INSERT INTO gateway_requests (id, started_ms, app, route, provider, model, outcome, reserved_micros, retry_of)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![id, now, app_name, name, route.provider.name(), route.model, outcome, held, retry_of],
+            params![id, now, app_name, alias, route.provider.name(), route.model, outcome, held, retry_of],
         )?;
         if let Some((totals, (period, budget, spent))) =
             totals.zip(tightest).filter(|_| held.is_none())

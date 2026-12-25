@@ -23,7 +23,7 @@ use super::{
     balance::Cooldowns,
     cache::{self, Cache},
     config::{self, Api, App, Config, Provider, Route},
-    ledger::{Admission, Ledger},
+    ledger::{Admission, Claim, Ledger},
     provider,
     upstream::{self, CacheSlot, Charge, Credentials},
 };
@@ -368,7 +368,7 @@ async fn run_request(
     let mut refusal: Option<(&str, &Route, &'static str, String)> = None;
     // A short budget moves a request to a cheaper route in its pool. Fallbacks are for provider
     // failures, so they wait until one happens. A denial is recorded only once no route fits.
-    let mut last_chance = target.primary.len() == 1;
+    let mut last_chance = false;
     let mut too_dear: Option<(&str, &Route)> = None;
     let mut waiting = Vec::new();
     let mut queue = VecDeque::from(state.cooldowns.order(&state.config, &target));
@@ -406,38 +406,29 @@ async fn run_request(
                 continue;
             }
         };
-        if !last_chance || failure.is_some() {
-            let (ledger, name, app) = (state.ledger.clone(), app_name.clone(), app.clone());
-            match database(move || ledger.fits(&name, &app, reserve)).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    if failure.is_none() {
-                        too_dear.get_or_insert((alias, route));
-                    }
-                    continue;
-                }
-                Err(_) => return failure.unwrap_or_else(|| internal(api)),
-            }
-        }
         for attempt in 0..=route.retries {
             if let Some(failed) = failure.take_if(|_| client.is_closed()) {
                 return failed;
             }
             // Every attempt reserves its own funds, so a retry can't exceed the budget.
-            let admission = admit(
-                &state.ledger,
-                first_id.clone(),
-                &app_name,
-                &app,
-                alias,
-                route,
+            let claim = Claim {
+                retry_of: first_id.clone(),
+                alias: alias.to_owned(),
+                route: route.clone(),
                 reserve,
-            )
-            .await;
+                record_shortfall: last_chance && failure.is_none(),
+            };
+            let admission = admit(&state.ledger, &app_name, &app, claim).await;
             let id = match admission {
                 Ok(Admission::Accepted(id)) => id,
                 // A cheaper fallback may still fit, so keep the provider's error and move on.
                 Ok(Admission::OverBudget(..)) if failure.is_some() => break,
+                Ok(Admission::OverBudget(..)) if !last_chance => {
+                    if too_dear.is_none_or(|(name, _)| !target.is_primary(name)) {
+                        too_dear = Some((alias, route));
+                    }
+                    break;
+                }
                 Ok(limited) => return denial(api, limited),
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
@@ -492,33 +483,9 @@ async fn run_request(
     }
 }
 
-async fn admit(
-    ledger: &Ledger,
-    retry_of: Option<String>,
-    app_name: &str,
-    app: &App,
-    alias: &str,
-    route: &Route,
-    reserve: i64,
-) -> Result<Admission> {
-    let (ledger, app_name, app, alias, route) = (
-        ledger.clone(),
-        app_name.to_owned(),
-        app.clone(),
-        alias.to_owned(),
-        route.clone(),
-    );
-    database(move || {
-        ledger.admit(
-            retry_of.as_deref(),
-            &app_name,
-            &app,
-            &alias,
-            &route,
-            reserve,
-        )
-    })
-    .await
+async fn admit(ledger: &Ledger, app_name: &str, app: &App, claim: Claim) -> Result<Admission> {
+    let (ledger, app_name, app) = (ledger.clone(), app_name.to_owned(), app.clone());
+    database(move || ledger.admit(&app_name, &app, &claim)).await
 }
 
 fn denial(api: Api, admission: Admission) -> Response {
@@ -589,7 +556,14 @@ async fn serve_cached(
     let Some(route) = state.config.routes.get(&entry.route) else {
         return internal(api);
     };
-    let id = match admit(&state.ledger, None, app_name, app, &entry.route, route, 0).await {
+    let claim = Claim {
+        retry_of: None,
+        alias: entry.route.clone(),
+        route: route.clone(),
+        reserve: 0,
+        record_shortfall: true,
+    };
+    let id = match admit(&state.ledger, app_name, app, claim).await {
         Ok(Admission::Accepted(id)) => id,
         Ok(denied) => return denial(api, denied),
         Err(_) => return internal(api),

@@ -18,9 +18,9 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    config::{digest, Api, App, CacheWrites, Config, Demand, Usage},
+    config::{digest, Api, App, CacheWrites, Config, Demand, Route, Usage},
     http::Gateway,
-    ledger::{Admission, Ledger},
+    ledger::{Admission, Claim, Ledger},
     provider,
 };
 
@@ -403,7 +403,7 @@ async fn an_attempt_with_unknown_cost_is_charged_and_limits_the_retry() {
     let response = gateway.chat("main").await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(gateway.servers(), ["crash"]);
-    assert_eq!(gateway.outcomes(), ["interrupted_estimate", "over_budget"]);
+    assert_eq!(gateway.outcomes(), ["interrupted_estimate"]);
     let totals = gateway.ledger.totals("app").unwrap();
     assert_eq!(totals.held_micros, 0);
     assert!((2_000..=3_000).contains(&totals.spent_micros));
@@ -899,11 +899,7 @@ fn budgets_reset_with_the_calendar_and_restarts_release_holds() {
         monthly_budget_micros: Some(150),
         ..App::default()
     };
-    let admit = |reserve| {
-        ledger
-            .admit(None, "a", &app, "one", route, reserve)
-            .unwrap()
-    };
+    let admit = |reserve| ledger.admit("a", &app, &claim(route, reserve)).unwrap();
     let Admission::Accepted(id) = admit(100) else {
         panic!("a fresh budget should admit")
     };
@@ -1043,6 +1039,16 @@ async fn responses_and_embeddings_settle_and_refuse_unpriced_work() {
     let body = json!({"input":"hi","previous_response_id":"r"});
     let prepared = provider::prepare_for(Api::Responses, body, &route).unwrap();
     assert_eq!(prepared.demand.input_tokens, 1_000_000);
+}
+
+fn claim(route: &Route, reserve: i64) -> Claim {
+    Claim {
+        retry_of: None,
+        alias: "one".into(),
+        route: route.clone(),
+        reserve,
+        record_shortfall: true,
+    }
 }
 
 fn config(edit: impl FnOnce(&mut Value)) -> anyhow::Result<Config> {
@@ -1300,6 +1306,47 @@ async fn fallbacks_wait_for_a_failure_when_a_budget_is_short() {
 }
 
 #[tokio::test]
+async fn a_cooling_route_is_tried_when_its_fallback_costs_too_much() {
+    let dear = json!({"prices":{"input_micros_per_million":900_000_000,
+        "output_micros_per_million":900_000_000}});
+    let gateway = Harness::start(
+        json!({"requests_per_minute":9}),
+        &[
+            (
+                "main",
+                "openai",
+                "flaky",
+                json!({"retries":0,"fallbacks":["dear"]}),
+            ),
+            ("dear", "openai", "good", dear),
+        ],
+    )
+    .await;
+    assert!(!gateway.chat("main").await.status().is_success());
+    let response = gateway.chat("main").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "x-relayorb-route"), "main");
+}
+
+#[tokio::test]
+async fn concurrent_pool_requests_share_what_is_left() {
+    // Room for one expensive reservation and several cheap ones.
+    let dear = json!({"prices":{"input_micros_per_million":300_000_000,
+        "output_micros_per_million":2_000_000}});
+    let gateway = Harness::start_with(
+        json!({"pools":{"pool":{"routes":{"dear":1_000_000,"cheap":1}}}}),
+        json!({"requests_per_minute":99,"allowed_routes":["pool"]}),
+        &[
+            ("dear", "openai", "good", dear),
+            ("cheap", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let replies = futures_util::future::join_all((0..20).map(|_| gateway.chat("pool"))).await;
+    assert!(replies.iter().all(|reply| reply.status() == StatusCode::OK));
+}
+
+#[tokio::test]
 async fn answers_without_usage_are_still_cached() {
     let gateway = Harness::start(
         json!({"requests_per_minute":9,"cache_ttl_seconds":60}),
@@ -1339,7 +1386,7 @@ fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
     };
     let admit = |daily, reserve| {
         ledger
-            .admit(None, "app", &app(daily), "r", route, reserve)
+            .admit("app", &app(daily), &claim(route, reserve))
             .unwrap()
     };
     let Admission::Accepted(id) = admit(400, 100) else {
