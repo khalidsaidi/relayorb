@@ -88,6 +88,7 @@ class VerifyGatewayTest(unittest.TestCase):
         del app["budget_micros"]
         app["daily_budget_micros"] = 5_000_000
         app["allowed_routes"].append("local")
+        self.config["admin_key_env"] = "RELAYORB_ADMIN_KEY"
         self.config["routes"]["local"] = {
             "provider": "openai",
             "base_url": "http://127.0.0.1:11434/v1",

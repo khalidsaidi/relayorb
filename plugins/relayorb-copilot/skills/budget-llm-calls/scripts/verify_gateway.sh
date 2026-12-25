@@ -62,8 +62,8 @@ for name in $names; do
     *[!A-Za-z0-9_]* | [0-9]* | "") echo "verify_gateway: $name is not a valid environment variable name" >&2; exit 2 ;;
   esac
   index=$((index + 1))
-  export "$name=relayorb-verify-placeholder-$index"
-  [ "$name" = "$app_key_env" ] && app_key="relayorb-verify-placeholder-$index"
+  export "$name=relayorb-verify-throwaway-placeholder-$index"
+  [ "$name" = "$app_key_env" ] && app_key="relayorb-verify-throwaway-placeholder-$index"
 done
 [ -n "$app_key" ] || { echo "verify_gateway: no key_env named $app_key_env in $config" >&2; exit 2; }
 
