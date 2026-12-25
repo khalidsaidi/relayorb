@@ -24,9 +24,9 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
-const defaultTitle = "RelayOrb | Local LLM gateway for OpenAI and Claude";
+const defaultTitle = "RelayOrb | LLM gateway with hard spending limits";
 const defaultDescription =
-  "Route OpenAI and Claude through one local endpoint. Set per-app rate limits and spending budgets, stream replies, and see token usage and costs.";
+  "Self-hosted gateway for Claude Code, Codex and your own apps. Give each person or app a key, allowed models and a budget it can't exceed.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://relayorb.com"),

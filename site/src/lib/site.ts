@@ -8,17 +8,65 @@ export const links = {
 export const installCommand = "curl -fsSL https://relayorb.com/install.sh | sh";
 
 export const npmInstallCommand = "npm install -g @khalidsaidi/relayorb";
-export const gatewayStartCommand = "relayorb gateway serve --config relayorb.json";
-export const gatewayUsageCommand = "relayorb gateway usage --config relayorb.json";
-export const gatewayRequest = String.raw`curl -sS http://127.0.0.1:8787/v1/chat/completions \
-  -H "Authorization: Bearer $RELAYORB_APP_KEY" \
+export const quickstartCommand = "npx @khalidsaidi/relayorb gateway quickstart";
+export const dockerCommand = String.raw`docker run -p 127.0.0.1:8787:8787 -v relayorb:/data \
+  -e OPENAI_API_KEY -e ANTHROPIC_API_KEY ghcr.io/khalidsaidi/relayorb`;
+export const gatewayUsageCommand = "relayorb gateway usage";
+export const gatewayRequest = String.raw`curl http://127.0.0.1:8787/v1/chat/completions \
+  -H "Authorization: Bearer $RELAYORB_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"openai","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_completion_tokens":64}'`;
+  -d '{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"Say hello."}]}'`;
+export const claudeCodeSetup =
+  "ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=$RELAYORB_KEY claude";
+export const codexSetup = `model_provider = "relayorb"
+
+[model_providers.relayorb]
+name = "RelayOrb"
+base_url = "http://127.0.0.1:8787/v1"
+env_key = "RELAYORB_KEY"
+wire_api = "responses"
+supports_standalone_web_search = true`;
+export const keyCommands = `relayorb gateway key create alice --daily-usd 10 --monthly-usd 100
+relayorb gateway key update alice --daily-usd 20
+relayorb gateway key revoke alice`;
+export const teamCommands = `export RELAYORB_ADMIN_KEY="$(openssl rand -hex 32)"
+relayorb gateway quickstart --listen 0.0.0.0:8787 --allow-remote`;
+export const poolExample = `"pools": {
+  "fast": { "routes": { "openai-luna": 3, "azure-luna": 1 }, "fallbacks": ["claude-haiku-5-5"] }
+}`;
+
+export const gatewayProviders = [
+  { name: "openai, anthropic", settings: "key_env" },
+  { name: "azure", settings: "key_env, base_url of the resource, and the deployment name as model" },
+  { name: "bedrock", settings: "region, with AWS access keys in the environment or a Bedrock API key in key_env" },
+  { name: "vertex", settings: "project and optional region, with Google Application Default Credentials" },
+  { name: "openai or anthropic with base_url", settings: "any compatible server, such as OpenRouter, Groq, vLLM or Ollama" },
+];
 
 export const gatewayCommands = [
-  { usage: gatewayStartCommand, summary: "Start the local HTTP gateway for OpenAI and Claude." },
-  { usage: `${gatewayUsageCommand} [--app NAME] [--json]`, summary: "Inspect request outcomes, token usage, reservations, and remaining budgets." },
-  { usage: "relayorb gateway reconcile <request-id> --cost-micros <amount>", summary: "Settle an unresolved request using the provider’s charge in USD micros." },
+  { usage: "relayorb gateway quickstart", summary: "Write a config from OPENAI_API_KEY and ANTHROPIC_API_KEY, create a first key and serve." },
+  { usage: "relayorb gateway serve --config relayorb.json [--listen ADDRESS] [--allow-remote]", summary: "Serve an existing config." },
+  { usage: "relayorb gateway key create|update|revoke|list", summary: "Manage keys, budgets, allowed routes and expiry while the gateway runs." },
+  { usage: "relayorb gateway usage [--app NAME] [--json]", summary: "Show spend, reservations, remaining budgets and recent requests." },
+  { usage: "relayorb gateway export-denial [--app NAME]", summary: "Export a budget or rate denial as JSON, without prompts." },
+  { usage: "relayorb gateway reconcile <request-id> --cost-micros <amount>", summary: "Correct an estimated cost to the provider’s charge, in USD micros." },
+];
+
+/** Checked against LiteLLM's docs and source on the date shown. */
+export const comparisonDate = "December 25, 2026";
+export const comparison: [topic: string, relayorb: string, litellm: string][] = [
+  ["Providers", "OpenAI, Anthropic, Azure OpenAI, Bedrock and Vertex, plus compatible servers", "100+"],
+  ["Endpoints", "Chat, Responses, Messages, embeddings", "Those, plus images, audio, rerank, batches and more"],
+  ["To run it with keys and budgets", "One binary or a 39 MB image, with a SQLite file", "Python service or image, with PostgreSQL"],
+  ["More than one instance", "No, one process per ledger", "Yes, with Redis"],
+  ["Budgets", "Per key: daily, monthly, lifetime", "Per key, user, team, organization and more, with custom periods"],
+  ["Cost reserved before each call", "Always. Calls it can’t price are refused", "Yes, except for models without a known price. If its counters are unavailable, calls go through unless you turn on fail_closed_budget_enforcement"],
+  ["Prices", "You set them; quickstart fills in current OpenAI and Claude models", "Maintained list for its supported models"],
+  ["Load balancing, retries, fallbacks", "Weighted, with cooldown", "More strategies, including latency and usage based"],
+  ["Cache", "Exact match, in memory", "Exact and semantic, with Redis, S3 and others"],
+  ["Guardrails, MCP gateway", "No", "Yes"],
+  ["SSO, audit logs", "No", "Enterprise license; SSO is free for up to 5 users"],
+  ["License", "Apache-2.0", "MIT, except its enterprise directory"],
 ];
 
 export const cargoInstallCommand =

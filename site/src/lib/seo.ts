@@ -3,7 +3,7 @@ import { links } from "@/lib/site";
 
 export const siteUrl = "https://relayorb.com";
 export const siteName = "RelayOrb";
-export const latestVersion = "0.4.0";
+export const latestVersion = "0.5.0";
 
 export const softwareApplication = {
   "@context": "https://schema.org",
@@ -11,7 +11,7 @@ export const softwareApplication = {
   name: siteName,
   url: siteUrl,
   description:
-    "Open-source LLM gateway for OpenAI and Claude with per-app spending limits, plus local MCP recording and replay.",
+    "Open-source, self-hosted LLM gateway with hard spending limits, per-user keys and a dashboard, plus MCP recording and replay.",
   applicationCategory: "DeveloperApplication",
   applicationSubCategory: "LLM gateway and MCP debugging",
   operatingSystem: "macOS, Linux, Windows",
@@ -23,7 +23,7 @@ export const softwareApplication = {
   isAccessibleForFree: true,
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   keywords:
-    "LLM gateway, AI gateway, OpenAI, Claude, model routing, LLM budgets, MCP, MCP recording, MCP replay",
+    "LLM gateway, AI gateway, LiteLLM alternative, OpenAI, Claude, Azure OpenAI, Bedrock, Vertex AI, model routing, LLM budgets, MCP, MCP recording, MCP replay",
 };
 
 export const website = {

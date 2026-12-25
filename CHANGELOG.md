@@ -1,15 +1,31 @@
 # Changelog
 
-## Unreleased
+## v0.5.0
 
-- Routes accept `base_url` for any OpenAI-compatible or Anthropic-compatible server. Local servers can run without a key or price.
-- `retries` and `fallbacks` recover from temporary provider failures. Every attempt reserves its own funds. Routes now retry once by default; set `"retries": 0` for the v0.4.0 behavior.
-- `/v1/messages` and `/v1/messages/count_tokens` serve Claude Code and Anthropic SDKs, with the app key in `Authorization` or `x-api-key`.
-- `/v1/responses` serves Codex and OpenAI SDKs, and `/v1/embeddings` serves embedding models.
-- Reservations follow the size of the prompt instead of always covering the full context window, so small budgets no longer block concurrent requests.
+### Added
+
+- `relayorb gateway quickstart` writes a config from your OpenAI and Anthropic keys, creates a key and starts the gateway. There is also a Docker image, `ghcr.io/khalidsaidi/relayorb`.
+- Native `azure`, `bedrock` and `vertex` providers, with streaming. `base_url` reaches any other OpenAI-compatible or Anthropic-compatible server.
+- `/v1/messages` and `/v1/messages/count_tokens` for Claude Code and Anthropic SDKs, `/v1/responses` for Codex and OpenAI SDKs, and `/v1/embeddings`.
+- Priced web search, so Claude Code and Codex work with their default settings.
+- Pools spread requests across routes by weight. Failing routes cool down. `retries` and `fallbacks` recover from temporary failures.
+- Daily and monthly budgets alongside lifetime ones.
+- `relayorb gateway key` creates, changes and revokes keys without a restart.
+- A dashboard at `/admin` for spend, keys and requests, with its own admin key.
+- `--listen` with `--allow-remote` serves other machines. Loopback is still the default.
+- An optional exact-match response cache, off by default. Cached answers cost nothing.
+- Prices for one-hour cache writes, web searches and long-context rates.
 - Chat completions accept user images, `response_format`, `reasoning_effort`, `user`, `seed` and penalties where the provider supports them.
-- One-hour Claude cache writes are priced separately. Unset cache prices use Anthropic's published multiples of the input price.
+
+### Changed
+
+- Cancelled and interrupted requests settle themselves with a high estimate, also after a crash. `reconcile` can correct an estimate later.
+- Reservations follow the size of the prompt instead of always covering the full context window, so small budgets no longer block concurrent requests.
+- Routes retry once by default. Set `"retries": 0` for the v0.4.0 behavior.
 - An app can use several routes to the same model. The first listed route answers to the model name.
+- Linux binaries need glibc 2.35 or newer, instead of 2.39.
+
+Configs and ledgers from v0.4.0 keep working. The ledger is upgraded the first time v0.5.0 opens it.
 
 ## v0.4.0
 

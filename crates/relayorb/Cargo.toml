@@ -1,6 +1,6 @@
 [package]
 name = "relayorb"
-description = "Local LLM gateway for OpenAI and Claude with model routing, rate limits, and spending budgets."
+description = "Self-hosted LLM gateway for Claude Code, Codex and your apps, with per-user keys, hard budgets, fallbacks and a dashboard."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

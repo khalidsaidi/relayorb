@@ -1,22 +1,22 @@
 ---
 name: budget-llm-calls
-description: Routes a repository's OpenAI and Anthropic chat completion calls through a local RelayOrb gateway with a per-service key, allowed models, a rate limit and a spending budget sized to the code's real concurrency, then proves the policy without spending. Use when a developer wants a hard spending cap or model allow-list for LLM calls made by their own code, or when a RelayOrb gateway answers 400 unsupported_request, 402 over_budget, 403 route_denied or 429.
+description: Routes a repository's OpenAI, Anthropic, Azure OpenAI, Bedrock or Vertex model calls through a local RelayOrb gateway with a per-service key, allowed models, a rate limit and a spending budget sized to the code's real concurrency, then proves the policy without spending. Use when a developer wants a hard spending cap or model allow-list for LLM calls made by their own code, or when a RelayOrb gateway answers 400 unsupported_request, 402 over_budget, 403 route_denied or 429.
 ---
 
 # Route this repository's LLM calls through a budgeted local gateway
 
-RelayOrb's gateway is one local process. It listens on a loopback address, accepts
-`POST /v1/chat/completions` and `GET /v1/models`, and forwards each admitted request to
-OpenAI or Anthropic with the developer's provider key. Before forwarding, it holds the
-most the request could cost against the calling app's budget, so the budget cannot be
-exceeded. This skill fits that gateway to the code in the current repository. Everything
-here matches RelayOrb 0.4.0, the release `npm install -g @khalidsaidi/relayorb` installs.
+RelayOrb's gateway is one process, on a loopback address by default. It serves OpenAI's
+Chat Completions, Responses and Embeddings APIs and Anthropic's Messages API, and forwards
+each admitted request to the route's provider with the developer's credentials. Before
+forwarding, it holds the most the request could cost against the calling app's budget, so
+the budget holds as long as the configured prices and limits are right. This skill fits
+that gateway to the code in the current repository. Everything here matches RelayOrb 0.5.0, the release `npm install -g @khalidsaidi/relayorb` installs.
 
 Paths such as `scripts/size_budget.py` are relative to this skill's directory.
 
 ## When to use
 
-- The repository calls OpenAI or Anthropic models and the developer wants a spending cap,
+- The repository calls models on a supported provider and the developer wants a spending cap,
   a per-service key or a model allow-list enforced outside the application code.
 - A gateway is already configured and returns an error listed under [Failures](#failures).
 
@@ -32,20 +32,19 @@ Paths such as `scripts/size_budget.py` are relative to this skill's directory.
 - The repository, with read and write access.
 - From the developer: which services to cover, a budget in US dollars for each, and the
   provider prices for each model. Never guess a price.
-- Tools on the machine: `relayorb` 0.4.0 (`relayorb --version`), `python3`, `sh` and `curl`.
+- Tools on the machine: `relayorb` 0.5.0 (`relayorb --version`), `python3`, `sh` and `curl`.
   On Windows, run the scripts in Git Bash or WSL. If one is missing, name it and stop.
 
 ## Procedure
 
 1. **Check the fit before changing anything.** Apply every rule in the
    [fit check](references/fit-check.md) to the call sites found in step 2. The gateway
-   prices chat completions only, with a fixed set of request fields, text content, one
-   completion per request, and only the fixed OpenAI and Anthropic endpoints. One failed
+   refuses what it cannot price, such as hosted tools other than web search. One failed
    rule on a call site means that call site does not fit. Then decide:
    - every call site fits: continue;
    - some fit: list the ones that do not, ask whether to cover only the ones that fit,
      and leave the others exactly as they are;
-   - none fit, or the application cannot reach the gateway's loopback address: report
+   - none fit, or the application cannot reach the gateway: report
      the rule that failed, with file and line, and stop. Do not integrate part of a
      call path.
 
@@ -64,28 +63,28 @@ Paths such as `scripts/size_budget.py` are relative to this skill's directory.
    the routes its code uses. Set `max_output_tokens` to the largest cap that service
    requests, and `context_tokens` to the provider's documented context window. Take
    prices from the developer or the provider's price page. For any price you do not
-   have, write `0` and ask: the gateway refuses to start with a zero price, so a missing
-   price cannot go unnoticed.
+   have, write `0` and ask: the gateway refuses to start with a zero price unless the
+   route has a `base_url`, so check those routes yourself.
 
 4. **Size the budget.** Run:
 
    ```sh
-   python3 scripts/size_budget.py relayorb.json --app <app>=<concurrency>
+   python3 scripts/size_budget.py relayorb.json --app <app>=<concurrency> --prompt-bytes <largest body>
    ```
 
-   Each in-flight request holds the cost of a full context window plus its output cap,
-   whatever the prompt length. An app whose budget is below `concurrency × hold` gets
+   Each in-flight request holds the cost of its prompt, counting one token per byte, plus
+   its output cap. Leave out `--prompt-bytes` when prompts have no known bound, or contain
+   documents or images: those can hold a full context window. An app whose budget is below `concurrency × hold` gets
    `402 over_budget` on requests it could afford. If the script prints `TOO SMALL`, show
-   the developer the numbers and offer the three real options: raise `budget_micros`,
+   the developer the numbers and offer the three real options: raise the budget,
    lower the concurrency in the code, or lower `max_output_tokens`. Do not lower
    `context_tokens` below the model's real window to make the numbers fit; that removes
    the guarantee. Exit status 0 is required before step 5.
 
 5. **Edit the client.** At each client construction in scope: set the base URL to
-   `http://<listen>/v1`, read the API key from the app's `key_env` variable, and replace
-   each model ID with its route alias. Calls made through an Anthropic SDK must be
-   rewritten as chat completions on an OpenAI-compatible client, because the gateway has
-   no `/v1/messages` endpoint; do that only if the developer agreed in step 1. Add the
+   `http://<listen>/v1` for an OpenAI SDK or `http://<listen>` for an Anthropic SDK, read the API key from the app's `key_env` variable, and replace
+   each model ID with its route alias. An
+   `AzureOpenAI` client becomes a plain `OpenAI` client. Add the
    variable names, without values, to `.env.example`. The application's environment no
    longer needs the provider key; only the process that runs the gateway does.
 
@@ -93,7 +92,7 @@ Paths such as `scripts/size_budget.py` are relative to this skill's directory.
    the edited code will send to a temporary JSON file, then run:
 
    ```sh
-   sh scripts/verify_gateway.sh -r <request.json> relayorb.json <APP_KEY_ENV> <alias>...
+   sh scripts/verify_gateway.sh -r [responses:|messages:|embeddings:]<request.json> relayorb.json <APP_KEY_ENV> <alias>...
    ```
 
    The script starts a throwaway gateway from a copy of the config with 1-micro budgets,
@@ -121,9 +120,9 @@ paid request was run.
 | `set the <VARIABLE> environment variable` at startup | A `key_env` variable is not set where the gateway starts | The developer sets it in that shell |
 | `each app must have a distinct key` at startup | Two apps' key variables hold the same value | Generate one key per app: `openssl rand -hex 32` |
 | `another gateway is serving this ledger` at startup | A gateway already runs on the same ledger file | Use the running one, or stop it first |
-| 400 `unsupported_request`, "unsupported request field for priced chat completions" | The body has a field outside the allowed set | Remove the field at the call site, or leave that call site out |
+| 400 `unsupported_request`, "unsupported request field for priced chat completions" | A chat completion has a field outside the allowed set | Remove the field at the call site, or leave that call site out |
 | 400 `unsupported_request`, "output limit is outside the configured route range" | The requested cap is 0 or above the route's `max_output_tokens` | Lower the cap in code or raise the route's, then repeat step 4 |
-| 402 `over_budget` | Spent plus held plus this request's hold exceeds the budget | Repeat step 4 with `--usage`; see the reference for unresolved holds |
+| 402 `over_budget` | Spent plus held plus this request's hold exceeds the budget the message names | Repeat step 4 with `--usage` |
 | 429 `rate_limited` | The app reached `requests_per_minute` in the last 60 seconds | Raise the limit to the real peak, or slow the caller |
 
 Every other startup message, status and ledger outcome is in
@@ -133,7 +132,8 @@ Every other startup message, status and ledger outcome is in
 
 - Never write a key value into a file, a command line or the chat. Files hold variable
   names only. Do not read the developer's key variables.
-- Never move `listen` off a loopback address. The gateway refuses to start if you do.
+- Never move `listen` off a loopback address or set `allow_remote` unless the developer
+  asks to share the gateway. It serves plain HTTP.
 - Never run `relayorb gateway reconcile` unless the developer asks for it and has checked
   the provider's charge for that request.
 - Never send a request that reaches a provider without the developer's explicit yes.

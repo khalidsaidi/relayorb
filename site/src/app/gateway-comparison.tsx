@@ -89,9 +89,9 @@ const gateways = [
       ["topStart", "One endpoint for your models", "The app sends its RelayOrb key and a model name or route."],
       ["topCenter", "Resolve the model", "RelayOrb’s Object Request Broker chooses the configured provider and model."],
       ["bottomStart", "Block requests over budget", "The app’s spending limit includes funds held for calls already in flight."],
-      ["bottomCenter", "Reserve before forwarding", "RelayOrb uses model prices, the context limit, and the requested output cap."],
+      ["bottomCenter", "Reserve before forwarding", "RelayOrb uses the model’s prices, the size of the prompt and the output limit."],
       ["topEnd", "Send to one model", "The selected OpenAI or Claude model streams its reply. The other route stays idle."],
-      ["bottomEnd", "Settle from reported tokens", "Record the cost and release unused funds. Keep the hold if usage is missing."],
+      ["bottomEnd", "Settle from reported tokens", "Record the cost and release unused funds. If usage is missing, charge a high estimate."],
     ],
   },
 ] as const;

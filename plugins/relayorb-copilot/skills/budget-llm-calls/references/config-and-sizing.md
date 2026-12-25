@@ -4,27 +4,39 @@
 
 `relayorb.json` is read by `relayorb gateway serve --config relayorb.json`. The bundled
 [example](../assets/relayorb.example.json) is a copy of
-`site/public/gateway.example.json` from RelayOrb 0.4.0. Unknown fields are refused
+`site/public/gateway.example.json` from RelayOrb 0.5.0. Unknown fields are refused
 ("invalid gateway config at line L, column C"), and JSON has no comments, so the file
 cannot carry notes.
 
 | Field | Meaning |
 |---|---|
-| `listen` | Loopback address and port. Default `127.0.0.1:8787` |
+| `listen` | Address and port. Default `127.0.0.1:8787` |
+| `allow_remote` | Optional. Must be true to listen beyond loopback |
+| `admin_key_env` | Optional. Name of the variable holding the dashboard's admin key |
 | `apps.<name>.key_env` | Name of the variable holding this app's key. Each app needs a different key value |
 | `apps.<name>.allowed_routes` | Route aliases this app may use. Each must exist under `routes` |
 | `apps.<name>.requests_per_minute` | Admitted requests allowed in any 60 seconds. Greater than 0 |
-| `apps.<name>.budget_micros` | Lifetime budget in USD micros. 1 dollar is 1,000,000. Greater than 0 |
-| `routes.<alias>.provider` | `openai` or `anthropic` |
-| `routes.<alias>.model` | The provider's model ID |
-| `routes.<alias>.key_env` | Name of the variable holding the provider key |
+| `apps.<name>.budget_micros` | Lifetime budget in USD micros. 1 dollar is 1,000,000. At least one budget is required |
+| `apps.<name>.daily_budget_micros`, `monthly_budget_micros` | Optional budgets for each UTC day and month |
+| `apps.<name>.cache_ttl_seconds` | Optional. Answers identical requests from memory for this long |
+| `routes.<alias>.provider` | `openai`, `anthropic`, `azure`, `bedrock` or `vertex` |
+| `routes.<alias>.model` | The provider's model ID, or the Azure deployment name |
+| `routes.<alias>.key_env` | Name of the variable holding the provider key. Not used by `vertex`; optional for `bedrock` and local servers |
+| `routes.<alias>.base_url` | Required for `azure`. Optional for other servers that speak the provider's API; include `/v1` for OpenAI-style ones |
+| `routes.<alias>.region`, `project` | `bedrock` needs `region`; `vertex` needs `project` |
+| `routes.<alias>.retries`, `cooldown_seconds`, `fallbacks` | Optional. Default 1, 30 and none |
+| `routes.<alias>.max_web_searches` | Optional. Default 3; 0 turns web search off |
 | `routes.<alias>.context_tokens` | The model's documented context window |
 | `routes.<alias>.max_output_tokens` | Largest output cap a request may ask for; at most `context_tokens` |
-| `routes.<alias>.prices.input_micros_per_million` | USD micros per million input tokens. Greater than 0 |
-| `routes.<alias>.prices.output_micros_per_million` | USD micros per million output tokens. Greater than 0 |
+| `routes.<alias>.prices.input_micros_per_million` | USD micros per million input tokens. Greater than 0, unless the route has a `base_url` |
+| `routes.<alias>.prices.output_micros_per_million` | USD micros per million output tokens. The same rule applies |
 | `routes.<alias>.prices.cache_read_micros_per_million` | Optional. Price of cached input |
-| `routes.<alias>.prices.cache_write_micros_per_million` | Optional. Price of writing to the cache |
-| `routes.<alias>.cache_prompt` | Optional, Anthropic routes only. Needs both cache prices |
+| `routes.<alias>.prices.cache_write_micros_per_million` | Optional. Price of writing to the cache. 1.25 times the input price when unset |
+| `routes.<alias>.prices.cache_write_1h_micros_per_million` | Optional. Price of one-hour cache writes. Twice the input price when unset |
+| `routes.<alias>.prices.web_search_micros_per_call` | Optional. Default 10,000 |
+| `routes.<alias>.prices.long_context` | Optional. `above_input_tokens` and the rates that apply to the whole request past it |
+| `routes.<alias>.cache_prompt` | Optional, Claude routes only. Needs both cache prices |
+| `pools.<name>` | Optional. `routes` maps route names to weights; `fallbacks` lists routes to try after them |
 
 A provider price of $0.75 per million tokens is `750000`.
 
@@ -34,16 +46,16 @@ A provider price of $0.75 per million tokens is `750000`.
   for example `RELAYORB_WORKER_KEY`. The developer generates each value with
   `openssl rand -hex 32` and sets it in the shell that starts the gateway and in that
   service's environment.
-- **One route per model in use.** Use a short alias that says what the route is for, and
-  do not give two routes the same `model` within one app's `allowed_routes`: the gateway
-  refuses that as ambiguous. An alias must not equal another route's model ID.
+- **One route per model in use.** Use a short alias that says what the route is for. An
+  app may request a route by alias or by model ID; an alias wins.
 - **`max_output_tokens`** is the largest cap any call site of that route sends. A request
   asking for more is refused. A request with no cap is given this value, and held for
   it, so do not leave it at a model maximum the code never needs.
-- **`context_tokens`** is the provider's documented context window. The gateway does not
-  count prompt tokens before sending; it relies on this number as the upper bound.
+- **`context_tokens`** is the provider's documented context window. It
+  caps what a prompt can be held for, so a number that is too low weakens the budget.
 - **Prices and windows are never guessed.** Ask the developer for the provider's price
-  page values. Until you have them, write `0`. The gateway then refuses to start
+  page values. Until you have them, write `0`. On a route without a
+  `base_url`, the gateway then refuses to start
   ("token prices must be positive for input and output and nonnegative for cache", or
   "route R has a missing model, credential variable or invalid token limits"), and
   `size_budget.py` names the unfilled field.
@@ -55,32 +67,37 @@ Before a request is sent, the gateway holds this amount against the app's budget
 (`Prices::reserve` in `crates/relayorb/src/gateway/config.rs`):
 
 ```text
+input   = min(context_tokens, bytes of the request body + 2,048)
 ceiling = max(input price, cache read price, cache write price)
-hold    = ceil((context_tokens × ceiling + output cap × output price) / 1,000,000)
+hold    = ceil((input × ceiling + output cap × output price) / 1,000,000)
 ```
 
-The output cap is the request's `max_completion_tokens` or `max_tokens`, or the route's
-`max_output_tokens` when the request has none. The request is admitted only if
+- Documents, stored conversations, and images on routes other than Claude hold the whole
+  `context_tokens`. A Claude image adds 4,784 tokens.
+- Allowed web searches multiply the input, because the model rereads it after each one,
+  and add 20,000 tokens per result and the search fee.
+- The output cap is the request's own limit, or the route's `max_output_tokens`.
+- `long_context` rates apply when the input passes their threshold.
+
+The request is admitted only if, for every budget the app has,
 
 ```text
-spent + held by other requests + hold ≤ budget_micros
+spent in the period + held by other requests + hold ≤ budget
 ```
 
 When the provider reports usage, the hold is replaced by the actual cost.
 
 ## Worked example
 
-In the bundled example, the `claude` route has a 1,000,000-token window, a cache write
-price of 2,500,000 and an output price of 10,000,000 with a 1,024-token cap:
+In the bundled example, the `claude` route has a cache write price of 2,500,000 and an
+output price of 10,000,000 with a 1,024-token cap. A request body of 8,000 bytes holds
 
 ```text
-hold = (1,000,000 × 2,500,000 + 1,024 × 10,000,000) / 1,000,000 = 2,510,240 micros
+hold = ((8,000 + 2,048) × 2,500,000 + 1,024 × 10,000,000) / 1,000,000 = 35,360 micros
 ```
 
-That is $2.51 held for each in-flight request, against a budget of 5,000,000. One
-request fits. A second concurrent request needs 5,020,480 and gets `402 over_budget`,
-although neither request may cost more than a few cents. The `openai` route holds
-304,608 micros.
+That is about 4 cents. A prompt that fills the 1,000,000-token window holds 2,510,240
+micros, $2.51, so a budget of 5,000,000 admits only one of those at a time.
 
 ## Running the sizer
 
@@ -89,13 +106,26 @@ python3 scripts/size_budget.py relayorb.json --app my-app=3
 ```
 
 ```text
-app my-app: budget 5000000 micros ($5.000000), spent 0, held 0
-  route openai: holds 304608 micros ($0.304608) per in-flight request
-  route claude: holds 2510240 micros ($2.510240) per in-flight request
+app my-app: lifetime budget 5000000 micros ($5.000000), spent 0, held 0
+  route openai: holds up to 379608 micros ($0.379608) per in-flight request
+  route claude: holds up to 2510240 micros ($2.510240) per in-flight request
   admits 1 concurrent request(s) on its most expensive route (claude)
   concurrency 3 needs a budget of at least 7530720 micros ($7.530720): TOO SMALL by 2530720 micros
 ```
 
+With `--prompt-bytes 8000`, the same app fits:
+
+```text
+app my-app: lifetime budget 5000000 micros ($5.000000), spent 0, held 0
+  route openai: holds up to 14028 micros ($0.014028) per in-flight request
+  route claude: holds up to 35360 micros ($0.035360) per in-flight request
+  admits 141 concurrent request(s) on its most expensive route (claude)
+  concurrency 3 needs a budget of at least 106080 micros ($0.106080): OK, 4893920 micros can be spent before this concurrency is denied
+```
+
+- `--prompt-bytes N` is the size of the largest request body the code sends. Leave it out
+  when prompts have no known bound.
+- `--searches N` counts hosted web searches one request may run.
 - `--concurrency N` sets one number for every app; `--app NAME=N` sets it per app.
 - `--usage FILE` takes the output of `relayorb gateway usage --config relayorb.json
   --json` and counts what the ledger has already spent and still holds, which is what
@@ -109,7 +139,7 @@ route at the route's full output cap. The minimum it prints only admits the requ
 the budget must also cover what the developer wants to spend. With the `OK` verdict it
 prints how much can be spent before that concurrency starts to be denied.
 
-When the result is `TOO SMALL`, the options are: raise `budget_micros`; lower the
+When the result is `TOO SMALL`, the options are: raise the budget; lower the
 concurrency in the code; lower `max_output_tokens`; or move the service to a model with
 a smaller window or lower price. Lowering `context_tokens` below the real window is not
 an option.

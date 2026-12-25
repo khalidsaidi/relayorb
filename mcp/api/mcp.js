@@ -79,7 +79,7 @@ function createServer() {
         held_micros: exactMicros,
         required_micros: positiveMicros,
       }),
-      budget_micros: positiveMicros.optional().describe("Proposed total budget in USD micros, as a decimal string."),
+      budget_micros: positiveMicros.optional().describe("Proposed budget in USD micros, as a decimal string."),
       requests_per_minute: requestRate.optional().describe("Proposed requests-per-minute cap."),
     }),
     annotations: { ...readOnly, title: replayTitle },
@@ -87,7 +87,7 @@ function createServer() {
 
   server.registerTool("build_gateway_config", {
     title: buildTitle,
-    description: "Generate relayorb.json for one app using RelayOrb’s published example routes. Set a request rate and total spending budget. Returns configuration text with environment variable names so the developer can save and run it locally.",
+    description: "Generate relayorb.json for one app using RelayOrb’s published example routes. Set a request rate and lifetime spending budget. Returns configuration text with environment variable names so the developer can save and run it locally.",
     inputSchema: z.strictObject({
       app_name: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/).default("my-app")
         .describe("An app label such as support-bot. Use lowercase letters, digits and hyphens."),
@@ -95,7 +95,7 @@ function createServer() {
         .describe("Which routes from the published two-provider example to enable."),
       requests_per_minute: z.number().int().min(1).max(4_294_967_295).default(30),
       budget_micros: usdMicros.positive().default(5_000_000)
-        .describe("Total app budget in USD micros. One dollar equals 1,000,000 micros."),
+        .describe("Lifetime app budget in USD micros. One dollar equals 1,000,000 micros."),
     }),
     annotations: { ...readOnly, title: buildTitle, openWorldHint: true },
   }, async ({ app_name, routes, requests_per_minute, budget_micros }) => {
@@ -126,7 +126,7 @@ function createServer() {
 
   server.registerTool("estimate_gateway_reservation", {
     title: estimateTitle,
-    description: "Calculate the preflight reserve for a single model request from the route’s configured context limit and rates. Compare it with an app’s remaining budget when supplied. The result estimates the admission hold, while the provider bills from actual usage.",
+    description: "Calculate the most RelayOrb could reserve for a single model request, using the route’s full context limit, output cap and rates. Smaller prompts reserve less, and hosted web searches add to it. Compare it with an app’s remaining budget when supplied. The provider bills from actual usage.",
     inputSchema: z.strictObject({
       context_tokens: tokenCount.describe("The route’s configured context token limit."),
       max_output_tokens: tokenCount.describe("The route’s configured maximum output tokens."),
@@ -134,7 +134,8 @@ function createServer() {
       input_micros_per_million: usdMicros.positive(),
       output_micros_per_million: usdMicros.positive(),
       cache_read_micros_per_million: usdMicros.optional(),
-      cache_write_micros_per_million: usdMicros.optional(),
+      cache_write_micros_per_million: usdMicros.optional()
+        .describe("The route’s cache write rate. For OpenAI models without one, RelayOrb uses 1.25 times the input rate, so supply that."),
       remaining_micros: usdMicros.optional().describe("Budget remaining after existing spend and holds, from relayorb gateway usage."),
     }),
     annotations: { ...readOnly, title: estimateTitle },

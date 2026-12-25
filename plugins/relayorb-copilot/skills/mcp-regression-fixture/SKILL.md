@@ -9,7 +9,7 @@ description: Records a session of the stdio MCP server developed in this reposit
 message. `relayorb export` saves one session as a JSON file. `relayorb check` starts the
 server again, re-sends the recorded requests and compares the answers. This skill takes
 the MCP server developed in the current repository from "no fixture" to "CI fails when an
-answer changes". Everything here matches RelayOrb 0.4.0, the release
+answer changes". Everything here matches RelayOrb 0.5.0, the release
 `npm install -g @khalidsaidi/relayorb` installs.
 
 ## When to use
@@ -30,7 +30,7 @@ answer changes". Everything here matches RelayOrb 0.4.0, the release
 ## Inputs
 
 - The command that starts the server from a clean checkout, including its build step.
-- `relayorb` 0.4.0 (`relayorb --version`) on the developer's machine and in CI.
+- `relayorb` 0.5.0 (`relayorb --version`) on the developer's machine and in CI.
 - Where the repository keeps test fixtures. Default: `tests/fixtures/`.
 
 ## Procedure
@@ -89,7 +89,7 @@ answer changes". Everything here matches RelayOrb 0.4.0, the release
    build, using the repository's existing workflow file and conventions:
 
    ```yaml
-   - run: npm install -g @khalidsaidi/relayorb@0.4.0
+   - run: npm install -g @khalidsaidi/relayorb@0.5.0
    - run: relayorb check tests/fixtures/<name>-session.json -- <server command>
    ```
 

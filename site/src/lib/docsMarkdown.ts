@@ -1,21 +1,40 @@
 import {
+  audiences,
   cargoInstallCommand,
   ciExample,
+  claudeCodeSetup,
+  codexSetup,
   commands,
+  comparison,
+  comparisonDate,
+  dockerCommand,
   gatewayCommands,
+  gatewayProviders,
   gatewayRequest,
-  gatewayStartCommand,
   gatewayUsageCommand,
   installCommand,
+  keyCommands,
   links,
   mcpConfigExample,
   npmInstallCommand,
-  audiences,
+  poolExample,
+  quickstartCommand,
+  teamCommands,
 } from "@/lib/site";
 
 const commandList = [...gatewayCommands, ...commands]
   .map(command => `- \`${command.usage}\` — ${command.summary}`)
   .join("\n");
+
+const providerList = gatewayProviders
+  .map(provider => `- \`${provider.name}\`: ${provider.settings}`)
+  .join("\n");
+
+const comparisonTable = [
+  "| | RelayOrb | LiteLLM Proxy |",
+  "|---|---|---|",
+  ...comparison.map(row => `| ${row.join(" | ")} |`),
+].join("\n");
 
 const useCaseList = audiences
   .map((a, index) => `${index + 1}. **${a.who}.** ${a.problem} ${a.answer} \`${a.command}\``)
@@ -23,9 +42,9 @@ const useCaseList = audiences
 
 export const docsMarkdown = `# RelayOrb
 
-RelayOrb is an open-source local LLM gateway for OpenAI and Claude. It routes
-model calls, streams replies, and enforces per-app request rates and spending
-budgets. The same CLI can record and replay MCP tool calls.
+RelayOrb is an open-source, self-hosted LLM gateway with hard spending limits.
+Each person or app gets a key, allowed models, a request rate and a budget. The
+same CLI can record and replay MCP tool calls.
 
 - Website: https://relayorb.com
 - Source: ${links.github}
@@ -47,7 +66,7 @@ ${installCommand}
 
 The script downloads the prebuilt binary for your platform from GitHub Releases
 into \`~/.local/bin\`. Set \`RELAYORB_INSTALL_DIR\` to change it or
-\`RELAYORB_VERSION\` to pin a release such as \`v0.4.0\`.
+\`RELAYORB_VERSION\` to pin a release such as \`v0.5.0\`.
 
 Alternatives:
 
@@ -58,34 +77,94 @@ Alternatives:
   ${cargoInstallCommand}
   \`\`\`
 
-## Connect an app to the gateway
+## Start the gateway
 
-Save the [example configuration](https://relayorb.com/gateway.example.json) as
-\`relayorb.json\`. Set \`OPENAI_API_KEY\`, \`ANTHROPIC_API_KEY\`, and a separate
-\`RELAYORB_APP_KEY\` in your shell. Generate the app key with \`openssl rand -hex 32\`.
+Set \`OPENAI_API_KEY\`, \`ANTHROPIC_API_KEY\` or both, then run one of these.
 
 \`\`\`sh
-${gatewayStartCommand}
+${quickstartCommand}
 \`\`\`
 
-Set the same app key in a second terminal and send a request.
+\`\`\`sh
+${dockerCommand}
+\`\`\`
+
+Quickstart writes \`relayorb.json\` with current models and prices, then prints a
+key with a $20 daily budget and the dashboard address. Set \`RELAYORB_KEY\` to
+that key. Check the prices against your provider accounts, which bill you directly.
 
 \`\`\`sh
 ${gatewayRequest}
 \`\`\`
 
-Use \`claude\` as the model to route to Anthropic. Add \`"stream": true\` and use
-\`curl -N\` to stream the reply. \`GET /v1/models\` lists routes available to the app key.
+Claude Code:
+
+\`\`\`sh
+${claudeCodeSetup}
+\`\`\`
+
+Codex, in \`~/.codex/config.toml\`:
+
+\`\`\`toml
+${codexSetup}
+\`\`\`
+
+The gateway serves \`/v1/chat/completions\`, \`/v1/responses\`, \`/v1/messages\`,
+\`/v1/embeddings\` and \`/v1/models\`. Hosted web search is priced and limited to 3
+searches a request. Hosted tools it can't price are refused.
+
+### Keys and budgets
+
+\`\`\`sh
+${keyCommands}
+\`\`\`
+
+Budgets can be daily, monthly and lifetime, in UTC. Before each call the gateway
+reserves the most it could cost and refuses it with status 402 if that doesn't
+fit. Reported usage then replaces the reservation. A cancelled request settles
+itself with a high estimate, which \`relayorb gateway reconcile\` can correct.
 
 \`\`\`sh
 ${gatewayUsageCommand}
 \`\`\`
 
-Check the configured model limits and prices against your provider accounts.
-RelayOrb reserves part of each app's budget before forwarding the request and
-settles using provider-reported usage. An unresolved request retains its
-reservation across restarts until reconciled. Providers bill you directly. The
-gateway ledger stores usage and cost metadata in \`~/.relayorb/gateway.db\`.
+### Share it with a team
+
+\`\`\`sh
+${teamCommands}
+\`\`\`
+
+Without \`--allow-remote\`, only your own machine can connect. The dashboard at
+\`/admin\` needs the admin key. RelayOrb speaks plain HTTP, so put it behind a TLS
+proxy or on a private network.
+
+### Providers
+
+Routes in \`relayorb.json\` name a provider, a model, token limits and prices in
+USD micros per million tokens. See the
+[example configuration](https://relayorb.com/gateway.example.json).
+
+${providerList}
+
+### Load balancing and fallbacks
+
+\`\`\`json
+${poolExample}
+\`\`\`
+
+Use the pool name as the model. Temporary failures are retried once by default,
+then the next route and the fallbacks are tried. \`--cache-ttl 600\` on a key
+answers repeated identical requests from memory at no cost.
+
+The ledger in \`~/.relayorb/gateway.db\` stores usage and cost metadata, never
+prompts or responses.
+
+## RelayOrb vs LiteLLM
+
+LiteLLM is broader and more mature. RelayOrb is smaller to run and stricter
+about spending. Checked against LiteLLM 1.115 on ${comparisonDate}.
+
+${comparisonTable}
 
 ## How MCP recording works
 

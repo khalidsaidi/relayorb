@@ -1,98 +1,171 @@
 # RelayOrb
 
-**A local LLM gateway for OpenAI and Claude.** Give each app one endpoint, its own key, allowed model routes, a request rate limit, and a spending budget.
+**A self-hosted LLM gateway with hard spending limits.** Give each app or teammate one endpoint and their own key, allowed models, request rate and budget. It runs as one binary with a SQLite file, so there is no database or cache server to operate.
 
 ## Gateway
 
-The gateway uses your OpenAI and Anthropic API keys. Your providers bill you directly. RelayOrb stores usage and cost estimates in local SQLite and leaves keys, prompts, and responses out of the gateway ledger.
+### Quickstart
 
-1. Install `npm install -g @khalidsaidi/relayorb`.
-2. Save [gateway.example.json](https://relayorb.com/gateway.example.json) as `relayorb.json`. Check the configured [OpenAI model limits and prices](https://developers.openai.com/api/docs/models/gpt-5.4-mini) and [Claude model limits and prices](https://platform.claude.com/docs/en/models/sonnet-5-5/overview) against your accounts.
-3. Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and an app key in `RELAYORB_APP_KEY`. Generate the app key with `openssl rand -hex 32`.
-4. Run `relayorb gateway serve --config relayorb.json`.
+With `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or both set:
 
 ```bash
-curl -sS http://127.0.0.1:8787/v1/chat/completions \
-  -H "Authorization: Bearer $RELAYORB_APP_KEY" \
+npx @khalidsaidi/relayorb gateway quickstart
+```
+
+Or with Docker:
+
+```bash
+docker run -p 127.0.0.1:8787:8787 -v relayorb:/data \
+  -e OPENAI_API_KEY -e ANTHROPIC_API_KEY ghcr.io/khalidsaidi/relayorb
+```
+
+It writes `relayorb.json` with current models and prices, then prints a key with a $20 daily budget, the commands for Claude Code and Codex, and the dashboard address. Check the prices against your provider accounts before you rely on them. Your providers bill you directly.
+
+```bash
+curl http://127.0.0.1:8787/v1/chat/completions \
+  -H "Authorization: Bearer $RELAYORB_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"openai","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_completion_tokens":64}'
+  -d '{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"Say hello."}]}'
 ```
 
-Use `"model":"claude"` to switch providers. Use `"stream":true` and `curl -N` for streaming. The API accepts text, user images, client-side function tools, JSON schema output, and reasoning effort. `GET /v1/models` lists allowed aliases and model names for the supplied app key.
+### What it serves
+
+| Endpoint | For |
+|---|---|
+| `/v1/chat/completions` | OpenAI SDKs, on every provider |
+| `/v1/responses` | Codex and OpenAI SDKs, on `openai` and `azure` routes |
+| `/v1/messages`, `/v1/messages/count_tokens` | Claude Code and Anthropic SDKs, on routes to Claude |
+| `/v1/embeddings` | Embedding models on OpenAI-style routes |
+| `/v1/models` | The routes a key may use |
+
+### Claude Code
 
 ```bash
-relayorb gateway usage --config relayorb.json --app my-app
-relayorb gateway usage --config relayorb.json --json
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=$RELAYORB_KEY claude
 ```
 
-Budgets are total USD micros per app. Requests count toward a rolling 60-second rate limit after admission. RelayOrb reserves funds for each call from the size of its prompt plus the requested output cap, at the highest input rate that could apply. The estimate runs high, because it counts each byte as a token. It never exceeds `context_tokens`, which should be the provider's documented context limit. Documents, and images outside the Claude API, reserve that whole limit. Reported usage releases the unused portion. Unresolved reservations remain held across restarts. Once you know the provider charge, settle an unresolved request with `relayorb gateway reconcile <request-id> --cost-micros <amount>`.
+Default settings work, including web search. The gateway needs routes for the models Claude Code asks for, which quickstart sets up.
 
-### Use Claude Code or an Anthropic SDK
+### Codex
 
-The gateway also serves Anthropic's `/v1/messages`, including streaming and token counting, on routes with the `anthropic` provider.
-
-```bash
-export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
-export ANTHROPIC_AUTH_TOKEN="$RELAYORB_APP_KEY"
-export ANTHROPIC_MODEL=claude-sonnet-5-5
-export ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-sonnet-5-5
-claude
-```
-
-Use the full model IDs from your routes, because Claude Code gives names such as `sonnet` its own meaning. Give the route a `max_output_tokens` that suits an agent, such as `32000`, and the app a higher `requests_per_minute`. Larger output requests are lowered to the route's cap.
-
-RelayOrb refuses options its token prices don't cover: web search and other server tools, fast mode, regional inference, and server-side compaction. If you cancel a Claude response, it charges the reported input and a high estimate of the output received. If you cancel while Claude is thinking, the reservation is held until you reconcile it.
-
-### Use Codex, the Responses API or embeddings
-
-Routes with the `openai` provider also serve `/v1/responses` and `/v1/embeddings`. For Codex, add this to `~/.codex/config.toml`:
+Add this to `~/.codex/config.toml` and set `RELAYORB_KEY`:
 
 ```toml
-model = "gpt-5.4-mini-2026-03-17"
 model_provider = "relayorb"
-web_search = "disabled"
 
 [model_providers.relayorb]
 name = "RelayOrb"
 base_url = "http://127.0.0.1:8787/v1"
-env_key = "RELAYORB_APP_KEY"
+env_key = "RELAYORB_KEY"
 wire_api = "responses"
+supports_standalone_web_search = true
 ```
 
-Hosted tools such as web search, background responses and server-side compaction are refused because token prices don't cover them. A cancelled OpenAI stream reports no usage, so its reservation is held until you reconcile it. An embeddings route still needs a positive `output_micros_per_million`, which is never charged.
+### Keys and budgets
 
-### Use other providers
+Create, change and revoke keys while the gateway runs:
 
-Set `base_url` on a route to use any server with an OpenAI-compatible or Anthropic-compatible API, such as OpenRouter, Groq, vLLM or Ollama. OpenAI-style URLs include `/v1`. A local server can omit `key_env` and use prices of `0`.
+```bash
+relayorb gateway key create alice --daily-usd 10 --monthly-usd 100 --route claude-sonnet-5-6 --route gpt-6.1-terra
+relayorb gateway key update alice --daily-usd 20
+relayorb gateway key revoke alice
+relayorb gateway key list
+relayorb gateway usage
+```
+
+A key can have a daily, monthly and lifetime budget, and a request must fit all of them. Days and months follow UTC. Keys are stored as hashes. You can also define apps in the config file, with their keys in environment variables, as in [gateway.example.json](https://relayorb.com/gateway.example.json).
+
+Before each call, RelayOrb reserves the most it could cost, from the size of the prompt, the output limit and the allowed web searches. If that doesn't fit the budget, the call is refused with status 402. When the provider reports usage, the actual cost replaces the reservation. This is why concurrent requests, retries and restarts can't push a key over its budget. It relies on the prices and limits in your config being right.
+
+A cancelled request settles by itself. Providers often report no usage for one, so RelayOrb charges a high estimate and marks it `interrupted_estimate`. If the provider's bill shows less, correct it with `relayorb gateway reconcile <request-id> --cost-micros <amount>`.
+
+### Team mode
+
+By default only your own machine can reach the gateway. To share it, choose an address and allow remote connections:
+
+```bash
+export RELAYORB_ADMIN_KEY="$(openssl rand -hex 32)"
+relayorb gateway quickstart --listen 0.0.0.0:8787 --allow-remote
+```
+
+The dashboard at `/admin` shows spend, keys and requests, and can create, edit and revoke keys. It needs the admin key, which can't make model calls. With `gateway serve`, name the variable in the config as `"admin_key_env": "RELAYORB_ADMIN_KEY"`. RelayOrb speaks plain HTTP, so put it behind a TLS proxy or a private network.
+
+### Providers
+
+| `provider` | Route settings | Credentials |
+|---|---|---|
+| `openai` | | `key_env` |
+| `anthropic` | | `key_env` |
+| `azure` | `base_url` of the resource, deployment name as `model` | `key_env` |
+| `bedrock` | `region` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optional `AWS_SESSION_TOKEN`, or a Bedrock API key in `key_env` |
+| `vertex` | `project`, optional `region` | Google Application Default Credentials |
+| `openai` or `anthropic` with `base_url` | Any compatible server, such as OpenRouter, Groq, vLLM or Ollama | `key_env`, optional for local servers |
 
 ```json
-"local": {
-  "provider": "openai",
-  "base_url": "http://127.0.0.1:11434/v1",
-  "model": "your-local-model",
-  "context_tokens": 32768,
-  "max_output_tokens": 4096,
-  "prices": { "input_micros_per_million": 0, "output_micros_per_million": 0 }
+"claude-on-bedrock": {
+  "provider": "bedrock",
+  "region": "us-east-1",
+  "model": "<your Bedrock model or inference profile ID>",
+  "context_tokens": 1000000,
+  "max_output_tokens": 32000,
+  "prices": { "input_micros_per_million": 2000000, "output_micros_per_million": 10000000 }
 }
 ```
 
-### Retries and fallbacks
+Prices are USD micros per million tokens, so $2.00 is `2000000`. Optional prices cover cache reads, five-minute and one-hour cache writes, web searches and long-context rates.
+
+### Load balancing, retries and fallbacks
 
 ```json
-"openai": { "retries": 2, "fallbacks": ["claude", "local"], ... }
+"pools": {
+  "fast": { "routes": { "openai-luna": 3, "azure-luna": 1 }, "fallbacks": ["claude-haiku-5-5"] }
+}
 ```
 
-After a connection failure, a timeout, a rate limit or a provider outage, RelayOrb retries the route (once by default), then tries each fallback in order. The app must be allowed to use every fallback. Errors such as a bad key or an invalid request are returned immediately. Each attempt reserves its own funds, so retries can't exceed the budget, and the whole request counts once toward the rate limit. The `x-relayorb-route` response header names the route that answered. A stream that fails partway isn't retried.
+Use a pool name as the model. Requests are spread by weight. A route that fails is tried last for `cooldown_seconds`, 30 by default. After a connection failure, timeout, rate limit or outage, RelayOrb retries the route once by default (`retries`), then moves to the next route and the fallbacks. Every attempt reserves its own funds. The `x-relayorb-route` response header names the route that answered. A stream that fails partway isn't retried.
+
+### Response cache
+
+Off by default. Turn it on for a key with `--cache-ttl 600`, or for an app with `"cache_ttl_seconds": 600`. A repeat of the identical request by the same key is then answered from memory at no cost, streaming included, and marked with `x-relayorb-cache: hit`. Cached answers are never written to disk.
+
+### What it refuses
+
+RelayOrb rejects what it can't price, so nothing runs outside the budget: hosted tools other than web search, fast mode, regional inference, background responses and server-side compaction. A route allows 3 web searches per request; change that with `max_web_searches`, or set it to `0`.
+
+### Privacy
+
+The ledger keeps times, routes, token counts and costs. It never holds prompts, responses or provider keys.
+
+## RelayOrb vs LiteLLM
+
+[LiteLLM](https://docs.litellm.ai/docs/) is broader and more mature. RelayOrb is smaller to run and stricter about spending. Checked against LiteLLM v1.115 on December 25, 2026.
+
+| | RelayOrb | LiteLLM Proxy |
+|---|---|---|
+| Providers | OpenAI, Anthropic, Azure OpenAI, Bedrock and Vertex, plus compatible servers | 100+ |
+| Endpoints | Chat, Responses, Messages, embeddings | Those, plus images, audio, rerank, batches and more |
+| To run it with keys and budgets | One binary or a 39 MB image, with a SQLite file | Python service or image, [with PostgreSQL](https://docs.litellm.ai/docs/proxy/virtual_keys) |
+| More than one instance | No, one process per ledger | Yes, [with Redis](https://docs.litellm.ai/docs/proxy/prod) |
+| Budgets | Per key: daily, monthly, lifetime | Per key, user, team, organization and more, with custom periods |
+| Cost reserved before each call | Always. Calls it can't price are refused | [Yes](https://github.com/BerriAI/litellm/blob/main/litellm/proxy/spend_tracking/budget_reservation.py), except for models without a known price. If its counters are unavailable, calls go through unless you turn on `fail_closed_budget_enforcement` |
+| Prices | You set them; quickstart fills in current OpenAI and Claude models | Maintained list for its supported models |
+| Load balancing, retries, fallbacks | Weighted, with cooldown | More strategies, including latency and usage based |
+| Cache | Exact match, in memory | Exact and semantic, with Redis, S3 and others |
+| Guardrails, MCP gateway | No | Yes |
+| SSO, audit logs | No | [Enterprise license](https://docs.litellm.ai/docs/enterprise); SSO is free for up to 5 users |
+| License | Apache-2.0 | MIT, except its enterprise directory |
+
+Choose LiteLLM for many providers, several instances, SSO or guardrails. Choose RelayOrb when a small team wants Claude Code, Codex and its own apps under firm budgets without running a database.
 
 ### Replay a blocked request
 
-The gateway records the budget, spend, holds, and request count when it denies a call for budget or rate. With this source build running, export the latest denial for your app:
+When a call is denied for budget or rate, the gateway records the limits, spend, holds and request count. Export the latest denial for an app:
 
 ```sh
-cargo run --quiet --bin relayorb -- gateway export-denial --app my-app
+relayorb gateway export-denial --app my-app
 ```
 
-To select a specific denial, pass `--request-id` with the value from the request's `x-relayorb-request-id` response header. The exported JSON contains only the decision, limits, counts, and money amounts. Hand it to the RelayOrb MCP tool `replay_gateway_denial` to check whether a proposed app budget or rate limit would have changed that decision. The replay keeps the recorded conditions and makes no model calls.
+To select a specific denial, pass `--request-id` with the value from the `x-relayorb-request-id` response header. The JSON contains only the decision, limits, counts and money amounts. Hand it to the RelayOrb MCP tool `replay_gateway_denial` to check whether another budget or rate limit would have changed the decision. The replay makes no model calls.
 
 ## MCP recording
 
@@ -113,7 +186,14 @@ The [GitHub Copilot plugin](plugins/relayorb-copilot) works in your own reposito
 <!-- tested:start -->
 ## Tested
 
-RelayOrb 0.4.0 was verified with live requests to both providers. The [0.4.0 compatibility run](https://github.com/khalidsaidi/relayorb/actions/runs/47450459240) passed on five platforms.
+RelayOrb 0.5.0 was tested on December 25, 2026 with paid requests, and each recorded cost was compared with the usage the provider reported at its published prices.
+
+| Live test | Result |
+|---|---|
+| OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex | Passed, streaming and not |
+| Claude Code 2.1.358 and Codex 0.179.0, default models | Tool calls, streaming, web search and cancellation passed |
+| 80 concurrent requests against a $0.02 budget, and a forced kill with 29 in flight | Budget held |
+| Bedrock, Claude on Vertex, OpenRouter | **Not live tested.** No working account was available. Bedrock signing is checked against AWS's published test vector, and all three are tested against mock servers |
 
 ### Historical MCP results
 

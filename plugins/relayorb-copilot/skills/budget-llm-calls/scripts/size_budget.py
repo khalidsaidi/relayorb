@@ -23,24 +23,50 @@ class ConfigError(Exception):
     pass
 
 
-def reserve_micros(route):
-    """USD micros held for one in-flight request on this route.
+REQUEST_ALLOWANCE = 2_048
+SEARCH_RESULT_TOKENS = 20_000
 
-    Mirrors Prices::reserve in crates/relayorb/src/gateway/config.rs:
-    the whole context window at the highest of the input, cache-read and
-    cache-write rates, plus the output cap at the output rate, rounded up.
+
+def _rate_table(prices):
+    """Highest input rate and the output rate, with the gateway's default cache rates."""
+    base = prices["input_micros_per_million"]
+    write = prices.get("cache_write_micros_per_million")
+    if write is None:
+        write = (base * 5 + 3) // 4
+    read = prices.get("cache_read_micros_per_million")
+    return max(base, read or 0, write), prices["output_micros_per_million"]
+
+
+def reserve_micros(route, prompt_bytes=None, searches=0):
+    """Most USD micros one in-flight request can hold on this route.
+
+    Mirrors Prices::reserve in crates/relayorb/src/gateway/config.rs. Without
+    prompt_bytes it assumes a prompt that fills the context window. With it, each
+    byte of the request body counts as a token, as in the gateway. Long-context
+    rates apply once the input passes their threshold. One-hour cache writes
+    cost more than this covers.
     """
+    tokens = route["context_tokens"]
+    if prompt_bytes is not None:
+        tokens = min(tokens, prompt_bytes + REQUEST_ALLOWANCE)
+    tokens = tokens * (searches + 1) + SEARCH_RESULT_TOKENS * searches * (searches + 1) // 2
     prices = route["prices"]
-    input_ceiling = max(
-        prices["input_micros_per_million"],
-        prices.get("cache_read_micros_per_million") or 0,
-        prices.get("cache_write_micros_per_million") or 0,
+    tables = [_rate_table(prices)]
+    long = prices.get("long_context")
+    if long and tokens > long["above_input_tokens"]:
+        tables.append(_rate_table(long))
+    total = max(
+        tokens * rate + route["max_output_tokens"] * output for rate, output in tables
     )
-    total = (
-        route["context_tokens"] * input_ceiling
-        + route["max_output_tokens"] * prices["output_micros_per_million"]
-    )
-    return (total + MILLION - 1) // MILLION
+    fee = prices.get("web_search_micros_per_call")
+    return (total + MILLION - 1) // MILLION + searches * (10_000 if fee is None else fee)
+
+
+BUDGETS = {
+    "budget_micros": "lifetime",
+    "daily_budget_micros": "daily",
+    "monthly_budget_micros": "monthly",
+}
 
 
 def _positive_int(value):
@@ -65,6 +91,8 @@ def check_route(name, route):
                 f"route {name}: {field} is not filled in; "
                 "copy it from the provider's price page"
             )
+    if not isinstance(prices.get("long_context") or {}, dict):
+        raise ConfigError(f"route {name}: long_context must be an object")
     for field in ("cache_read_micros_per_million", "cache_write_micros_per_million"):
         value = prices.get(field)
         if value is not None and (
@@ -73,7 +101,7 @@ def check_route(name, route):
             raise ConfigError(f"route {name}: {field} must be a nonnegative integer")
 
 
-def size(config, concurrency, usage=None):
+def size(config, concurrency, usage=None, prompt_bytes=None, searches=0):
     """Return one report per app. `concurrency` maps app name to a count."""
     apps = config.get("apps")
     routes = config.get("routes")
@@ -82,14 +110,21 @@ def size(config, concurrency, usage=None):
     reserves = {}
     for name, route in routes.items():
         check_route(name, route)
-        reserves[name] = reserve_micros(route)
+        reserves[name] = reserve_micros(route, prompt_bytes, searches)
     usage = usage or {}
     reports = []
     for name, app in apps.items():
-        budget = app.get("budget_micros") if isinstance(app, dict) else None
+        limits = {
+            field: app[field]
+            for field in BUDGETS
+            if isinstance(app, dict) and app.get(field) is not None
+        }
         allowed = app.get("allowed_routes") if isinstance(app, dict) else None
-        if not _positive_int(budget):
-            raise ConfigError(f"app {name}: budget_micros must be a positive integer")
+        if not limits or not all(_positive_int(limit) for limit in limits.values()):
+            raise ConfigError(
+                f"app {name}: set budget_micros, daily_budget_micros or "
+                "monthly_budget_micros to a positive integer"
+            )
         if not isinstance(allowed, list) or not allowed:
             raise ConfigError(f"app {name}: allowed_routes must list at least one route")
         unknown = [route for route in allowed if route not in reserves]
@@ -97,14 +132,23 @@ def size(config, concurrency, usage=None):
             raise ConfigError(f"app {name}: unknown route {unknown[0]}")
         worst_route = max(allowed, key=lambda route: reserves[route])
         worst = reserves[worst_route]
-        spent = usage.get(name, {}).get("spent_micros", 0)
-        held = usage.get(name, {}).get("reserved_micros", 0)
+        used = usage.get(name, {})
+        spending = {
+            "budget_micros": used.get("spent_micros", 0),
+            "daily_budget_micros": used.get("spent_today_micros", 0),
+            "monthly_budget_micros": used.get("spent_this_month_micros", 0),
+        }
+        # The budget with the least left is the one that refuses requests.
+        field = min(limits, key=lambda field: limits[field] - spending[field])
+        budget, spent = limits[field], spending[field]
+        held = used.get("reserved_micros", 0)
         wanted = concurrency.get(name, concurrency.get(None, 1))
         required = spent + held + wanted * worst
         free = budget - spent - held
         reports.append(
             {
                 "app": name,
+                "period": BUDGETS[field],
                 "budget_micros": budget,
                 "spent_micros": spent,
                 "held_micros": held,
@@ -130,13 +174,13 @@ def render(reports):
     lines = []
     for report in reports:
         lines.append(
-            f"app {report['app']}: budget {report['budget_micros']} micros "
+            f"app {report['app']}: {report['period']} budget {report['budget_micros']} micros "
             f"({usd(report['budget_micros'])}), spent {report['spent_micros']}, "
             f"held {report['held_micros']}"
         )
         for route, held in report["routes"].items():
             lines.append(
-                f"  route {route}: holds {held} micros ({usd(held)}) per in-flight request"
+                f"  route {route}: holds up to {held} micros ({usd(held)}) per in-flight request"
             )
         lines.append(
             f"  admits {report['max_concurrent_now']} concurrent request(s) on "
@@ -194,11 +238,25 @@ def main(argv=None):
         help="output of `relayorb gateway usage --json`, to count what the "
         "ledger has already spent and still holds",
     )
+    parser.add_argument(
+        "--prompt-bytes",
+        type=int,
+        help="size of the largest request body the code sends; without it, "
+        "every prompt is assumed to fill the context window",
+    )
+    parser.add_argument(
+        "--searches",
+        type=int,
+        default=0,
+        help="hosted web searches one request may run (default 0)",
+    )
     parser.add_argument("--json", action="store_true", help="print JSON")
     args = parser.parse_args(argv)
     try:
         if args.concurrency < 1:
             raise ConfigError("--concurrency must be at least 1")
+        if (args.prompt_bytes or 0) < 0 or args.searches < 0:
+            raise ConfigError("--prompt-bytes and --searches cannot be negative")
         with open(args.config, encoding="utf-8") as handle:
             config = json.load(handle)
         if not isinstance(config, dict):
@@ -208,7 +266,7 @@ def main(argv=None):
         if unknown:
             raise ConfigError(f"--app names an app that is not in the config: {unknown[0]}")
         usage = load_usage(args.usage) if args.usage else None
-        reports = size(config, concurrency, usage)
+        reports = size(config, concurrency, usage, args.prompt_bytes, args.searches)
     except (OSError, ValueError, KeyError, TypeError, ConfigError) as error:
         print(f"size_budget: {error}", file=sys.stderr)
         return 2
