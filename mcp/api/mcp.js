@@ -12,6 +12,7 @@ const replayTitle = "Replay a recorded RelayOrb denial";
 const exactMicros = z.string().regex(/^(0|[1-9][0-9]{0,18})$/)
   .refine(value => value.length < 19 || value <= "9223372036854775807", "Use a valid RelayOrb USD micros amount.");
 const positiveMicros = exactMicros.refine(value => value !== "0", "Use a positive amount.");
+const budgetPeriod = z.enum(["lifetime", "daily", "monthly"]);
 const requestRate = z.number().int().min(1).max(4_294_967_295);
 
 function result(value) {
@@ -28,9 +29,13 @@ function toolError(text) {
 function replayDenial({ receipt, budget_micros, requests_per_minute }) {
   const spentAndHeld = BigInt(receipt.spent_micros) + BigInt(receipt.held_micros);
   const required = spentAndHeld + BigInt(receipt.required_micros);
+  // A request has to fit every budget the app has. A free one always fits.
+  const needs = other => BigInt(other.spent_micros) + BigInt(receipt.held_micros) + BigInt(receipt.required_micros);
+  const free = receipt.required_micros === "0";
+  const blocking = (receipt.other_budgets ?? []).filter(other => !free && needs(other) > BigInt(other.budget_micros));
   const check = (budget, rate) => {
     if (receipt.requests_in_window >= rate) return "rate_limited";
-    if (required > BigInt(budget)) return "over_budget";
+    if (!free && (required > BigInt(budget) || blocking.length > 0)) return "over_budget";
     return "admitted";
   };
   const recorded = check(receipt.budget_micros, receipt.requests_per_minute);
@@ -43,6 +48,7 @@ function replayDenial({ receipt, budget_micros, requests_per_minute }) {
   return result({
     original: {
       outcome: recorded,
+      ...(receipt.period ? { budget_period: receipt.period } : {}),
       remaining_micros: (remaining > 0n ? remaining : 0n).toString(),
       required_reservation_micros: receipt.required_micros,
       spent_micros: receipt.spent_micros,
@@ -57,6 +63,9 @@ function replayDenial({ receipt, budget_micros, requests_per_minute }) {
     admission_requirements_at_recorded_state: {
       budget_micros: required.toString(),
       requests_per_minute: receipt.requests_in_window + 1,
+      ...(blocking.length === 0 ? {} : {
+        other_budgets: blocking.map(other => ({ period: other.period, budget_micros: needs(other).toString() })),
+      }),
     },
     scope: "The replay reuses the conditions recorded at denial time. It does not send a model request, predict the current balance, or change the gateway.",
   });
@@ -77,9 +86,15 @@ function createServer() {
         budget_micros: positiveMicros,
         spent_micros: exactMicros,
         held_micros: exactMicros,
-        required_micros: positiveMicros,
+        required_micros: exactMicros,
+        period: budgetPeriod.optional(),
+        other_budgets: z.array(z.strictObject({
+          period: budgetPeriod,
+          budget_micros: positiveMicros,
+          spent_micros: exactMicros,
+        })).max(2).optional(),
       }),
-      budget_micros: positiveMicros.optional().describe("Proposed budget in USD micros, as a decimal string."),
+      budget_micros: positiveMicros.optional().describe("Proposed amount for the budget the receipt reports, in USD micros, as a decimal string. Other budgets stay as recorded."),
       requests_per_minute: requestRate.optional().describe("Proposed requests-per-minute cap."),
     }),
     annotations: { ...readOnly, title: replayTitle },
@@ -126,7 +141,7 @@ function createServer() {
 
   server.registerTool("estimate_gateway_reservation", {
     title: estimateTitle,
-    description: "Calculate the most RelayOrb could reserve for a single model request, using the route’s full context limit, output cap and rates. Smaller prompts reserve less, and hosted web searches add to it. Compare it with an app’s remaining budget when supplied. The provider bills from actual usage.",
+    description: "Calculate the most RelayOrb could reserve for a single model request, using the route’s full context limit, output cap and rates. Include long_context rates when the route has them. Smaller prompts reserve less. Hosted web searches and one-hour cache writes can reserve more. Compare it with an app’s remaining budget when supplied. The provider bills from actual usage.",
     inputSchema: z.strictObject({
       context_tokens: tokenCount.describe("The route’s configured context token limit."),
       max_output_tokens: tokenCount.describe("The route’s configured maximum output tokens."),
@@ -136,6 +151,13 @@ function createServer() {
       cache_read_micros_per_million: usdMicros.optional(),
       cache_write_micros_per_million: usdMicros.optional()
         .describe("The route’s cache write rate. For OpenAI models without one, RelayOrb uses 1.25 times the input rate, so supply that."),
+      long_context: z.strictObject({
+        above_input_tokens: tokenCount,
+        input_micros_per_million: usdMicros.positive(),
+        output_micros_per_million: usdMicros.positive(),
+        cache_read_micros_per_million: usdMicros.optional(),
+        cache_write_micros_per_million: usdMicros.optional(),
+      }).optional().describe("The route’s long_context rates, which apply to the whole request past the threshold."),
       remaining_micros: usdMicros.optional().describe("Budget remaining after existing spend and holds, from relayorb gateway usage."),
     }),
     annotations: { ...readOnly, title: estimateTitle },
@@ -147,13 +169,21 @@ function createServer() {
     if (outputTokens > input.max_output_tokens) {
       return toolError("RelayOrb rejects requests above the route’s output cap. Lower the requested limit.");
     }
-    const inputRate = Math.max(
-      input.input_micros_per_million,
-      input.cache_read_micros_per_million ?? 0,
-      input.cache_write_micros_per_million ?? 0,
-    );
-    const weightedTotal = BigInt(input.context_tokens) * BigInt(inputRate)
-      + BigInt(outputTokens) * BigInt(input.output_micros_per_million);
+    const priced = rates => {
+      const inputRate = Math.max(
+        rates.input_micros_per_million,
+        rates.cache_read_micros_per_million ?? 0,
+        rates.cache_write_micros_per_million ?? 0,
+      );
+      const total = BigInt(input.context_tokens) * BigInt(inputRate)
+        + BigInt(outputTokens) * BigInt(rates.output_micros_per_million);
+      return { inputRate, total };
+    };
+    let { inputRate, total: weightedTotal } = priced(input);
+    if (input.long_context && input.context_tokens > input.long_context.above_input_tokens) {
+      const long = priced(input.long_context);
+      if (long.total > weightedTotal) ({ inputRate, total: weightedTotal } = long);
+    }
     const reservation = (weightedTotal + 999_999n) / 1_000_000n;
     if (reservation > BigInt(Number.MAX_SAFE_INTEGER)) {
       return toolError("The reservation exceeds the numeric range of this calculator. Check the configured units.");

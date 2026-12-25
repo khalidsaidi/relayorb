@@ -23,8 +23,8 @@ vLLM or Ollama.
 
 ## What cannot be priced
 
-On every endpoint, the gateway refuses hosted tools other than web search, fast mode and
-priority tiers, regional inference, background responses and server-side compaction. Web
+On every endpoint, the gateway refuses hosted tools other than web search, stored prompts, fast
+mode and priority tiers, regional inference, background responses and server-side compaction. Web
 search is limited to the route's `max_web_searches`, 3 by default.
 
 ## Chat completions

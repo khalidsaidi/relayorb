@@ -37,6 +37,19 @@ struct AdmissionReceipt {
     spent_micros: String,
     held_micros: String,
     required_micros: String,
+    /// Left out for a lifetime budget, the only kind before v0.5.0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    period: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    other_budgets: Vec<ReceiptBudget>,
+}
+
+/// Another budget of the same app that the request also had to fit.
+#[derive(Serialize)]
+struct ReceiptBudget {
+    period: &'static str,
+    budget_micros: String,
+    spent_micros: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -258,7 +271,9 @@ impl Ledger {
             .zip(tightest)
             .and_then(|(totals, tightest)| {
                 let (period, budget, spent) = tightest;
-                (remaining(totals, budget, spent) < i128::from(reserve)).then_some(period)
+                // Something free, such as a cached answer, fits even an overdrawn budget.
+                (reserve > 0 && remaining(totals, budget, spent) < i128::from(reserve))
+                    .then_some(period)
             });
         let (decision, outcome, held) = if rate_limited {
             (Admission::RateLimited(id.clone()), "rate_limited", None)
@@ -276,8 +291,18 @@ impl Ledger {
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![id, now, app_name, name, route.provider.name(), route.model, outcome, held, retry_of],
         )?;
-        if let Some((totals, (_, budget, spent))) = totals.zip(tightest).filter(|_| held.is_none())
+        if let Some((totals, (period, budget, spent))) =
+            totals.zip(tightest).filter(|_| held.is_none())
         {
+            let other_budgets = totals
+                .budgets(app)
+                .filter(|(other, ..)| *other != period)
+                .map(|(period, budget, spent)| ReceiptBudget {
+                    period,
+                    budget_micros: budget.to_string(),
+                    spent_micros: spent.to_string(),
+                })
+                .collect();
             let receipt = AdmissionReceipt {
                 schema: "relayorb.admission.v1",
                 outcome,
@@ -287,6 +312,8 @@ impl Ledger {
                 spent_micros: spent.to_string(),
                 held_micros: totals.held_micros.to_string(),
                 required_micros: reserve.to_string(),
+                period: Some(period).filter(|period| *period != "lifetime"),
+                other_budgets,
             };
             tx.execute(
                 "INSERT INTO gateway_admission_receipts (request_id, receipt) VALUES (?1, ?2)",

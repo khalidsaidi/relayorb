@@ -288,7 +288,7 @@ enum SendError {
     /// The provider can't have seen the request.
     NotSent(&'static str),
     /// The connection failed after the request may have arrived.
-    Lost,
+    Lost { timed_out: bool },
 }
 
 /// Puts a request into the form its platform expects and sends it.
@@ -369,7 +369,9 @@ async fn send(
         if err.is_connect() {
             SendError::NotSent("RelayOrb could not complete the connection to the model provider.")
         } else {
-            SendError::Lost
+            SendError::Lost {
+                timed_out: err.is_timeout(),
+            }
         }
     })
 }
@@ -410,16 +412,18 @@ pub async fn attempt(
     let response = match sent {
         Ok(response) => response,
         Err(failure) => {
+            // A request that already ran out of time would only run out, and be charged, again.
+            let same_route = !matches!(failure, SendError::Lost { timed_out: true });
             let (settled, message) = match failure {
                 SendError::NotSent(message) => {
                     (charge.not_charged("upstream_error").await, message)
                 }
-                SendError::Lost => (
+                SendError::Lost { .. } => (
                     charge
                         .settle(
                             "interrupted",
                             None,
-                            Estimate::hidden(&charge.route, started),
+                            Estimate::hidden(&charge.route, started, prepared.demand),
                         )
                         .await,
                     "RelayOrb lost the connection to the model provider.",
@@ -430,7 +434,7 @@ pub async fn attempt(
             }
             return Attempt {
                 response: error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
-                retry: retry(true),
+                retry: retry(same_route),
             };
         }
     };
@@ -466,7 +470,7 @@ pub async fn attempt(
                 .settle(
                     "interrupted",
                     None,
-                    Estimate::hidden(&charge.route, started),
+                    Estimate::hidden(&charge.route, started, prepared.demand),
                 )
                 .await;
             if settled.is_err() {
@@ -485,6 +489,9 @@ pub async fn attempt(
         }
     };
     let json = serde_json::from_slice::<Value>(&bytes).ok();
+    let answered = json
+        .as_ref()
+        .is_some_and(|value| value["error"].is_null() && value["status"] != "failed");
     let usage = match (&json, api) {
         // This endpoint reports no usage, so the cost is the fee for each query sent.
         (Some(_), Api::Search) => status.is_success().then(|| Usage {
@@ -495,7 +502,7 @@ pub async fn attempt(
         (None, _) => None,
     };
     let settlement = if status.is_success() {
-        let mut estimate = Estimate::hidden(&charge.route, started);
+        let mut estimate = Estimate::hidden(&charge.route, started, prepared.demand);
         estimate.output_tokens = estimate.output_tokens.max(bytes.len() as u64);
         charge.settle("completed", usage, estimate).await
     } else if usage.is_some() {
@@ -503,7 +510,7 @@ pub async fn attempt(
             .settle(
                 "provider_error",
                 usage,
-                Estimate::hidden(&charge.route, started),
+                Estimate::hidden(&charge.route, started, prepared.demand),
             )
             .await
     } else if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT
@@ -520,7 +527,7 @@ pub async fn attempt(
             .settle(
                 "interrupted",
                 None,
-                Estimate::hidden(&charge.route, started),
+                Estimate::hidden(&charge.route, started, prepared.demand),
             )
             .await
     };
@@ -555,7 +562,7 @@ pub async fn attempt(
             bytes
         };
         let content_type = HeaderValue::from_static("application/json");
-        if let Some(slot) = slot {
+        if let Some(slot) = slot.filter(|_| answered && usage.is_some()) {
             state.cache.insert(
                 slot.key,
                 slot.ttl,

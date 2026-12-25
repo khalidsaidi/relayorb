@@ -41,7 +41,7 @@ impl Cooldowns {
     /// Routes that are cooling down go last rather than away, so a request always gets a try.
     pub fn order<'a>(&self, config: &'a Config, target: &Target<'a>) -> Vec<(&'a str, &'a Route)> {
         let mut names = draw(target.primary.clone(), || Uuid::new_v4().as_u128());
-        names.extend(target.fallbacks.iter().map(String::as_str));
+        names.extend(&target.fallbacks);
         let (cooling, ready): (Vec<_>, Vec<_>) =
             names.into_iter().partition(|name| self.active(name));
         ready

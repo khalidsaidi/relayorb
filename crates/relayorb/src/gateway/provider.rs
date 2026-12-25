@@ -53,7 +53,7 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
     media(&body["system"], &mut images, &mut unbounded);
     media(&body["input"], &mut images, &mut unbounded);
     // These add stored context whose size isn't visible in the request.
-    unbounded |= ["previous_response_id", "conversation", "prompt"]
+    unbounded |= ["previous_response_id", "conversation"]
         .iter()
         .any(|field| !body[*field].is_null());
     // Claude is the same model on every cloud, but a compatible server can run anything.
@@ -175,6 +175,10 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
         data.get("prompt_cache_options")
             .is_none_or(|options| options["ttl"].is_null() || options["ttl"] == "30m"),
         "that prompt cache lifetime is not priced by this gateway"
+    );
+    ensure!(
+        data.get("prompt").is_none_or(Value::is_null),
+        "stored prompts can add tools that this gateway can't see or price"
     );
     let mut search = false;
     if let Some(tools) = data.get("tools").filter(|value| !value.is_null()) {
@@ -357,7 +361,9 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
         );
     }
     ensure!(
-        !data["messages"].is_null(),
+        data.get("messages")
+            .and_then(Value::as_array)
+            .is_some_and(|messages| !messages.is_empty()),
         "messages must be a nonempty array"
     );
     if let Some(edits) = data
@@ -995,12 +1001,13 @@ pub struct Estimate {
 }
 
 impl Estimate {
-    /// For a request that produced nothing readable since it was sent.
-    pub fn hidden(route: &Route, started: Instant) -> Self {
+    /// For a request that produced nothing readable since it was sent. Any searches it was
+    /// allowed may have run.
+    pub fn hidden(route: &Route, started: Instant, demand: Demand) -> Self {
         Self {
             input: None,
             output_tokens: hidden_tokens(route, started.elapsed()),
-            web_searches: 0,
+            web_searches: demand.web_searches,
         }
     }
 }

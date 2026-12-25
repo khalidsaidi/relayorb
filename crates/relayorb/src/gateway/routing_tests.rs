@@ -100,6 +100,9 @@ async fn upstream(
             Json(message).into_response()
         }
         "good" => Json(chat).into_response(),
+        "odd" => {
+            Json(json!({"error":{"message":"no answer"},"usage":chat["usage"]})).into_response()
+        }
         "busy" => overloaded.into_response(),
         "flaky" if seen == 1 => overloaded.into_response(),
         "flaky" => Json(chat).into_response(),
@@ -1194,4 +1197,146 @@ fn ledgers_from_v0_4_0_gain_the_new_columns() {
     let row = ledger.report(None, 1).unwrap().pop().unwrap();
     assert_eq!((row.usage.unwrap().output, row.retry_of), (2, None));
     assert_eq!(ledger.totals("app").unwrap().spent_micros, 5);
+}
+
+#[tokio::test]
+async fn a_lost_request_is_charged_for_the_searches_it_was_allowed() {
+    let priced = json!({"retries":0,"prices":{"input_micros_per_million":1_000_000,
+        "output_micros_per_million":2_000_000,"web_search_micros_per_call":10_000}});
+    let gateway = Harness::start(json!({}), &[("claude", "anthropic", "crash", priced)]).await;
+    gateway
+        .message(json!({"model":"claude","max_tokens":50,
+            "tools":[{"type":"web_search_20260209","name":"web_search","max_uses":2}],
+            "messages":[{"role":"user","content":"hi"}]}))
+        .await;
+    let row = gateway.ledger.report(None, 1).unwrap().pop().unwrap();
+    assert_eq!(row.outcome, "interrupted_estimate");
+    assert!(row.cost_micros.unwrap() > 20_000 + 60_000);
+    assert!(row.cost_micros <= row.reserved_micros);
+}
+
+#[tokio::test]
+async fn messages_are_required_and_stored_prompts_refused() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":9}),
+        &[
+            ("claude", "anthropic", "claude", json!({})),
+            ("gpt", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let post = |path: &'static str, body: Value| {
+        gateway
+            .client
+            .post(format!("{}/v1/{path}", gateway.url))
+            .bearer_auth("app-key")
+            .json(&body)
+            .send()
+    };
+    for (path, body) in [
+        ("messages", json!({"model":"claude","max_tokens":10})),
+        (
+            "messages",
+            json!({"model":"claude","max_tokens":10,"messages":[]}),
+        ),
+        ("chat/completions", json!({"model":"gpt"})),
+        ("chat/completions", json!({"model":"claude"})),
+        (
+            "responses",
+            json!({"model":"gpt","input":"hi","prompt":{"id":"p"}}),
+        ),
+        ("embeddings", json!({"model":"gpt"})),
+    ] {
+        let status = post(path, body.clone()).await.unwrap().status();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}");
+    }
+    assert!(gateway.servers().is_empty());
+}
+
+#[tokio::test]
+async fn a_short_budget_moves_a_request_to_a_cheaper_route_in_its_pool() {
+    let dear = json!({"prices":{"input_micros_per_million":900_000_000,
+        "output_micros_per_million":900_000_000}});
+    let gateway = Harness::start_with(
+        json!({"pools":{"pool":{"routes":{"dear":1_000_000,"cheap":1}},
+            "only":{"routes":{"dear":1},"fallbacks":["cheap"]}}}),
+        json!({"requests_per_minute":9,"allowed_routes":["pool","only"]}),
+        &[
+            ("dear", "openai", "good", dear),
+            ("cheap", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let response = gateway.chat("pool").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "x-relayorb-route"), "cheap");
+    // A fallback replaces a failing provider, not a short budget.
+    let denied = gateway.chat("only").await;
+    assert_eq!(denied.status(), StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(gateway.servers(), ["good"]);
+}
+
+#[tokio::test]
+async fn unusable_answers_are_not_cached() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":9,"cache_ttl_seconds":60}),
+        &[("odd", "openai", "odd", json!({}))],
+    )
+    .await;
+    for _ in 0..2 {
+        let response = gateway.chat("odd").await;
+        assert!(!response.headers().contains_key("x-relayorb-cache"));
+    }
+    assert_eq!(gateway.servers().len(), 2);
+}
+
+#[test]
+fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let ledger = Ledger::open(&path).unwrap();
+    let config = config(|_| {}).unwrap();
+    let route = config.routes.values().next().unwrap();
+    let app = |daily: i64| -> App {
+        serde_json::from_value(json!({"allowed_routes":["r"],"requests_per_minute":9,
+            "daily_budget_micros":daily,"monthly_budget_micros":500}))
+        .unwrap()
+    };
+    let admit = |daily, reserve| {
+        ledger
+            .admit(None, "app", &app(daily), "r", route, reserve)
+            .unwrap()
+    };
+    let Admission::Accepted(id) = admit(400, 100) else {
+        panic!("fits")
+    };
+    ledger.finish(&id, "completed", None, Some(100)).unwrap();
+    // The daily budget is now below what was spent.
+    assert!(matches!(admit(50, 0), Admission::Accepted(_)));
+    let Admission::OverBudget(id, "daily") = admit(50, 1) else {
+        panic!("over the daily budget")
+    };
+    let receipt = Ledger::admission_receipt(&path, None, Some(&id)).unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    assert_eq!(receipt["period"], "daily");
+    assert_eq!(
+        receipt["other_budgets"],
+        json!([{"period":"monthly","budget_micros":"500","spent_micros":"100"}])
+    );
+}
+
+#[test]
+fn a_key_never_reaches_a_fallback_it_is_not_allowed() {
+    let config = config(|value| {
+        value["routes"]["one"]["fallbacks"] = json!(["two"]);
+    })
+    .unwrap();
+    let fallbacks = |allowed: Value| {
+        let app: App = serde_json::from_value(json!({"allowed_routes":allowed,
+            "requests_per_minute":1,"budget_micros":1}))
+        .unwrap();
+        config.target(&app, "one").unwrap().fallbacks.len()
+    };
+    assert_eq!(fallbacks(json!(["one"])), 0);
+    assert_eq!(fallbacks(json!(["one", "two"])), 1);
 }

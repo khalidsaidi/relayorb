@@ -565,7 +565,13 @@ fn micros(token_total: i128, fees: i128) -> Result<i64> {
 pub struct Target<'a> {
     /// Interchangeable routes with their weights.
     pub primary: Vec<(&'a str, u32)>,
-    pub fallbacks: &'a [String],
+    pub fallbacks: Vec<&'a str>,
+}
+
+impl Target<'_> {
+    pub fn is_primary(&self, route: &str) -> bool {
+        self.primary.iter().any(|(name, _)| *name == route)
+    }
 }
 
 impl Config {
@@ -745,14 +751,20 @@ impl Config {
                     .iter()
                     .map(|(name, weight)| (name.as_str(), *weight))
                     .collect(),
-                fallbacks: &pool.fallbacks,
+                fallbacks: pool.fallbacks.iter().map(String::as_str).collect(),
             });
         }
         // A key made at runtime can outlive a route that was removed from the config.
         let route = self.routes.get(alias)?;
         Some(Target {
             primary: vec![(alias.as_str(), 1)],
-            fallbacks: &route.fallbacks,
+            // The config may have gained this fallback after the key was made.
+            fallbacks: route
+                .fallbacks
+                .iter()
+                .filter(|fallback| app.allowed_routes.contains(fallback))
+                .map(String::as_str)
+                .collect(),
         })
     }
 }

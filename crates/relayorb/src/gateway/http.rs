@@ -85,8 +85,9 @@ impl Gateway {
             .retry(reqwest::retry::never())
             .no_proxy()
             .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(120))
-            .timeout(Duration::from_secs(600))
+            // A reply that isn't streamed sends nothing until it is complete.
+            .read_timeout(Duration::from_secs(600))
+            .timeout(Duration::from_secs(3_600))
             .build()?;
         Ok(Self {
             credentials: Credentials::load(&config, &client)?,
@@ -359,7 +360,12 @@ async fn run_request(
     let mut first_id: Option<String> = None;
     let mut failure: Option<Response> = None;
     let mut refusal: Option<(&str, &Route, &'static str, String)> = None;
+    let mut denied: Option<Admission> = None;
     for (alias, route) in state.cooldowns.order(&state.config, &target) {
+        // A short budget moves a request within its pool. Fallbacks are for provider failures.
+        if denied.is_some() && failure.is_none() && !target.is_primary(alias) {
+            continue;
+        }
         let prepared = provider::prepare_for(api, value.clone(), route)
             .map_err(|err| ("unsupported_request", err.to_string()))
             .and_then(|prepared| match route.prices.reserve(prepared.demand) {
@@ -396,7 +402,11 @@ async fn run_request(
                 Ok(Admission::Accepted(id)) => id,
                 // A cheaper fallback may still fit, so keep the provider's error and move on.
                 Ok(Admission::OverBudget(..)) if failure.is_some() => break,
-                Ok(denied) => return denial(api, denied),
+                Ok(over @ Admission::OverBudget(..)) => {
+                    denied.get_or_insert(over);
+                    break;
+                }
+                Ok(limited) => return denial(api, limited),
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
             first_id.get_or_insert_with(|| id.clone());
@@ -431,6 +441,9 @@ async fn run_request(
                 _ = tokio::time::sleep(wait) => {}
             }
         }
+    }
+    if let (None, Some(denied)) = (&failure, denied) {
+        return denial(api, denied);
     }
     match (failure, refusal) {
         (Some(failed), _) => failed,

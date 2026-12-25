@@ -107,13 +107,20 @@ jobs:
           password: ${{ github.token }}
 
       - name: Build and push
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=(--tag "$image:${TAG#v}")
+          # Rebuilding an older release must not move "latest" back.
+          if [ "$(gh release view --json tagName --jq .tagName)" = "$TAG" ]; then
+            tags+=(--tag "$image:latest")
+          fi
           docker buildx build docker --platform linux/amd64,linux/arm64 --push \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=${TAG#v}" \
             --label "org.opencontainers.image.licenses=Apache-2.0" \
-            --tag "$image:${TAG#v}" --tag "$image:latest"
+            "${tags[@]}"
 
   npm:
     needs: build

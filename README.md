@@ -122,7 +122,7 @@ Prices are USD micros per million tokens, so $2.00 is `2000000`. Optional prices
 }
 ```
 
-Use a pool name as the model. Requests are spread by weight. A route that fails is tried last for `cooldown_seconds`, 30 by default. After a connection failure, timeout, rate limit or outage, RelayOrb retries the route once by default (`retries`), then moves to the next route and the fallbacks. Every attempt reserves its own funds. The `x-relayorb-route` response header names the route that answered. A stream that fails partway isn't retried.
+Use a pool name as the model. Requests are spread by weight. A route that fails is tried last for `cooldown_seconds`, 30 by default. After a connection failure, rate limit or outage, RelayOrb retries the route once by default (`retries`), then moves to the next route and the fallbacks. If a short budget rules out one route in a pool, it tries the others. Every attempt reserves its own funds. The `x-relayorb-route` response header names the route that answered. A stream that fails partway isn't retried.
 
 ### Response cache
 
@@ -130,7 +130,7 @@ Off by default. Turn it on for a key with `--cache-ttl 600`, or for an app with 
 
 ### What it refuses
 
-RelayOrb rejects what it can't price, so nothing runs outside the budget: hosted tools other than web search, fast mode, regional inference, background responses and server-side compaction. A route allows 3 web searches per request; change that with `max_web_searches`, or set it to `0`.
+RelayOrb rejects what it can't price, so nothing runs outside the budget: hosted tools other than web search, stored prompts, fast mode, regional inference, background responses and server-side compaction. A route allows 3 web searches per request; change that with `max_web_searches`, or set it to `0`.
 
 ### Privacy
 

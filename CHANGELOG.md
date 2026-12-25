@@ -21,6 +21,7 @@
 
 - Cancelled and interrupted requests settle themselves with a high estimate, also after a crash. `reconcile` can correct an estimate later.
 - Reservations follow the size of the prompt instead of always covering the full context window, so small budgets no longer block concurrent requests.
+- Replies that aren't streamed may take up to 10 minutes, instead of 2.
 - Routes retry once by default. Set `"retries": 0` for the v0.4.0 behavior.
 - An app can use several routes to the same model. The first listed route answers to the model name.
 - Linux binaries need glibc 2.35 or newer, instead of 2.39.
