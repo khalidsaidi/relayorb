@@ -158,7 +158,7 @@ impl Charge {
 
     /// Records the reported usage, or a high estimate when the provider reported none.
     async fn settle(
-        self,
+        &self,
         outcome: &'static str,
         usage: Option<Usage>,
         estimate: Estimate,
@@ -177,7 +177,8 @@ impl Charge {
                 (outcome, usage, cost)
             }
         };
-        database(move || self.ledger.finish(&self.id, outcome, usage, Some(cost))).await
+        let (ledger, id) = (self.ledger.clone(), self.id.clone());
+        database(move || ledger.finish(&id, outcome, usage, Some(cost))).await
     }
 
     fn estimate(&self, seen: Estimate) -> (Option<Usage>, i64) {
@@ -197,8 +198,9 @@ impl Charge {
         (None, cost.unwrap_or(self.reserve).min(self.reserve))
     }
 
-    async fn not_charged(self, outcome: &'static str) -> Result<()> {
-        database(move || self.ledger.finish(&self.id, outcome, None, Some(0))).await
+    async fn not_charged(&self, outcome: &'static str) -> Result<()> {
+        let (ledger, id) = (self.ledger.clone(), self.id.clone());
+        database(move || ledger.finish(&id, outcome, None, Some(0))).await
     }
 
     async fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {
@@ -414,7 +416,11 @@ pub async fn attempt(
                 }
                 SendError::Lost => (
                     charge
-                        .settle("interrupted", None, Estimate::hidden(started))
+                        .settle(
+                            "interrupted",
+                            None,
+                            Estimate::hidden(&charge.route, started),
+                        )
                         .await,
                     "RelayOrb lost the connection to the model provider.",
                 ),
@@ -457,7 +463,11 @@ pub async fn attempt(
         Ok(bytes) => bytes,
         Err(_) => {
             let settled = charge
-                .settle("interrupted", None, Estimate::hidden(started))
+                .settle(
+                    "interrupted",
+                    None,
+                    Estimate::hidden(&charge.route, started),
+                )
                 .await;
             if settled.is_err() {
                 return internal(api).into();
@@ -475,16 +485,26 @@ pub async fn attempt(
         }
     };
     let json = serde_json::from_slice::<Value>(&bytes).ok();
-    let usage = json
-        .as_ref()
-        .and_then(|json| provider::reported_usage(wire, api, json));
+    let usage = match (&json, api) {
+        // This endpoint reports no usage, so the cost is the fee for each query sent.
+        (Some(_), Api::Search) => status.is_success().then(|| Usage {
+            web_searches: prepared.demand.web_searches.into(),
+            ..Usage::default()
+        }),
+        (Some(json), _) => provider::reported_usage(wire, api, json),
+        (None, _) => None,
+    };
     let settlement = if status.is_success() {
-        let mut estimate = Estimate::hidden(started);
+        let mut estimate = Estimate::hidden(&charge.route, started);
         estimate.output_tokens = estimate.output_tokens.max(bytes.len() as u64);
         charge.settle("completed", usage, estimate).await
     } else if usage.is_some() {
         charge
-            .settle("provider_error", usage, Estimate::hidden(started))
+            .settle(
+                "provider_error",
+                usage,
+                Estimate::hidden(&charge.route, started),
+            )
             .await
     } else if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT
         || status.as_u16() == 529
@@ -497,7 +517,11 @@ pub async fn attempt(
     } else {
         // A timeout, or a proxy's error page: the model may have run.
         charge
-            .settle("interrupted", None, Estimate::hidden(started))
+            .settle(
+                "interrupted",
+                None,
+                Estimate::hidden(&charge.route, started),
+            )
             .await
     };
     if settlement.is_err() {
@@ -548,14 +572,24 @@ pub async fn attempt(
     }
     // Keep a provider's error as it is when it has the shape clients expect.
     let mut output = match json {
-        Some(value) if value["error"].is_object() => (status, Json(value)).into_response(),
+        Some(value)
+            if value["error"].is_object() && (api != Api::Messages || value["type"] == "error") =>
+        {
+            (status, Json(value)).into_response()
+        }
         value => {
             let message = value
                 .as_ref()
                 .and_then(|value| {
-                    ["/message", "/Message", "/0/error/message", "/error"]
-                        .iter()
-                        .find_map(|path| value.pointer(path)?.as_str())
+                    [
+                        "/error/message",
+                        "/0/error/message",
+                        "/message",
+                        "/Message",
+                        "/error",
+                    ]
+                    .iter()
+                    .find_map(|path| value.pointer(path)?.as_str())
                 })
                 .unwrap_or("The model provider returned an error.");
             error(api, status, "provider_error", message)
@@ -651,7 +685,7 @@ fn stream(
                     for event in events {
                         if send.send(Ok(emit(event))).await.is_err() {
                             let _ = charge
-                                .settle("interrupted", codec.usage(), codec.estimate())
+                                .settle("interrupted", codec.usage(), codec.estimate(&charge.route))
                                 .await;
                             return;
                         }
@@ -659,7 +693,7 @@ fn stream(
                 }
                 Ok(Step::Done(events)) => {
                     if charge
-                        .settle("completed", codec.usage(), codec.estimate())
+                        .settle("completed", codec.usage(), codec.estimate(&charge.route))
                         .await
                         .is_err()
                     {
@@ -686,7 +720,11 @@ fn stream(
                 }
                 Ok(Step::UpstreamError(event)) => {
                     let _ = charge
-                        .settle("provider_error", codec.usage(), codec.estimate())
+                        .settle(
+                            "provider_error",
+                            codec.usage(),
+                            codec.estimate(&charge.route),
+                        )
                         .await;
                     let _ = send
                         .send(Ok(Event::default()
@@ -699,7 +737,7 @@ fn stream(
             }
         }
         let _ = charge
-            .settle("interrupted", codec.usage(), codec.estimate())
+            .settle("interrupted", codec.usage(), codec.estimate(&charge.route))
             .await;
         let _ = send
             .send(Err(io::Error::other("upstream stream interrupted")))

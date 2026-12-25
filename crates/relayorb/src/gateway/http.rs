@@ -136,6 +136,7 @@ impl Gateway {
             .route("/v1/chat/completions", post(complete))
             .route("/v1/responses", post(responses))
             .route("/v1/embeddings", post(embeddings))
+            .route("/v1/alpha/search", post(search))
             .route("/v1/messages", post(messages))
             .route("/v1/messages/count_tokens", post(count_tokens));
         let state = Arc::new(self);
@@ -220,6 +221,10 @@ async fn embeddings(
     body: Bytes,
 ) -> Response {
     serve(state, headers, body, Api::Embeddings).await
+}
+
+async fn search(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::Search).await
 }
 
 async fn messages(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
@@ -639,7 +644,7 @@ async fn reject(
 
 pub(super) fn error(api: Api, status: StatusCode, code: &str, message: &str) -> Response {
     let body = match api {
-        Api::Chat | Api::Responses | Api::Embeddings => {
+        Api::Chat | Api::Responses | Api::Embeddings | Api::Search => {
             json!({"error":{"code":code,"type":code,"message":message}})
         }
         Api::Messages => {

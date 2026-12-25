@@ -142,10 +142,12 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
             Api::Messages => "/v1/messages requires a Claude route",
             Api::Responses => "/v1/responses requires an openai or azure route",
             Api::Embeddings => "/v1/embeddings requires an openai or azure route",
+            Api::Search => "standalone search requires a route to OpenAI's own API",
             Api::Chat => "unsupported route",
         }
     );
     match api {
+        Api::Search => prepare_search(body, route),
         Api::Chat => prepare(body, route),
         Api::Responses => prepare_responses(body, route),
         Api::Embeddings => prepare_embeddings(body, route),
@@ -174,13 +176,26 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
             .is_none_or(|options| options["ttl"].is_null() || options["ttl"] == "30m"),
         "that prompt cache lifetime is not priced by this gateway"
     );
-    let mut web_searches = 0;
+    let mut search = false;
     if let Some(tools) = data.get("tools").filter(|value| !value.is_null()) {
-        if priced_tools(tools)? {
-            // The provider applies this limit to all hosted tools, and search is the only one here.
-            web_searches = search_limit(route, data.get("max_tool_calls").unwrap_or(&Value::Null))?;
-            data.insert("max_tool_calls".into(), json!(web_searches));
+        search = priced_tools(tools)?;
+    }
+    // Input items can add tools partway through a conversation.
+    for item in data
+        .get("input")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !item["tools"].is_null() {
+            search |= priced_tools(&item["tools"])?;
         }
+    }
+    let mut web_searches = 0;
+    if search {
+        // The provider applies this limit to all hosted tools, and search is the only one here.
+        web_searches = search_limit(route, data.get("max_tool_calls").unwrap_or(&Value::Null))?;
+        data.insert("max_tool_calls".into(), json!(web_searches));
     }
     let max_output = match data
         .get("max_output_tokens")
@@ -212,6 +227,32 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
     })
 }
 
+/// Prices a search that runs outside a model response. Each query costs one search. Opening
+/// pages is free, and the client pays for the text when it sends it to a model.
+fn prepare_search(mut body: Value, route: &Route) -> Result<Request> {
+    let queries = body["commands"]
+        .as_object()
+        .context("commands is required")?
+        .iter()
+        .filter(|(name, _)| name.ends_with("_query"))
+        .map(|(_, queries)| queries.as_array().map_or(1, Vec::len))
+        .sum::<usize>();
+    // Every query is reserved, so the route's cap matters only when it turns search off.
+    search_limit(route, &Value::Null)?;
+    body["model"] = json!(route.model);
+    Ok(Request {
+        demand: Demand {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache: CacheWrites::Unspecified,
+            web_searches: u32::try_from(queries).context("too many searches")?,
+        },
+        body,
+        stream: false,
+        include_usage: false,
+    })
+}
+
 /// Accepts tools the client runs and web search, and reports whether search is among them.
 /// Other hosted tools carry fees this gateway doesn't track.
 fn priced_tools(tools: &Value) -> Result<bool> {
@@ -227,6 +268,10 @@ fn priced_tools(tools: &Value) -> Result<bool> {
             }
             // Preview versions have a different fee for some models.
             _ if kind.starts_with("web_search") && !kind.contains("preview") => {
+                ensure!(
+                    tool["return_token_budget"] != "unlimited",
+                    "an unlimited web search token budget can't be reserved"
+                );
                 search = true;
                 true
             }
@@ -941,9 +986,6 @@ struct Output {
     hidden_since: Option<Instant>,
 }
 
-/// Faster than any model this gateway has a documented price for generates hidden reasoning.
-const HIDDEN_TOKENS_PER_SECOND: u64 = 1_000;
-
 /// High estimates for a request whose usage never arrived.
 pub struct Estimate {
     /// Set when the provider already reported the input.
@@ -954,19 +996,19 @@ pub struct Estimate {
 
 impl Estimate {
     /// For a request that produced nothing readable since it was sent.
-    pub fn hidden(started: Instant) -> Self {
+    pub fn hidden(route: &Route, started: Instant) -> Self {
         Self {
             input: None,
-            output_tokens: hidden_tokens(started.elapsed()),
+            output_tokens: hidden_tokens(route, started.elapsed()),
             web_searches: 0,
         }
     }
 }
 
-fn hidden_tokens(time: Duration) -> u64 {
+fn hidden_tokens(route: &Route, time: Duration) -> u64 {
     u64::try_from(time.as_millis())
         .unwrap_or(u64::MAX)
-        .saturating_mul(HIDDEN_TOKENS_PER_SECOND)
+        .saturating_mul(route.hidden_tokens_per_second())
         / 1_000
 }
 
@@ -982,13 +1024,13 @@ impl Output {
         }
     }
 
-    fn tokens(&self) -> u64 {
+    fn tokens(&self, route: &Route) -> u64 {
         let open = self
             .hidden_since
             .map_or(Duration::ZERO, |since| since.elapsed());
         // A token covers at least one byte.
         self.received_bytes
-            .saturating_add(hidden_tokens(self.hidden + open))
+            .saturating_add(hidden_tokens(route, self.hidden + open))
     }
 }
 
@@ -1033,10 +1075,10 @@ impl Stream {
         self.usage
     }
 
-    pub fn estimate(&self) -> Estimate {
+    pub fn estimate(&self, route: &Route) -> Estimate {
         Estimate {
             input: self.claude_usage(),
-            output_tokens: self.output.tokens(),
+            output_tokens: self.output.tokens(route),
             web_searches: self.output.web_searches,
         }
     }

@@ -41,6 +41,8 @@ pub enum Api {
     Responses,
     Embeddings,
     Messages,
+    /// The search endpoint Codex calls outside a model response. OpenAI doesn't document it.
+    Search,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -166,10 +168,22 @@ impl Route {
         matches!(self.provider, Provider::Openai | Provider::Anthropic) && self.base_url.is_none()
     }
 
+    /// A high rate for output that a provider generates without sending. The models on the
+    /// listed platforms reached 250 tokens per second when measured in December 2026. Servers
+    /// behind a custom URL can be much faster.
+    pub fn hidden_tokens_per_second(&self) -> u64 {
+        if self.base_url.is_none() || self.provider == Provider::Azure {
+            500
+        } else {
+            3_000
+        }
+    }
+
     pub fn supports(&self, api: Api) -> bool {
         match api {
             Api::Chat => true,
             Api::Messages => self.wire() == Wire::Anthropic,
+            Api::Search => self.provider == Provider::Openai && self.first_party(),
             Api::Responses | Api::Embeddings => {
                 matches!(self.provider, Provider::Openai | Provider::Azure)
             }
@@ -184,6 +198,7 @@ impl Route {
         let openai_path = match api {
             Api::Responses => "/responses",
             Api::Embeddings => "/embeddings",
+            Api::Search => "/alpha/search",
             Api::Chat | Api::Messages => "/chat/completions",
         };
         let region = self.region.as_deref().unwrap_or("global");
@@ -359,6 +374,10 @@ impl Demand {
     /// Input tokens including searches. The model rereads the prompt and all earlier results
     /// after each search, and every reading is billed.
     fn total_input(&self) -> u64 {
+        if self.input_tokens == 0 {
+            // A standalone search has no model reading its results.
+            return 0;
+        }
         let searches = u64::from(self.web_searches);
         u64::from(self.input_tokens) * (searches + 1)
             + SEARCH_RESULT_TOKENS * searches * (searches + 1) / 2
@@ -689,11 +708,6 @@ impl Config {
             let Some(route) = self.routes.get(route_name) else {
                 continue;
             };
-            ensure!(
-                !self.routes.contains_key(&route.model) || route_name == &route.model,
-                "app {name} has ambiguous route/model names for {}",
-                route.model
-            );
             for fallback in &route.fallbacks {
                 ensure!(
                     app.allowed_routes.contains(fallback),
@@ -705,7 +719,7 @@ impl Config {
     }
 
     /// Finds an allowed pool or route by alias, or else by model name. The first listed match
-    /// wins a shared model name.
+    /// wins a shared model name, and a model name never stands in for a route that isn't allowed.
     pub fn target<'a>(&'a self, app: &'a App, name: &str) -> Option<Target<'a>> {
         let by_alias = app.allowed_routes.iter().find(|alias| *alias == name);
         if by_alias.is_none() && self.routes.contains_key(name) {

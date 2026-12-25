@@ -861,6 +861,31 @@ async fn concurrent_requests_never_exceed_the_budget() {
 }
 
 #[test]
+fn hosted_search_is_bounded_wherever_it_appears() {
+    let config = config(|_| {}).unwrap();
+    let prepare = |api, body: Value| provider::prepare_for(api, body, &config.routes["one"]);
+    let tool = json!({"type":"web_search"});
+    for body in [
+        json!({"input":"hi","tools":[tool]}),
+        json!({"input":[{"type":"additional_tools","tools":[tool]}]}),
+        json!({"input":[{"type":"tool_search_output","tools":[{"type":"namespace","tools":[tool]}]}]}),
+    ] {
+        let prepared = prepare(Api::Responses, body).unwrap();
+        assert_eq!(prepared.demand.web_searches, 3);
+        assert_eq!(prepared.body["max_tool_calls"], 3);
+    }
+    let unlimited = json!({"type":"web_search","return_token_budget":"unlimited"});
+    assert!(prepare(Api::Responses, json!({"input":"hi","tools":[unlimited]})).is_err());
+
+    let search = |commands: Value| prepare(Api::Search, json!({"commands":commands}));
+    let prepared = search(json!({"search_query":[{"q":"a"},{"q":"b"}]})).unwrap();
+    let prices = &config.routes["one"].prices;
+    assert_eq!(prices.reserve(prepared.demand).unwrap(), 20_000);
+    let open = search(json!({"open":[{"ref_id":"x"}]})).unwrap();
+    assert_eq!(prices.reserve(open.demand).unwrap(), 0);
+}
+
+#[test]
 fn budgets_reset_with_the_calendar_and_restarts_release_holds() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
@@ -1000,6 +1025,7 @@ async fn responses_and_embeddings_settle_and_refuse_unpriced_work() {
         json!({"background":true}),
         json!({"tools":[{"type":"web_search"}]}),
         json!({"tools":[{"type":"shell"}]}),
+        json!({"input":[{"type":"additional_tools","tools":[{"type":"code_interpreter"}]}]}),
         json!({"tools":[{"type":"namespace","tools":[{"type":"mcp"}]}]}),
         json!({"prompt_cache_options":{"ttl":"12h"}}),
         json!({"model":"claude"}),
