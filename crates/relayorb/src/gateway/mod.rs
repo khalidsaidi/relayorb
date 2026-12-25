@@ -264,9 +264,15 @@ async fn serve(
         );
     }
     ready(&server.config, &ledger, address)?;
-    eprintln!("RelayOrb gateway listening at http://{address}/v1");
+    // An address that means "every interface" isn't one a browser can open.
+    let shown = if address.ip().is_unspecified() {
+        SocketAddr::from(([127, 0, 0, 1], address.port()))
+    } else {
+        address
+    };
+    eprintln!("RelayOrb gateway listening at http://{shown}/v1");
     if server.admin_key.is_some() {
-        eprintln!("Dashboard at http://{address}/admin");
+        eprintln!("Dashboard at http://{shown}/admin");
     }
     if !address.ip().is_loopback() {
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
@@ -290,10 +296,11 @@ fn first_key(config: &Config, ledger: &Ledger, daily: i64, address: SocketAddr) 
     let key = admin::create_key(config, ledger, "default", &app, None)?;
     let port = address.port();
     eprintln!(
-        "\nYour key, shown only this once ({} a day):\n\n  {key}\n\n\
+        "\nYour key, shown only this once (${} a day):\n\n  {key}\n\n\
          Claude Code:\n  ANTHROPIC_BASE_URL=http://127.0.0.1:{port} ANTHROPIC_AUTH_TOKEN={key} claude\n\n\
+         Codex:\n  CODEX_API_KEY={key} codex exec -c 'openai_base_url=\"http://127.0.0.1:{port}/v1\"' \"your task\"\n\n\
          OpenAI SDKs:\n  OPENAI_BASE_URL=http://127.0.0.1:{port}/v1 OPENAI_API_KEY={key}\n",
-        usd(daily)
+        daily as f64 / 1_000_000.0
     );
     Ok(())
 }
