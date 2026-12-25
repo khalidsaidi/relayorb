@@ -325,10 +325,15 @@ async fn serve(
         .open(db.with_extension("gateway.lock"))?;
     lock.try_lock()
         .context("another gateway is serving this ledger")?;
-    // A model newer than this binary may be on the published list already.
-    if Priced::load(&config, &ledger)?.unpriced().next().is_some() && prices::refreshes(&config) {
-        if let Err(err) = prices::refresh(&config, &ledger, false).await {
-            eprintln!("Could not refresh prices: {err:#}");
+    // A model newer than this binary may be on the published list already. The other routes don't
+    // wait long for it: the first pass of `keep_prices_current` tries again.
+    if Priced::load(&config, &ledger)?.unpriced().next().is_some() && prices::due(&config, &ledger)?
+    {
+        let refresh = prices::refresh(&config, &ledger, false);
+        match tokio::time::timeout(std::time::Duration::from_secs(3), refresh).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => eprintln!("Could not refresh prices: {err:#}"),
+            Err(_) => eprintln!("The price list is slow to answer. Starting without it."),
         }
     }
     let server = Arc::new(http::Gateway::new(config, ledger.clone(), admin_key)?);

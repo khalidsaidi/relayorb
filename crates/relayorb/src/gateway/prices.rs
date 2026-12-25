@@ -29,6 +29,8 @@ pub struct List {
     format: u32,
     /// UTC, as `2026-12-25T18:00:00Z`. These sort by time as text.
     pub published: String,
+    /// When a price last changed. The list is published again every day, changed or not.
+    revised: String,
     pub providers: BTreeMap<String, ProviderList>,
 }
 
@@ -108,6 +110,18 @@ pub fn today() -> i64 {
     now_ms().div_euclid(DAY_MS)
 }
 
+/// Whether text is a UTC moment such as `2026-12-25T18:00:00Z`.
+fn is_moment(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 20
+        && text.get(..10).and_then(day_number).is_some()
+        && bytes[10] == b'T'
+        && bytes[19] == b'Z'
+        && bytes[11..19]
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || *byte == b':')
+}
+
 fn printable(text: &str) -> bool {
     !text.is_empty() && text.len() <= 300 && text.bytes().all(|byte| byte.is_ascii_graphic())
 }
@@ -167,15 +181,8 @@ impl List {
             "this version of RelayOrb can't read price list format {}",
             list.format
         );
-        let published = list.published.as_bytes();
         ensure!(
-            published.len() == 20
-                && list.published.get(..10).and_then(day_number).is_some()
-                && published[10] == b'T'
-                && published[19] == b'Z'
-                && published[11..19]
-                    .iter()
-                    .all(|byte| byte.is_ascii_digit() || *byte == b':'),
+            is_moment(&list.published) && is_moment(&list.revised),
             "the price list has an invalid date"
         );
         for (name, provider) in &list.providers {
@@ -245,7 +252,12 @@ impl List {
             .list
             .and_then(|text| Self::parse(&text).ok());
         Ok(match saved {
-            Some(saved) if saved.published >= shipped.published => saved.with_models_from(&shipped),
+            // Old prices can be published later than new ones that were still being reviewed.
+            Some(saved)
+                if (&saved.revised, &saved.published) >= (&shipped.revised, &shipped.published) =>
+            {
+                saved.with_models_from(&shipped)
+            }
             Some(saved) => shipped.with_models_from(&saved),
             None => shipped,
         })
@@ -597,6 +609,12 @@ impl RouteSettings {
             (Provider::Openai, Some("api.groq.com")) => "groq",
             (Provider::Openai | Provider::Anthropic, Some(host)) => {
                 bail!("the price list doesn't cover {host}; {by_hand}")
+            }
+            (Provider::Azure, Some(host))
+                if host.contains("azure")
+                    && [".us", ".cn"].iter().any(|end| host.ends_with(end)) =>
+            {
+                bail!("the price list doesn't cover Azure's government or China clouds; {by_hand}")
             }
             (provider, _) => provider.name(),
         };

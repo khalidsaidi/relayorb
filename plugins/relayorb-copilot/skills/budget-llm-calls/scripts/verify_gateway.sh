@@ -104,14 +104,14 @@ for name, route in config.get("routes", {}).items():
     if "base_url" not in route:
         continue
     found = prices["routes"].get(name, {})
-    if route.get("provider") != "azure" and found.get("listing"):
+    if "error" in found:
+        continue
+    if route.get("provider") != "azure" and "prices" in found:
         # The list knows this server by its address. A 1-micro budget keeps requests from it,
         # except to a model that is nearly free.
-        if found["prices"]["input_micros_per_million"] >= 1_000:
+        if found.get("listing") and found["prices"]["input_micros_per_million"] >= 1_000:
             continue
         route.update({field: found[field] for field in ("context_tokens", "max_output_tokens", "prices")})
-    elif "error" in found:
-        continue
     route["base_url"] = "http://127.0.0.1:9/v1"
 json.dump(config, open(sys.argv[3], "w", encoding="utf-8"))
 PY

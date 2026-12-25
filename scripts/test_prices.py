@@ -29,6 +29,7 @@ class PriceScript(unittest.TestCase):
         self.committed = {
             "format": 1,
             "published": "2026-01-01T00:00:00Z",
+            "revised": "2026-01-01T00:00:00Z",
             "providers": {
                 "openai": {
                     "source": prices.SOURCES["openai"],
@@ -65,7 +66,10 @@ class PriceScript(unittest.TestCase):
     def stamp(self):
         out = self.folder / "site/v1.json"
         self.run_command(prices.stamp, out)
-        return json.loads(out.read_text())["providers"]
+        stamped = json.loads(out.read_text())
+        self.assertEqual(stamped["revised"], self.committed["revised"])
+        self.assertGreater(stamped["published"], self.committed["published"])
+        return stamped["providers"]
 
     def test_stamp_dates_matching_prices_and_never_publishes_new_ones(self):
         self.found["openai"][0]["b"] = entry(999)
@@ -125,7 +129,9 @@ class PriceScript(unittest.TestCase):
         summary = self.folder / "summary.md"
         code, output = self.run_command(prices.update, summary)
         self.assertEqual((code, output), (0, "changed"))
-        providers = json.loads(self.list.read_text())["providers"]
+        updated = json.loads(self.list.read_text())
+        self.assertGreater(updated["revised"], self.committed["revised"])
+        providers = updated["providers"]
         self.assertEqual(providers["openai"]["models"]["b"], entry(999))
         self.assertEqual(providers["groq"], self.committed["providers"]["groq"])
         self.assertIn("`b`", summary.read_text())

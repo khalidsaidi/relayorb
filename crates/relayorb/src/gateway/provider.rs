@@ -114,8 +114,12 @@ fn has_unlisted_media(value: &Value, strict: bool) -> bool {
                     fields.get("type").and_then(Value::as_str),
                     Some("input_audio" | "input_video" | "audio_url" | "video_url")
                 )
-                || ["image_url", "file"].iter().any(|name| {
-                    let part = fields.get(*name).unwrap_or(&Value::Null);
+                || ["image_url", "file", ""].iter().any(|name| {
+                    // The Responses API puts these fields on the part itself.
+                    let part = match (*name, fields.get("type").and_then(Value::as_str)) {
+                        ("", Some("input_file" | "input_image")) => value,
+                        _ => fields.get(*name).unwrap_or(&Value::Null),
+                    };
                     ["url", "file_data", "file_url", "file_id"]
                         .iter()
                         .map(|field| &part[*field])
@@ -1375,6 +1379,18 @@ mod tests {
         let file = json!({"messages":[{"content":[{"type":"file",
             "file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,AA"}}]}]});
         assert!(!has_unlisted_media(&file, true));
+        let part = |part: Value| json!({"input":[{"role":"user","content":[part]}]});
+        let audio = part(json!({"type":"input_file","file_data":"data:audio/mp3;base64,AA"}));
+        assert!(has_unlisted_media(&audio, false));
+        for (field, url) in [
+            ("file_url", "https://example.com/talk.mp3"),
+            ("file_id", "file-1"),
+        ] {
+            let linked = part(json!({"type":"input_file",field:url}));
+            assert!(has_unlisted_media(&linked, true) && !has_unlisted_media(&linked, false));
+        }
+        let picture = part(json!({"type":"input_image","image_url":"data:image/png;base64,AA"}));
+        assert!(!has_unlisted_media(&picture, true));
         // A tool may use these names for anything.
         let tool = json!({"tools":[{"parameters":{"properties":{"image_url":{"type":"audio_url"}}}}],
             "messages":[{"content":"see https://example.com/talk.mp3"}]});

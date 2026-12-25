@@ -103,6 +103,15 @@ class ReserveTest(unittest.TestCase):
         with self.assertRaisesRegex(size_budget.ConfigError, "route openai: input_micros_per_million"):
             size_budget.size(self.config, {None: 1})
 
+    def test_free_models_need_no_budget(self):
+        route = self.config["routes"]["openai"]
+        route["base_url"] = "https://openrouter.ai/api/v1"
+        route["prices"] = {"input_micros_per_million": 0, "output_micros_per_million": 0}
+        self.config["apps"]["my-app"]["allowed_routes"] = ["openai"]
+        reports = size_budget.size(self.config, {None: 50})
+        self.assertTrue(reports[0]["fits"])
+        self.assertIn("any number of", size_budget.render(reports))
+
     def test_unfilled_context_window_is_named(self):
         self.config["routes"]["claude"]["context_tokens"] = 0
         with self.assertRaisesRegex(size_budget.ConfigError, "route claude: context_tokens"):

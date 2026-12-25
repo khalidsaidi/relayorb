@@ -108,7 +108,9 @@ def check_route(name, route):
         raise ConfigError(f"route {name}: max_output_tokens exceeds context_tokens")
     prices = route["prices"]
     for field in ("input_micros_per_million", "output_micros_per_million"):
-        if not _positive_int(prices.get(field)):
+        # Servers of your own and some OpenRouter models are free.
+        free = "base_url" in route and prices.get(field) == 0
+        if not free and not _positive_int(prices.get(field)):
             raise ConfigError(
                 f"route {name}: {field} is not filled in; "
                 "copy it from the provider's price page"
@@ -177,7 +179,7 @@ def size(config, concurrency, usage=None, prompt_bytes=None, searches=0):
                 "routes": {route: reserves[route] for route in allowed},
                 "worst_route": worst_route,
                 "worst_reserve_micros": worst,
-                "max_concurrent_now": max(free, 0) // worst,
+                "max_concurrent_now": max(free, 0) // worst if worst else None,
                 "concurrency": wanted,
                 "required_budget_micros": required,
                 "shortfall_micros": max(required - budget, 0),
@@ -204,8 +206,9 @@ def render(reports):
             lines.append(
                 f"  route {route}: holds up to {held} micros ({usd(held)}) per in-flight request"
             )
+        most = report["max_concurrent_now"]
         lines.append(
-            f"  admits {report['max_concurrent_now']} concurrent request(s) on "
+            f"  admits {'any number of' if most is None else most} concurrent request(s) on "
             f"its most expensive route ({report['worst_route']})"
         )
         verdict = (

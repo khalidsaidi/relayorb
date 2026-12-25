@@ -787,6 +787,11 @@ impl Config {
                 url.scheme() == "https" || (url.scheme() == "http" && is_loopback(&url)),
                 "price_list_url must use https"
             );
+            // The address appears in logs and in the dashboard.
+            ensure!(
+                url.username().is_empty() && url.password().is_none() && url.query().is_none(),
+                "price_list_url must not contain a password or a query"
+            );
         }
         for (name, route) in &self.routes {
             ensure!(

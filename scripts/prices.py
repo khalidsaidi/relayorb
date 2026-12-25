@@ -754,7 +754,8 @@ def update(summary):
             providers[provider] = before
     changed = bool(lines)
     if changed:
-        write(LIST, {"format": FORMAT, "published": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "providers": providers})
+        moment = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        write(LIST, {"format": FORMAT, "published": moment, "revised": moment, "providers": providers})
     if summary:
         text = "Prices are dollars per million tokens: input / output / cache read / cache write / one-hour cache write.\n"
         text += "\n".join(lines)

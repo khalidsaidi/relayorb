@@ -94,6 +94,8 @@ class VerifyGatewayTest(unittest.TestCase):
             "base_url": "https://api.groq.com/openai/v1",
             "model": "openai/gpt-oss-20b",
             "key_env": "GROQ_API_KEY",
+            # Its limits still come from the price list.
+            "prices": {"input_micros_per_million": 100_000, "output_micros_per_million": 100_000},
         }
         self.config["admin_key_env"] = "RELAYORB_ADMIN_KEY"
         self.config["routes"]["local"] = {

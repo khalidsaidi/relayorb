@@ -38,7 +38,7 @@ fn fixture() -> List {
     let mut later = small["prices"].clone();
     later["input_micros_per_million"] = json!(150);
     small["changes"] = json!([{"from":"2099-01-01","prices":later}]);
-    let list = json!({"format":1,"published":"2026-12-25T12:00:00Z","providers":{
+    let list = json!({"format":1,"published":"2026-12-25T12:00:00Z","revised":"2026-12-25T12:00:00Z","providers":{
         "openai":provider(json!({"small":small})),
         "azure":provider(json!({"small":model(101),"small:data-zone-us":model(110)})),
         "bedrock":provider(json!({"anthropic.claude-x-v1:0":model(200),
@@ -215,6 +215,10 @@ fn the_list_fills_in_what_a_route_leaves_out() {
     assert!(resolve(complete).is_ok());
 
     for (route, expected) in [
+        (
+            json!({"provider":"azure","base_url":"https://x.openai.azure.us","price_as":"small"}),
+            "government",
+        ),
         (
             json!({"provider":"bedrock","region":"us-gov-west-1","model":"arn:x",
             "price_as":"anthropic.claude-x-v1:0"}),
@@ -813,4 +817,37 @@ async fn a_list_from_a_later_version_is_replaced() {
         .unwrap();
     let state = ledger.price_state().unwrap();
     assert!(state.error.is_none() && state.list.unwrap().len() > 100);
+}
+
+#[test]
+fn an_upgrade_brings_its_newer_prices() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    // Published after this binary's list was made, but with prices from before it.
+    let old = published(|list| {
+        list["revised"] = json!("2020-01-01T00:00:00Z");
+        scale(list, "input_micros_per_million", 0.5);
+    });
+    ledger
+        .save_prices(&old, "2097-01-01T00:00:00Z", true)
+        .unwrap();
+    let route = settings(json!({"model":model()}));
+    let list = List::current(&ledger).unwrap();
+    let resolved = list.resolve(&route, prices::today()).unwrap();
+    assert_eq!(resolved.prices.input_micros_per_million, shipped_input());
+}
+
+#[test]
+fn a_mirror_address_cannot_hold_a_password() {
+    for (url, valid) in [
+        ("https://mirror.example.com/v1.json", true),
+        ("https://bob:secret@mirror.example.com/v1.json", false),
+        ("https://mirror.example.com/v1.json?token=secret", false),
+        ("http://mirror.example.com/v1.json", false),
+    ] {
+        let config: Config = serde_json::from_value(json!({"price_list_url":url,
+            "routes":{"luna":{"provider":"openai","model":model(),"key_env":"K"}}}))
+        .unwrap();
+        assert_eq!(config.validate().is_ok(), valid, "{url}");
+    }
 }
