@@ -53,6 +53,20 @@ pub struct RequestRow {
     pub reserved_micros: Option<i64>,
     pub cost_micros: Option<i64>,
     pub usage: Option<Usage>,
+    /// The first attempt's request ID when this row is a retry or fallback.
+    pub retry_of: Option<String>,
+}
+
+// Columns introduced after v0.4.0. Existing ledgers gain them on open.
+const ADDED_COLUMNS: [(&str, &str); 2] =
+    [("cache_write_1h_tokens", "INTEGER"), ("retry_of", "TEXT")];
+
+fn has_column(conn: &Connection, column: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('gateway_requests') WHERE name=?1)",
+        [column],
+        |row| row.get(0),
+    )?)
 }
 
 impl Ledger {
@@ -88,6 +102,13 @@ impl Ledger {
                 receipt TEXT NOT NULL
             );",
         )?;
+        for (column, kind) in ADDED_COLUMNS {
+            if !has_column(&conn, column)? {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE gateway_requests ADD COLUMN {column} {kind}"
+                ))?;
+            }
+        }
         Ok(ledger)
     }
 
@@ -130,8 +151,11 @@ impl Ledger {
         Ok(())
     }
 
+    /// Reserves funds for one provider attempt. The client's request counts toward the rate
+    /// limit once, so attempts that name an earlier one in `retry_of` skip that check.
     pub fn admit(
         &self,
+        retry_of: Option<&str>,
         app_name: &str,
         app: &App,
         name: &str,
@@ -144,11 +168,12 @@ impl Ledger {
         let id = Uuid::new_v4().to_string();
         let calls: u32 = tx.query_row(
             "SELECT COUNT(*) FROM gateway_requests
-             WHERE app = ?1 AND started_ms > ?2 AND reserved_micros IS NOT NULL",
+             WHERE app = ?1 AND started_ms > ?2 AND reserved_micros IS NOT NULL
+             AND retry_of IS NULL",
             params![app_name, now - 60_000],
             |row| row.get(0),
         )?;
-        let rate_limited = calls >= app.requests_per_minute;
+        let rate_limited = retry_of.is_none() && calls >= app.requests_per_minute;
         let totals = if rate_limited {
             // The rate decision does not depend on budget accounting.
             totals(&tx, app_name).ok()
@@ -167,9 +192,9 @@ impl Ledger {
             (Admission::Accepted(id.clone()), "pending", Some(reserve))
         };
         tx.execute(
-            "INSERT INTO gateway_requests (id, started_ms, app, route, provider, model, outcome, reserved_micros)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![id, now, app_name, name, route.provider.name(), route.model, outcome, held],
+            "INSERT INTO gateway_requests (id, started_ms, app, route, provider, model, outcome, reserved_micros, retry_of)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![id, now, app_name, name, route.provider.name(), route.model, outcome, held, retry_of],
         )?;
         if let Some(totals) = totals.filter(|_| held.is_none()) {
             let receipt = AdmissionReceipt {
@@ -208,7 +233,7 @@ impl Ledger {
     ) -> Result<()> {
         let changed = self.connect()?.execute(
             "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, input_tokens=?4,
-                cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7
+                cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7, cache_write_1h_tokens=?8
              WHERE id=?1 AND outcome='pending'",
             params![
                 id,
@@ -217,7 +242,8 @@ impl Ledger {
                 usage.map(|value| value.input),
                 usage.map(|value| value.cache_read),
                 usage.map(|value| value.cache_write),
-                usage.map(|value| value.output)
+                usage.map(|value| value.output),
+                usage.map(|value| value.cache_write_1h)
             ],
         )?;
         ensure!(changed == 1, "request {id} already settled or missing");
@@ -297,14 +323,20 @@ fn report(
     limit: i64,
     holds_only: bool,
 ) -> Result<Vec<RequestRow>> {
-    let mut statement = conn.prepare(
+    // Diagnosis opens the ledger read-only, so it may still have the v0.4.0 columns.
+    let added = if has_column(conn, "retry_of")? {
+        "cache_write_1h_tokens, retry_of"
+    } else {
+        "NULL, NULL"
+    };
+    let mut statement = conn.prepare(&format!(
         "SELECT id, started_ms, app, route, provider, model, outcome, provider_status,
             provider_request_id, reserved_micros, cost_micros, input_tokens,
-            cache_read_tokens, cache_write_tokens, output_tokens
+            cache_read_tokens, cache_write_tokens, output_tokens, {added}
          FROM gateway_requests WHERE (?1 IS NULL OR app=?1)
          AND (NOT ?3 OR outcome IN ('pending','unresolved'))
-         ORDER BY started_ms DESC, rowid DESC LIMIT ?2",
-    )?;
+         ORDER BY started_ms DESC, rowid DESC LIMIT ?2"
+    ))?;
     let records = statement.query_map(params![app, limit, holds_only], |row| {
         let input: Option<u64> = row.get(11)?;
         let usage = if let Some(input) = input {
@@ -313,6 +345,7 @@ fn report(
                 cache_read: row.get(12)?,
                 cache_write: row.get(13)?,
                 output: row.get(14)?,
+                cache_write_1h: row.get::<_, Option<u64>>(15)?.unwrap_or(0),
             })
         } else {
             None
@@ -330,6 +363,7 @@ fn report(
             reserved_micros: row.get(9)?,
             cost_micros: row.get(10)?,
             usage,
+            retry_of: row.get(16)?,
         })
     })?;
     Ok(records.collect::<rusqlite::Result<Vec<_>>>()?)

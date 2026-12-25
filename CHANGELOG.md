@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Routes accept `base_url` for any OpenAI-compatible or Anthropic-compatible server. Local servers can run without a key or price.
+- `retries` and `fallbacks` recover from temporary provider failures. Every attempt reserves its own funds. Routes now retry once by default; set `"retries": 0` for the v0.4.0 behavior.
+- `/v1/messages` and `/v1/messages/count_tokens` serve Claude Code and Anthropic SDKs, with the app key in `Authorization` or `x-api-key`.
+- `/v1/responses` serves Codex and OpenAI SDKs, and `/v1/embeddings` serves embedding models.
+- Reservations follow the size of the prompt instead of always covering the full context window, so small budgets no longer block concurrent requests.
+- Chat completions accept user images, `response_format`, `reasoning_effort`, `user`, `seed` and penalties where the provider supports them.
+- One-hour Claude cache writes are priced separately. Unset cache prices use Anthropic's published multiples of the input price.
+- An app can use several routes to the same model. The first listed route answers to the model name.
+
 ## v0.4.0
 
 - `relayorb gateway serve` provides one local Chat Completions endpoint for OpenAI and Claude, with per-app keys, model routes, rate limits, and spending budgets.

@@ -130,7 +130,10 @@ fn route(provider: Provider) -> Route {
             Provider::Anthropic => "claude-test-model",
         }
         .into(),
-        key_env: provider.name().into(),
+        key_env: Some(provider.name().into()),
+        base_url: None,
+        retries: 0,
+        fallbacks: Vec::new(),
         context_tokens: 100,
         max_output_tokens: 10,
         cache_prompt: false,
@@ -139,6 +142,7 @@ fn route(provider: Provider) -> Route {
             output_micros_per_million: 2_000_000,
             cache_read_micros_per_million: Some(500_000),
             cache_write_micros_per_million: Some(2_000_000),
+            cache_write_1h_micros_per_million: None,
         },
     }
 }
@@ -371,6 +375,7 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
             input: 5,
             cache_read: 4,
             cache_write: 3,
+            cache_write_1h: 0,
             output: 8
         }
     );

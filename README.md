@@ -18,14 +18,71 @@ curl -sS http://127.0.0.1:8787/v1/chat/completions \
   -d '{"model":"openai","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_completion_tokens":64}'
 ```
 
-Use `"model":"claude"` to switch providers. Use `"stream":true` and `curl -N` for streaming. The API accepts text chat, client-side function tools, and the output options shared by the configured route. `GET /v1/models` lists allowed aliases and model names for the supplied app key.
+Use `"model":"claude"` to switch providers. Use `"stream":true` and `curl -N` for streaming. The API accepts text, user images, client-side function tools, JSON schema output, and reasoning effort. `GET /v1/models` lists allowed aliases and model names for the supplied app key.
 
 ```bash
 relayorb gateway usage --config relayorb.json --app my-app
 relayorb gateway usage --config relayorb.json --json
 ```
 
-Budgets are total USD micros per app. Requests count toward a rolling 60-second rate limit after admission. Use the provider's documented context limit in `context_tokens`. RelayOrb reserves against that input ceiling at the highest configured input rate plus the requested output cap, so even short prompts need funds for the full reservation. Reported usage releases the unused portion. Unresolved reservations remain held across restarts. Once you know the provider charge, settle an unresolved request with `relayorb gateway reconcile <request-id> --cost-micros <amount>`.
+Budgets are total USD micros per app. Requests count toward a rolling 60-second rate limit after admission. RelayOrb reserves funds for each call from the size of its prompt plus the requested output cap, at the highest input rate that could apply. The estimate runs high, because it counts each byte as a token. It never exceeds `context_tokens`, which should be the provider's documented context limit. Documents, and images outside the Claude API, reserve that whole limit. Reported usage releases the unused portion. Unresolved reservations remain held across restarts. Once you know the provider charge, settle an unresolved request with `relayorb gateway reconcile <request-id> --cost-micros <amount>`.
+
+### Use Claude Code or an Anthropic SDK
+
+The gateway also serves Anthropic's `/v1/messages`, including streaming and token counting, on routes with the `anthropic` provider.
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+export ANTHROPIC_AUTH_TOKEN="$RELAYORB_APP_KEY"
+export ANTHROPIC_MODEL=claude-sonnet-5-5
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-sonnet-5-5
+claude
+```
+
+Use the full model IDs from your routes, because Claude Code gives names such as `sonnet` its own meaning. Give the route a `max_output_tokens` that suits an agent, such as `32000`, and the app a higher `requests_per_minute`. Larger output requests are lowered to the route's cap.
+
+RelayOrb refuses options its token prices don't cover: web search and other server tools, fast mode, regional inference, and server-side compaction. If you cancel a Claude response, it charges the reported input and a high estimate of the output received. If you cancel while Claude is thinking, the reservation is held until you reconcile it.
+
+### Use Codex, the Responses API or embeddings
+
+Routes with the `openai` provider also serve `/v1/responses` and `/v1/embeddings`. For Codex, add this to `~/.codex/config.toml`:
+
+```toml
+model = "gpt-5.4-mini-2026-03-17"
+model_provider = "relayorb"
+web_search = "disabled"
+
+[model_providers.relayorb]
+name = "RelayOrb"
+base_url = "http://127.0.0.1:8787/v1"
+env_key = "RELAYORB_APP_KEY"
+wire_api = "responses"
+```
+
+Hosted tools such as web search, background responses and server-side compaction are refused because token prices don't cover them. A cancelled OpenAI stream reports no usage, so its reservation is held until you reconcile it. An embeddings route still needs a positive `output_micros_per_million`, which is never charged.
+
+### Use other providers
+
+Set `base_url` on a route to use any server with an OpenAI-compatible or Anthropic-compatible API, such as OpenRouter, Groq, vLLM or Ollama. OpenAI-style URLs include `/v1`. A local server can omit `key_env` and use prices of `0`.
+
+```json
+"local": {
+  "provider": "openai",
+  "base_url": "http://127.0.0.1:11434/v1",
+  "model": "your-local-model",
+  "context_tokens": 32768,
+  "max_output_tokens": 4096,
+  "prices": { "input_micros_per_million": 0, "output_micros_per_million": 0 }
+}
+```
+
+### Retries and fallbacks
+
+```json
+"openai": { "retries": 2, "fallbacks": ["claude", "local"], ... }
+```
+
+After a connection failure, a timeout, a rate limit or a provider outage, RelayOrb retries the route (once by default), then tries each fallback in order. The app must be allowed to use every fallback. Errors such as a bad key or an invalid request are returned immediately. Each attempt reserves its own funds, so retries can't exceed the budget, and the whole request counts once toward the rate limit. The `x-relayorb-route` response header names the route that answered. A stream that fails partway isn't retried.
 
 ### Replay a blocked request
 

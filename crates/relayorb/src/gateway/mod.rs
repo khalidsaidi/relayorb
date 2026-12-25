@@ -22,7 +22,7 @@ pub struct Command {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Serve OpenAI-compatible chat completions on a local address
+    /// Serve OpenAI chat completions and Anthropic messages on a local address
     Serve {
         #[arg(long, default_value = "relayorb.json")]
         config: PathBuf,
@@ -86,6 +86,8 @@ fn explain_outcome(outcome: &str) -> &str {
         "provider_rejected" => "The provider rejected the request. RelayOrb released the reservation.",
         "provider_error" => "The provider returned an error. RelayOrb accounted for the reported usage.",
         "interrupted" => "The stream ended before completion. RelayOrb accounted for the reported usage.",
+        "upstream_error" => "RelayOrb could not connect to the provider. Nothing was charged.",
+        "interrupted_estimate" => "The Claude stream ended early. RelayOrb charged the reported input and a high estimate of the output received.",
         "unresolved" => "RelayOrb could not settle the request. Its reservation remains held until reconciliation.",
         "pending" => "The request is awaiting settlement and its reservation is held.",
         "completed" => "RelayOrb recorded this request as completed and settled its usage.",
@@ -184,13 +186,19 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                     if let Some(usage) = request.usage {
                         println!(
                             "  Tokens  {} input  {} cache read  {} cache write  {} output",
-                            usage.input, usage.cache_read, usage.cache_write, usage.output
+                            usage.input,
+                            usage.cache_read,
+                            usage.cache_write.saturating_add(usage.cache_write_1h),
+                            usage.output
                         );
                     }
                     if let Some(cost) = request.cost_micros {
                         println!("  Cost  {}", usd(cost));
                     } else if let Some(reserve) = request.reserved_micros {
                         println!("  Reserved  {}", usd(reserve));
+                    }
+                    if let Some(first) = request.retry_of {
+                        println!("  Retry of  {first}");
                     }
                     if let Some(provider_id) = request.provider_request_id {
                         println!("  Provider request  {provider_id}");
@@ -230,5 +238,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod routing_tests;
 #[cfg(test)]
 mod tests;
