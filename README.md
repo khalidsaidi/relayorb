@@ -210,9 +210,9 @@ RelayOrb 0.5.0 is tested against 7 real MCP servers (filesystem, everything, mem
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 0.4.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 0.5.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
-Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (172,215 calls) recorded every call with flat memory (12.9 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
+Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (174,080 calls) recorded every call with flat memory (13.1 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
 <!-- tested:end -->
 
 ## Install
