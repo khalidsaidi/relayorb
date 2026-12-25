@@ -1,0 +1,734 @@
+//! The price list: filling routes in, and refreshing without breaking a budget.
+
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use axum::{
+    http::{HeaderMap, HeaderValue, StatusCode},
+    routing::{any, get},
+    Json, Router,
+};
+use futures_util::future::join_all;
+use serde_json::{json, Value};
+
+use super::{
+    config::{digest, Config, RouteSettings},
+    http::Gateway,
+    ledger::Ledger,
+    prices::{self, List},
+};
+
+/// A small list with fixed prices. The shipped one changes whenever a provider does.
+fn fixture() -> List {
+    let model = |input: i64| {
+        json!({"context_tokens":1_000_000,"max_output_tokens":100_000,
+            "prices":{"input_micros_per_million":input,"output_micros_per_million":input * 5}})
+    };
+    let provider = |models: Value| json!({"source":"https://example.com/pricing","checked":"2026-12-25","models":models});
+    let mut small = model(100);
+    small["prices"]["long_context"] = json!({"above_input_tokens":200_000,
+        "input_micros_per_million":200,"output_micros_per_million":750});
+    let mut later = small["prices"].clone();
+    later["input_micros_per_million"] = json!(150);
+    small["changes"] = json!([{"from":"2099-01-01","prices":later}]);
+    let list = json!({"format":1,"published":"2026-12-25T12:00:00Z","providers":{
+        "openai":provider(json!({"small":small})),
+        "azure":provider(json!({"small":model(101),"small:data-zone-us":model(110)})),
+        "bedrock":provider(json!({"anthropic.claude-x-v1:0":model(200),
+            "anthropic.claude-x-v1:0:regional":model(220)})),
+        "vertex":provider(json!({"claude-x":model(300),"claude-x:regional":model(330),
+            "gemini-x":model(400),"gemini-x:regional":model(440)})),
+        "groq":provider(json!({"maker/open":model(500)})),
+        "openrouter":provider(json!({"maker/open":model(600),"maker/open:free":model(0)})),
+    }});
+    List::parse(&list.to_string()).unwrap()
+}
+
+fn settings(value: Value) -> RouteSettings {
+    let mut route = json!({"provider":"openai","model":"small","key_env":"K"});
+
+    for (key, value) in value.as_object().unwrap() {
+        route[key] = value.clone();
+    }
+    serde_json::from_value(route).unwrap()
+}
+
+fn shipped() -> Value {
+    serde_json::from_str(include_str!("prices.json")).unwrap()
+}
+
+/// The shipped list, published a moment ago and then edited.
+fn published(edit: impl FnOnce(&mut Value)) -> String {
+    let mut list = shipped();
+    list["published"] = json!(format!(
+        "{}T23:59:59Z",
+        &crate::show::format_utc(crate::store::now_ms())[..10]
+    ));
+    edit(&mut list);
+    list.to_string()
+}
+
+/// The OpenAI model these tests use: the last of the shipped lineup.
+fn model() -> String {
+    let list = shipped();
+    let lineup = list["providers"]["openai"]["quickstart"]
+        .as_array()
+        .unwrap();
+    lineup.last().unwrap().as_str().unwrap().to_owned()
+}
+
+/// Another one: the first of the lineup.
+fn first() -> String {
+    let list = shipped();
+    list["providers"]["openai"]["quickstart"][0]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The entry for `model` in a list.
+fn entry(list: &mut Value) -> &mut Value {
+    &mut list["providers"]["openai"]["models"][model()]
+}
+
+/// Its shipped price for input.
+fn shipped_input() -> i64 {
+    entry(&mut shipped())["prices"]["input_micros_per_million"]
+        .as_i64()
+        .unwrap()
+}
+
+/// Multiplies one of its prices.
+fn scale(list: &mut Value, price: &str, by: f64) {
+    let price = &mut entry(list)["prices"][price];
+    *price = json!((price.as_f64().unwrap() * by) as i64);
+}
+
+type Shared<T> = Arc<Mutex<T>>;
+
+/// Serves a price list that a test can change, and remembers what it was sent.
+struct ListServer {
+    url: String,
+    reply: Shared<(StatusCode, String)>,
+    requests: Shared<Vec<HeaderMap>>,
+}
+
+impl ListServer {
+    async fn start(text: String) -> Self {
+        let reply = Arc::new(Mutex::new((StatusCode::OK, text)));
+        let requests = Shared::default();
+        let (answer, seen) = (reply.clone(), Arc::clone(&requests));
+        let app = Router::new().route(
+            "/v1.json",
+            get(move |headers: HeaderMap| async move {
+                let seen: &Shared<Vec<HeaderMap>> = &seen;
+                seen.lock().unwrap().push(headers);
+                answer.lock().unwrap().clone()
+            }),
+        );
+        let url = serve(app).await;
+        Self {
+            url: format!("{url}/v1.json"),
+            reply,
+            requests,
+        }
+    }
+
+    fn publish(&self, text: String) {
+        *self.reply.lock().unwrap() = (StatusCode::OK, text);
+    }
+}
+
+async fn serve(app: Router) -> String {
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await });
+    url
+}
+
+fn config(dir: &Path, url: &str, edit: impl FnOnce(&mut Value)) -> Config {
+    let mut value = json!({
+        "price_list_url": url,
+        "apps": {"app": {"key_env":"APP","allowed_routes":["luna"],"requests_per_minute":1000,
+            "budget_micros":1_000_000_000}},
+        "routes": {"luna": {"provider":"openai","model":model(),"key_env":"K"}},
+    });
+    edit(&mut value);
+    let path = dir.join("relayorb.json");
+    std::fs::write(&path, value.to_string()).unwrap();
+    Config::read(&path).unwrap()
+}
+
+/// A gateway whose OpenAI routes go to `upstream`.
+fn gateway(config: Config, ledger: &Ledger, upstream: String) -> Arc<Gateway> {
+    let mut gateway = Gateway::for_test(
+        config,
+        ledger.clone(),
+        BTreeMap::from([("app".to_owned(), digest("app-key"))]),
+        BTreeMap::from([("K".to_owned(), HeaderValue::from_static("provider-key"))]),
+    )
+    .with_admin_key("admin-key");
+    gateway.endpoints = Some(BTreeMap::from([("openai", upstream)]));
+    Arc::new(gateway)
+}
+
+#[test]
+fn the_list_fills_in_what_a_route_leaves_out() {
+    let list = fixture();
+    // The day after the fixture was checked.
+    let resolve = |value| list.resolve(&settings(value), 20_813);
+
+    let route = resolve(json!({})).unwrap();
+    assert_eq!(route.prices.input_micros_per_million, 100);
+    assert_eq!(
+        (route.context_tokens, route.max_output_tokens),
+        (1_000_000, 100_000)
+    );
+    let long = route.prices.long_context.as_ref().unwrap();
+    assert_eq!(long.above_input_tokens, 200_000);
+    let listing = route.listing.as_ref().unwrap();
+    assert_eq!((listing.age_days, listing.stale), (1, false));
+
+    // Anything set by hand wins, on its own or with the rest.
+    let limit = resolve(json!({"max_output_tokens":500})).unwrap();
+    assert_eq!(
+        (limit.max_output_tokens, limit.context_tokens),
+        (500, 1_000_000)
+    );
+    let short = resolve(json!({"context_tokens":1000})).unwrap();
+    assert_eq!(
+        (short.context_tokens, short.max_output_tokens),
+        (1000, 1000)
+    );
+    let own = json!({"input_micros_per_million":7,"output_micros_per_million":9});
+    let priced = resolve(json!({"prices":own})).unwrap();
+    assert_eq!(priced.prices.input_micros_per_million, 7);
+    assert!(priced.prices.long_context.is_none() && priced.listing.is_none());
+    let complete = json!({"model":"secret","context_tokens":10,"max_output_tokens":5,"prices":own});
+    assert!(resolve(complete).is_ok());
+
+    for (route, expected) in [
+        (json!({"model":"unknown"}), "no known price"),
+        (json!({"model":"secret","prices":own}), "no known price"),
+        (
+            json!({"base_url":"https://llm.example.com/v1"}),
+            "doesn't cover llm.example.com",
+        ),
+        (
+            json!({"provider":"azure","base_url":"https://x.openai.azure.com"}),
+            "price_as",
+        ),
+        (
+            json!({"provider":"bedrock","region":"us-gov-west-1",
+            "model":"us-gov.anthropic.claude-x-v1:0"}),
+            "GovCloud",
+        ),
+        (
+            json!({"provider":"bedrock","region":"us-east-1",
+            "model":"arn:aws:bedrock:us-east-1:1:application-inference-profile/x"}),
+            "price_as",
+        ),
+    ] {
+        let error = resolve(route).err().unwrap().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn listed_prices_follow_the_platform_and_its_region() {
+    let list = fixture();
+    let (groq, router) = (
+        "https://api.groq.com/openai/v1",
+        "https://openrouter.ai/api/v1",
+    );
+    for (expected, route) in [
+        (
+            101,
+            json!({"provider":"azure","model":"my-deployment","price_as":"small"}),
+        ),
+        (
+            110,
+            json!({"provider":"azure","model":"small","price_as":"small:data-zone-us"}),
+        ),
+        (
+            200,
+            json!({"provider":"bedrock","model":"global.anthropic.claude-x-v1:0"}),
+        ),
+        (
+            220,
+            json!({"provider":"bedrock","model":"us.anthropic.claude-x-v1:0"}),
+        ),
+        (
+            220,
+            json!({"provider":"bedrock","model":"anthropic.claude-x-v1:0"}),
+        ),
+        (
+            200,
+            json!({"provider":"bedrock","model":"arn:x","price_as":"anthropic.claude-x-v1:0"}),
+        ),
+        (300, json!({"provider":"vertex","model":"claude-x"})),
+        (
+            330,
+            json!({"provider":"vertex","model":"claude-x","region":"us-east5"}),
+        ),
+        (
+            400,
+            json!({"provider":"vertex","model":"google/gemini-x","region":"global"}),
+        ),
+        (
+            440,
+            json!({"provider":"vertex","model":"google/gemini-x","region":"eu"}),
+        ),
+        (500, json!({"base_url":groq,"model":"maker/open"})),
+        (600, json!({"base_url":router,"model":"maker/open"})),
+        (0, json!({"base_url":router,"model":"maker/open:free"})),
+    ] {
+        let resolved = list.resolve(&settings(route.clone()), 20_813).unwrap();
+        assert_eq!(
+            resolved.prices.input_micros_per_million, expected,
+            "{route}"
+        );
+    }
+}
+
+#[test]
+fn announced_prices_start_on_their_day() {
+    let list = fixture();
+    let new_year = 47_117; // 2099-01-01
+    for (day, expected) in [(new_year - 1, 100), (new_year, 150)] {
+        let route = list.resolve(&settings(json!({})), day).unwrap();
+        assert_eq!(route.prices.input_micros_per_million, expected);
+        assert!(route.listing.unwrap().stale);
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_replaces_prices_and_reveals_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let server = ListServer::start(published(|list| {
+        scale(list, "input_micros_per_million", 1.5);
+        let new = entry(list).clone();
+        list["providers"]["openai"]["models"]["gpt-7-nova"] = new;
+        let models = list["providers"]["openai"]["models"]
+            .as_object_mut()
+            .unwrap();
+        models.remove(&first());
+    }))
+    .await;
+    let config = config(dir.path(), &server.url, |config| {
+        config["routes"]["nova"] = json!({"provider":"openai","model":"gpt-7-nova","key_env":"K"});
+        config["routes"]["old"] = json!({"provider":"openai","model":first(),"key_env":"K"});
+    });
+    assert!(prices::due(&config, &ledger).unwrap());
+    let gateway = gateway(config, &ledger, String::new());
+    let input = |name: &str| {
+        let priced = gateway.priced();
+        priced
+            .route(name)
+            .map(|route| route.prices.input_micros_per_million)
+    };
+    let (before, old) = (shipped_input(), input("old"));
+    assert_eq!((input("luna"), input("nova")), (Some(before), None));
+
+    prices::refresh(&gateway.config, &ledger, false)
+        .await
+        .unwrap();
+    gateway.reload_prices().unwrap();
+    let after = Some(before * 3 / 2);
+    assert_eq!((input("luna"), input("nova")), (after, after));
+    // A model that left the published list keeps its last price and that price's date.
+    assert!(old.is_some());
+    assert_eq!(input("old"), old);
+    let priced = gateway.priced();
+    let listing = priced.route("old").unwrap().listing.clone().unwrap();
+    assert_eq!(listing.checked, shipped()["providers"]["openai"]["checked"]);
+    assert!(!prices::due(&gateway.config, &ledger).unwrap());
+
+    let requests = server.requests.lock().unwrap();
+    let mut names: Vec<_> = requests[0].keys().map(|name| name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!((requests.len(), names), (1, vec!["accept", "host"]));
+}
+
+#[tokio::test]
+async fn a_bad_refresh_keeps_the_last_good_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let good = published(|list| scale(list, "input_micros_per_million", 1.5));
+    let server = ListServer::start(good.clone()).await;
+    let config = config(dir.path(), &server.url, |_| {});
+    prices::refresh(&config, &ledger, false).await.unwrap();
+    let saved = ledger.price_state().unwrap();
+
+    let edited = |edit: fn(&mut Value)| published(edit);
+    let bad = [
+        // Failed
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            good.clone(),
+            "answered 503",
+        ),
+        (StatusCode::FOUND, good.clone(), "answered 302"),
+        // Corrupt
+        (
+            StatusCode::OK,
+            good[..good.len() / 2].to_owned(),
+            "isn't valid",
+        ),
+        (
+            StatusCode::OK,
+            "<html>Sign in to Wi-Fi</html>".to_owned(),
+            "isn't valid",
+        ),
+        (StatusCode::OK, String::new(), "isn't valid"),
+        (StatusCode::OK, " ".repeat(9 * 1024 * 1024), "too large"),
+        (
+            StatusCode::OK,
+            edited(|list| list["format"] = json!(2)),
+            "can't read",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| list["providers"] = json!({})),
+            "is empty",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| entry(list)["prices"]["audio"] = json!(1)),
+            "isn't valid",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| entry(list)["prices"]["output_micros_per_million"] = json!(-1)),
+            "must be positive",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| entry(list)["prices"]["input_micros_per_million"] = json!(0)),
+            "must be positive",
+        ),
+        // Suspicious
+        (
+            StatusCode::OK,
+            edited(|list| scale(list, "input_micros_per_million", 0.01)),
+            "3-fold",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| scale(list, "output_micros_per_million", 10.0)),
+            "3-fold",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| {
+                let mut later = entry(list)["prices"].clone();
+                later["input_micros_per_million"] = json!(1);
+                entry(list)["changes"] = json!([{"from":"2099-01-01","prices":later}]);
+            }),
+            "3-fold",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| entry(list)["context_tokens"] = entry(list)["max_output_tokens"].clone()),
+            "3-fold",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| {
+                list["providers"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("openrouter");
+            }),
+            "drops",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| {
+                let azure = list["providers"]["azure"]["models"]
+                    .as_object_mut()
+                    .unwrap();
+                for model in azure.values_mut() {
+                    model["prices"]["input_micros_per_million"] = json!(1);
+                }
+            }),
+            "prices more than",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| list["published"] = json!("2020-01-01T00:00:00Z")),
+            "older than",
+        ),
+        (
+            StatusCode::OK,
+            edited(|list| list["published"] = json!("2099-01-01T00:00:00Z")),
+            "in the future",
+        ),
+    ];
+    for (status, text, expected) in bad {
+        *server.reply.lock().unwrap() = (status, text);
+        let error = prices::refresh(&config, &ledger, false).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains(expected),
+            "{expected}: {error:#}"
+        );
+        let state = ledger.price_state().unwrap();
+        assert_eq!(state.list, saved.list, "{expected}");
+        assert!(state.error.unwrap().contains(expected));
+    }
+
+    // Requests still work, and people can see what went wrong.
+    let gateway = gateway(config, &ledger, String::new());
+    let priced = gateway.priced();
+    let route = priced.route("luna").unwrap();
+    let good = shipped_input() * 3 / 2;
+    assert_eq!(route.prices.input_micros_per_million, good);
+    let url = serve(Gateway::shared_router(gateway)).await;
+    let overview: Value = reqwest::Client::new()
+        .get(format!("{url}/admin/api/overview"))
+        .bearer_auth("admin-key")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(overview["prices"]["list"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("in the future"));
+    let shown = &overview["prices"]["routes"]["luna"];
+    assert_eq!(shown["prices"]["input_micros_per_million"], good);
+    assert_eq!(
+        (&shown["from"], &shown["listing"]["stale"]),
+        (&json!("price list"), &json!(false))
+    );
+}
+
+#[tokio::test]
+async fn a_person_can_accept_a_large_change_but_not_a_broken_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let server = ListServer::start(published(|list| {
+        scale(list, "output_micros_per_million", 10.0)
+    }))
+    .await;
+    let config = config(dir.path(), &server.url, |_| {});
+    assert!(prices::refresh(&config, &ledger, false).await.is_err());
+    prices::refresh(&config, &ledger, true).await.unwrap();
+    assert!(ledger.price_state().unwrap().error.is_none());
+    server.publish("{}".into());
+    assert!(prices::refresh(&config, &ledger, true).await.is_err());
+}
+
+#[tokio::test]
+async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
+    // The provider reports usage that costs exactly half of what each request reserved.
+    let running = Arc::new((AtomicI64::new(0), AtomicI64::new(0)));
+    let gauge = running.clone();
+    let upstream = serve(Router::new().route(
+        "/",
+        any(move || async move {
+            let now = gauge.0.fetch_add(1, Ordering::SeqCst) + 1;
+            gauge.1.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            gauge.0.fetch_sub(1, Ordering::SeqCst);
+            Json(
+                json!({"id":"r","object":"chat.completion","model":"gpt-6-luna",
+                "choices":[{"index":0,"finish_reason":"stop",
+                    "message":{"role":"assistant","content":"hi"}}],
+                "usage":{"prompt_tokens":0,"completion_tokens":50_000,"total_tokens":50_000}}),
+            )
+        }),
+    ))
+    .await;
+    let priced_at = |output: i64| {
+        published(|list| {
+            entry(list)["prices"] = json!({"input_micros_per_million":100_000,
+                "output_micros_per_million":output});
+        })
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let server = ListServer::start(priced_at(500_000)).await;
+    const BUDGET: i64 = 1_000_000;
+    let config = config(dir.path(), &server.url, |config| {
+        config["apps"]["app"]["budget_micros"] = json!(BUDGET);
+        config["routes"]["luna"]["max_output_tokens"] = json!(100_000);
+    });
+    prices::refresh(&config, &ledger, true).await.unwrap();
+    let gateway = gateway(config, &ledger, format!("{upstream}/"));
+    let url = serve(Gateway::shared_router(gateway.clone())).await;
+
+    let client = reqwest::Client::new();
+    let sending = async {
+        let worker = |_| async {
+            let mut statuses = Vec::new();
+            for _ in 0..3 {
+                let response = client
+                    .post(format!("{url}/v1/chat/completions"))
+                    .bearer_auth("app-key")
+                    .json(&json!({"model":"luna","messages":[{"role":"user","content":"hi"}]}))
+                    .send()
+                    .await
+                    .unwrap();
+                statuses.push(response.status());
+            }
+            statuses
+        };
+        join_all((0..50).map(worker)).await.concat()
+    };
+    let refreshing = async {
+        for round in 0..12 {
+            let output = if round % 2 == 0 { 1_000_000 } else { 500_000 };
+            server.publish(priced_at(output));
+            prices::refresh(&gateway.config, &ledger, false)
+                .await
+                .unwrap();
+            gateway.reload_prices().unwrap();
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    };
+    let watching = async {
+        let mut peak = 0;
+        loop {
+            let totals = ledger.totals("app").unwrap();
+            peak = peak.max(totals.spent_micros + totals.held_micros);
+            assert!(peak <= BUDGET, "{peak}");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let statuses = tokio::select! {
+        (statuses, ()) = async { tokio::join!(sending, refreshing) } => statuses,
+        () = watching => unreachable!(),
+    };
+
+    assert_eq!(statuses.len(), 150);
+    assert!(statuses.contains(&StatusCode::OK));
+    assert!(statuses.contains(&StatusCode::PAYMENT_REQUIRED));
+    assert!(running.1.load(Ordering::SeqCst) >= 8);
+    let totals = ledger.totals("app").unwrap();
+    assert!(totals.spent_micros <= BUDGET);
+    assert_eq!(totals.held_micros, 0);
+
+    // Each request settled at the price it was reserved at, whichever that was.
+    let mut seen = [0, 0];
+    for row in ledger.report(Some("app"), 500).unwrap() {
+        if row.outcome != "completed" {
+            assert_eq!(row.outcome, "over_budget");
+            continue;
+        }
+        let (reserved, cost) = (row.reserved_micros.unwrap(), row.cost_micros.unwrap());
+        match cost {
+            25_000 => assert!((50_000..51_000).contains(&reserved), "{reserved}"),
+            50_000 => assert!((100_000..101_000).contains(&reserved), "{reserved}"),
+            other => panic!("unexpected cost {other}"),
+        }
+        seen[usize::from(cost == 50_000)] += 1;
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+}
+
+#[tokio::test]
+async fn an_unknown_model_is_refused_and_its_pool_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let upstream = serve(Router::new().route(
+        "/",
+        any(|| async {
+            Json(
+                json!({"id":"r","object":"chat.completion","model":"m","choices":[{"index":0,
+                "finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],
+                "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}),
+            )
+        }),
+    ))
+    .await;
+    let config = config(dir.path(), "http://127.0.0.1:1/none", |config| {
+        config["routes"]["mystery"] = json!({"provider":"openai","model":"mystery","key_env":"K"});
+        config["pools"] = json!({"both":{"routes":{"luna":1,"mystery":1_000}}});
+        config["apps"]["app"]["allowed_routes"] = json!(["luna", "mystery", "both"]);
+    });
+    let url = serve(Gateway::shared_router(gateway(
+        config,
+        &ledger,
+        format!("{upstream}/"),
+    )))
+    .await;
+    let send = |body: Value| {
+        reqwest::Client::new()
+            .post(format!("{url}/v1/chat/completions"))
+            .bearer_auth("app-key")
+            .json(&body)
+            .send()
+    };
+    let hello = |model: &str| json!({"model":model,"messages":[{"role":"user","content":"hi"}]});
+    let refused = send(hello("mystery")).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let error: Value = refused.json().await.unwrap();
+    assert_eq!(error["error"]["code"], "unpriced_request");
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no known price"));
+    assert_eq!(ledger.totals("app").unwrap().spent_micros, 0);
+    let served = send(hello("both")).await.unwrap();
+    assert_eq!(served.headers()["x-relayorb-route"], "luna");
+
+    // Audio costs more than text on some models, and the list has only text prices.
+    for part in [
+        json!({"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}}),
+        json!({"type":"image_url","image_url":{"url":"data:audio/mp3;base64,AAAA"}}),
+    ] {
+        let body = json!({"model":"luna","messages":[{"role":"user","content":[part]}]});
+        let refused = send(body).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert!(refused.text().await.unwrap().contains("audio"));
+    }
+}
+
+#[test]
+fn configs_and_ledgers_from_before_the_list_keep_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let config = config(dir.path(), "http://127.0.0.1:1/none", |config| {
+        config.as_object_mut().unwrap().remove("price_list_url");
+        config["routes"]["luna"] = json!({"provider":"openai","model":"gpt-6-luna","key_env":"K",
+            "context_tokens":1_050_000,"max_output_tokens":32_000,
+            "prices":{"input_micros_per_million":123,"output_micros_per_million":456}});
+    });
+    Ledger::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("DROP TABLE gateway_prices", []).unwrap();
+    drop(conn);
+    let ledger = Ledger::open(&path).unwrap();
+    // A config with every price set by hand never asks for the list.
+    assert!(!prices::due(&config, &ledger).unwrap());
+    let gateway = gateway(config, &ledger, String::new());
+    let priced = gateway.priced();
+    let route = priced.route("luna").unwrap();
+    assert_eq!(route.prices.input_micros_per_million, 123);
+    assert!(route.listing.is_none());
+}
+
+#[test]
+fn refreshes_can_be_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let on = config(dir.path(), "https://example.com/v1.json", |_| {});
+    assert!(prices::due(&on, &ledger).unwrap());
+    let off = config(dir.path(), "https://example.com/v1.json", |config| {
+        config["price_updates"] = json!(false);
+    });
+    assert!(!prices::due(&off, &ledger).unwrap());
+    ledger.note_price_failure("offline").unwrap();
+    assert!(!prices::due(&on, &ledger).unwrap());
+}

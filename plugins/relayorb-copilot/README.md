@@ -14,7 +14,7 @@ the worker." Or: "Record my MCP server and make CI fail when a tool's answer cha
 
 ## Requirements
 
-- The RelayOrb CLI, version 0.5.0: `npm install -g @khalidsaidi/relayorb@0.5.0`. It
+- The RelayOrb CLI, version 0.6.0: `npm install -g @khalidsaidi/relayorb@0.6.0`. It
   bundles a prebuilt binary for macOS, Linux (glibc) and Windows, and needs Node.js 18
   or newer to install. Check with `relayorb --version`.
 - For `budget-llm-calls`: Python 3 (standard library only), a POSIX `sh` and `curl`. On
@@ -32,7 +32,7 @@ the worker." Or: "Record my MCP server and make CI fail when a tool's answer cha
   and a temporary ledger, and
   checks the key, route and request-field rules against it with `curl` on loopback.
 - `skills/budget-llm-calls/assets/relayorb.example.json` is the example config from
-  RelayOrb 0.5.0.
+  RelayOrb 0.6.0.
 
 ## What it never does
 
@@ -48,6 +48,10 @@ the worker." Or: "Record my MCP server and make CI fail when a tool's answer cha
 
 Nothing is sent by the plugin. It has no MCP server, no telemetry and no network calls
 of its own; the verification script talks only to a gateway it starts on `127.0.0.1`.
+
+The `relayorb gateway prices` command reads prices from your machine. `prices update`, and
+the gateway once a day, download the public price list from relayorb.com and send nothing
+about you.
 
 The RelayOrb gateway, once you run it, forwards your application's own requests to
 the provider each route names, with your provider credentials, as your application did before. Its ledger

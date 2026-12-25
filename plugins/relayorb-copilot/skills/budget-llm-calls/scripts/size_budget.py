@@ -6,7 +6,8 @@ how much each route holds per in-flight request and the smallest app budget
 that admits a given number of concurrent requests.
 
 Standard library only. No network access. Reads the config and, optionally,
-the output of `relayorb gateway usage --json`; writes nothing.
+the output of `relayorb gateway prices --json` and `relayorb gateway usage
+--json`; writes nothing.
 
 Exit status: 0 every app fits, 1 at least one app budget is too small,
 2 the config could not be read or sized.
@@ -73,9 +74,30 @@ def _positive_int(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def with_prices(config, listed):
+    """The config, with each route's prices and limits as the gateway resolved them."""
+    routes = {}
+    for name, route in (config.get("routes") or {}).items():
+        found = listed.get(name)
+        if found is None:
+            raise ConfigError(f"route {name} is not in the --prices file; export it again")
+        if "error" in found:
+            raise ConfigError(f"route {name}: {found['error']}")
+        fields = ("context_tokens", "max_output_tokens", "prices")
+        routes[name] = {**route, **{field: found[field] for field in fields}}
+    return {**config, "routes": routes}
+
+
 def check_route(name, route):
-    if not isinstance(route, dict) or not isinstance(route.get("prices"), dict):
-        raise ConfigError(f"route {name}: expected an object with a prices object")
+    if not isinstance(route, dict):
+        raise ConfigError(f"route {name}: expected an object")
+    if any(field not in route for field in ("context_tokens", "max_output_tokens", "prices")):
+        raise ConfigError(
+            f"route {name} takes prices or limits from the price list; pass --prices with "
+            "the output of `relayorb gateway prices --config relayorb.json --json`"
+        )
+    if not isinstance(route["prices"], dict):
+        raise ConfigError(f"route {name}: prices must be an object")
     for field in ("context_tokens", "max_output_tokens"):
         if not _positive_int(route.get(field)):
             raise ConfigError(
@@ -233,6 +255,12 @@ def main(argv=None):
         help="concurrency for one app; repeatable; overrides --concurrency",
     )
     parser.add_argument(
+        "--prices",
+        metavar="FILE",
+        help="output of `relayorb gateway prices --json`; needed when a route "
+        "leaves its prices or limits to the price list",
+    )
+    parser.add_argument(
         "--usage",
         metavar="FILE",
         help="output of `relayorb gateway usage --json`, to count what the "
@@ -265,6 +293,9 @@ def main(argv=None):
         unknown = [name for name in concurrency if name and name not in config.get("apps", {})]
         if unknown:
             raise ConfigError(f"--app names an app that is not in the config: {unknown[0]}")
+        if args.prices:
+            with open(args.prices, encoding="utf-8") as handle:
+                config = with_prices(config, json.load(handle)["routes"])
         usage = load_usage(args.usage) if args.usage else None
         reports = size(config, concurrency, usage, args.prompt_bytes, args.searches)
     except (OSError, ValueError, KeyError, TypeError, ConfigError) as error:

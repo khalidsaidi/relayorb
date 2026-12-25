@@ -1,6 +1,6 @@
 # Failures
 
-Messages are quoted from RelayOrb 0.5.0. Startup messages are printed to standard error
+Messages are quoted from RelayOrb 0.6.0. Startup messages are printed to standard error
 with the prefix `relayorb: `. HTTP errors have the body
 `{"error":{"code":"<code>","type":"<code>","message":"<message>"}}`.
 
@@ -15,8 +15,8 @@ with the prefix `relayorb: `. HTTP errors have the body
 | `listen must be a local loopback address unless allow_remote is true` | `listen` is not on `127.0.0.1` or `::1` | Put it back, unless the developer wants to share the gateway |
 | `invalid gateway config at line L, column C` | Invalid JSON, a wrong type, or a field the config does not have | Fix that position. Remove any added field |
 | `configure at least one route` | `routes` is empty | Add one |
-| `route R has a missing model, credential variable or invalid token limits` | Empty `model` or `key_env`, a token limit of 0, or `max_output_tokens` above `context_tokens` | Fill the field from the provider's model page |
-| `route R: token prices must be positive for input and output and nonnegative for cache` | A price is still `0` or negative | Get the price from the developer |
+| `route R has a missing model, credential variable or invalid token limits` | Empty `model` or `key_env`, a token limit of 0, or `max_output_tokens` above `context_tokens` | Correct the field, or leave a limit out to use the price list |
+| `route R: token prices must be positive for input and output and nonnegative for cache` | A price set by hand is `0` or negative | Leave `prices` out to use the price list, or get the price from the developer |
 | `route R requires Claude cache read and write prices to enable cache_prompt` | `cache_prompt` is on without both cache prices, or on an OpenAI route | Add both prices, or remove `cache_prompt` |
 | `app A has invalid limits or unknown allowed routes` | A limit of 0, no budget, an empty `allowed_routes`, or an alias that is not under `routes` | Correct the app |
 | An operating system error about the address being in use | Another process has the port | Stop it or change the port in `listen` and in the client's base URL |
@@ -34,6 +34,7 @@ None of these reach a provider.
 | 400 `unsupported_request` | "unsupported request field for priced chat completions" | A top-level field outside the allowed set | Remove the field at the call site. The [fit check](fit-check.md) lists the allowed set. If the application needs the field, that call site does not fit |
 | 400 `unsupported_request` | "output limit is outside the configured route range" | The requested cap is 0 or above the route's `max_output_tokens` | Lower the cap in code, or raise the route's cap and size the budget again |
 | 400 `unsupported_request` | Any other message | A rule in the [fit check](fit-check.md), which lists each message | As listed there |
+| 400 `unpriced_request` | "no known price for …" or another message about the price list | The route leaves out its prices and the list doesn't cover its model, deployment or server | Run `relayorb gateway prices update --config relayorb.json`. If it still isn't listed, set `context_tokens`, `max_output_tokens` and `prices` from the provider's pages. On `azure`, set `price_as` |
 | 400 `unpriced_request` | "Cannot reserve a reliable upper cost for this request." | The hold does not fit the ledger's number range | Check the route's prices and token limits |
 | 429 `rate_limited` | "This app has reached its requests-per-minute limit." | `requests_per_minute` requests were admitted for this app in the last 60 seconds. The response has `Retry-After: 60` | Raise `requests_per_minute` to the real peak and restart the gateway, or slow the caller |
 | 402 `over_budget` | "This app's remaining daily budget cannot cover the request and its outstanding reservations." | Spent plus held plus this request's hold is above the lifetime, daily or monthly budget the message names | See below |
@@ -47,7 +48,7 @@ None of these reach a provider.
    `spent_this_month_micros`, `reserved_micros` and `remaining_micros`. Each request has an `id`, an `outcome` and either `cost_micros`
    or `reserved_micros`.
 2. Size again with it:
-   `python3 scripts/size_budget.py relayorb.json --usage usage.json --app <app>=<n>`.
+   `python3 scripts/size_budget.py relayorb.json --prices prices.json --usage usage.json --app <app>=<n>`.
 3. Read the result:
    - The spend is near the budget: it is used up. A daily or monthly budget starts again
      with the next UTC day or month. Only the developer decides to raise a budget.

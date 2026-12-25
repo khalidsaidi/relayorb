@@ -5,6 +5,7 @@ const footerLinks = [
   { label: "GitHub", href: links.github, cta: "footer_github" },
   { label: "Docs", href: "/docs", cta: "footer_docs" },
   { label: "Guides", href: "/guides", cta: "footer_guides" },
+  { label: "Model prices", href: "/prices", cta: "footer_prices" },
   { label: "MCP recorder", href: "/mcp", cta: "footer_mcp" },
   { label: "Test results", href: "/testing", cta: "footer_testing" },
   { label: "Privacy", href: "/privacy", cta: "footer_privacy" },

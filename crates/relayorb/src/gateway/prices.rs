@@ -1,0 +1,654 @@
+//! The model price list. One ships in the binary, a daily refresh can replace it, and routes that
+//! leave out their prices or limits take them from it.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    config::{CacheWrites, Config, Demand, Prices, Provider, Route, RouteSettings},
+    ledger::Ledger,
+};
+use crate::store::now_ms;
+
+const SHIPPED: &str = include_str!("prices.json");
+pub const LIST_URL: &str = "https://relayorb.com/prices/v1.json";
+const FORMAT: u32 = 1;
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+const DAY_MS: i64 = 86_400_000;
+const HOUR_MS: i64 = 3_600_000;
+/// The published list is dated every day, so an older date means refreshes or checks have stopped.
+pub const STALE_DAYS: i64 = 14;
+/// A price that moves by more than this factor needs a person to accept it.
+const BIGGEST_MOVE: i64 = 3;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct List {
+    format: u32,
+    /// UTC, as `2026-12-25T18:00:00Z`. These sort by time as text.
+    pub published: String,
+    pub providers: BTreeMap<String, ProviderList>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderList {
+    /// The provider's own page with these prices.
+    source: String,
+    /// The UTC day on which the prices last matched the source.
+    checked: String,
+    models: BTreeMap<String, Model>,
+    /// The provider's current lineup, which quickstart sets up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quickstart: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Model {
+    context_tokens: u32,
+    max_output_tokens: u32,
+    prices: Prices,
+    /// Announced prices, in order of the UTC day they start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    changes: Vec<Change>,
+    /// Set when this entry last matched its source before the others did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    from: String,
+    prices: Prices,
+}
+
+/// Where a route's listed prices came from.
+#[derive(Clone, Debug, Serialize)]
+pub struct Listing {
+    pub entry: String,
+    pub source: String,
+    pub checked: String,
+    pub age_days: i64,
+    pub stale: bool,
+}
+
+/// Days since 1970 for a `YYYY-MM-DD` date.
+fn day_number(date: &str) -> Option<i64> {
+    let bytes = date.as_bytes();
+    let shaped = bytes.len() == 10
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    if !shaped {
+        return None;
+    }
+    let part = |range: std::ops::Range<usize>| date[range].parse::<i64>().ok();
+    let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil, for years after zero.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year / 400;
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
+pub fn today() -> i64 {
+    now_ms().div_euclid(DAY_MS)
+}
+
+fn printable(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 300 && text.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+impl Model {
+    fn prices_on(&self, day: i64) -> &Prices {
+        self.changes
+            .iter()
+            .rev()
+            .find(|change| day_number(&change.from).is_some_and(|from| from <= day))
+            .map_or(&self.prices, |change| &change.prices)
+    }
+
+    fn validate(&self, allow_free: bool) -> Result<()> {
+        ensure!(
+            self.max_output_tokens > 0 && self.max_output_tokens <= self.context_tokens,
+            "invalid token limits"
+        );
+        let mut last = 0;
+        for change in &self.changes {
+            let from = day_number(&change.from).context("invalid date")?;
+            ensure!(from > last, "price changes are out of order");
+            last = from;
+        }
+        for prices in
+            std::iter::once(&self.prices).chain(self.changes.iter().map(|change| &change.prices))
+        {
+            prices.validate(allow_free)?;
+            prices.reserve(Demand {
+                input_tokens: self.context_tokens,
+                output_tokens: self.max_output_tokens,
+                cache: CacheWrites::OneHour,
+                web_searches: 0,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl List {
+    pub fn parse(text: &str) -> Result<Self> {
+        let list: Self = serde_json::from_str(text).map_err(|err| {
+            anyhow!(
+                "the price list isn't valid at line {}, column {}",
+                err.line(),
+                err.column()
+            )
+        })?;
+        ensure!(
+            list.format == FORMAT,
+            "this version of RelayOrb can't read price list format {}",
+            list.format
+        );
+        let published = list.published.as_bytes();
+        ensure!(
+            published.len() == 20
+                && list.published.get(..10).and_then(day_number).is_some()
+                && published[10] == b'T'
+                && published[19] == b'Z'
+                && published[11..19]
+                    .iter()
+                    .all(|byte| byte.is_ascii_digit() || *byte == b':'),
+            "the price list has an invalid date"
+        );
+        for (name, provider) in &list.providers {
+            ensure!(
+                printable(name)
+                    && printable(&provider.source)
+                    && provider.source.starts_with("https://")
+                    && day_number(&provider.checked).is_some()
+                    && !provider.models.is_empty(),
+                "the price list has an invalid provider entry"
+            );
+            for (id, model) in &provider.models {
+                ensure!(printable(id), "the price list has an invalid model name");
+                ensure!(
+                    model
+                        .checked
+                        .as_deref()
+                        .is_none_or(|checked| day_number(checked).is_some()),
+                    "the price list has an invalid date for {id}"
+                );
+                // Only OpenRouter gives models away.
+                model
+                    .validate(name == "openrouter")
+                    .with_context(|| format!("the price list's entry for {id}"))?;
+            }
+        }
+        ensure!(!list.providers.is_empty(), "the price list is empty");
+        Ok(list)
+    }
+
+    pub fn shipped() -> Self {
+        Self::parse(SHIPPED).expect("the shipped price list is valid")
+    }
+
+    /// Adds the models that only `older` has. A model that disappears from the published list
+    /// keeps its last known price, whose date then shows its age.
+    fn with_models_from(mut self, older: &Self) -> Self {
+        for (name, old) in &older.providers {
+            let provider = self
+                .providers
+                .entry(name.clone())
+                .or_insert_with(|| ProviderList {
+                    models: BTreeMap::new(),
+                    ..old.clone()
+                });
+            for (id, model) in &old.models {
+                if !provider.models.contains_key(id) {
+                    let checked = model.checked.as_ref().unwrap_or(&old.checked);
+                    let model = Model {
+                        checked: Some(checked.clone()),
+                        ..model.clone()
+                    };
+                    provider.models.insert(id.clone(), model);
+                }
+            }
+        }
+        self
+    }
+
+    /// The newest list this gateway has, from its ledger or its binary.
+    pub fn current(ledger: &Ledger) -> Result<Self> {
+        let shipped = Self::shipped();
+        // A list from a later version may be unreadable here, and the shipped one still works.
+        let saved = ledger
+            .price_state()?
+            .list
+            .and_then(|text| Self::parse(&text).ok());
+        Ok(match saved {
+            Some(saved) if saved.published >= shipped.published => saved.with_models_from(&shipped),
+            Some(saved) => shipped.with_models_from(&saved),
+            None => shipped,
+        })
+    }
+
+    fn find(&self, settings: &RouteSettings) -> Result<(String, &ProviderList, &Model)> {
+        let (provider, entry) = settings.listed_as()?;
+        let found = self.providers.get(provider).and_then(|list| {
+            let model = list.models.get(&entry)?;
+            Some((list, model))
+        });
+        let Some((list, model)) = found else {
+            bail!(
+                "no known price for {provider} model {entry}. Run `relayorb gateway prices update`, \
+                 or set context_tokens, max_output_tokens and prices on the route"
+            );
+        };
+        Ok((entry, list, model))
+    }
+
+    /// Fills in what a route left out. Values set by hand always win.
+    pub fn resolve(&self, settings: &RouteSettings, day: i64) -> Result<Route> {
+        let found = if settings.uses_list() {
+            Some(self.find(settings)?)
+        } else {
+            None
+        };
+        let model = found.as_ref().map(|(_, _, model)| *model);
+        let known = "a complete route or a listed model";
+        let context_tokens = settings
+            .context_tokens
+            .or(model.map(|model| model.context_tokens))
+            .context(known)?;
+        let max_output_tokens = settings
+            .max_output_tokens
+            .or(model.map(|model| model.max_output_tokens.min(context_tokens)))
+            .context(known)?;
+        let prices = settings
+            .prices
+            .clone()
+            .or(model.map(|model| model.prices_on(day).clone()))
+            .context(known)?;
+        let listing = found
+            .filter(|_| settings.prices.is_none())
+            .map(|(entry, list, model)| {
+                let checked = model.checked.as_ref().unwrap_or(&list.checked);
+                let age_days = (day - day_number(checked).unwrap_or(0)).max(0);
+                Listing {
+                    entry,
+                    source: list.source.clone(),
+                    checked: checked.clone(),
+                    age_days,
+                    stale: age_days > STALE_DAYS,
+                }
+            });
+        let route = Route::new(
+            settings.clone(),
+            context_tokens,
+            max_output_tokens,
+            prices,
+            listing,
+        );
+        route.validate()?;
+        Ok(route)
+    }
+
+    /// How many models `older` lacks or prices differently.
+    pub fn changes_from(&self, older: &Self) -> usize {
+        let day = today();
+        let key = |model: &Model| {
+            let prices = serde_json::to_string(model.prices_on(day)).unwrap_or_default();
+            (prices, model.context_tokens, model.max_output_tokens)
+        };
+        self.providers
+            .iter()
+            .flat_map(|(name, provider)| {
+                let old = older.providers.get(name);
+                provider.models.iter().filter(move |(id, model)| {
+                    old.and_then(|old| old.models.get(*id)).map(key) != Some(key(model))
+                })
+            })
+            .count()
+    }
+
+    /// Refuses a list that would move prices further than providers usually do. `self` is in use.
+    fn check_successor(&self, new: &Self, config: &Config, day: i64) -> Result<()> {
+        let used: Vec<(&str, String)> = config
+            .routes
+            .values()
+            .filter(|settings| settings.uses_list())
+            .filter_map(|settings| settings.listed_as().ok())
+            .collect();
+        let (mut total, mut missing, mut moved) = (0_usize, 0_usize, 0_usize);
+        for (name, provider) in &self.providers {
+            for (id, old) in &provider.models {
+                total += 1;
+                let Some(new) = new
+                    .providers
+                    .get(name)
+                    .and_then(|provider| provider.models.get(id))
+                else {
+                    missing += 1;
+                    continue;
+                };
+                let was = old.prices_on(day);
+                let mut next = vec![new.prices_on(day)];
+                next.extend(new.changes.iter().map(|change| &change.prices));
+                let far = next.iter().any(|now| was.moved_beyond(now, BIGGEST_MOVE))
+                    || old.context_tokens / BIGGEST_MOVE as u32 > new.context_tokens
+                    || old.max_output_tokens / BIGGEST_MOVE as u32 > new.max_output_tokens;
+                if far {
+                    moved += 1;
+                    ensure!(
+                        !used.iter().any(|(provider, entry)| provider == name && entry == id),
+                        "the new list changes the price or limits of {name} model {id} more than \
+                         {BIGGEST_MOVE}-fold. Check {} and run `relayorb gateway prices update --accept`",
+                        provider.source
+                    );
+                }
+            }
+        }
+        ensure!(
+            missing * 4 <= total,
+            "the new list drops {missing} of {total} models"
+        );
+        ensure!(
+            moved * 20 <= total,
+            "the new list changes {moved} of {total} prices more than {BIGGEST_MOVE}-fold"
+        );
+        Ok(())
+    }
+}
+
+/// Every route with its current prices, or why it has none. Requests hold on to the set they
+/// started with, so a refresh never changes one that is under way.
+pub struct Priced {
+    pub routes: BTreeMap<String, Result<Route, String>>,
+    pub published: String,
+    /// What decides whether the set is out of date.
+    basis: (Option<i64>, i64),
+}
+
+impl Priced {
+    pub fn load(config: &Config, ledger: &Ledger) -> Result<Self> {
+        let basis = (ledger.price_state()?.fetched_ms, today());
+        let list = List::current(ledger)?;
+        let routes = config
+            .routes
+            .iter()
+            .map(|(name, settings)| {
+                let route = list
+                    .resolve(settings, basis.1)
+                    .map_err(|err| format!("{err:#}"));
+                (name.clone(), route)
+            })
+            .collect();
+        Ok(Self {
+            routes,
+            published: list.published,
+            basis,
+        })
+    }
+
+    pub fn is_current(&self, ledger: &Ledger) -> Result<bool> {
+        Ok(self.basis == (ledger.price_state()?.fetched_ms, today()))
+    }
+
+    #[cfg(test)]
+    pub fn route(&self, name: &str) -> Option<&Route> {
+        self.routes.get(name)?.as_ref().ok()
+    }
+
+    pub fn unpriced(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.routes
+            .iter()
+            .filter_map(|(name, route)| Some((name, route.as_ref().err()?)))
+    }
+}
+
+/// What the ledger remembers about refreshes.
+#[derive(Clone, Default, Serialize)]
+pub struct PriceState {
+    #[serde(skip)]
+    pub list: Option<String>,
+    /// When the list last changed or was confirmed.
+    pub fetched_ms: Option<i64>,
+    pub tried_ms: Option<i64>,
+    /// Why the last refresh failed.
+    pub error: Option<String>,
+}
+
+impl PriceState {
+    fn due(&self, now: i64) -> bool {
+        let wait = if self.error.is_some() {
+            HOUR_MS
+        } else {
+            DAY_MS
+        };
+        self.tried_ms
+            .is_none_or(|tried| tried > now || now - tried >= wait)
+    }
+}
+
+/// Whether this gateway asks for new prices on its own.
+pub fn refreshes(config: &Config) -> bool {
+    config.price_updates && config.routes.values().any(RouteSettings::uses_list)
+}
+
+pub fn due(config: &Config, ledger: &Ledger) -> Result<bool> {
+    Ok(refreshes(config) && ledger.price_state()?.due(now_ms()))
+}
+
+/// What the dashboard and `prices --json` show.
+pub fn overview(config: &Config, priced: &Priced, state: &PriceState) -> serde_json::Value {
+    let routes: BTreeMap<&String, serde_json::Value> = priced
+        .routes
+        .iter()
+        .map(|(name, route)| {
+            let shown = match route {
+                Ok(route) => serde_json::json!({
+                    "context_tokens": route.context_tokens,
+                    "max_output_tokens": route.max_output_tokens,
+                    "prices": route.prices,
+                    "from": if route.listing.is_some() { "price list" } else { "config" },
+                    "listing": route.listing,
+                }),
+                Err(reason) => serde_json::json!({"error": reason}),
+            };
+            (name, shown)
+        })
+        .collect();
+    serde_json::json!({
+        "routes": routes,
+        "list": {
+            "published": priced.published,
+            "refreshes": refreshes(config),
+            "fetched_ms": state.fetched_ms,
+            "tried_ms": state.tried_ms,
+            "error": state.error,
+        },
+    })
+}
+
+async fn download(url: &str) -> Result<String> {
+    // The request carries nothing about this gateway: no key, version, route or cookie.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| anyhow!("could not reach {url}"))?;
+    ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "{url} answered {}",
+        response.status()
+    );
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| anyhow!("the download from {url} broke off"))?
+    {
+        ensure!(
+            body.len() + chunk.len() <= MAX_BYTES,
+            "the price list from {url} is too large"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    String::from_utf8(body).context("the price list isn't text")
+}
+
+/// Fetches the published list and saves it if it is usable. On any failure the last good list
+/// stays in use and the ledger keeps the reason. `accept` allows large price changes.
+pub async fn refresh(config: &Config, ledger: &Ledger, accept: bool) -> Result<String> {
+    let url = config.price_list_url.as_deref().unwrap_or(LIST_URL);
+    let result = match download(url).await {
+        Ok(text) => adopt(&text, config, ledger, accept),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = &result {
+        ledger.note_price_failure(&format!("{err:#}"))?;
+    }
+    result
+}
+
+fn adopt(text: &str, config: &Config, ledger: &Ledger, accept: bool) -> Result<String> {
+    let new = List::parse(text)?;
+    let current = List::current(ledger)?;
+    ensure!(
+        new.published >= current.published,
+        "the published list ({}) is older than the one in use ({})",
+        new.published,
+        current.published
+    );
+    let published = day_number(&new.published[..10]).unwrap_or(i64::MAX);
+    ensure!(
+        published <= today() + 1,
+        "the published list is dated in the future ({})",
+        new.published
+    );
+    if !accept {
+        current.check_successor(&new, config, today())?;
+    }
+    let new = new.with_models_from(&current);
+    ledger.save_prices(&serde_json::to_string(&new)?, &new.published)?;
+    Ok(new.published)
+}
+
+impl RouteSettings {
+    /// Whether the price list has to fill anything in.
+    pub fn uses_list(&self) -> bool {
+        self.prices.is_none() || self.context_tokens.is_none() || self.max_output_tokens.is_none()
+    }
+
+    /// The provider and entry in the price list that describe this route.
+    fn listed_as(&self) -> Result<(&'static str, String)> {
+        let by_hand = "set context_tokens, max_output_tokens and prices on the route";
+        let host = self
+            .base_url
+            .as_deref()
+            .and_then(|base| reqwest::Url::parse(base).ok())
+            .and_then(|url| url.host_str().map(str::to_owned));
+        let provider = match (self.provider, host.as_deref()) {
+            (Provider::Openai | Provider::Anthropic, Some("openrouter.ai")) => "openrouter",
+            (Provider::Openai, Some("api.groq.com")) => "groq",
+            (Provider::Openai | Provider::Anthropic, Some(host)) => {
+                bail!("the price list doesn't cover {host}; {by_hand}")
+            }
+            (provider, _) => provider.name(),
+        };
+        if let Some(entry) = &self.price_as {
+            return Ok((provider, entry.clone()));
+        }
+        let entry = match self.provider {
+            Provider::Azure => bail!(
+                "an Azure route names a deployment, so set price_as to the model it runs, such as \
+                 gpt-6-luna, or gpt-6-luna:data-zone-us for a data zone deployment"
+            ),
+            Provider::Bedrock => {
+                let region = self.region.as_deref().unwrap_or_default();
+                ensure!(
+                    !region.starts_with("us-gov"),
+                    "the price list doesn't cover AWS GovCloud; {by_hand}"
+                );
+                // A global inference profile costs less than a region or a group of regions.
+                match self.model.split_once("anthropic.") {
+                    Some(("global.", model)) => format!("anthropic.{model}"),
+                    Some((_, model)) => format!("anthropic.{model}:regional"),
+                    None => bail!(
+                        "no known price for bedrock model {}; set price_as to the model it runs, or {by_hand}",
+                        self.model
+                    ),
+                }
+            }
+            Provider::Vertex => {
+                let model = self.model.strip_prefix("google/").unwrap_or(&self.model);
+                match self.region.as_deref() {
+                    None | Some("global") => model.to_owned(),
+                    Some(_) => format!("{model}:regional"),
+                }
+            }
+            Provider::Openai | Provider::Anthropic => self.model.clone(),
+        };
+        Ok((provider, entry))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_convert_to_days() {
+        assert_eq!(day_number("1970-01-01"), Some(0));
+        assert_eq!(day_number("2000-03-01"), Some(11_017));
+        assert_eq!(day_number("2026-12-25"), Some(20_812));
+        for bad in [
+            "2026-13-01",
+            "2026-1-01",
+            "20261225",
+            "2026-12-25T",
+            "+026-12-25",
+        ] {
+            assert_eq!(day_number(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_list_covers_every_provider() {
+        let list = List::shipped();
+        for provider in [
+            "openai",
+            "anthropic",
+            "azure",
+            "bedrock",
+            "vertex",
+            "groq",
+            "openrouter",
+        ] {
+            assert!(list.providers[provider].models.len() > 3, "{provider}");
+        }
+        for provider in ["openai", "anthropic"] {
+            let list = &list.providers[provider];
+            assert!(!list.quickstart.is_empty());
+            assert!(list
+                .quickstart
+                .iter()
+                .all(|model| list.models.contains_key(model)));
+        }
+    }
+}

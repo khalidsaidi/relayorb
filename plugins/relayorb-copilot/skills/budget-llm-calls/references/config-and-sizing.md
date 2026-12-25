@@ -4,7 +4,7 @@
 
 `relayorb.json` is read by `relayorb gateway serve --config relayorb.json`. The bundled
 [example](../assets/relayorb.example.json) is a copy of
-`site/public/gateway.example.json` from RelayOrb 0.5.0. Unknown fields are refused
+`site/public/gateway.example.json` from RelayOrb 0.6.0. Unknown fields are refused
 ("invalid gateway config at line L, column C"), and JSON has no comments, so the file
 cannot carry notes.
 
@@ -26,16 +26,19 @@ cannot carry notes.
 | `routes.<alias>.region`, `project` | `bedrock` needs `region`; `vertex` needs `project` |
 | `routes.<alias>.retries`, `cooldown_seconds`, `fallbacks` | Optional. Default 1, 30 and none |
 | `routes.<alias>.max_web_searches` | Optional. Default 3; 0 turns web search off |
-| `routes.<alias>.context_tokens` | The model's documented context window |
-| `routes.<alias>.max_output_tokens` | Largest output cap a request may ask for; at most `context_tokens` |
-| `routes.<alias>.prices.input_micros_per_million` | USD micros per million input tokens. Greater than 0, unless the route has a `base_url` |
-| `routes.<alias>.prices.output_micros_per_million` | USD micros per million output tokens. The same rule applies |
+| `routes.<alias>.price_as` | Name of the price list entry. Required for `azure` unless the prices and limits are set by hand |
+| `routes.<alias>.context_tokens` | Optional. The model's documented context window. From the price list when unset |
+| `routes.<alias>.max_output_tokens` | Largest output cap a request may ask for; at most `context_tokens`. The model's maximum when unset |
+| `routes.<alias>.prices` | Optional. Replaces every listed price for the route. The price list is used when unset |
+| `routes.<alias>.prices.input_micros_per_million` | Required in `prices`. USD micros per million input tokens. Greater than 0, unless the route has a `base_url` |
+| `routes.<alias>.prices.output_micros_per_million` | Required in `prices`. USD micros per million output tokens. The same rule applies |
 | `routes.<alias>.prices.cache_read_micros_per_million` | Optional. Price of cached input |
 | `routes.<alias>.prices.cache_write_micros_per_million` | Optional. Price of writing to the cache. 1.25 times the input price when unset |
 | `routes.<alias>.prices.cache_write_1h_micros_per_million` | Optional. Price of one-hour cache writes. Twice the input price when unset |
 | `routes.<alias>.prices.web_search_micros_per_call` | Optional. Default 10,000 |
 | `routes.<alias>.prices.long_context` | Optional. `above_input_tokens` and the rates that apply to the whole request past it |
 | `routes.<alias>.cache_prompt` | Optional, Claude routes only. Needs both cache prices |
+| `price_updates` | Optional. `false` stops the daily refresh of the price list |
 | `pools.<name>` | Optional. `routes` maps route names to weights; `fallbacks` lists routes to try after them |
 
 A provider price of $0.75 per million tokens is `750000`.
@@ -51,14 +54,13 @@ A provider price of $0.75 per million tokens is `750000`.
 - **`max_output_tokens`** is the largest cap any call site of that route sends. A request
   asking for more is refused. A request with no cap is given this value, and held for
   it, so do not leave it at a model maximum the code never needs.
-- **`context_tokens`** is the provider's documented context window. It
-  caps what a prompt can be held for, so a number that is too low weakens the budget.
-- **Prices and windows are never guessed.** Ask the developer for the provider's price
-  page values. Until you have them, write `0`. On a route without a
-  `base_url`, the gateway then refuses to start
-  ("token prices must be positive for input and output and nonnegative for cache", or
-  "route R has a missing model, credential variable or invalid token limits"), and
-  `size_budget.py` names the unfilled field.
+- **Prices and `context_tokens`** come from the [price list](https://relayorb.com/prices)
+  when you leave them out. `relayorb gateway prices --config relayorb.json` shows each
+  route's price, its source and when it was checked.
+- **Prices and windows are never guessed.** For a model the list doesn't cover, ask the
+  developer for the values on the provider's own pages. Until the route has them, the gateway
+  refuses its requests with `unpriced_request`. `context_tokens` caps what a prompt can be
+  held for, so a number that is too low weakens the budget.
 - **`requests_per_minute`** is at least the real peak per minute from the inventory.
 
 ## What a request holds
@@ -89,8 +91,9 @@ When the provider reports usage, the hold is replaced by the actual cost.
 
 ## Worked example
 
-In the bundled example, the `claude` route has a cache write price of 2,500,000 and an
-output price of 10,000,000 with a 1,024-token cap. A request body of 8,000 bytes holds
+The bundled example takes its prices from the list. On December 25, 2026, its `claude`
+route had a cache write price of 2,500,000 and an output price of 10,000,000, with a
+1,024-token cap. A request body of 8,000 bytes holds
 
 ```text
 hold = ((8,000 + 2,048) × 2,500,000 + 1,024 × 10,000,000) / 1,000,000 = 35,360 micros
@@ -102,7 +105,8 @@ micros, $2.51, so a budget of 5,000,000 admits only one of those at a time.
 ## Running the sizer
 
 ```sh
-python3 scripts/size_budget.py relayorb.json --app my-app=3
+relayorb gateway prices --config relayorb.json --json > prices.json
+python3 scripts/size_budget.py relayorb.json --prices prices.json --app my-app=3
 ```
 
 ```text
@@ -123,6 +127,8 @@ app my-app: lifetime budget 5000000 micros ($5.000000), spent 0, held 0
   concurrency 3 needs a budget of at least 106080 micros ($0.106080): OK, 4893920 micros can be spent before this concurrency is denied
 ```
 
+- `--prices FILE` takes the output of `relayorb gateway prices --config relayorb.json
+  --json`. You can leave it out if every route sets its own prices and limits.
 - `--prompt-bytes N` is the size of the largest request body the code sends. Leave it out
   when prompts have no known bound.
 - `--searches N` counts hosted web searches one request may run.

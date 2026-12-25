@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build && node scripts/check-inline-scripts.mjs",
+    "dev": "node scripts/price-list.mjs && next dev",
+    "build": "node scripts/price-list.mjs && next build && node scripts/check-inline-scripts.mjs",
     "start": "next start",
     "lint": "eslint"
   },

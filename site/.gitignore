@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# the price list, copied from the gateway or written by the deploy job
+/public/prices/

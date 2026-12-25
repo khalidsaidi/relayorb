@@ -45,7 +45,7 @@ export const guides: Guide[] = [
       {
         heading: "Start the gateway",
         body: [
-          "With your Anthropic API key in the environment, quickstart writes relayorb.json with current Claude models and prices, prints a key with a $20 daily budget and serves on your own machine. Check the prices against your Anthropic account.",
+          "With your Anthropic API key in the environment, quickstart writes relayorb.json with current Claude models, prints a key with a $20 daily budget and serves on your own machine. Prices come from Anthropic's own pages and refresh every day.",
         ],
         code: {
           title: "Terminal",
@@ -85,7 +85,7 @@ ANTHROPIC_AUTH_TOKEN=$RELAYORB_KEY claude`,
       {
         heading: "Why the budget holds",
         body: [
-          "Before each call, RelayOrb reserves the most it could cost, from the prompt size, the output limit and the allowed web searches. Parallel subagents each need their own reservation, so together they can't pass the limit. The actual cost replaces the reservation when Anthropic reports usage. This relies on the prices in your config being right.",
+          "Before each call, RelayOrb reserves the most it could cost, from the prompt size, the output limit and the allowed web searches. Parallel subagents each need their own reservation, so together they can't pass the limit. The actual cost replaces the reservation when Anthropic reports usage. This relies on its prices being right. They come from a list that is compared with Anthropic's own pages every day, and relayorb gateway prices shows them.",
         ],
       },
     ],
@@ -119,7 +119,7 @@ ANTHROPIC_AUTH_TOKEN=$RELAYORB_KEY claude`,
       {
         heading: "Start the gateway",
         body: [
-          "With your OpenAI API key in the environment, quickstart writes relayorb.json with current models and prices, prints a key with a $20 daily budget and serves on your own machine. Check the prices against your OpenAI account.",
+          "With your OpenAI API key in the environment, quickstart writes relayorb.json with current models, prints a key with a $20 daily budget and serves on your own machine. Prices come from OpenAI's own pages and refresh every day.",
         ],
         code: {
           title: "Terminal",

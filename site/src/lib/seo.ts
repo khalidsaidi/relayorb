@@ -3,7 +3,7 @@ import { links } from "@/lib/site";
 
 export const siteUrl = "https://relayorb.com";
 export const siteName = "RelayOrb";
-export const latestVersion = "0.5.0";
+export const latestVersion = "0.6.0";
 
 export const softwareApplication = {
   "@context": "https://schema.org",

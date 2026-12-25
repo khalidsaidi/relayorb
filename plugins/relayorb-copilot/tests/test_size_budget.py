@@ -24,7 +24,7 @@ def run(*args):
 
 class ReserveTest(unittest.TestCase):
     def setUp(self):
-        self.config = support.example_config()
+        self.config = support.priced_config()
 
     def test_example_routes_hold_the_documented_amounts(self):
         routes = self.config["routes"]
@@ -110,20 +110,44 @@ class ReserveTest(unittest.TestCase):
 
 
 class CommandLineTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        # As `relayorb gateway prices --json` prints them.
+        fields = ("context_tokens", "max_output_tokens", "prices")
+        self.listed = {
+            name: {field: route[field] for field in fields}
+            for name, route in support.priced_config()["routes"].items()
+        }
+        self.prices = support.write_json(Path(work.name) / "prices.json", {"routes": self.listed})
+
+    def example(self, *args):
+        return run(str(support.EXAMPLE), "--prices", self.prices, *args)
+
+    def test_routes_without_prices_need_the_price_list(self):
+        result = run(str(support.EXAMPLE))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("pass --prices", result.stderr)
+        self.listed["claude"] = {"error": "no known price for anthropic model x"}
+        support.write_json(self.prices, {"routes": self.listed})
+        result = self.example()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("route claude: no known price", result.stderr)
+
     def test_example_with_three_concurrent_requests_is_too_small(self):
-        result = run(str(support.EXAMPLE), "--app", "my-app=3")
+        result = self.example("--app", "my-app=3")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("route claude: holds up to 2510240 micros", result.stdout)
         self.assertIn("needs a budget of at least 7530720 micros", result.stdout)
         self.assertIn("TOO SMALL by 2530720 micros", result.stdout)
 
     def test_example_with_one_request_fits(self):
-        result = run(str(support.EXAMPLE))
+        result = self.example()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("OK", result.stdout)
 
     def test_json_output(self):
-        result = run(str(support.EXAMPLE), "--concurrency", "2", "--json")
+        result = self.example("--concurrency", "2", "--json")
         self.assertEqual(result.returncode, 1)
         (report,) = json.loads(result.stdout)
         self.assertEqual(report["routes"], {"openai": 263_268, "claude": 2_510_240})
@@ -143,13 +167,13 @@ class CommandLineTest(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as work:
             path = support.write_json(Path(work) / "usage.json", usage)
-            result = run(str(support.EXAMPLE), "--usage", path)
+            result = self.example("--usage", path)
         self.assertEqual(result.returncode, 1)
         self.assertIn("TOO SMALL by 1 micros", result.stdout)
 
     def test_invalid_input_exits_2(self):
         with tempfile.TemporaryDirectory() as work:
-            config = support.example_config()
+            config = support.priced_config()
             config["routes"]["claude"]["prices"]["output_micros_per_million"] = 0
             path = support.write_json(Path(work) / "relayorb.json", config)
             unfilled = run(path)

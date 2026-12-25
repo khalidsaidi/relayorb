@@ -44,7 +44,8 @@ export default function HomePage() {
           <CodeBlock title="Give teammates their own keys" code={keyCommands} snippetId="gateway_keys" />
           <p className="text-sm leading-relaxed text-slate-300">
             Each call reserves its highest possible cost before it is sent, then settles at the usage the provider reports.
-            Your providers bill you directly. Check the prices in your config against your accounts.
+            Your providers bill you directly. <Link className="text-cyan-200" href="/prices">Model prices</Link> come from their
+            own pages and refresh every day, or you can set your own.
           </p>
           <div className="flex flex-wrap gap-5 text-sm text-cyan-200">
             <a className="inline-flex items-center gap-1" href="/docs#gateway">

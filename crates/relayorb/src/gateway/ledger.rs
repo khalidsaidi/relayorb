@@ -10,7 +10,10 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::config::{App, Route, Usage};
+use super::{
+    config::{App, RouteSettings, Usage},
+    prices::PriceState,
+};
 use crate::store::now_ms;
 
 /// Clones share one connection. SQLite allows one writer at a time, and waiting for a lock here
@@ -64,7 +67,7 @@ pub struct Totals {
 pub struct Claim {
     pub retry_of: Option<String>,
     pub alias: String,
-    pub route: Route,
+    pub route: RouteSettings,
     pub reserve: i64,
     /// Whether to keep a denial for lack of budget. Another route may still fit the request.
     pub record_shortfall: bool,
@@ -174,7 +177,16 @@ impl Ledger {
                 created_ms INTEGER NOT NULL,
                 expires_ms INTEGER,
                 revoked_ms INTEGER
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS gateway_prices (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                list TEXT,
+                published TEXT NOT NULL DEFAULT '',
+                fetched_ms INTEGER,
+                tried_ms INTEGER,
+                error TEXT
+            );
+            INSERT OR IGNORE INTO gateway_prices (id) VALUES (1);",
         )?;
         for (column, kind) in ADDED_COLUMNS {
             if !has_column(&upgrade, column)? {
@@ -225,11 +237,44 @@ impl Ledger {
         Ok(())
     }
 
+    pub fn price_state(&self) -> Result<PriceState> {
+        Ok(self.connection().query_row(
+            "SELECT list, fetched_ms, tried_ms, error FROM gateway_prices WHERE id=1",
+            [],
+            |row| {
+                Ok(PriceState {
+                    list: row.get(0)?,
+                    fetched_ms: row.get(1)?,
+                    tried_ms: row.get(2)?,
+                    error: row.get(3)?,
+                })
+            },
+        )?)
+    }
+
+    /// Saves a price list that was checked first. A newer one saved meanwhile stays.
+    pub fn save_prices(&self, list: &str, published: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE gateway_prices SET list=?1, published=?2, fetched_ms=?3, tried_ms=?3, error=NULL
+             WHERE id=1 AND published <= ?2",
+            params![list, published, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn note_price_failure(&self, error: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE gateway_prices SET tried_ms=?1, error=?2 WHERE id=1",
+            params![now_ms(), error],
+        )?;
+        Ok(())
+    }
+
     pub fn reject(
         &self,
         app: &str,
         outcome: &str,
-        selection: Option<(&str, &Route)>,
+        selection: Option<(&str, &RouteSettings)>,
     ) -> Result<()> {
         self.connection().execute(
             "INSERT INTO gateway_requests (id, started_ms, app, outcome, route, provider, model)

@@ -8,7 +8,7 @@ use std::{
 
 use uuid::Uuid;
 
-use super::config::{Config, Route, Target};
+use super::config::Target;
 
 /// Routes that failed recently.
 #[derive(Default)]
@@ -39,16 +39,12 @@ impl Cooldowns {
 
     /// Orders a target's routes: a weighted draw over its primary routes, then its fallbacks.
     /// Routes that are cooling down go last rather than away, so a request always gets a try.
-    pub fn order<'a>(&self, config: &'a Config, target: &Target<'a>) -> Vec<(&'a str, &'a Route)> {
+    pub fn order<'a>(&self, target: &Target<'a>) -> Vec<&'a str> {
         let mut names = draw(target.primary.clone(), || Uuid::new_v4().as_u128());
         names.extend(&target.fallbacks);
         let (cooling, ready): (Vec<_>, Vec<_>) =
             names.into_iter().partition(|name| self.active(name));
-        ready
-            .into_iter()
-            .chain(cooling)
-            .filter_map(|name| Some((name, config.routes.get(name)?)))
-            .collect()
+        ready.into_iter().chain(cooling).collect()
     }
 }
 

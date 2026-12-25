@@ -10,6 +10,7 @@ Canonical source: https://relayorb.com/privacy
 
 - The gateway sends requests to the provider selected in your configuration. The gateway ledger on your machine stores key names, hashes of the keys you create, request metadata, usage and costs. It omits provider keys, prompts and responses.
 - The response cache is off by default. If you turn it on, answers stay in the gateway's memory until they expire or it stops. On a shared gateway, whoever holds the admin key can see each key's spend and requests, without prompts or responses.
+- Once a day, a gateway that uses the price list downloads it from relayorb.com. The request carries no key, version or identifier. Firebase Hosting, which serves the site, sees the IP address it came from. Turn this off with \`"price_updates": false\`.
 - The MCP recorder saves full tool messages locally. Review recordings before sharing because tool messages can contain file contents or secrets.
 
 ## Hosted MCP companion

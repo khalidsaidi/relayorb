@@ -1,0 +1,72 @@
+name: Check prices
+
+# Compares the committed price list with the providers' own pages every day and opens a pull
+# request when something changed. A person merges it. Nothing here does.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: prices
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+env:
+  BRANCH: prices/update
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compare with the official sources
+        id: compare
+        run: |
+          # The script fails when it couldn't read a source. Report that after the pull request.
+          python3 scripts/prices.py update --summary "$RUNNER_TEMP/summary.md" && failed=0 || failed=1
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update the pull request
+        run: |
+          set -euo pipefail
+          open="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if git diff --quiet; then
+            if [ -n "$open" ]; then
+              gh pr close "$open" --delete-branch --comment "The committed list matches the official sources again."
+            fi
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --create "$BRANCH"
+          git commit --all --message "Update model prices from the official sources"
+          git push --force origin "$BRANCH"
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --body-file "$RUNNER_TEMP/summary.md"
+          else
+            gh pr create --base main --head "$BRANCH" --title "Update model prices" --body-file "$RUNNER_TEMP/summary.md"
+          fi
+          gh workflow run ci.yml --ref "$BRANCH"
+
+      - name: Fail if a source couldn't be read
+        if: steps.compare.outputs.failed != '0'
+        run: |
+          echo "::error::At least one official source couldn't be read. See the summary."
+          exit 1

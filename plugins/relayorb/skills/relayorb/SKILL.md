@@ -6,7 +6,7 @@ description: Set up the RelayOrb LLM gateway for Claude Code, Codex or an app, m
 # RelayOrb
 
 Use the [gateway docs](https://relayorb.com/docs#gateway) and
-[example configuration](https://relayorb.com/gateway.example.json) for RelayOrb 0.5.0.
+[example configuration](https://relayorb.com/gateway.example.json) for RelayOrb 0.6.0.
 Give the user their specific config or a command to run locally. Ask for the CLI
 version when it matters. Keep credentials in environment variables and use
 sanitized excerpts of logs, configuration, and usage output.
@@ -23,12 +23,13 @@ recordings out of hosted tool inputs.
    `ghcr.io/khalidsaidi/relayorb`.
 2. With `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or both set in the user's shell, run
    `relayorb gateway quickstart`. It writes `relayorb.json`, prints a key with a $20
-   daily budget once, and serves on `127.0.0.1:8787`. Ask the user to check the prices
-   against their provider accounts.
+   daily budget once, and serves on `127.0.0.1:8787`.
 3. To serve an existing config instead, run `relayorb gateway serve --config relayorb.json`.
    For Azure OpenAI, Bedrock, Vertex or another compatible server, add a route as the
-   [provider table](https://relayorb.com/docs#providers) shows. Take prices and limits
-   from the provider's own pages.
+   [provider table](https://relayorb.com/docs#providers) shows. Leave out
+   prices and limits when the [price list](https://relayorb.com/prices) covers the model. On
+   `azure`, set `price_as` to the model the deployment runs. For other models, take them from
+   the provider's own pages. `relayorb gateway prices` shows what each route uses.
 
 With the key in `RELAYORB_KEY`, connect clients like this. Sending a request can incur
 provider charges; `GET /v1/models` does not.
@@ -65,6 +66,11 @@ front. The dashboard at `/admin` needs its own admin key.
   named in the message. That amount covers the prompt size, output cap and allowed web
   searches. Requests still in flight count too. Lowering the requested output helps, and
   so does lowering `max_output_tokens` or `max_web_searches` on the route.
+- 400 with `unpriced_request` means the route has no known price. Run
+  `relayorb gateway prices update`, or set `context_tokens`, `max_output_tokens` and
+  `prices` on the route.
+- If the dashboard or `relayorb gateway prices` says a refresh was refused for a large price
+  change, have the user check the provider's page before `prices update --accept`.
 - 400 with `unsupported_request` means the request asks for something the gateway can't
   price, such as a hosted tool other than web search.
 - Cancelled requests settle themselves. An outcome ending in `_estimate` is a high

@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::config::{Api, CacheWrites, Demand, Provider, Route, Usage, Wire};
+use super::config::{Api, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
 
@@ -79,6 +79,38 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
         .min(route.context_tokens)
 }
 
+/// Whether a request carries audio or video, which some models bill above their text price.
+fn has_audio_input(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(has_audio_input),
+        Value::Object(fields) => {
+            let media = |kind: &str| kind.contains("audio") || kind.contains("video");
+            // Only content parts have these types. Tools and schemas can use any name.
+            ["messages", "input", "content"]
+                .iter()
+                .filter_map(|name| fields.get(*name))
+                .any(has_audio_input)
+                || fields
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| {
+                        matches!(
+                            kind,
+                            "input_audio" | "input_video" | "audio_url" | "video_url"
+                        )
+                    })
+                || ["image_url", "file"].iter().any(|name| {
+                    let data = &fields.get(*name).unwrap_or(&Value::Null);
+                    [&data["url"], &data["file_data"], data]
+                        .iter()
+                        .filter_map(|data| data.as_str()?.strip_prefix("data:"))
+                        .any(|data| media(data.split(',').next().unwrap_or_default()))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// The longest cache lifetime requested anywhere in the body.
 fn cache_writes(value: &Value) -> CacheWrites {
     let nested = |values: &mut dyn Iterator<Item = &Value>| {
@@ -121,8 +153,7 @@ fn openai_cache(route: &Route) -> CacheWrites {
 /// Caps hosted searches and returns how many a request may run.
 fn search_limit(route: &Route, requested: &Value) -> Result<u32> {
     ensure!(
-        route.max_web_searches > 0
-            && (route.first_party() || route.prices.web_search_micros_per_call.is_some()),
+        route.allows_web_search(),
         "web search is off for this route"
     );
     let requested = match requested {
@@ -145,6 +176,10 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
             Api::Search => "standalone search requires a route to OpenAI's own API",
             Api::Chat => "unsupported route",
         }
+    );
+    ensure!(
+        route.listing.is_none() || !has_audio_input(&body),
+        "the price list has no audio or video prices; set this route's prices by hand to send them"
     );
     match api {
         Api::Search => prepare_search(body, route),
@@ -417,7 +452,7 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
 }
 
 /// Points a native request at the route's model.
-pub fn target_messages(body: &mut Value, route: &Route) -> Result<()> {
+pub fn target_messages(body: &mut Value, route: &RouteSettings) -> Result<()> {
     body.as_object_mut()
         .context("expected a JSON object")?
         .insert("model".into(), json!(route.model));

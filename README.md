@@ -19,7 +19,7 @@ docker run -p 127.0.0.1:8787:8787 -v relayorb:/data \
   -e OPENAI_API_KEY -e ANTHROPIC_API_KEY ghcr.io/khalidsaidi/relayorb
 ```
 
-It writes `relayorb.json` with current models and prices, then prints a key with a $20 daily budget, the commands for Claude Code and Codex, and the dashboard address. Check the prices against your provider accounts before you rely on them. Your providers bill you directly.
+It writes `relayorb.json` with current models, then prints a key with a $20 daily budget, the commands for Claude Code and Codex, and the dashboard address. [Prices](#prices) come from a list that refreshes daily. Your providers bill you directly.
 
 ```bash
 curl http://127.0.0.1:8787/v1/chat/completions \
@@ -75,7 +75,7 @@ relayorb gateway usage
 
 A key can have a daily, monthly and lifetime budget, and a request must fit all of them. Days and months follow UTC. Keys are stored as hashes. You can also define apps in the config file, with their keys in environment variables, as in [gateway.example.json](https://relayorb.com/gateway.example.json).
 
-Before each call, RelayOrb reserves the most it could cost, from the size of the prompt, the output limit and the allowed web searches. If that doesn't fit the budget, the call is refused with status 402. When the provider reports usage, the actual cost replaces the reservation. This is why concurrent requests, retries and restarts can't push a key over its budget. It relies on the prices and limits in your config being right.
+Before each call, RelayOrb reserves the most it could cost, from the size of the prompt, the output limit and the allowed web searches. If that doesn't fit the budget, the call is refused with status 402. When the provider reports usage, the actual cost replaces the reservation. This is why concurrent requests, retries and restarts can't push a key over its budget. It relies on the [prices](#prices) and limits being right.
 
 A cancelled request settles by itself. Providers often report no usage for one, so RelayOrb charges a high estimate and marks it `interrupted_estimate`. If the provider's bill shows less, correct it with `relayorb gateway reconcile <request-id> --cost-micros <amount>`.
 
@@ -98,7 +98,7 @@ Quickstart also creates a key named `default`, with a $20 daily budget and every
 |---|---|---|
 | `openai` | | `key_env` |
 | `anthropic` | | `key_env` |
-| `azure` | `base_url` of the resource, deployment name as `model` | `key_env` |
+| `azure` | `base_url` of the resource, deployment name as `model`, `price_as` to name the model it runs | `key_env` |
 | `bedrock` | `region` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optional `AWS_SESSION_TOKEN`, or a Bedrock API key in `key_env` |
 | `vertex` | `project`, optional `region` | Google Application Default Credentials |
 | `openai` or `anthropic` with `base_url` | Any compatible server, such as OpenRouter, Groq, vLLM or Ollama | `key_env`, optional for local servers |
@@ -107,14 +107,36 @@ Quickstart also creates a key named `default`, with a $20 daily budget and every
 "claude-on-bedrock": {
   "provider": "bedrock",
   "region": "us-east-1",
-  "model": "<your Bedrock model or inference profile ID>",
-  "context_tokens": 1000000,
-  "max_output_tokens": 32000,
-  "prices": { "input_micros_per_million": 2000000, "output_micros_per_million": 10000000 }
+  "model": "global.anthropic.claude-sonnet-5-6",
+  "max_output_tokens": 32000
 }
 ```
 
-Prices are USD micros per million tokens, so $2.00 is `2000000`. Optional prices cover cache reads, five-minute and one-hour cache writes, web searches and long-context rates.
+### Prices
+
+Routes take prices and token limits from the [RelayOrb price list](https://relayorb.com/prices). It covers text models from OpenAI, Anthropic, Azure OpenAI, Bedrock, Vertex, Groq and OpenRouter, with cache, long-context and web search rates. A daily job compares it with the providers' own pages, and a person reviews each change.
+
+```bash
+relayorb gateway prices --config relayorb.json          # each route's price, source and age
+relayorb gateway prices update --config relayorb.json   # refresh now
+```
+
+The gateway refreshes the list every day without a restart. New prices apply to new requests only: a request already reserved settles at the price it was reserved at. If a refresh fails, is damaged or changes a price more than threefold, the last good list stays and the dashboard says why. After checking a large change yourself, accept it with `prices update --accept`. Prices that haven't been checked for two weeks get a warning.
+
+The refresh downloads one public file and sends nothing about you. Turn it off with `"price_updates": false` in the config or `--no-price-updates`.
+
+What you set on a route wins: `context_tokens`, `max_output_tokens`, or `prices`, which replaces all of the listed ones:
+
+```json
+"prices": { "input_micros_per_million": 2000000, "output_micros_per_million": 10000000 }
+```
+
+Prices are USD micros per million tokens, so $2.00 is `2000000`. Optional ones cover cache reads, five-minute and one-hour cache writes, web searches and long-context rates.
+
+- Set your own prices for embeddings, audio, other `base_url` servers and negotiated rates. A model with no known price is refused, and pools skip it.
+- On `azure`, `price_as` names an entry such as `gpt-6-luna`, or `gpt-6-luna:data-zone-us` for a data zone deployment. It also works for a Bedrock application inference profile.
+- Some models allow very long answers. A lower `max_output_tokens` makes each request reserve less.
+- OpenRouter can send a request to a host that charges more than the listed price.
 
 ### Load balancing, retries and fallbacks
 
@@ -136,7 +158,7 @@ RelayOrb rejects what it can't price, so nothing runs outside the budget: hosted
 
 ### Privacy
 
-The ledger keeps times, routes, token counts and costs. It never holds prompts, responses or provider keys.
+The ledger keeps times, routes, token counts and costs. It never holds prompts, responses or provider keys. The daily price refresh sends nothing about you.
 
 ## RelayOrb vs LiteLLM
 
@@ -150,7 +172,7 @@ The ledger keeps times, routes, token counts and costs. It never holds prompts, 
 | More than one instance | No, one process per ledger | Yes, [with Redis](https://docs.litellm.ai/docs/proxy/prod) |
 | Budgets | Per key: daily, monthly, lifetime | Per key, user, team, organization and more, with custom periods |
 | Cost reserved before each call | Always. Calls it can't price are refused | [Yes](https://github.com/BerriAI/litellm/blob/main/litellm/proxy/spend_tracking/budget_reservation.py), except for models without a known price. If its counters are unavailable, calls go through unless you turn on `fail_closed_budget_enforcement` |
-| Prices | You set them; quickstart fills in current OpenAI and Claude models | Maintained list for its supported models |
+| Prices | [Maintained list](https://relayorb.com/prices) for 7 providers, refreshed daily without a restart. Your own prices win | Maintained list for its supported models |
 | Load balancing, retries, fallbacks | Weighted, with cooldown | More strategies, including latency and usage based |
 | Cache | Exact match, in memory | Exact and semantic, with Redis, S3 and others |
 | Guardrails, MCP gateway | No | Yes |

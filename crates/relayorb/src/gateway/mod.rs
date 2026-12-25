@@ -8,6 +8,7 @@ mod config;
 mod http;
 mod keys;
 mod ledger;
+mod prices;
 mod provider;
 mod quickstart;
 mod upstream;
@@ -16,6 +17,7 @@ use std::{
     env, fs,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{bail, ensure, Context, Result};
@@ -23,6 +25,7 @@ use clap::{Args, Subcommand};
 
 use config::{App, Config};
 use ledger::Ledger;
+use prices::{List, Priced};
 
 #[derive(Args)]
 pub struct Command {
@@ -38,6 +41,9 @@ enum Action {
         config: PathBuf,
         #[command(flatten)]
         address: Address,
+        /// Never fetch the published price list
+        #[arg(long)]
+        no_price_updates: bool,
     },
     /// Set up routes and a first key from OPENAI_API_KEY and ANTHROPIC_API_KEY, then serve
     Quickstart {
@@ -49,6 +55,18 @@ enum Action {
         /// Daily budget for the first key, in dollars
         #[arg(long, default_value = "20", value_parser = parse_usd)]
         daily_usd: i64,
+        /// Never fetch the published price list
+        #[arg(long)]
+        no_price_updates: bool,
+    },
+    /// Show what each route pays, where the price came from and how old it is
+    Prices {
+        #[command(subcommand)]
+        action: Option<PricesAction>,
+        #[arg(long, default_value = "relayorb.json", global = true)]
+        config: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
     /// Create, change, list or revoke keys while the gateway runs
     Key {
@@ -88,6 +106,16 @@ enum Action {
         request_id: String,
         #[arg(long)]
         cost_micros: i64,
+    },
+}
+
+#[derive(Subcommand)]
+enum PricesAction {
+    /// Fetch the published price list now. A running gateway uses it within a minute
+    Update {
+        /// Accept a list that changes prices or limits more than threefold
+        #[arg(long)]
+        accept: bool,
     },
 }
 
@@ -194,6 +222,51 @@ fn usd(micros: i64) -> String {
     format!("${:.6}", micros as f64 / 1_000_000.0)
 }
 
+fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
+    let priced = Priced::load(config, ledger)?;
+    let state = ledger.price_state()?;
+    if json {
+        let shown = prices::overview(config, &priced, &state);
+        println!("{}", serde_json::to_string_pretty(&shown)?);
+        return Ok(());
+    }
+    for (name, route) in &priced.routes {
+        let settings = &config.routes[name];
+        println!("{name}  {} {}", settings.provider.name(), settings.model);
+        let route = match route {
+            Ok(route) => route,
+            Err(reason) => {
+                println!("  Refuses requests: {reason}");
+                continue;
+            }
+        };
+        println!("  {}", route.prices.describe());
+        println!(
+            "  Limits  {} context  {} output",
+            route.context_tokens, route.max_output_tokens
+        );
+        match &route.listing {
+            None => println!("  Set by hand in the config"),
+            Some(listing) => {
+                let age = match listing.age_days {
+                    0 => "today".to_owned(),
+                    1 => "yesterday".to_owned(),
+                    days => format!("{days} days ago"),
+                };
+                let warning = if listing.stale { "  OUT OF DATE?" } else { "" };
+                println!(
+                    "  From the price list, checked {age}{warning}  {}",
+                    listing.source
+                );
+            }
+        }
+    }
+    if let Some(error) = &state.error {
+        eprintln!("The last refresh failed, so the last good list is in use: {error}");
+    }
+    Ok(())
+}
+
 fn explain_outcome(outcome: &str) -> &str {
     match outcome {
         "invalid_json" => "RelayOrb rejected the request because its body was not valid JSON.",
@@ -252,7 +325,16 @@ async fn serve(
         .open(db.with_extension("gateway.lock"))?;
     lock.try_lock()
         .context("another gateway is serving this ledger")?;
-    let server = http::Gateway::new(config, ledger.clone(), admin_key)?;
+    // A model newer than this binary may be on the published list already.
+    if Priced::load(&config, &ledger)?.unpriced().next().is_some() && prices::refreshes(&config) {
+        if let Err(err) = prices::refresh(&config, &ledger, false).await {
+            eprintln!("Could not refresh prices: {err:#}");
+        }
+    }
+    let server = Arc::new(http::Gateway::new(config, ledger.clone(), admin_key)?);
+    for (name, reason) in server.priced().unpriced() {
+        eprintln!("Route {name} will refuse requests: {reason}");
+    }
     let listener = tokio::net::TcpListener::bind(server.config.listen)
         .await
         .with_context(|| format!("listen on {}", server.config.listen))?;
@@ -277,7 +359,8 @@ async fn serve(
     if !address.ip().is_loopback() {
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
     }
-    axum::serve(listener, server.router())
+    tokio::spawn(server.clone().keep_prices_current());
+    axum::serve(listener, http::Gateway::shared_router(server))
         .with_graceful_shutdown(stop_signal())
         .await?;
     Ok(())
@@ -370,16 +453,26 @@ fn change_keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
 
 pub async fn run(command: Command, db: PathBuf) -> Result<()> {
     match command.action {
-        Action::Serve { config, address } => {
-            let config = Config::read_with(&config, address.listen, address.allow_remote)?;
+        Action::Serve {
+            config,
+            address,
+            no_price_updates,
+        } => {
+            let mut config = Config::read_with(&config, address.listen, address.allow_remote)?;
+            config.price_updates &= !no_price_updates;
             serve(config, &db, None, |_, _, _| Ok(())).await?;
         }
         Action::Quickstart {
             config,
             address,
             daily_usd,
+            no_price_updates,
         } => {
-            let config = quickstart::load(&config, address.listen, address.allow_remote)?;
+            if !config.exists() {
+                quickstart::write(&config, &db, !no_price_updates).await?;
+            }
+            let mut config = Config::read_with(&config, address.listen, address.allow_remote)?;
+            config.price_updates &= !no_price_updates;
             // Without a chosen admin key, make one that lasts until the gateway stops.
             let chosen = env::var("RELAYORB_ADMIN_KEY")
                 .ok()
@@ -402,6 +495,21 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                 },
             )
             .await?;
+        }
+        Action::Prices {
+            action,
+            config,
+            json,
+        } => {
+            let config = Config::read(&config)?;
+            let ledger = Ledger::open(&db)?;
+            if let Some(PricesAction::Update { accept }) = action {
+                let before = List::current(&ledger)?;
+                let published = prices::refresh(&config, &ledger, accept).await?;
+                let changed = List::current(&ledger)?.changes_from(&before);
+                eprintln!("Prices are current with the list of {published}: {changed} changed");
+            }
+            show_prices(&config, &ledger, json)?;
         }
         Action::Key { action, config } => change_keys(action, &config, &db)?,
         Action::Usage {
@@ -510,6 +618,8 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod price_tests;
 #[cfg(test)]
 mod routing_tests;
 #[cfg(test)]

@@ -18,7 +18,10 @@ import {
   mcpConfigExample,
   npmInstallCommand,
   poolExample,
+  priceCommands,
+  priceListUrl,
   quickstartCommand,
+  routeExample,
   teamCommands,
 } from "@/lib/site";
 
@@ -66,7 +69,7 @@ ${installCommand}
 
 The script downloads the prebuilt binary for your platform from GitHub Releases
 into \`~/.local/bin\`. Set \`RELAYORB_INSTALL_DIR\` to change it or
-\`RELAYORB_VERSION\` to pin a release such as \`v0.5.0\`.
+\`RELAYORB_VERSION\` to pin a release such as \`v0.6.0\`.
 
 Alternatives:
 
@@ -89,9 +92,9 @@ ${quickstartCommand}
 ${dockerCommand}
 \`\`\`
 
-Quickstart writes \`relayorb.json\` with current models and prices, then prints a
-key with a $20 daily budget and the dashboard address. Set \`RELAYORB_KEY\` to
-that key. Check the prices against your provider accounts, which bill you directly.
+Quickstart writes \`relayorb.json\` with current models, then prints a key with a
+$20 daily budget and the dashboard address. Set \`RELAYORB_KEY\` to that key.
+Prices come from the price list below. Your providers bill you directly.
 
 \`\`\`sh
 ${gatewayRequest}
@@ -144,11 +147,36 @@ model, and prints it. Once your own keys exist, remove it with
 
 ### Providers
 
-Routes in \`relayorb.json\` name a provider, a model, token limits and prices in
-USD micros per million tokens. See the
+Routes in \`relayorb.json\` name a provider and a model. See the
 [example configuration](https://relayorb.com/gateway.example.json).
 
 ${providerList}
+
+### Prices
+
+\`\`\`json
+${routeExample}
+\`\`\`
+
+Prices and token limits come from the [RelayOrb price list](https://relayorb.com/prices),
+which covers text models from OpenAI, Anthropic, Azure OpenAI, Bedrock, Vertex, Groq
+and OpenRouter. The gateway refreshes it every day from ${priceListUrl}
+without a restart. A new price applies to new requests only.
+
+Anything you set on a route wins: \`prices\` in USD micros per million tokens
+(replacing all of the listed ones), \`context_tokens\` or \`max_output_tokens\`. Set
+your own for embeddings, audio, other servers and negotiated rates. A model with no
+known price is refused. A lower \`max_output_tokens\` makes each request reserve less.
+
+\`\`\`sh
+${priceCommands}
+\`\`\`
+
+A refresh that fails, is damaged or changes a price more than threefold keeps the last
+good list, and the dashboard says why. After checking a large change yourself, accept
+it with \`relayorb gateway prices update --accept\`. Prices not checked for two weeks
+get a warning. The refresh sends nothing about you. Turn it off with
+\`"price_updates": false\` in the config or \`--no-price-updates\`.
 
 ### Load balancing and fallbacks
 

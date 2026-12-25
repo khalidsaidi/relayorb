@@ -3,7 +3,8 @@
 #
 # Starts a throwaway gateway on loopback from a copy of the config in which
 # every app budget is 1 micro and every base_url points at a closed local port,
-# with placeholder values for every key variable and a temporary ledger. That
+# with placeholder values for every key variable, the prices your routes have
+# now, and a temporary ledger. That
 # gateway cannot reach a provider: the copy's budgets are below any priced
 # reservation, and routes with a price of 0 lead nowhere. Your own keys, ledger
 # and running gateway are not touched. A vertex route needs Google Application
@@ -19,7 +20,7 @@
 #                fields. Prefix the file with responses:, messages: or
 #                embeddings: for those APIs. Repeatable.
 #
-# Needs sh, curl, grep, sed and the relayorb CLI (or RELAYORB_BIN).
+# Needs sh, curl, grep, sed, python3 and the relayorb CLI (or RELAYORB_BIN).
 # Exit status: 0 all checks passed, 1 a check failed, 2 usage or setup error.
 
 requests=""
@@ -42,6 +43,7 @@ shift 2
 relayorb=${RELAYORB_BIN:-relayorb}
 command -v "$relayorb" >/dev/null 2>&1 || { echo "verify_gateway: $relayorb not found; install it with: npm install -g @khalidsaidi/relayorb" >&2; exit 2; }
 command -v curl >/dev/null 2>&1 || { echo "verify_gateway: curl not found" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || { echo "verify_gateway: python3 not found" >&2; exit 2; }
 [ -r "$config" ] || { echo "verify_gateway: cannot read $config" >&2; exit 2; }
 
 work=$(mktemp -d) || exit 2
@@ -69,9 +71,29 @@ done
 
 export AWS_ACCESS_KEY_ID=relayorb-verify-placeholder AWS_SECRET_ACCESS_KEY=relayorb-verify-placeholder
 unset AWS_SESSION_TOKEN
-sed -e 's/\("[a-z_]*budget_micros"[[:space:]]*:[[:space:]]*\)[0-9][0-9]*/\11/g' \
-  -e 's|\("base_url"[[:space:]]*:[[:space:]]*\)"[^"]*"|\1"http://127.0.0.1:9/v1"|g' \
-  "$config" > "$work/relayorb.json"
+
+# Read prices from the ledger the real gateway uses, if there is one, or from the CLI.
+ledger=${RELAYORB_DB:-$HOME/.relayorb/gateway.db}
+[ -f "$ledger" ] || ledger="$work/prices.db"
+"$relayorb" --db "$ledger" gateway prices --config "$config" --json > "$work/prices.json" 2> "$work/prices.log" || echo '{"routes":{}}' > "$work/prices.json"
+python3 - "$config" "$work/prices.json" "$work/relayorb.json" <<'PY' || { echo "verify_gateway: $config is not a JSON object" >&2; exit 2; }
+import json
+import sys
+
+config, prices = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3])
+config["price_updates"] = False
+for app in config.get("apps", {}).values():
+    app.update({field: 1 for field in app if field.endswith("budget_micros")})
+for name, route in config.get("routes", {}).items():
+    found = prices["routes"].get(name, {})
+    if "prices" in found:
+        fields = ("context_tokens", "max_output_tokens", "prices")
+        route.update({field: found[field] for field in fields})
+        route.pop("price_as", None)
+    if "base_url" in route:
+        route["base_url"] = "http://127.0.0.1:9/v1"
+json.dump(config, open(sys.argv[3], "w", encoding="utf-8"))
+PY
 listen=$(grep -o '"listen"[[:space:]]*:[[:space:]]*"[^"]*"' "$config" | sed 's/.*:[[:space:]]*"\([^"]*\)"$/\1/')
 listen="127.0.0.1:$(echo "${listen:-127.0.0.1:8787}" | sed 's/.*://')"
 base="http://$listen/v1"
