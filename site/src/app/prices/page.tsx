@@ -31,6 +31,16 @@ const list: { published: string; providers: Record<string, Provider> } = JSON.pa
   readFileSync(join(process.cwd(), "public/prices/v1.json"), "utf8"),
 );
 
+// An announced price becomes the price on its day.
+const published = list.published.slice(0, 10);
+for (const { models } of Object.values(list.providers)) {
+  for (const model of Object.values(models)) {
+    const started = model.changes?.filter(change => change.from <= published) ?? [];
+    model.prices = started.at(-1)?.prices ?? model.prices;
+    model.changes = model.changes?.filter(change => change.from > published);
+  }
+}
+
 const providers: [id: string, name: string, note?: string][] = [
   ["openai", "OpenAI"],
   ["anthropic", "Anthropic"],

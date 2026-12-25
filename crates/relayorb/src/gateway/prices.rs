@@ -57,9 +57,12 @@ struct Model {
     /// Set when this entry last matched its source before the others did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checked: Option<String>,
+    /// Set by a gateway on a model that has left the published list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retired: bool,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
     from: String,
@@ -144,6 +147,12 @@ impl Model {
     }
 }
 
+impl ProviderList {
+    pub fn max_output_tokens(&self, model: &str) -> Option<u32> {
+        Some(self.models.get(model)?.max_output_tokens)
+    }
+}
+
 impl List {
     pub fn parse(text: &str) -> Result<Self> {
         let list: Self = serde_json::from_str(text).map_err(|err| {
@@ -217,6 +226,7 @@ impl List {
                     let checked = model.checked.as_ref().unwrap_or(&old.checked);
                     let model = Model {
                         checked: Some(checked.clone()),
+                        retired: true,
                         ..model.clone()
                     };
                     provider.models.insert(id.clone(), model);
@@ -331,18 +341,27 @@ impl List {
         let (mut total, mut missing, mut moved) = (0_usize, 0_usize, 0_usize);
         for (name, provider) in &self.providers {
             for (id, old) in &provider.models {
-                total += 1;
-                let Some(new) = new
+                let new = new
                     .providers
                     .get(name)
-                    .and_then(|provider| provider.models.get(id))
-                else {
+                    .and_then(|provider| provider.models.get(id));
+                // A model that left an earlier list isn't missing from this one.
+                if new.is_none() && old.retired {
+                    continue;
+                }
+                total += 1;
+                let Some(new) = new else {
                     missing += 1;
                     continue;
                 };
                 let was = old.prices_on(day);
                 let mut next = vec![new.prices_on(day)];
-                next.extend(new.changes.iter().map(|change| &change.prices));
+                // An announcement in the list in use was accepted with it.
+                let announced = new
+                    .changes
+                    .iter()
+                    .filter(|change| !old.changes.contains(change));
+                next.extend(announced.map(|change| &change.prices));
                 let far = next.iter().any(|now| was.moved_beyond(now, BIGGEST_MOVE))
                     || old.context_tokens / BIGGEST_MOVE as u32 > new.context_tokens
                     || old.max_output_tokens / BIGGEST_MOVE as u32 > new.max_output_tokens;
@@ -545,8 +564,18 @@ fn adopt(text: &str, config: &Config, ledger: &Ledger, accept: bool) -> Result<S
         current.check_successor(&new, config, today())?;
     }
     let new = new.with_models_from(&current);
-    ledger.save_prices(&serde_json::to_string(&new)?, &new.published)?;
+    // A later version may have saved a list this one can't read.
+    let unreadable = ledger
+        .price_state()?
+        .list
+        .is_some_and(|saved| List::parse(&saved).is_err());
+    ledger.save_prices(&serde_json::to_string(&new)?, &new.published, unreadable)?;
     Ok(new.published)
+}
+
+/// The entry for every endpoint of a model except the global one.
+fn regional(model: &str) -> String {
+    format!("{}:regional", model.trim_end_matches(":regional"))
 }
 
 impl RouteSettings {
@@ -571,11 +600,9 @@ impl RouteSettings {
             }
             (provider, _) => provider.name(),
         };
-        if let Some(entry) = &self.price_as {
-            return Ok((provider, entry.clone()));
-        }
+        let named = self.price_as.as_deref();
         let entry = match self.provider {
-            Provider::Azure => bail!(
+            Provider::Azure if named.is_none() => bail!(
                 "an Azure route names a deployment, so set price_as to the model it runs, such as \
                  gpt-6-luna, or gpt-6-luna:data-zone-us for a data zone deployment"
             ),
@@ -585,24 +612,35 @@ impl RouteSettings {
                     !region.starts_with("us-gov"),
                     "the price list doesn't cover AWS GovCloud; {by_hand}"
                 );
-                // A global inference profile costs less than a region or a group of regions.
-                match self.model.split_once("anthropic.") {
+                // A global inference profile costs less than a region or a group of regions. An
+                // application inference profile doesn't say which it is, so the dearer one applies
+                // unless price_as ends in :global.
+                match named.unwrap_or(&self.model).split_once("anthropic.") {
                     Some(("global.", model)) => format!("anthropic.{model}"),
-                    Some((_, model)) => format!("anthropic.{model}:regional"),
+                    Some((_, model)) => match model.strip_suffix(":global") {
+                        Some(model) => format!("anthropic.{model}"),
+                        None if self.model.starts_with("global.") => format!("anthropic.{model}"),
+                        None => regional(&format!("anthropic.{model}")),
+                    },
                     None => bail!(
-                        "no known price for bedrock model {}; set price_as to the model it runs, or {by_hand}",
-                        self.model
+                        "no known price for bedrock model {}; set price_as to the model it runs, \
+                         such as anthropic.claude-opus-5-6, with :global at the end for a global \
+                         profile, or {by_hand}",
+                        named.unwrap_or(&self.model)
                     ),
                 }
             }
             Provider::Vertex => {
-                let model = self.model.strip_prefix("google/").unwrap_or(&self.model);
+                let model = named.unwrap_or(&self.model);
+                let model = model.strip_prefix("google/").unwrap_or(model);
                 match self.region.as_deref() {
                     None | Some("global") => model.to_owned(),
-                    Some(_) => format!("{model}:regional"),
+                    Some(_) => regional(model),
                 }
             }
-            Provider::Openai | Provider::Anthropic => self.model.clone(),
+            Provider::Azure | Provider::Openai | Provider::Anthropic => {
+                named.unwrap_or(&self.model).to_owned()
+            }
         };
         Ok((provider, entry))
     }

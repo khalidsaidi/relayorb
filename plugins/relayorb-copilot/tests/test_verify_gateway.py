@@ -119,6 +119,22 @@ class VerifyGatewayTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("fields accepted on a route with no price", result.stdout)
 
+    def test_rules_for_listed_prices_apply(self):
+        self.config["apps"]["my-app"]["allowed_routes"].append("router")
+        self.config["routes"]["router"] = {
+            "provider": "openai",
+            "base_url": "https://openrouter.ai/api/v1",
+            "model": "openai/gpt-6-luna",
+            "key_env": "OPENROUTER_API_KEY",
+        }
+        support.write_json(self.path, self.config)
+        search = {"model": "router", "input": "Hello", "tools": [{"type": "web_search"}]}
+        result = self.verify(
+            "-r", "responses:" + self.request("s.json", search), self.path, "RELAYORB_APP_KEY"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("web search is off for this route", result.stdout)
+
     def test_config_the_gateway_refuses_fails_at_start(self):
         self.config["routes"]["openai"]["prices"] = {
             "input_micros_per_million": 0,

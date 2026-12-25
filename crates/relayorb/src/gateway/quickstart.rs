@@ -25,18 +25,21 @@ pub fn starting_config(
     has_key: impl Fn(&str) -> bool,
 ) -> Result<Config> {
     let mut routes = BTreeMap::new();
-    for (provider, key_env, max_output_tokens) in PROVIDERS {
+    for (provider, key_env, longest_reply) in PROVIDERS {
         let Some(listed) = list.providers.get(provider).filter(|_| has_key(key_env)) else {
             continue;
         };
         for model in &listed.quickstart {
+            let Some(limit) = listed.max_output_tokens(model) else {
+                continue;
+            };
             routes.insert(
                 model,
                 json!({
                     "provider": provider,
                     "model": model,
                     "key_env": key_env,
-                    "max_output_tokens": max_output_tokens,
+                    "max_output_tokens": limit.min(longest_reply),
                 }),
             );
         }

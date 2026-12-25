@@ -44,9 +44,17 @@ jobs:
           cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update the pull request
+        env:
+          FAILED: ${{ steps.compare.outputs.failed }}
         run: |
           set -euo pipefail
-          open="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          # A fork can use the same branch name, so only this repository's own pull request counts.
+          open="$(gh pr list --head "$BRANCH" --state open --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')"
+          if [ -n "$open" ] && [ "$FAILED" != 0 ]; then
+            echo "Left #$open as it was, because it may have changes from a source that couldn't be read today."
+            exit 0
+          fi
           if git diff --quiet; then
             if [ -n "$open" ]; then
               gh pr close "$open" --delete-branch --comment "The committed list matches the official sources again."

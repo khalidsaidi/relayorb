@@ -478,7 +478,7 @@ impl Demand {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prices {
     pub input_micros_per_million: i64,
@@ -497,7 +497,7 @@ pub struct Prices {
     pub long_context: Option<Box<LongContext>>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LongContext {
     pub above_input_tokens: u32,

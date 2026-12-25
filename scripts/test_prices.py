@@ -49,11 +49,13 @@ class PriceScript(unittest.TestCase):
             "groq": ({"c": entry(300)}, []),
         }
         self.errors = {}
+        self.published = {}
         self.today = prices.now().date().isoformat()
 
     def run_command(self, command, *args):
         with (
             mock.patch.object(prices, "LIST", self.list),
+            mock.patch.object(prices, "live", lambda: self.published),
             mock.patch.object(prices, "collect", lambda today: (self.found, self.errors)),
             redirect_stdout(io.StringIO()) as output,
             redirect_stderr(io.StringIO()),
@@ -79,6 +81,44 @@ class PriceScript(unittest.TestCase):
         published = self.stamp()
         self.assertEqual(published["groq"]["checked"], "2026-01-01")
         self.assertEqual(published["openai"]["checked"], self.today)
+
+    def test_stamp_keeps_the_published_date_of_prices_it_cannot_confirm(self):
+        self.published = copy.deepcopy(self.committed["providers"])
+        self.published["groq"]["checked"] = "2026-03-01"
+        self.published["openai"]["checked"] = "2026-03-01"
+        del self.found["groq"]
+        self.found["openai"][0]["b"] = entry(999)
+        stamped = self.stamp()
+        self.assertEqual(stamped["groq"]["checked"], "2026-03-01")
+        self.assertEqual(stamped["openai"]["models"]["b"]["checked"], "2026-03-01")
+        # A date for a different price says nothing about this one.
+        self.published["groq"]["models"]["c"] = entry(1)
+        self.assertEqual(self.stamp()["groq"]["checked"], "2026-01-01")
+
+    def test_gemini_periods_and_the_cache_write_date_make_one_timeline(self):
+        def table(cost):
+            return {"input": (cost, cost), "output": (cost, cost), "cache_write": (7, 7)}
+
+        starts = {"": table(1), "2027-02-01": table(2)}
+        timeline = prices.gemini_timeline(starts, "2027-01-12", "2026-12-25")
+        seen = [(day, t["input_micros_per_million"], "cache_write_micros_per_million" in t) for day, t in timeline]
+        self.assertEqual(seen, [("", 1, False), ("2027-01-12", 1, True), ("2027-02-01", 2, True)])
+        starts["2027-01-12"] = starts.pop("2027-02-01")
+        timeline = prices.gemini_timeline(starts, "2027-01-12", "2026-12-25")
+        self.assertEqual([day for day, _ in timeline], ["", "2027-01-12"])
+        timeline = prices.gemini_timeline(starts, "2027-01-12", "2027-01-12")
+        self.assertEqual([day for day, _ in timeline], ["", "2027-01-12"])
+
+    def test_a_site_that_is_down_is_tried_once_for_all_its_pages(self):
+        with (
+            mock.patch.object(prices, "_down", {}),
+            mock.patch.object(prices.time, "sleep"),
+            mock.patch.object(prices.urllib.request, "urlopen", side_effect=TimeoutError) as urlopen,
+        ):
+            for page in ("a", "b", "c"):
+                with self.assertRaises(OSError):
+                    prices.fetch("https://down.example/" + page)
+        self.assertEqual(urlopen.call_count, 3)
 
     def test_update_reports_changes_and_leaves_matching_providers_alone(self):
         self.found["openai"][0]["b"] = entry(999)

@@ -215,6 +215,11 @@ fn the_list_fills_in_what_a_route_leaves_out() {
     assert!(resolve(complete).is_ok());
 
     for (route, expected) in [
+        (
+            json!({"provider":"bedrock","region":"us-gov-west-1","model":"arn:x",
+            "price_as":"anthropic.claude-x-v1:0"}),
+            "GovCloud",
+        ),
         (json!({"model":"unknown"}), "no known price"),
         (json!({"model":"secret","prices":own}), "no known price"),
         (
@@ -250,6 +255,18 @@ fn listed_prices_follow_the_platform_and_its_region() {
     );
     for (expected, route) in [
         (
+            220,
+            json!({"provider":"bedrock","model":"arn:x","price_as":"anthropic.claude-x-v1:0"}),
+        ),
+        (
+            220,
+            json!({"provider":"bedrock","model":"arn:x","price_as":"anthropic.claude-x-v1:0:regional"}),
+        ),
+        (
+            330,
+            json!({"provider":"vertex","model":"tuned","price_as":"claude-x","region":"eu"}),
+        ),
+        (
             101,
             json!({"provider":"azure","model":"my-deployment","price_as":"small"}),
         ),
@@ -271,7 +288,7 @@ fn listed_prices_follow_the_platform_and_its_region() {
         ),
         (
             200,
-            json!({"provider":"bedrock","model":"arn:x","price_as":"anthropic.claude-x-v1:0"}),
+            json!({"provider":"bedrock","model":"arn:x","price_as":"anthropic.claude-x-v1:0:global"}),
         ),
         (300, json!({"provider":"vertex","model":"claude-x"})),
         (
@@ -731,4 +748,69 @@ fn refreshes_can_be_turned_off() {
     assert!(!prices::due(&off, &ledger).unwrap());
     ledger.note_price_failure("offline").unwrap();
     assert!(!prices::due(&on, &ledger).unwrap());
+}
+
+#[tokio::test]
+async fn models_that_leave_and_accepted_announcements_dont_block_later_refreshes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let without = |share: usize, skip: usize| {
+        published(|list| {
+            let models = list["providers"]["openrouter"]["models"]
+                .as_object_mut()
+                .unwrap();
+            let names: Vec<_> = models.keys().cloned().collect();
+            for name in names.iter().take(names.len() * share / 10 * skip) {
+                models.remove(name);
+            }
+        })
+    };
+    let server = ListServer::start(without(2, 1)).await;
+    let config = config(dir.path(), &server.url, |_| {});
+    // Four rounds retire 80% of OpenRouter's models, far over a quarter of the list in all.
+    for round in 1..=4 {
+        server.publish(without(2, round));
+        prices::refresh(&config, &ledger, false).await.unwrap();
+    }
+    prices::refresh(&config, &ledger, false).await.unwrap();
+
+    let announced = published(|list| {
+        let mut later = entry(list)["prices"].clone();
+        later["input_micros_per_million"] = json!(shipped_input() * 10);
+        entry(list)["changes"] = json!([{"from":"2099-01-01","prices":later}]);
+    });
+    server.publish(announced);
+    assert!(prices::refresh(&config, &ledger, false).await.is_err());
+    prices::refresh(&config, &ledger, true).await.unwrap();
+    prices::refresh(&config, &ledger, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_list_from_a_later_version_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    ledger
+        .save_prices(r#"{"format":2}"#, "2098-01-01T00:00:00Z", false)
+        .unwrap();
+    let server = ListServer::start(published(|list| {
+        scale(list, "input_micros_per_million", 1.5);
+    }))
+    .await;
+    let config = config(dir.path(), &server.url, |_| {});
+    prices::refresh(&config, &ledger, false).await.unwrap();
+    let priced = prices::Priced::load(&config, &ledger).unwrap();
+    let input = priced
+        .route("luna")
+        .unwrap()
+        .prices
+        .input_micros_per_million;
+    assert_eq!(input, shipped_input() * 3 / 2);
+
+    // One that loses to a newer list still counts as an attempt.
+    ledger.note_price_failure("offline").unwrap();
+    ledger
+        .save_prices("{}", "2020-01-01T00:00:00Z", false)
+        .unwrap();
+    let state = ledger.price_state().unwrap();
+    assert!(state.error.is_none() && state.list.unwrap().len() > 100);
 }

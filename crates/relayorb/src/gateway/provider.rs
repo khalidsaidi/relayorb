@@ -79,32 +79,49 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
         .min(route.context_tokens)
 }
 
-/// Whether a request carries audio or video, which some models bill above their text price.
-fn has_audio_input(value: &Value) -> bool {
+/// Whether a request carries audio or video, which some models bill above their text price. When
+/// `strict`, a file that can't be recognized as an image or document counts too, because the
+/// server takes audio and video through the same fields.
+fn has_unlisted_media(value: &Value, strict: bool) -> bool {
+    let priced_as_text = |url: &str| {
+        let Some((scheme, data)) = url.split_once(':') else {
+            // Plain base64 or an ID, whose type the request doesn't say.
+            return !strict;
+        };
+        if !scheme.eq_ignore_ascii_case("data") {
+            return !strict;
+        }
+        let kind = data
+            .split([',', ';'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if strict {
+            kind.starts_with("image/") || kind.starts_with("text/") || kind == "application/pdf"
+        } else {
+            !kind.contains("audio") && !kind.contains("video")
+        }
+    };
     match value {
-        Value::Array(items) => items.iter().any(has_audio_input),
+        Value::Array(items) => items.iter().any(|item| has_unlisted_media(item, strict)),
+        // Only content parts have these fields. Tools and schemas can use any name.
         Value::Object(fields) => {
-            let media = |kind: &str| kind.contains("audio") || kind.contains("video");
-            // Only content parts have these types. Tools and schemas can use any name.
             ["messages", "input", "content"]
                 .iter()
                 .filter_map(|name| fields.get(*name))
-                .any(has_audio_input)
-                || fields
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .is_some_and(|kind| {
-                        matches!(
-                            kind,
-                            "input_audio" | "input_video" | "audio_url" | "video_url"
-                        )
-                    })
+                .any(|nested| has_unlisted_media(nested, strict))
+                || matches!(
+                    fields.get("type").and_then(Value::as_str),
+                    Some("input_audio" | "input_video" | "audio_url" | "video_url")
+                )
                 || ["image_url", "file"].iter().any(|name| {
-                    let data = &fields.get(*name).unwrap_or(&Value::Null);
-                    [&data["url"], &data["file_data"], data]
+                    let part = fields.get(*name).unwrap_or(&Value::Null);
+                    ["url", "file_data", "file_url", "file_id"]
                         .iter()
-                        .filter_map(|data| data.as_str()?.strip_prefix("data:"))
-                        .any(|data| media(data.split(',').next().unwrap_or_default()))
+                        .map(|field| &part[*field])
+                        .chain([part])
+                        .filter_map(Value::as_str)
+                        .any(|url| !priced_as_text(url))
                 })
         }
         _ => false,
@@ -178,8 +195,16 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
         }
     );
     ensure!(
-        route.listing.is_none() || !has_audio_input(&body),
+        route.listing.is_none() || !has_unlisted_media(&body, false),
         "the price list has no audio or video prices; set this route's prices by hand to send them"
+    );
+    // Gemini and OpenRouter read audio and video from the same fields as images.
+    let any_media =
+        route.wire() == Wire::Openai && route.provider != Provider::Azure && !route.first_party();
+    ensure!(
+        route.listing.is_none() || !any_media || !has_unlisted_media(&body, true),
+        "on a route with listed prices, send images and documents as data URLs, because a link \
+         could be audio or video, which costs more; or set this route's prices by hand"
     );
     match api {
         Api::Search => prepare_search(body, route),
@@ -1322,5 +1347,37 @@ impl Stream {
             chunk["usage"] = Value::Null;
         }
         chunk.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_that_may_cost_more_than_text_is_recognized() {
+        let image = |url: &str| {
+            json!({"messages":[{"role":"user","content":[
+            {"type":"image_url","image_url":{"url":url}}]}]})
+        };
+        for (url, always, strict) in [
+            ("data:image/png;base64,AA", false, false),
+            ("DATA:image/png;base64,AA", false, false),
+            ("data:Audio/mp3;base64,AA", true, true),
+            ("Data:video/mp4,AA", true, true),
+            ("data:;base64,AA", false, true),
+            ("https://example.com/talk.mp3", false, true),
+            ("gs://bucket/talk", false, true),
+        ] {
+            assert_eq!(has_unlisted_media(&image(url), false), always, "{url}");
+            assert_eq!(has_unlisted_media(&image(url), true), strict, "{url}");
+        }
+        let file = json!({"messages":[{"content":[{"type":"file",
+            "file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,AA"}}]}]});
+        assert!(!has_unlisted_media(&file, true));
+        // A tool may use these names for anything.
+        let tool = json!({"tools":[{"parameters":{"properties":{"image_url":{"type":"audio_url"}}}}],
+            "messages":[{"content":"see https://example.com/talk.mp3"}]});
+        assert!(!has_unlisted_media(&tool, true));
     }
 }

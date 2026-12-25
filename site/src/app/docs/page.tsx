@@ -162,7 +162,8 @@ export default function DocsPage() {
             <p>
               Anything you set on a route wins: <code>prices</code> in USD micros per million tokens (replacing all of the
               listed ones), <code>context_tokens</code> or <code>max_output_tokens</code>. Set your own for embeddings, audio,
-              other servers and negotiated rates. A model with no known price is refused. A lower{" "}
+              other servers and negotiated rates. A model with no known price is refused. On OpenRouter, Groq
+              and Gemini routes with listed prices, send images as data URLs, not links. A lower{" "}
               <code>max_output_tokens</code> makes each request reserve less.
             </p>
             <CodeBlock title="See or refresh prices" code={priceCommands} snippetId="docs_gateway_prices" />

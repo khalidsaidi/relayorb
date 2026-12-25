@@ -252,13 +252,22 @@ impl Ledger {
         )?)
     }
 
-    /// Saves a price list that was checked first. A newer one saved meanwhile stays.
-    pub fn save_prices(&self, list: &str, published: &str) -> Result<()> {
-        self.connection().execute(
+    /// Saves a price list that was checked first. A newer one saved meanwhile stays, unless
+    /// `replace` is set.
+    pub fn save_prices(&self, list: &str, published: &str, replace: bool) -> Result<()> {
+        let connection = self.connection();
+        let now = now_ms();
+        let saved = connection.execute(
             "UPDATE gateway_prices SET list=?1, published=?2, fetched_ms=?3, tried_ms=?3, error=NULL
-             WHERE id=1 AND published <= ?2",
-            params![list, published, now_ms()],
+             WHERE id=1 AND (published <= ?2 OR ?4)",
+            params![list, published, now, replace],
         )?;
+        if saved == 0 {
+            connection.execute(
+                "UPDATE gateway_prices SET tried_ms=?1, error=NULL WHERE id=1",
+                [now],
+            )?;
+        }
         Ok(())
     }
 

@@ -46,6 +46,7 @@ SOURCES = {
     "groq": GROQ + "models",
     "openrouter": "https://openrouter.ai/models",
 }
+PUBLISHED = "https://relayorb.com/prices/v1.json"
 WEB_SEARCH = "web_search_micros_per_call"
 MONTHS = "January February March April May June July August September October November December".split()
 
@@ -59,25 +60,42 @@ def need(condition, message):
         raise Changed(message)
 
 
+# The workflows that run this stop after 20 minutes.
+TIME_LIMIT = 600
+_started = time.monotonic()
 _pages = {}
+_down = {}
 
 
 def fetch(url):
-    if url not in _pages:
-        for attempt in range(6):
-            try:
-                request = urllib.request.Request(url, headers={"User-Agent": "relayorb-prices"})
-                with urllib.request.urlopen(request, timeout=90) as reply:
-                    _pages[url] = reply.read().decode()
-                break
-            except urllib.error.HTTPError as error:
-                if error.code not in (429, 500, 502, 503, 504) or attempt == 5:
-                    raise
-                time.sleep(min(60, int(error.headers.get("Retry-After") or 5 * 2**attempt)))
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
-                if attempt == 5:
-                    raise
-                time.sleep(5 * 2**attempt)
+    """The page's text. A site that keeps failing is given up on, for its other pages too."""
+    host = urllib.parse.urlsplit(url).netloc
+    for attempt in range(6):
+        if url in _pages:
+            return _pages[url]
+        if host in _down:
+            raise ConnectionError(f"{host} is unavailable: {_down[host]}")
+        left = TIME_LIMIT - (time.monotonic() - _started)
+        need(left > 0, "out of time")
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "relayorb-prices"})
+            with urllib.request.urlopen(request, timeout=min(45, left)) as reply:
+                _pages[url] = reply.read().decode()
+            continue
+        except urllib.error.HTTPError as error:
+            if error.code not in (429, 500, 502, 503, 504):
+                raise
+            failure = error
+            wait = min(60, int(error.headers.get("Retry-After") or 5 * 2**attempt))
+        except OSError as error:  # Includes timeouts and refused connections.
+            failure = error
+            wait = 5 * 2**attempt
+        # Rate limits pass, so they get more tries than a site that is down.
+        tries = 6 if getattr(failure, "code", 0) == 429 else 3
+        if attempt + 1 >= tries or wait > left:
+            _down[host] = failure
+            raise failure
+        time.sleep(wait)
     return _pages[url]
 
 
@@ -470,6 +488,28 @@ def gemini_page(name):
     return found[1], number(context[1]), number(output[1])
 
 
+def gemini_timeline(starts, write_day, today):
+    """[(first day, prices)] in order, from the tables that start on each day. Google charges for
+    cache writes from `write_day` on."""
+    starts = {since: table for since, table in starts.items() if {"input", "output"} <= table.keys()}
+    days = set(starts)
+    later = write_day if write_day and write_day > today else None
+    if starts and later and any(table.get("cache_write", (None,))[0] for table in starts.values()):
+        days.add(later)
+    timeline = []
+    for first in sorted(days):
+        since = max((since for since in starts if since <= first), default=None)
+        if since is None:
+            continue
+        pair = [{rate: both[i] for rate, both in starts[since].items()} for i in (0, 1)]
+        if later and first < later:
+            pair = [{**rates, "cache_write": None} for rates in pair]
+        table = prices(*pair, 200_000)
+        if not timeline or timeline[-1][1] != table:
+            timeline.append((first, table))
+    return timeline
+
+
 def gemini(today):
     page = fetch(GEMINI_PRICES)
     write_day = re.search(r"Pricing for cache write effective ([A-Z][a-z]+ \d+, \d{4})", page)
@@ -492,18 +532,7 @@ def gemini(today):
         if not pages[name]:
             continue
         name_id, context, output = pages[name]
-        timeline = []
-        for since, table in sorted(starts.items()):
-            if not {"input", "output"} <= table.keys():
-                continue
-            pair = [{rate: both[i] for rate, both in table.items()} for i in (0, 1)]
-            starts_later = write_day and day(write_day[1]) > today and pair[0].get("cache_write")
-            if starts_later:
-                before = [{**rates, "cache_write": None} for rates in pair]
-                timeline.append((since, prices(*before, 200_000)))
-                timeline.append((day(write_day[1]), prices(*pair, 200_000)))
-            else:
-                timeline.append((since, prices(*pair, 200_000)))
+        timeline = gemini_timeline(starts, write_day and day(write_day[1]), today)
         if not timeline:
             continue
         now = [table for since, table in timeline if since <= today]
@@ -737,20 +766,36 @@ def update(summary):
     return 1 if errors else 0
 
 
+def live():
+    """The providers in the list that is published now, for the dates its prices were confirmed."""
+    try:
+        return json.loads(fetch(PUBLISHED))["providers"]
+    except (OSError, ValueError, KeyError, Changed) as error:
+        print(f"{PUBLISHED}: {error}", file=sys.stderr)
+        return {}
+
+
 def stamp(out):
     today = now().date().isoformat()
     data = json.loads(LIST.read_text())
+    published = live()
     found, _ = collect(today)
     for provider, entry in data["providers"].items():
-        if provider not in found:
-            continue
-        models, _ = found[provider]
+        models, _ = found.get(provider, ({}, []))
+        before = published.get(provider, {"checked": "", "models": {}})
+        dates = {}
         for name, listed in entry["models"].items():
-            if models.get(name) != current(listed, today):
-                listed.setdefault("checked", entry["checked"])
-            else:
-                listed.pop("checked", None)
-        entry["checked"] = today
+            now_listed = current(listed, today)
+            dates[name] = listed.pop("checked", entry["checked"])
+            was = before["models"].get(name)
+            if models.get(name) == now_listed:
+                dates[name] = today
+            elif was and current(was, today) == now_listed:
+                dates[name] = max(dates[name], was.get("checked", before["checked"]))
+        entry["checked"] = max(dates.values())
+        for name, date in dates.items():
+            if date != entry["checked"]:
+                entry["models"][name]["checked"] = date
     data["published"] = now().strftime("%Y-%m-%dT%H:%M:%SZ")
     write(pathlib.Path(out), data)
     return 0
