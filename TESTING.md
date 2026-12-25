@@ -1,6 +1,6 @@
 # Test results
 
-RelayOrb **0.5.0**, tested 2026-12-25 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51841660999).
+RelayOrb **0.5.0**, tested 2026-12-25 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51843030542).
 
 ## LLM gateway
 
@@ -33,7 +33,7 @@ Run it yourself with `python3 tests/compat/harness.py --relayorb target/release/
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 0.4.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 0.5.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
 ### Real MCP servers
 
@@ -65,8 +65,8 @@ The GitHub server runs in Docker, so it is tested on Linux only.
 
 | Test | What happened | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|---|
-| large_payload | 5 MB response relayed, recorded, and replayed intact (0.11s through the proxy) | pass | pass | pass | pass | pass |
-| long_session | 2,000 sequential calls, all recorded (0.35 ms per round trip incl. client) | pass | pass | pass | pass | pass |
+| large_payload | 5 MB response relayed, recorded, and replayed intact (0.14s through the proxy) | pass | pass | pass | pass | pass |
+| long_session | 2,000 sequential calls, all recorded (0.33 ms per round trip incl. client) | pass | pass | pass | pass | pass |
 | concurrent | 5 recordings started at the same instant on a new database, 200 calls each, nothing lost | pass | pass | pass | pass | pass |
 | server_crash | server died mid-call: agent sees end-of-stream, relayorb exits with the server's code (3), session saved with the unanswered call | pass | pass | pass | pass | pass |
 | sigterm | SIGTERM to relayorb: server stopped, session saved (relayorb exit 1) | pass | pass | pass | pass | skipped |
@@ -92,7 +92,7 @@ SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped ther
 
 ### Soak test
 
-One recording (relayorb 0.4.0) kept busy for 60 minutes on Linux 7.0.0-1018-aws x86_64: 172,215 calls (3,445 with 200 KB responses, 87,000 notifications). Recorded: 172,215 of 172,215. Memory: 12.4 MB after warm-up, 12.9 MB at the end. Recordings database: 799.7 MB. Result: pass.
+One recording (relayorb 0.5.0) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 174,080 calls (3,482 with 200 KB responses, 87,950 notifications). Recorded: 174,080 of 174,080. Memory: 13.1 MB after warm-up, 13.1 MB at the end. Recordings database: 808.3 MB. Result: pass.
 
 ### Compatibility notes (not RelayOrb bugs)
 
@@ -111,4 +111,4 @@ One recording (relayorb 0.4.0) kept busy for 60 minutes on Linux 7.0.0-1018-aws 
 - VS Code. It uses the same stdio protocol as the agents above, but has not been run yet.
 - Remote MCP servers over HTTP. RelayOrb does not support them yet.
 - Alpine Linux (musl). The Linux binaries need glibc.
-- Sessions much longer than the nightly one-hour soak test, and recordings databases larger than a few hundred MB.
+- Sessions much longer than the nightly one-hour soak test, and recordings databases larger than about 800 MB.

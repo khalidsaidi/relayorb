@@ -86,7 +86,7 @@ NOT_TESTED = [
     "VS Code. It uses the same stdio protocol as the agents above, but has not been run yet.",
     "Remote MCP servers over HTTP. RelayOrb does not support them yet.",
     "Alpine Linux (musl). The Linux binaries need glibc.",
-    "Sessions much longer than the nightly one-hour soak test, and recordings databases larger than a few hundred MB.",
+    "Sessions much longer than the nightly one-hour soak test, and recordings databases larger than about 800 MB.",
 ]
 
 
