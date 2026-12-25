@@ -19,8 +19,8 @@ export const metadata: Metadata = {
   title: { absolute: title },
   description,
   alternates: { canonical: "/docs" },
-  openGraph: { url: "/docs", title, description, type: "article", images: ["/gateway-comparison.webp"] },
-  twitter: { card: "summary_large_image", title, description, images: ["/gateway-comparison.webp"] },
+  openGraph: { url: "/docs", title, description, type: "article", images: ["/og-image.png"] },
+  twitter: { card: "summary_large_image", title, description, images: ["/og-image.png"] },
 };
 
 const agentGuides = ["claude-code-mcp", "cursor-mcp", "codex-mcp", "claude-desktop-mcp", "github-mcp-server"];

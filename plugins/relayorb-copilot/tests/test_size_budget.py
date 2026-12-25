@@ -30,8 +30,8 @@ class ReserveTest(unittest.TestCase):
         routes = self.config["routes"]
         # 1,000,000 tokens at the 2,500,000 cache-write rate + 1,024 output tokens at 10,000,000.
         self.assertEqual(size_budget.reserve_micros(routes["claude"]), 2_510_240)
-        # 400,000 tokens at 937,500, the default cache-write rate, + 1,024 output tokens at 4,500,000.
-        self.assertEqual(size_budget.reserve_micros(routes["openai"]), 379_608)
+        # 1,050,000 tokens at the 250,000 long-context cache-write rate + 1,024 output tokens at 750,000.
+        self.assertEqual(size_budget.reserve_micros(routes["openai"]), 263_268)
 
     def test_highest_input_rate_is_used(self):
         route = copy.deepcopy(self.config["routes"]["claude"])
@@ -85,9 +85,9 @@ class ReserveTest(unittest.TestCase):
 
     def test_only_allowed_routes_count(self):
         self.config["apps"]["my-app"]["allowed_routes"] = ["openai"]
-        (report,) = size_budget.size(self.config, {None: 13})
-        self.assertEqual(report["worst_reserve_micros"], 379_608)
-        self.assertEqual(report["max_concurrent_now"], 13)
+        (report,) = size_budget.size(self.config, {None: 18})
+        self.assertEqual(report["worst_reserve_micros"], 263_268)
+        self.assertEqual(report["max_concurrent_now"], 18)
         self.assertTrue(report["fits"])
 
     def test_ledger_usage_is_counted(self):
@@ -95,7 +95,7 @@ class ReserveTest(unittest.TestCase):
         usage = {"my-app": {"spent_micros": 4_000_000, "reserved_micros": 500_000}}
         (report,) = size_budget.size(self.config, {None: 2}, usage)
         self.assertEqual(report["max_concurrent_now"], 1)
-        self.assertEqual(report["required_budget_micros"], 4_500_000 + 2 * 379_608)
+        self.assertEqual(report["required_budget_micros"], 4_500_000 + 2 * 263_268)
         self.assertFalse(report["fits"])
 
     def test_unfilled_price_is_named(self):
@@ -126,7 +126,7 @@ class CommandLineTest(unittest.TestCase):
         result = run(str(support.EXAMPLE), "--concurrency", "2", "--json")
         self.assertEqual(result.returncode, 1)
         (report,) = json.loads(result.stdout)
-        self.assertEqual(report["routes"], {"openai": 379_608, "claude": 2_510_240})
+        self.assertEqual(report["routes"], {"openai": 263_268, "claude": 2_510_240})
 
     def test_usage_file_from_the_gateway(self):
         usage = {

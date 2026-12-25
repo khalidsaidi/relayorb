@@ -43,6 +43,9 @@ Recordings default to `~/.relayorb/recordings.db`; override with `RELAYORB_DB`.
 
 ## Guides
 
+- [Set a hard spending limit for Claude Code](https://relayorb.com/guides/claude-code-spending-limit)
+- [Set a hard spending limit for Codex](https://relayorb.com/guides/codex-spending-limit)
+- [Share one LLM gateway with a small team](https://relayorb.com/guides/team-llm-gateway)
 - [What is MCP? What is an MCP server? (Plain-English guide)](https://relayorb.com/guides/what-is-mcp)
 - [Claude Code MCP: add servers and see every tool call](https://relayorb.com/guides/claude-code-mcp)
 - [Cursor MCP: set up servers in mcp.json and debug tool calls](https://relayorb.com/guides/cursor-mcp)

@@ -52,13 +52,13 @@ export const metadata: Metadata = {
     siteName: "RelayOrb",
     locale: "en_US",
     type: "website",
-    images: ["/gateway-comparison.webp"],
+    images: ["/og-image.png"],
   },
   twitter: {
     card: "summary_large_image",
     title: defaultTitle,
     description: defaultDescription,
-    images: ["/gateway-comparison.webp"],
+    images: ["/og-image.png"],
   },
 };
 

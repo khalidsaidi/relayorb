@@ -4,9 +4,9 @@ import { JsonLd } from "@/components/JsonLd";
 import { guides } from "@/lib/guides";
 import { breadcrumbs } from "@/lib/seo";
 
-const title = "MCP guides: Claude Code, Cursor, Codex, testing & debugging";
+const title = "Guides: LLM spending limits and MCP servers";
 const description =
-  "Practical MCP server guides: what MCP is, setting up MCP in Claude Code, Cursor, Codex, and Claude Desktop, and how to debug and test MCP servers.";
+  "Set spending limits for Claude Code, Codex and a team, and set up, debug and test MCP servers in Claude Code, Cursor, Codex and Claude Desktop.";
 
 export const metadata: Metadata = {
   title: { absolute: title },
@@ -21,7 +21,7 @@ export default function GuidesIndex() {
     <div className="relative min-h-screen text-slate-100">
       <JsonLd data={breadcrumbs([{ name: "Home", path: "/" }, { name: "Guides", path: "/guides" }])} />
       <main className="mx-auto w-full max-w-4xl px-4 pt-10 pb-16 sm:px-8 sm:pt-16">
-        <h1 className="text-3xl font-semibold sm:text-5xl">MCP guides</h1>
+        <h1 className="text-3xl font-semibold sm:text-5xl">Guides</h1>
         <p className="mt-4 max-w-2xl text-lg text-slate-300">{description}</p>
         <ul className="mt-10 grid gap-4 sm:grid-cols-2">
           {guides.map(guide => (

@@ -1,20 +1,41 @@
 # Test results
 
-RelayOrb **0.3.3**, tested 2026-10-06 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/37536987910).
+RelayOrb **0.5.0**, tested 2026-12-25 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51841660999).
 
-Everything below comes from the compatibility suite in [`tests/compat/`](tests/compat/), run by the
+## LLM gateway
+
+Tested by hand with paid requests on 2026-12-25, on Linux x64. The automated tests, which use mock providers,
+run on Linux, macOS and Windows for every change.
+
+| Test | What was checked | Result |
+|---|---|---|
+| OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex | streamed and not streamed; recorded cost compared with the usage the provider reported, at its published prices | pass |
+| Claude Code 2.1.358, default model | tool calls, streaming, web search, cancelled mid-request | pass |
+| Codex 0.179.0, default model | tool calls, streaming, web search, cancelled mid-request | pass |
+| 80 concurrent requests, $0.02 budget | spent plus reserved peaked at $0.018535 | pass |
+| Killed with 29 requests in flight | the restarted gateway counted all of them against the budget | pass |
+| Pool with one broken route | 12 of 12 requests answered by the working route | pass |
+| Docker image | started, answered paid requests, created and revoked a key | pass |
+| Upgrade from v0.4.0 | opened a v0.4.0 config and ledger and served from them | pass |
+| Bedrock | no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server | not live tested |
+| Claude on Vertex | the test project had no quota for Claude; checked against a mock server | not live tested |
+| OpenRouter | no account was available; it uses the same code as Groq | not live tested |
+
+## MCP recorder
+
+The rest of this page comes from the compatibility suite in [`tests/compat/`](tests/compat/), run by the
 [Compatibility workflow](.github/workflows/compat.yml) on GitHub's Linux, macOS, and Windows machines.
 Run it yourself with `python3 tests/compat/harness.py --relayorb target/release/relayorb`.
 
-## Summary
+### Summary
 
 | | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 0.3.2) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 0.4.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
-## Real MCP servers
+### Real MCP servers
 
 Each server goes through every step:
 
@@ -40,12 +61,12 @@ Each server goes through every step:
 differences there. They pass when relayorb runs cleanly and pinpoints the changed call.
 The GitHub server runs in Docker, so it is tested on Linux only.
 
-## Stress tests
+### Stress tests
 
 | Test | What happened | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|---|
-| large_payload | 5 MB response relayed, recorded, and replayed intact (0.10s through the proxy) | pass | pass | pass | pass | pass |
-| long_session | 2,000 sequential calls, all recorded (0.25 ms per round trip incl. client) | pass | pass | pass | pass | pass |
+| large_payload | 5 MB response relayed, recorded, and replayed intact (0.11s through the proxy) | pass | pass | pass | pass | pass |
+| long_session | 2,000 sequential calls, all recorded (0.35 ms per round trip incl. client) | pass | pass | pass | pass | pass |
 | concurrent | 5 recordings started at the same instant on a new database, 200 calls each, nothing lost | pass | pass | pass | pass | pass |
 | server_crash | server died mid-call: agent sees end-of-stream, relayorb exits with the server's code (3), session saved with the unanswered call | pass | pass | pass | pass | pass |
 | sigterm | SIGTERM to relayorb: server stopped, session saved (relayorb exit 1) | pass | pass | pass | pass | skipped |
@@ -57,7 +78,7 @@ The GitHub server runs in Docker, so it is tested on Linux only.
 
 SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped there.
 
-## Real agents (manual)
+### Real agents (manual)
 
 | Agent | Setup | Result | Date |
 |---|---|---|---|
@@ -69,15 +90,15 @@ SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped ther
 | Cursor Agent CLI 2026.09.02 (Windows) | `npx -y @khalidsaidi/relayorb` in `.cursor/mcp.json` on Windows | pass | 2026-10-06 |
 | Claude Desktop 1.44121.2 (Windows) | `npx -y @khalidsaidi/relayorb` in `claude_desktop_config.json`, everything server: `echo` and `get-sum` recorded with their answers | pass | 2026-10-06 |
 
-## Soak test
+### Soak test
 
-One recording (relayorb 0.3.2) kept busy for 60 minutes on Linux 6.6.87.2-microsoft-standard-WSL2 x86_64: 167,111 calls (3,343 with 200 KB responses, 84,400 notifications). Recorded: 167,111 of 167,111. Memory: 9.9 MB after warm-up, 9.9 MB at the end. Recordings database: 776.0 MB. Result: pass.
+One recording (relayorb 0.4.0) kept busy for 60 minutes on Linux 7.0.0-1018-aws x86_64: 172,215 calls (3,445 with 200 KB responses, 87,000 notifications). Recorded: 172,215 of 172,215. Memory: 12.4 MB after warm-up, 12.9 MB at the end. Recordings database: 799.7 MB. Result: pass.
 
-## Compatibility notes (not RelayOrb bugs)
+### Compatibility notes (not RelayOrb bugs)
 
 - Claude Desktop 1.44121.2 rejects tools whose `outputSchema` declares JSON Schema draft-07, and the official Node servers (`server-filesystem`, `server-memory`, part of `server-everything`) currently declare draft-07. Those tools fail in Claude Desktop with or without RelayOrb: the recorded `tools/list` is byte-identical to the server's own output. `relayorb show --json` is how this was diagnosed.
 
-## Bugs this suite found (all fixed)
+### Bugs this suite found (all fixed)
 
 - `list`/`show`: sessions stopped abruptly (Cursor and Codex force-kill their servers) stayed "running" forever. They now show as "killed" (0.3.3).
 - `record`: if relayorb was killed (SIGKILL) right after a call, that call could be missing from the recording. Messages are now stored before they are forwarded.
@@ -85,7 +106,7 @@ One recording (relayorb 0.3.2) kept busy for 60 minutes on Linux 6.6.87.2-micros
 - Windows: `relayorb record -- npx ...` could not start the server (`npx` is a `.cmd` file). Commands are now resolved like `cmd.exe` does. This affected 0.3.0 on Windows.
 - Windows: when several recordings started at the same instant on a new database, one could exit with "database is locked". Database setup now retries.
 
-## Not tested yet
+### Not tested yet
 
 - VS Code. It uses the same stdio protocol as the agents above, but has not been run yet.
 - Remote MCP servers over HTTP. RelayOrb does not support them yet.

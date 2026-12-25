@@ -2,7 +2,7 @@
   "name": "relayorb",
   "version": "0.5.0",
   "displayName": "RelayOrb",
-  "description": "Generate RelayOrb gateway configurations, check request reservations against app budgets, and set up local MCP recording.",
+  "description": "Set up the RelayOrb LLM gateway for Claude Code, Codex or your apps, manage keys and budgets, explain refused requests, and record MCP servers.",
   "author": {
     "name": "Khalid Saidi",
     "url": "https://github.com/khalidsaidi"

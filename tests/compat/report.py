@@ -49,6 +49,23 @@ AGENT_TESTS = [
     ("Claude Desktop 1.44121.2 (Windows)", "`npx -y @khalidsaidi/relayorb` in `claude_desktop_config.json`, everything server: `echo` and `get-sum` recorded with their answers", "pass", "2026-10-06"),
 ]
 
+# Paid requests through the release build. Costs were compared with each provider's reported usage.
+GATEWAY_DATE = "2026-12-25"
+GATEWAY_VERSION = "0.5.0"
+GATEWAY_TESTS = [
+    ("OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex", "streamed and not streamed; recorded cost compared with the usage the provider reported, at its published prices", "pass"),
+    ("Claude Code 2.1.358, default model", "tool calls, streaming, web search, cancelled mid-request", "pass"),
+    ("Codex 0.179.0, default model", "tool calls, streaming, web search, cancelled mid-request", "pass"),
+    ("80 concurrent requests, $0.02 budget", "spent plus reserved peaked at $0.018535", "pass"),
+    ("Killed with 29 requests in flight", "the restarted gateway counted all of them against the budget", "pass"),
+    ("Pool with one broken route", "12 of 12 requests answered by the working route", "pass"),
+    ("Docker image", "started, answered paid requests, created and revoked a key", "pass"),
+    ("Upgrade from v0.4.0", "opened a v0.4.0 config and ledger and served from them", "pass"),
+    ("Bedrock", "no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server", "not live tested"),
+    ("Claude on Vertex", "the test project had no quota for Claude; checked against a mock server", "not live tested"),
+    ("OpenRouter", "no account was available; it uses the same code as Groq", "not live tested"),
+]
+
 # Things the agent tests surfaced that are not RelayOrb's to fix.
 FINDINGS = [
     "Claude Desktop 1.44121.2 rejects tools whose `outputSchema` declares JSON Schema draft-07, and the official Node servers "
@@ -124,6 +141,11 @@ def build(data, run_url: str):
     npm_versions = sorted({d["relayorb"].replace("relayorb ", "") for (kind, _), d in data.items() if kind == "npm"})
     npm_label = f"npm package (npx, {', '.join(npm_versions)})" if npm_versions else "npm package (npx)"
     return {
+        "gateway": {
+            "version": GATEWAY_VERSION,
+            "date": GATEWAY_DATE,
+            "tests": [{"test": t, "detail": d, "result": r} for t, d, r in GATEWAY_TESTS],
+        },
         "version": version,
         "date": date,
         "run_url": run_url,
@@ -151,18 +173,29 @@ def markdown(r) -> str:
         "",
         f"RelayOrb **{r['version']}**, tested {r['date']} on {', '.join(p)}. Full logs: [CI run]({r['run_url']}).",
         "",
-        "Everything below comes from the compatibility suite in [`tests/compat/`](tests/compat/), run by the",
+        "## LLM gateway",
+        "",
+        f"Tested by hand with paid requests on {r['gateway']['date']}, on Linux x64. The automated tests, which use mock providers,",
+        "run on Linux, macOS and Windows for every change.",
+        "",
+        "| Test | What was checked | Result |",
+        "|---|---|---|",
+        *[f"| {t['test']} | {t['detail']} | {t['result']} |" for t in r["gateway"]["tests"]],
+        "",
+        "## MCP recorder",
+        "",
+        "The rest of this page comes from the compatibility suite in [`tests/compat/`](tests/compat/), run by the",
         "[Compatibility workflow](.github/workflows/compat.yml) on GitHub's Linux, macOS, and Windows machines.",
         "Run it yourself with `python3 tests/compat/harness.py --relayorb target/release/relayorb`.",
         "",
-        "## Summary",
+        "### Summary",
         "",
         "| | " + " | ".join(p) + " |",
         "|---|" + "---|" * len(p),
     ]
     for name, row in r["summary"].items():
         lines.append(f"| {name} | " + " | ".join(row.get(x, "-") for x in p) + " |")
-    lines += ["", "## Real MCP servers", "", "Each server goes through every step:", ""]
+    lines += ["", "### Real MCP servers", "", "Each server goes through every step:", ""]
     lines += [f"- **{s['step']}**: {s['meaning']}" for s in r["steps"]]
     lines += ["", "| Server | Runtime | Exercises | " + " | ".join(p) + " |", "|---|---|---|" + "---|" * len(p)]
     for s in r["servers"]:
@@ -173,32 +206,32 @@ def markdown(r) -> str:
         "differences there. They pass when relayorb runs cleanly and pinpoints the changed call.",
         "The GitHub server runs in Docker, so it is tested on Linux only.",
         "",
-        "## Stress tests",
+        "### Stress tests",
         "",
         "| Test | What happened | " + " | ".join(p) + " |",
         "|---|---|" + "---|" * len(p),
     ]
     for s in r["stress"]:
         lines.append(f"| {s['test']} | {s['detail']} | " + " | ".join(s[x] for x in p) + " |")
-    lines += ["", "SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped there.", "", "## Real agents (manual)", "", "| Agent | Setup | Result | Date |", "|---|---|---|---|"]
+    lines += ["", "SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped there.", "", "### Real agents (manual)", "", "| Agent | Setup | Result | Date |", "|---|---|---|---|"]
     for a in r["agents"]:
         lines.append(f"| {a['agent']} | {a['setup']} | {a['result']} | {a['date']} |")
     if r.get("soak"):
         k = r["soak"]
         lines += [
             "",
-            "## Soak test",
+            "### Soak test",
             "",
             f"One recording ({k['relayorb']}) kept busy for {k['minutes']:g} minutes on {k['os']}: {k['calls']:,} calls "
             f"({k['large_responses']:,} with 200 KB responses, {k['notifications']:,} notifications). "
             f"Recorded: {k['recorded_calls']:,} of {k['calls']:,}. Memory: {k['rss_mb_after_warmup']} MB after warm-up, "
             f"{k['rss_mb_end']} MB at the end. Recordings database: {k['db_mb']:,} MB. Result: {'pass' if k['passed'] else 'FAIL'}.",
         ]
-    lines += ["", "## Compatibility notes (not RelayOrb bugs)", ""]
+    lines += ["", "### Compatibility notes (not RelayOrb bugs)", ""]
     lines += [f"- {x}" for x in r.get("findings", [])]
-    lines += ["", "## Bugs this suite found (all fixed)", ""]
+    lines += ["", "### Bugs this suite found (all fixed)", ""]
     lines += [f"- {x}" for x in r["fixed"]]
-    lines += ["", "## Not tested yet", ""]
+    lines += ["", "### Not tested yet", ""]
     lines += [f"- {x}" for x in r["not_tested"]]
     return "\n".join(lines) + "\n"
 
@@ -221,6 +254,14 @@ def readme_section(r) -> str:
         [
             README_START,
             "## Tested",
+            "",
+            "The gateway was tested with paid requests, and each recorded cost was compared with the usage the provider reported at its published prices.",
+            "",
+            "| Live test | Result |",
+            "|---|---|",
+            *[f"| {t['test']} | {t['result'].replace('not live tested', '**not live tested**: ' + t['detail'])} |" for t in r["gateway"]["tests"]],
+            "",
+            "### MCP recorder",
             "",
             f"RelayOrb {r['version']} is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, "
             "and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, "
