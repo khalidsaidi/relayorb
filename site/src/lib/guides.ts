@@ -147,13 +147,12 @@ supports_standalone_web_search = true`,
       {
         heading: "Change the budget",
         body: [
-          "Create a key with the budget you want, or change an existing one. Both take effect while the gateway runs.",
+          "The key quickstart printed is named default. Change its budget and see what it spent while the gateway runs.",
         ],
         code: {
           title: "Terminal",
-          code: `npx @khalidsaidi/relayorb gateway key create codex --daily-usd 10
-npx @khalidsaidi/relayorb gateway key update codex --daily-usd 15
-npx @khalidsaidi/relayorb gateway usage --app codex`,
+          code: `npx @khalidsaidi/relayorb gateway key update default --daily-usd 10
+npx @khalidsaidi/relayorb gateway usage --app default`,
         },
       },
     ],
@@ -164,7 +163,7 @@ npx @khalidsaidi/relayorb gateway usage --app codex`,
       },
       {
         q: "Can I limit which models Codex uses?",
-        a: "Yes. Add --route with a model name when you create the key, once for each model it may use.",
+        a: "Yes. Create a key with relayorb gateway key create, adding --route once for each model it may use, and set RELAYORB_KEY to the new key.",
       },
       {
         q: "How do I go back?",
