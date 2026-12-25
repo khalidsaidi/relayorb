@@ -152,7 +152,8 @@ ${providerList}
 ${poolExample}
 \`\`\`
 
-Use the pool name as the model. Temporary failures are retried once by default,
+Use the pool name as the model. A key allowed to use a pool can use every route in it,
+including its fallbacks. Temporary failures are retried once by default,
 then the next route and the fallbacks are tried. \`--cache-ttl 600\` on a key
 answers repeated identical requests from memory at no cost.
 

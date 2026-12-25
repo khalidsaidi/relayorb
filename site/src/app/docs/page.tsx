@@ -152,7 +152,7 @@ export default function DocsPage() {
             <h3 id="routing" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Load balancing and fallbacks</h3>
             <CodeBlock title="Spread requests by weight" code={poolExample} snippetId="docs_gateway_pool" />
             <p>
-              Use the pool name as the model. Temporary failures are retried once by default, then the next route and the
+              Use the pool name as the model. A key allowed to use a pool can use every route in it, including its fallbacks. Temporary failures are retried once by default, then the next route and the
               fallbacks are tried. A failing route is tried last for 30 seconds. Set <code>retries</code>,{" "}
               <code>fallbacks</code> and <code>cooldown_seconds</code> on a route to change this.
             </p>

@@ -751,6 +751,7 @@ impl Config {
                     .iter()
                     .map(|(name, weight)| (name.as_str(), *weight))
                     .collect(),
+                // Allowing a pool allows everything in it, so its fallbacks need no separate grant.
                 fallbacks: pool.fallbacks.iter().map(String::as_str).collect(),
             });
         }
