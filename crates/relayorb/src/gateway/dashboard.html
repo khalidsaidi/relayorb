@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RelayOrb dashboard</title>
+<style>
+:root {
+  color-scheme: light;
+  --surface: #ffffff; --page: #f6f6f5; --line: #e4e4e2; --text: #191919; --muted: #666666;
+  --bar: #257de0; --bar-hover: #1b64be; --bad: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface: #191919; --page: #101010; --line: #333333; --text: #efefef; --muted: #9c9c9c;
+    --bar: #338ced; --bar-hover: #6aabf1; --bad: #eb6263;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+main, header { max-width: 1120px; margin: 0 auto; padding: 16px 20px; }
+header { display: flex; align-items: center; gap: 12px; }
+header h1 { font-size: 18px; margin: 0 auto 0 0; }
+h2 { font-size: 15px; margin: 0 0 12px; }
+section { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.head h2 { margin: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; }
+.tiles div span { display: block; color: var(--muted); }
+.tiles div strong { font-size: 24px; font-weight: 600; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 7px 12px 7px 0; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr:last-child td { border-bottom: 0; }
+td small { display: block; color: var(--muted); }
+button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); padding: 6px 10px; }
+button { cursor: pointer; }
+button.primary { background: var(--text); color: var(--surface); border-color: var(--text); }
+:focus-visible { outline: 2px solid var(--bar); outline-offset: 2px; }
+label { display: block; color: var(--muted); }
+label input { display: block; width: 100%; color: var(--text); margin-top: 4px; }
+fieldset { border: 0; padding: 0; margin: 12px 0; }
+fieldset label { display: inline-flex; align-items: center; gap: 6px; margin-right: 16px; color: var(--text); }
+fieldset input { width: auto; margin: 0; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.muted { color: var(--muted); }
+.error { color: var(--bad); }
+#login { max-width: 420px; margin: 15vh auto; }
+#login form { display: grid; gap: 12px; }
+#secret code { display: block; margin: 8px 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+#chart { position: relative; }
+#chart svg { display: block; width: 100%; height: 190px; }
+#chart .bar { fill: var(--bar); }
+#chart g:hover .bar, #chart g:focus .bar { fill: var(--bar-hover); }
+#chart g:focus { outline: none; }
+#chart line { stroke: var(--line); }
+#chart text { fill: var(--muted); font-size: 12px; }
+#tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; box-shadow: 0 2px 8px #0003; white-space: nowrap; }
+</style>
+</head>
+<body>
+<section id="login" hidden>
+  <h2>RelayOrb dashboard</h2>
+  <form>
+    <label>Admin key <input type="password" autocomplete="off" required></label>
+    <button class="primary">Open</button>
+    <span class="error" role="alert"></span>
+  </form>
+</section>
+<div id="app" hidden>
+  <header><h1>RelayOrb</h1><span class="muted" id="version"></span><button id="refresh">Refresh</button><button id="logout">Lock</button></header>
+  <main>
+    <p class="error" id="problem" role="alert"></p>
+    <section class="tiles" id="tiles"></section>
+    <section><h2>Spend per day, last 30 days (UTC)</h2><div id="chart"></div></section>
+    <section>
+      <div class="head"><h2>Keys and apps</h2><button class="primary" id="new">New key</button></div>
+      <div id="secret" role="status" hidden>Copy this key now. It can't be shown again.<code></code><button>Done</button></div>
+      <form id="editor" hidden>
+        <div class="fields">
+          <label>Name <input name="name" required pattern="[A-Za-z0-9._\-]{1,64}"></label>
+          <label>Requests per minute <input name="rpm" type="number" min="1" value="60" required></label>
+          <label>Daily budget, $ <input name="daily" type="number" min="0" step="any"></label>
+          <label>Monthly budget, $ <input name="monthly" type="number" min="0" step="any"></label>
+          <label>Lifetime budget, $ <input name="lifetime" type="number" min="0" step="any"></label>
+          <label>Cache, seconds <input name="cache" type="number" min="0" max="86400" value="0"></label>
+          <label>Expires after, days <input name="days" type="number" min="1"></label>
+        </div>
+        <fieldset><legend class="muted">Routes and pools</legend><span id="choices"></span></fieldset>
+        <button class="primary" id="save">Create key</button> <button type="button" id="cancel">Cancel</button>
+        <span class="error" role="alert"></span>
+      </form>
+      <div class="scroll"><table id="keys"></table></div>
+    </section>
+    <section>
+      <div class="head"><h2>Requests</h2><label>App <select id="filter"></select></label></div>
+      <div class="scroll"><table id="requests"></table></div>
+    </section>
+    <section><h2>Routes</h2><div class="scroll"><table id="routes"></table></div></section>
+  </main>
+</div>
+<script>
+"use strict";
+const $ = (selector) => document.querySelector(selector);
+const DAY = 86400000;
+let adminKey = sessionStorage.getItem("relayorb-admin") || "";
+let overview = null;
+let editing = null;
+
+// Everything from the server goes in as text, never as markup.
+function el(tag, props, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((child) => child !== null));
+  return node;
+}
+function svg(tag, attributes, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+function usd(micros) {
+  const dollars = micros / 1e6;
+  const digits = dollars !== 0 && Math.abs(dollars) < 1 ? 6 : 2;
+  return dollars.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: digits });
+}
+const rounded = (micros) => (micros >= 10000 ? usd(Math.round(micros / 10000) * 10000).replace(/(\.\d\d)\d*$/, "$1") : usd(micros));
+const count = (value) => value.toLocaleString("en-US");
+const time = (ms) => new Date(ms).toLocaleString();
+const dayName = (day) => new Date(day * DAY).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
+async function api(path, options = {}) {
+  const response = await fetch("/admin/api/" + path, { ...options, headers: { authorization: "Bearer " + adminKey } });
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 401) lock("That key wasn't accepted.");
+  if (!response.ok) throw new Error(body.error?.message || "The request failed.");
+  return body;
+}
+function lock(message = "") {
+  adminKey = "";
+  sessionStorage.removeItem("relayorb-admin");
+  $("#app").hidden = true;
+  $("#login").hidden = false;
+  $("#login .error").textContent = message;
+  $("#login input").focus();
+}
+function table(target, columns, rows, empty) {
+  const head = el("tr", {}, ...columns.map(([name, numeric]) => el("th", { className: numeric ? "num" : "", textContent: name })));
+  const body = rows.map((cells) => el("tr", {}, ...cells.map((cell, index) => {
+    const td = el("td", { className: columns[index][1] ? "num" : "" });
+    td.append(...(Array.isArray(cell) ? cell : [cell]).filter((part) => part !== null));
+    return td;
+  })));
+  if (!rows.length) body.push(el("tr", {}, el("td", { colSpan: columns.length, className: "muted", textContent: empty })));
+  $(target).replaceChildren(el("thead", {}, head), el("tbody", {}, ...body));
+}
+
+function drawChart() {
+  const today = Math.floor(overview.now_ms / DAY);
+  const days = Array.from({ length: 30 }, (_, index) => ({ day: today - 29 + index, total: 0, apps: [] }));
+  for (const row of overview.daily) {
+    const slot = days[row.day - today + 29];
+    if (slot) { slot.total += row.spent_micros; slot.apps.push(row); }
+  }
+  const chart = $("#chart");
+  const most = Math.max(...days.map((day) => day.total));
+  if (!most) { chart.replaceChildren(el("p", { className: "muted", textContent: "Nothing spent yet." })); return; }
+  const width = Math.max(chart.clientWidth, 320), height = 190, left = 74, bottom = 24, top = 10;
+  const power = 10 ** Math.floor(Math.log10(most));
+  const limit = [1, 2, 5, 10].map((step) => step * power).find((step) => step >= most);
+  const y = (value) => top + (height - top - bottom) * (1 - value / limit);
+  const slotWidth = (width - left) / 30, barWidth = Math.min(24, slotWidth - 2);
+  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": "Spend per day" });
+  for (const value of [0, limit / 2, limit]) {
+    const label = svg("text", { x: left - 8, y: y(value) + 4, "text-anchor": "end" });
+    label.textContent = usd(value);
+    root.append(svg("line", { x1: left, x2: width, y1: y(value), y2: y(value) }), label);
+  }
+  const tip = el("div", { id: "tip", hidden: true });
+  days.forEach((day, index) => {
+    const x = left + index * slotWidth, tall = y(0) - y(day.total), corner = Math.min(4, tall, barWidth / 2);
+    const from = x + (slotWidth - barWidth) / 2, to = from + barWidth, peak = y(day.total);
+    const group = svg("g", { tabindex: day.total ? 0 : -1, role: "img", "aria-label": `${dayName(day.day)}: ${usd(day.total)}` },
+      svg("rect", { x, y: top, width: slotWidth, height: height - top - bottom, fill: "transparent" }));
+    if (day.total) group.append(svg("path", { class: "bar", d: `M${from} ${y(0)}V${peak + corner}Q${from} ${peak} ${from + corner} ${peak}H${to - corner}Q${to} ${peak} ${to} ${peak + corner}V${y(0)}Z` }));
+    if (index % 7 === 1) {
+      const last = index === 29;
+      const label = svg("text", { x: last ? width : x + slotWidth / 2, y: height - 6, "text-anchor": last ? "end" : "middle" });
+      label.textContent = dayName(day.day);
+      root.append(label);
+    }
+    const show = () => {
+      const largest = [...day.apps].sort((a, b) => b.spent_micros - a.spent_micros).slice(0, 5);
+      tip.replaceChildren(el("strong", { textContent: `${usd(day.total)} ` }), dayName(day.day),
+        ...largest.map((row) => el("div", { className: "muted", textContent: `${row.app}  ${usd(row.spent_micros)}` })));
+      tip.hidden = false;
+      tip.style.left = Math.max(0, Math.min(x, width - tip.offsetWidth)) + "px";
+      tip.style.top = Math.max(0, peak - tip.offsetHeight - 8) + "px";
+    };
+    const hide = () => { tip.hidden = true; };
+    group.addEventListener("pointerenter", show);
+    group.addEventListener("pointerleave", hide);
+    group.addEventListener("focus", show);
+    group.addEventListener("blur", hide);
+    root.append(group);
+  });
+  chart.replaceChildren(root, tip);
+}
+
+function budgetLines(app) {
+  return [["day", app.daily_budget_micros, app.spent_today_micros], ["month", app.monthly_budget_micros, app.spent_this_month_micros], ["lifetime", app.budget_micros, app.spent_micros]]
+    .filter(([, budget]) => budget !== null)
+    .map(([period, budget, spent]) => el("div", { textContent: `${usd(spent)} of ${usd(budget)} per ${period}`.replace("per lifetime", "in total") }));
+}
+function keyState(app) {
+  if (app.source === "config") return "In config";
+  if (app.revoked_ms) return "Revoked";
+  if (app.expires_ms && app.expires_ms <= overview.now_ms) return "Expired";
+  return app.expires_ms ? "Active until " + time(app.expires_ms) : "Active";
+}
+function drawOverview() {
+  const { apps } = overview;
+  $("#version").textContent = "v" + overview.version;
+  const sum = (field) => apps.reduce((total, app) => total + app[field], 0);
+  $("#tiles").replaceChildren(...[
+    ["Spent today", rounded(sum("spent_today_micros"))],
+    ["Spent this month", rounded(sum("spent_this_month_micros"))],
+    ["Reserved now", rounded(sum("reserved_micros"))],
+    ["Active keys", count(apps.filter((app) => /^(In config|Active)/.test(keyState(app))).length)],
+  ].map(([label, value]) => el("div", {}, el("span", { textContent: label }), el("strong", { textContent: value }))));
+  drawChart();
+  table("#keys", [["Name"], ["Status"], ["Spent"], ["Left", true], ["Per minute", true], ["Routes"], [""]], apps.map((app) => {
+    const active = app.source === "key" && !app.revoked_ms;
+    return [app.app, keyState(app), budgetLines(app), usd(app.remaining_micros), count(app.requests_per_minute),
+      [String(app.allowed_routes.length), el("small", { textContent: app.allowed_routes.slice(0, 3).join(", ") + (app.allowed_routes.length > 3 ? "…" : "") })],
+      active ? [el("button", { textContent: "Edit", onclick: () => edit(app) }), " ", el("button", { textContent: "Revoke", onclick: (event) => revoke(app, event.target) })] : ""];
+  }), "No keys yet.");
+  table("#routes", [["Route"], ["Provider"], ["Model"], ["Status"]], overview.routes.map((route) => [route.name, route.provider, route.model, route.cooling ? "Cooling down after failures" : "Ready"]), "");
+  const chosen = $("#filter").value;
+  $("#filter").replaceChildren(el("option", { value: "", textContent: "All" }), ...apps.map((app) => el("option", { value: app.app, textContent: app.app })));
+  $("#filter").value = chosen;
+}
+function drawRequests(rows) {
+  table("#requests", [["Time"], ["App"], ["Route"], ["Result"], ["Input", true], ["Output", true], ["Cost", true]], rows.map((row) => {
+    const usage = row.usage;
+    const cached = usage ? usage.cache_read : 0;
+    return [time(row.started_ms), row.app, [row.route || "–", el("small", { textContent: row.model || "" })],
+      [row.outcome.replaceAll("_", " "), row.retry_of ? el("small", { textContent: "retry" }) : null],
+      [usage ? count(usage.input + usage.cache_read + usage.cache_write + usage.cache_write_1h) : "–", cached ? el("small", { textContent: count(cached) + " cached" }) : null],
+      usage ? count(usage.output) : "–",
+      row.cost_micros !== null ? usd(row.cost_micros) : row.reserved_micros !== null ? usd(row.reserved_micros) + " held" : "–"];
+  }), "No requests yet.");
+}
+async function loadRequests() {
+  drawRequests(await api("requests?limit=50&app=" + encodeURIComponent($("#filter").value)));
+}
+async function load() {
+  try {
+    overview = await api("overview");
+    $("#login").hidden = true;
+    $("#app").hidden = false;
+    drawOverview();
+    await loadRequests();
+    $("#problem").textContent = "";
+  } catch (error) {
+    if (adminKey) $("#problem").textContent = error.message;
+    if (adminKey && !overview) lock(error.message);
+  }
+}
+
+function edit(app) {
+  editing = app;
+  const form = $("#editor"), field = form.elements;
+  const dollars = (micros) => (micros === null ? "" : micros / 1e6);
+  form.reset();
+  form.querySelector(".error").textContent = "";
+  field.name.disabled = Boolean(app);
+  field.days.disabled = Boolean(app);
+  $("#save").textContent = app ? "Save changes" : "Create key";
+  if (app) {
+    field.name.value = app.app;
+    field.rpm.value = app.requests_per_minute;
+    field.daily.value = dollars(app.daily_budget_micros);
+    field.monthly.value = dollars(app.monthly_budget_micros);
+    field.lifetime.value = dollars(app.budget_micros);
+    field.cache.value = app.cache_ttl_seconds;
+  }
+  const names = [...Object.keys(overview.pools), ...overview.routes.map((route) => route.name)];
+  $("#choices").replaceChildren(...names.map((name) => el("label", {}, el("input", { type: "checkbox", name: "route", value: name, checked: app ? app.allowed_routes.includes(name) : true }), name)));
+  form.hidden = false;
+  (app ? field.rpm : field.name).focus();
+}
+async function revoke(app, button) {
+  // The second click confirms.
+  if (button.dataset.sure !== app.app) { button.dataset.sure = app.app; button.textContent = "Revoke for good?"; return; }
+  try { await api("keys/" + encodeURIComponent(app.app), { method: "DELETE" }); await load(); } catch (error) { $("#problem").textContent = error.message; }
+}
+$("#editor").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target, field = form.elements;
+  const micros = (input) => (Number(input.value) > 0 ? Math.round(Number(input.value) * 1e6) : null);
+  const settings = {
+    allowed_routes: [...form.querySelectorAll("[name=route]:checked")].map((box) => box.value),
+    requests_per_minute: Number(field.rpm.value),
+    daily_budget_micros: micros(field.daily), monthly_budget_micros: micros(field.monthly), budget_micros: micros(field.lifetime),
+    cache_ttl_seconds: Number(field.cache.value) || 0,
+  };
+  try {
+    if (editing) {
+      await api("keys/" + encodeURIComponent(editing.app), { method: "PATCH", body: JSON.stringify(settings) });
+    } else {
+      const days = Number(field.days.value);
+      const created = await api("keys", { method: "POST", body: JSON.stringify({ name: field.name.value, expires_ms: days ? Date.now() + days * DAY : null, settings }) });
+      $("#secret code").textContent = created.key;
+      $("#secret").hidden = false;
+    }
+    form.hidden = true;
+    await load();
+  } catch (error) { form.querySelector(".error").textContent = error.message; }
+});
+$("#secret button").addEventListener("click", () => { $("#secret").hidden = true; $("#secret code").textContent = ""; });
+$("#new").addEventListener("click", () => edit(null));
+$("#cancel").addEventListener("click", () => { $("#editor").hidden = true; });
+$("#refresh").addEventListener("click", load);
+$("#logout").addEventListener("click", () => lock());
+$("#filter").addEventListener("change", () => loadRequests().catch((error) => { $("#problem").textContent = error.message; }));
+$("#login form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  adminKey = $("#login input").value.trim();
+  $("#login input").value = "";
+  sessionStorage.setItem("relayorb-admin", adminKey);
+  load();
+});
+window.addEventListener("resize", () => { if (overview && !$("#app").hidden) drawChart(); });
+setInterval(() => { if (adminKey && !document.hidden && $("#editor").hidden && !document.querySelector("[data-sure]")) load(); }, 15000);
+if (adminKey) load(); else lock();
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 {
   "name": "relayorb",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "displayName": "RelayOrb",
   "description": "Generate RelayOrb gateway configurations, check request reservations against app budgets, and set up local MCP recording.",
   "author": {

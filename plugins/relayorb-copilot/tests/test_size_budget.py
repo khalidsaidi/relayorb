@@ -30,13 +30,37 @@ class ReserveTest(unittest.TestCase):
         routes = self.config["routes"]
         # 1,000,000 tokens at the 2,500,000 cache-write rate + 1,024 output tokens at 10,000,000.
         self.assertEqual(size_budget.reserve_micros(routes["claude"]), 2_510_240)
-        # 400,000 tokens at the 750,000 input rate + 1,024 output tokens at 4,500,000.
-        self.assertEqual(size_budget.reserve_micros(routes["openai"]), 304_608)
+        # 400,000 tokens at 937,500, the default cache-write rate, + 1,024 output tokens at 4,500,000.
+        self.assertEqual(size_budget.reserve_micros(routes["openai"]), 379_608)
 
     def test_highest_input_rate_is_used(self):
         route = copy.deepcopy(self.config["routes"]["claude"])
-        del route["prices"]["cache_write_micros_per_million"]
+        route["prices"]["cache_write_micros_per_million"] = 0
         self.assertEqual(size_budget.reserve_micros(route), 2_010_240)
+
+    def test_prompt_size_searches_and_long_context(self):
+        route = copy.deepcopy(self.config["routes"]["claude"])
+        self.assertEqual(size_budget.reserve_micros(route, 8_000), 35_360)
+        # The prompt is read twice, with one search result, and the search costs $0.01.
+        self.assertEqual(size_budget.reserve_micros(route, 8_000, 1), 120_480)
+        route["prices"]["long_context"] = {
+            "above_input_tokens": 10_000,
+            "input_micros_per_million": 4_000_000,
+            "output_micros_per_million": 15_000_000,
+        }
+        self.assertEqual(size_budget.reserve_micros(route, 8_000), 65_600)
+        self.assertEqual(size_budget.reserve_micros(route, 7_000), 32_860)
+
+    def test_tightest_budget_decides(self):
+        app = self.config["apps"]["my-app"]
+        app["daily_budget_micros"] = 3_000_000
+        usage = {"my-app": {"spent_micros": 1_000_000, "spent_today_micros": 900_000}}
+        (report,) = size_budget.size(self.config, {None: 1}, usage)
+        self.assertEqual(report["period"], "daily")
+        self.assertEqual(report["shortfall_micros"], 410_240)
+        del app["budget_micros"], app["daily_budget_micros"]
+        with self.assertRaisesRegex(size_budget.ConfigError, "app my-app: set budget_micros"):
+            size_budget.size(self.config, {None: 1})
 
     def test_reserve_rounds_up_to_a_whole_micro(self):
         route = {
@@ -61,9 +85,9 @@ class ReserveTest(unittest.TestCase):
 
     def test_only_allowed_routes_count(self):
         self.config["apps"]["my-app"]["allowed_routes"] = ["openai"]
-        (report,) = size_budget.size(self.config, {None: 16})
-        self.assertEqual(report["worst_reserve_micros"], 304_608)
-        self.assertEqual(report["max_concurrent_now"], 16)
+        (report,) = size_budget.size(self.config, {None: 13})
+        self.assertEqual(report["worst_reserve_micros"], 379_608)
+        self.assertEqual(report["max_concurrent_now"], 13)
         self.assertTrue(report["fits"])
 
     def test_ledger_usage_is_counted(self):
@@ -71,7 +95,7 @@ class ReserveTest(unittest.TestCase):
         usage = {"my-app": {"spent_micros": 4_000_000, "reserved_micros": 500_000}}
         (report,) = size_budget.size(self.config, {None: 2}, usage)
         self.assertEqual(report["max_concurrent_now"], 1)
-        self.assertEqual(report["required_budget_micros"], 4_500_000 + 2 * 304_608)
+        self.assertEqual(report["required_budget_micros"], 4_500_000 + 2 * 379_608)
         self.assertFalse(report["fits"])
 
     def test_unfilled_price_is_named(self):
@@ -89,7 +113,7 @@ class CommandLineTest(unittest.TestCase):
     def test_example_with_three_concurrent_requests_is_too_small(self):
         result = run(str(support.EXAMPLE), "--app", "my-app=3")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("route claude: holds 2510240 micros", result.stdout)
+        self.assertIn("route claude: holds up to 2510240 micros", result.stdout)
         self.assertIn("needs a budget of at least 7530720 micros", result.stdout)
         self.assertIn("TOO SMALL by 2530720 micros", result.stdout)
 
@@ -102,7 +126,7 @@ class CommandLineTest(unittest.TestCase):
         result = run(str(support.EXAMPLE), "--concurrency", "2", "--json")
         self.assertEqual(result.returncode, 1)
         (report,) = json.loads(result.stdout)
-        self.assertEqual(report["routes"], {"openai": 304_608, "claude": 2_510_240})
+        self.assertEqual(report["routes"], {"openai": 379_608, "claude": 2_510_240})
 
     def test_usage_file_from_the_gateway(self):
         usage = {

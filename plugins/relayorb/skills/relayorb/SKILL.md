@@ -1,12 +1,12 @@
 ---
 name: relayorb
-description: Set up RelayOrb model routes, configure app rates and spending limits, diagnose held reservations, and record or replay a local stdio MCP server.
+description: Set up the RelayOrb LLM gateway for Claude Code, Codex or an app, manage keys, budgets, providers and fallbacks, diagnose refused requests, and record or replay a local stdio MCP server.
 ---
 
 # RelayOrb
 
 Use the [gateway docs](https://relayorb.com/docs#gateway) and
-[example configuration](https://relayorb.com/gateway.example.json) for RelayOrb 0.4.0.
+[example configuration](https://relayorb.com/gateway.example.json) for RelayOrb 0.5.0.
 Give the user their specific config or a command to run locally. Ask for the CLI
 version when it matters. Keep credentials in environment variables and use
 sanitized excerpts of logs, configuration, and usage output.
@@ -17,43 +17,60 @@ hold. Send only the selected fields the tool accepts. Keep model prompts,
 credentials, complete configurations from existing installs, and raw MCP
 recordings out of hosted tool inputs.
 
-## Connect an app
+## Start a gateway
 
-1. Install with `npm install -g @khalidsaidi/relayorb`. Save the example configuration
-   as `relayorb.json` and adapt the app name, allowed routes, rate, and budget.
-   Check the exact model IDs, context limits, and prices against the provider accounts
-   before changing a route. Preserve the provider prices in USD micros per million tokens.
-2. Set `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` locally for the configured providers.
-   Generate a different key for the app with `openssl rand -hex 32` and set
-   `RELAYORB_APP_KEY`, which the example names in the app's `key_env`.
-3. Start `relayorb gateway serve --config relayorb.json`. Point the app's
-   OpenAI-compatible client at `http://127.0.0.1:8787/v1`, set its API key to
-   the app key, and request the configured alias such as `openai` or `claude`.
-   With the app key, `GET /v1/models` checks the routes without sending a model call.
-   Use a small `max_completion_tokens` for a sample text request. Sending a request
-   can incur provider charges. Use `stream: true` for incremental output.
+1. Install with `npm install -g @khalidsaidi/relayorb`, or use the Docker image
+   `ghcr.io/khalidsaidi/relayorb`.
+2. With `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or both set in the user's shell, run
+   `relayorb gateway quickstart`. It writes `relayorb.json`, prints a key with a $20
+   daily budget once, and serves on `127.0.0.1:8787`. Ask the user to check the prices
+   against their provider accounts.
+3. To serve an existing config instead, run `relayorb gateway serve --config relayorb.json`.
+   For Azure OpenAI, Bedrock, Vertex or another compatible server, add a route as the
+   [provider table](https://relayorb.com/docs#providers) shows. Take prices and limits
+   from the provider's own pages.
 
-## Diagnose policy and accounting
+With the key in `RELAYORB_KEY`, connect clients like this. Sending a request can incur
+provider charges; `GET /v1/models` does not.
 
-- Use `relayorb gateway usage --config relayorb.json --app <name> --json` to see
-  recent request outcomes and the app's spent, reserved, and remaining budget.
-  One dollar equals 1,000,000 USD micros. The app budget is a total, and the
-  request rate uses a rolling 60-second window.
-- For RelayOrb's own policy errors, a 401 means the key did not match an app.
-  Check the bearer header and the configured `key_env`. A 403 means the model is
-  outside the app's allowed routes. A 429 with `rate_limited` means the local rate
-  limit was reached. Distinguish a provider error from a gateway denial before
-  suggesting an app policy change.
-- A 402 with `over_budget` means the new reservation does not fit. The estimate
-  uses the configured model context limit, its highest configured input rate,
-  and the capped output. A short prompt can still require a substantial
-  reservation. Check current prices, output cap, and in-flight or unresolved
-  reservations. Use the provider's documented context limit.
-- An unresolved usage row still holds its reservation across restarts. After
-  the owner verifies the provider charge and requests the change, settle the
-  request with `relayorb gateway reconcile <request-id> --cost-micros <amount>`.
-  Use the same ledger path as the gateway when it was overridden. The amounts
-  shown are estimates, and the provider bills the account directly.
+- **Claude Code:** set `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` and
+  `ANTHROPIC_AUTH_TOKEN` to the key. The gateway needs routes for the models it asks for.
+- **Codex:** in `~/.codex/config.toml`, set `model_provider = "relayorb"` and add
+  `[model_providers.relayorb]` with `name`, `base_url = "http://127.0.0.1:8787/v1"`,
+  `env_key = "RELAYORB_KEY"`, `wire_api = "responses"` and
+  `supports_standalone_web_search = true`.
+- **SDKs:** OpenAI SDKs use `http://127.0.0.1:8787/v1`. Anthropic SDKs use
+  `http://127.0.0.1:8787`.
+
+## Manage keys and budgets
+
+`relayorb gateway key create NAME --daily-usd 10 --monthly-usd 100 --route ROUTE` prints a
+new key once. `key update`, `key revoke` and `key list` take effect without a restart.
+Apps in the config file work too and need a restart to change. Budgets can be daily,
+monthly (both UTC) and lifetime, and a request must fit every one that is set.
+
+The gateway answers only its own machine unless started with `--listen` and
+`--allow-remote`. Recommend those only when the user wants to share it, with TLS in
+front. The dashboard at `/admin` needs its own admin key.
+
+## Diagnose
+
+- `relayorb gateway usage --app <name> --json` shows recent outcomes and spent, reserved
+  and remaining budget. One dollar is 1,000,000 USD micros. The request rate uses a
+  rolling 60-second window.
+- For RelayOrb's own errors, 401 means the key is unknown, revoked or expired. 403 means
+  the model is outside the key's routes. 429 with `rate_limited` is the local limit.
+  Distinguish a provider error from a gateway denial before suggesting a policy change.
+- 402 with `over_budget` means the most this request could cost doesn't fit the budget
+  named in the message. That amount covers the prompt size, output cap and allowed web
+  searches. Requests still in flight count too. Lowering the requested output helps, and
+  so does lowering `max_output_tokens` or `max_web_searches` on the route.
+- 400 with `unsupported_request` means the request asks for something the gateway can't
+  price, such as a hosted tool other than web search.
+- Cancelled requests settle themselves. An outcome ending in `_estimate` is a high
+  estimate. After the owner checks the provider's charge and asks for the change, correct
+  it with `relayorb gateway reconcile <request-id> --cost-micros <amount>`, on the same
+  ledger path as the gateway.
 
 ## Record or replay MCP calls
 

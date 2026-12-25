@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -40,15 +40,48 @@ jobs:
         run: cargo test --workspace
 
       - name: Copilot plugin tests
+        if: runner.os != 'Windows'
         run: |
           cargo build -p relayorb
           RELAYORB_BIN="$PWD/target/debug/relayorb" python3 -m unittest discover -s plugins/relayorb-copilot/tests -v
 
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the image
+        run: |
+          cargo build --release --locked
+          install -D -m 755 target/release/relayorb docker/linux-amd64/relayorb
+          docker build docker --build-arg TARGETARCH=amd64 --tag relayorb
+
+      - name: Start it the way the README does
+        run: |
+          set -euo pipefail
+          docker run --detach --name gateway -p 127.0.0.1:8787:8787 -v relayorb:/data \
+            -e OPENAI_API_KEY=placeholder relayorb
+          timeout 30 sh -c 'until curl -fs http://127.0.0.1:8787/health; do sleep 1; done'
+          key="$(docker exec gateway relayorb gateway key create ci --daily-usd 1)"
+          curl -fs -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models | grep gpt-6-luna
+          docker exec gateway relayorb gateway key revoke ci
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models)" = 401
+          time docker stop gateway
+          docker start gateway
+          timeout 30 sh -c 'until curl -fs http://127.0.0.1:8787/health; do sleep 1; done'
+
   # Single status check for branch protection ("rust").
   rust:
-    needs: test
+    needs: [test, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: All test jobs passed
-        run: test "${{ needs.test.result }}" = "success"
+        run: test "${{ needs.test.result }} ${{ needs.docker.result }}" = "success success"

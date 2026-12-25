@@ -1,6 +1,6 @@
 # RelayOrb
 
-> RelayOrb is an open-source local LLM gateway for OpenAI and Claude. Use one endpoint with per-app keys, allowed routes, rate limits and spending budgets. The CLI also records, replays and checks stdio MCP tool calls.
+> RelayOrb is an open-source, self-hosted LLM gateway with hard spending limits. It serves Claude Code, Codex and OpenAI or Anthropic SDKs from OpenAI, Anthropic, Azure OpenAI, Bedrock, Vertex and compatible servers, with per-user keys, budgets, fallbacks and a dashboard. The CLI also records, replays and checks stdio MCP tool calls.
 
 ## Install
 
@@ -9,13 +9,17 @@
 - Windows: download the zip from https://github.com/khalidsaidi/relayorb/releases
 - From source: `cargo install --git https://github.com/khalidsaidi/relayorb relayorb`
 
-## Local LLM gateway
+## LLM gateway
 
 - [Gateway setup](https://relayorb.com/docs#gateway)
 - [Example configuration](https://relayorb.com/gateway.example.json)
-- `relayorb gateway serve --config relayorb.json` starts the local gateway.
-- `relayorb gateway usage --config relayorb.json` shows app budgets, usage and reservations.
-- `relayorb gateway reconcile <request-id> --cost-micros <amount>` settles an unresolved charge.
+- [RelayOrb vs LiteLLM](https://relayorb.com/docs#litellm)
+- `npx @khalidsaidi/relayorb gateway quickstart` writes a config from OPENAI_API_KEY and ANTHROPIC_API_KEY, creates a key and serves.
+- Docker: `docker run -p 127.0.0.1:8787:8787 -v relayorb:/data -e OPENAI_API_KEY -e ANTHROPIC_API_KEY ghcr.io/khalidsaidi/relayorb`
+- `relayorb gateway serve --config relayorb.json` serves an existing config.
+- `relayorb gateway key create NAME --daily-usd 10` creates a key; `key update`, `key revoke` and `key list` manage keys without a restart.
+- `relayorb gateway usage` shows spend, budgets and reservations.
+- `relayorb gateway reconcile <request-id> --cost-micros <amount>` corrects an estimated charge.
 
 ## MCP commands
 

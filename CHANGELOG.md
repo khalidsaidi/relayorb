@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.5.0
+
+### Added
+
+- `relayorb gateway quickstart` writes a config from your OpenAI and Anthropic keys, creates a key and starts the gateway. There is also a Docker image, `ghcr.io/khalidsaidi/relayorb`.
+- Native `azure`, `bedrock` and `vertex` providers, with streaming. `base_url` reaches any other OpenAI-compatible or Anthropic-compatible server.
+- `/v1/messages` and `/v1/messages/count_tokens` for Claude Code and Anthropic SDKs, `/v1/responses` for Codex and OpenAI SDKs, and `/v1/embeddings`.
+- Priced web search, so Claude Code and Codex work with their default settings.
+- Pools spread requests across routes by weight. Failing routes cool down. `retries` and `fallbacks` recover from temporary failures.
+- Daily and monthly budgets alongside lifetime ones.
+- `relayorb gateway key` creates, changes and revokes keys without a restart.
+- A dashboard at `/admin` for spend, keys and requests, with its own admin key.
+- `--listen` with `--allow-remote` serves other machines. Loopback is still the default.
+- An optional exact-match response cache, off by default. Cached answers cost nothing.
+- Prices for one-hour cache writes, web searches and long-context rates.
+- Chat completions accept user images, `response_format`, `reasoning_effort`, `user`, `seed` and penalties where the provider supports them.
+
+### Changed
+
+- Cancelled and interrupted requests settle themselves with a high estimate, also after a crash. `reconcile` can correct an estimate later.
+- Reservations follow the size of the prompt instead of always covering the full context window, so small budgets no longer block concurrent requests.
+- Replies that aren't streamed may take up to 10 minutes, instead of 2. A stream may be silent for 5.
+- Routes retry once by default. Set `"retries": 0` for the v0.4.0 behavior.
+- An app can use several routes to the same model. The first listed route answers to the model name.
+- Linux binaries need glibc 2.35 or newer, instead of 2.39.
+
+Configs and ledgers from v0.4.0 keep working. The ledger is upgraded the first time v0.5.0 opens it.
+
 ## v0.4.0
 
 - `relayorb gateway serve` provides one local Chat Completions endpoint for OpenAI and Claude, with per-app keys, model routes, rate limits, and spending budgets.

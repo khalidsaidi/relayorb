@@ -1,0 +1,1428 @@
+//! Provider selection, retries, fallbacks and the native Anthropic endpoint.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::post,
+    Json, Router,
+};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+
+use super::{
+    config::{digest, Api, App, CacheWrites, Config, Demand, Route, Usage},
+    http::Gateway,
+    ledger::{Admission, Claim, Ledger},
+    provider,
+};
+
+type Calls = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
+
+/// Each path is a provider with fixed behavior.
+async fn upstream(
+    State(calls): State<Calls>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let server = path.split('/').next().unwrap().to_owned();
+    let seen = {
+        let mut calls = calls.lock().unwrap();
+        calls.push((path.clone(), headers, body.clone()));
+        calls.iter().filter(|(name, ..)| *name == path).count()
+    };
+    let overloaded = (
+        StatusCode::from_u16(529).unwrap(),
+        Json(json!({"type":"error","error":{"type":"overloaded_error","message":"busy"}})),
+    );
+    let chat = json!({"id":"1","model":"m","choices":[{"message":{"role":"assistant","content":"ok"}}],
+        "usage":{"prompt_tokens":10,"completion_tokens":2}});
+    let message = json!({"id":"m","type":"message","model":"claude-real","role":"assistant",
+        "content":[{"type":"text","text":"native"}],"stop_reason":"end_turn",
+        "usage":{"input_tokens":5,"cache_creation_input_tokens":7,"output_tokens":2,
+            "cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":4}}});
+    if path.ends_with("/embeddings") {
+        return Json(json!({"data":[],"usage":{"prompt_tokens":8,"total_tokens":8}}))
+            .into_response();
+    }
+    if path.ends_with("/responses") {
+        let usage = json!({"input_tokens":20,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":8},"output_tokens":3});
+        if body["stream"] != true {
+            return Json(json!({"id":"r","status":"completed","usage":usage})).into_response();
+        }
+        let last = if body["input"] == "fail" {
+            "response.failed"
+        } else {
+            "response.completed"
+        };
+        let text = format!(
+            "event: response.created\ndata: {}\n\nevent: {last}\ndata: {}\n\n",
+            json!({"type":"response.created","response":{"usage":null}}),
+            json!({"type":last,"response":{"usage":usage}})
+        );
+        return ([("content-type", "text/event-stream")], text).into_response();
+    }
+    if path.ends_with("count_tokens") {
+        return Json(json!({"input_tokens":42})).into_response();
+    }
+    match server.as_str() {
+        "bedrock" if path.ends_with("-stream") => {
+            let events = [
+                json!({"type":"message_start","message":{"id":"m","model":"c",
+                    "usage":{"input_tokens":5,"output_tokens":1}}}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"cloud"}}),
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}),
+                json!({"type":"message_stop"}),
+            ];
+            let bytes: Vec<u8> = events.iter().flat_map(super::cloud::tests::chunk).collect();
+            let kind = [("content-type", "application/vnd.amazon.eventstream")];
+            (kind, bytes).into_response()
+        }
+        "bedrock" => Json(message).into_response(),
+        "vertex" if path.ends_with("Predict") => Json(message).into_response(),
+        "vertex" => Json(
+            json!({"choices":[{"message":{"role":"assistant","content":"ok"}}],
+            "usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":42}}),
+        )
+        .into_response(),
+        "search" => {
+            let mut message = message;
+            message["usage"]["server_tool_use"] = json!({"web_search_requests":2});
+            Json(message).into_response()
+        }
+        "good" => Json(chat).into_response(),
+        "odd" => {
+            Json(json!({"error":{"message":"no answer"},"usage":chat["usage"]})).into_response()
+        }
+        "empty" => Json(json!({"choices":[]})).into_response(),
+        "quiet" => Json(json!({"choices":chat["choices"]})).into_response(),
+        "busy" => overloaded.into_response(),
+        "flaky" if seen == 1 => overloaded.into_response(),
+        "flaky" => Json(chat).into_response(),
+        "slow" => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "3600")],
+            Json(json!({"error":{"message":"later"}})),
+        )
+            .into_response(),
+        "crash" => (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response(),
+        "denied" => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":{"message":"bad key"}})),
+        )
+            .into_response(),
+        "claude" if body["stream"] == true => {
+            let event = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
+            let start = event(
+                "message_start",
+                json!({"type":"message_start","message":{"id":"m",
+                "model":"claude-real","usage":{"input_tokens":5,"output_tokens":1}}}),
+            );
+            let open = |kind: &str| {
+                event(
+                    "content_block_start",
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":kind}}),
+                )
+            };
+            let hello = event(
+                "content_block_delta",
+                json!({"type":"content_block_delta","index":0,
+                "delta":{"type":"text_delta","text":"hello"}}),
+            );
+            let prompt = body["messages"][0]["content"].as_str().unwrap();
+            let (first, hang) = match prompt {
+                "hang" => (format!("{start}{}{hello}", open("text")), true),
+                "hang thinking" => (format!("{start}{}", open("thinking")), true),
+                _ => {
+                    let delta = event(
+                        "message_delta",
+                        json!({"type":"message_delta",
+                        "delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}),
+                    );
+                    let stop = event("message_stop", json!({"type":"message_stop"}));
+                    (
+                        format!("{start}{}{hello}{delta}{stop}", open("text")),
+                        false,
+                    )
+                }
+            };
+            let head = futures_util::stream::iter([Ok::<_, std::io::Error>(first)]);
+            let body = if hang {
+                Body::from_stream(head.chain(futures_util::stream::pending()))
+            } else {
+                Body::from_stream(head)
+            };
+            ([("content-type", "text/event-stream; charset=utf-8")], body).into_response()
+        }
+        "claude" => Json(message).into_response(),
+        other => panic!("unexpected provider {other}"),
+    }
+}
+
+struct Harness {
+    url: String,
+    calls: Calls,
+    ledger: Ledger,
+    client: reqwest::Client,
+    _dir: tempfile::TempDir,
+}
+
+impl Harness {
+    /// Routes map an alias to (provider, upstream server, extra settings).
+    async fn start(app: Value, routes: &[(&str, &str, &str, Value)]) -> Self {
+        Self::start_with(json!({}), app, routes).await
+    }
+
+    async fn start_with(extra: Value, app: Value, routes: &[(&str, &str, &str, Value)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+        let calls = Calls::default();
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_url = format!("http://{}", socket.local_addr().unwrap());
+        let mock = Router::new()
+            .route("/{*path}", post(upstream))
+            .with_state(calls.clone());
+        tokio::spawn(async move { axum::serve(socket, mock).await });
+
+        let mut settings = json!({"key_env":"APP","requests_per_minute":2,"budget_micros":1_000_000,
+            "allowed_routes": routes.iter().map(|route| route.0).collect::<Vec<_>>()});
+        merge(&mut settings, app);
+        let mut config = json!({"apps":{"app":settings},"routes":{}});
+        for (alias, provider, server, extra) in routes {
+            let base = if *server == "offline" {
+                // Port 1 on loopback refuses connections.
+                "http://127.0.0.1:1".to_owned()
+            } else {
+                format!("{upstream_url}/{server}")
+            };
+            let mut route = json!({"provider":provider,"model":format!("{alias}-model"),
+                "key_env":"PROVIDER","base_url":base,"context_tokens":100_000,"max_output_tokens":100,
+                "prices":{"input_micros_per_million":1_000_000,"output_micros_per_million":2_000_000}});
+            merge(&mut route, extra.clone());
+            config["routes"][*alias] = route;
+        }
+        merge(&mut config, extra);
+        let path = dir.path().join("relayorb.json");
+        std::fs::write(&path, config.to_string()).unwrap();
+        let gateway = Gateway::for_test(
+            Config::read(&path).unwrap(),
+            ledger.clone(),
+            BTreeMap::from([("app".to_owned(), digest("app-key"))]),
+            BTreeMap::from([(
+                "PROVIDER".to_owned(),
+                HeaderValue::from_static("provider-key"),
+            )]),
+        )
+        .with_admin_key("admin-key");
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(socket, gateway.router()).await });
+        Self {
+            url,
+            calls,
+            ledger,
+            client: reqwest::Client::new(),
+            _dir: dir,
+        }
+    }
+
+    async fn chat(&self, model: &str) -> reqwest::Response {
+        self.client
+            .post(format!("{}/v1/chat/completions", self.url))
+            .bearer_auth("app-key")
+            .json(&json!({"model":model,"messages":[{"role":"user","content":"hi"}]}))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn message(&self, body: Value) -> reqwest::Response {
+        self.client
+            .post(format!("{}/v1/messages?beta=true", self.url))
+            .header("x-api-key", "app-key")
+            .header("anthropic-beta", "some-beta")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn admin(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        let response = self
+            .client
+            .request(
+                method.parse().unwrap(),
+                format!("{}/admin/api/{path}", self.url),
+            )
+            .bearer_auth("admin-key")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    fn servers(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(path, ..)| path.split('/').next().unwrap().to_owned())
+            .collect()
+    }
+
+    fn outcomes(&self) -> Vec<String> {
+        let mut rows = self.ledger.report(None, 20).unwrap();
+        rows.reverse();
+        rows.into_iter().map(|row| row.outcome).collect()
+    }
+}
+
+fn merge(target: &mut Value, extra: Value) {
+    for (key, value) in extra.as_object().unwrap() {
+        if value.is_null() {
+            target.as_object_mut().unwrap().shift_remove(key);
+        } else {
+            target[key] = value.clone();
+        }
+    }
+}
+
+fn header<'a>(response: &'a reqwest::Response, name: &str) -> &'a str {
+    response.headers()[name].to_str().unwrap()
+}
+
+#[tokio::test]
+async fn retries_then_falls_back_and_counts_the_request_once() {
+    let gateway = Harness::start(
+        json!({}),
+        &[
+            (
+                "main",
+                "openai",
+                "busy",
+                json!({"fallbacks":["down","backup"]}),
+            ),
+            ("down", "openai", "offline", json!({"retries":0})),
+            ("backup", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let response = gateway.chat("main").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "x-relayorb-route"), "backup");
+    assert_eq!(gateway.servers(), ["busy", "busy", "good"]);
+    assert_eq!(
+        gateway.outcomes(),
+        [
+            "provider_rejected",
+            "provider_rejected",
+            "upstream_error",
+            "completed"
+        ]
+    );
+    let rows = gateway.ledger.report(None, 10).unwrap();
+    let first = &rows[3];
+    assert_eq!(first.retry_of, None);
+    assert!(rows[..3]
+        .iter()
+        .all(|row| row.retry_of.as_deref() == Some(&first.id)));
+    let totals = gateway.ledger.totals("app").unwrap();
+    assert_eq!((totals.spent_micros, totals.held_micros), (14, 0));
+
+    // Four attempts used one of the two requests allowed per minute.
+    assert_eq!(gateway.chat("backup").await.status(), StatusCode::OK);
+    let limited = gateway.chat("backup").await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn retries_the_same_route_before_leaving_it() {
+    let gateway = Harness::start(
+        json!({}),
+        &[
+            ("main", "openai", "flaky", json!({"fallbacks":["backup"]})),
+            ("backup", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let response = gateway.chat("main").await;
+    assert_eq!(header(&response, "x-relayorb-route"), "main");
+    assert_eq!(gateway.servers(), ["flaky", "flaky"]);
+}
+
+#[tokio::test]
+async fn skips_waits_that_are_too_long_and_surfaces_permanent_errors() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":10}),
+        &[
+            ("slow", "openai", "slow", json!({"fallbacks":["backup"]})),
+            ("alone", "openai", "slow", json!({})),
+            (
+                "denied",
+                "openai",
+                "denied",
+                json!({"fallbacks":["backup"]}),
+            ),
+            ("backup", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    assert_eq!(gateway.chat("slow").await.status(), StatusCode::OK);
+    assert_eq!(gateway.servers(), ["slow", "good"]);
+
+    let response = gateway.chat("alone").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(header(&response, "retry-after"), "3600");
+
+    // A bad provider key is a configuration problem. Falling back would hide it.
+    let response = gateway.chat("denied").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(gateway.servers().last().unwrap(), "denied");
+}
+
+#[tokio::test]
+async fn an_attempt_with_unknown_cost_is_charged_and_limits_the_retry() {
+    // Enough for one reservation but not two.
+    let gateway = Harness::start(
+        json!({"budget_micros":3_000}),
+        &[
+            ("main", "openai", "crash", json!({"fallbacks":["backup"]})),
+            ("backup", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let response = gateway.chat("main").await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(gateway.servers(), ["crash"]);
+    assert_eq!(gateway.outcomes(), ["interrupted_estimate"]);
+    let totals = gateway.ledger.totals("app").unwrap();
+    assert_eq!(totals.held_micros, 0);
+    assert!((2_000..=3_000).contains(&totals.spent_micros));
+}
+
+#[tokio::test]
+async fn compatible_servers_work_without_a_key_or_price() {
+    let free = json!({"key_env":null,"prices":{"input_micros_per_million":0,"output_micros_per_million":0}});
+    let gateway = Harness::start(json!({}), &[("local", "openai", "good", free)]).await;
+    assert_eq!(gateway.chat("local").await.status(), StatusCode::OK);
+    let calls = gateway.calls.lock().unwrap();
+    let (path, headers, body) = &calls[0];
+    assert_eq!(path, "good/chat/completions");
+    assert!(!headers.contains_key("authorization"));
+    assert_eq!(body["max_tokens"], 100);
+    assert!(body["service_tier"].is_null() && body["max_completion_tokens"].is_null());
+}
+
+#[tokio::test]
+async fn native_messages_pass_through_and_settle() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":20}),
+        &[
+            ("claude", "anthropic", "claude", json!({})),
+            ("other", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let ask = |prompt: &str, stream: bool| {
+        json!({"model":"claude","max_tokens":50,"stream":stream,"thinking":{"type":"adaptive"},
+            "messages":[{"role":"user","content":prompt}]})
+    };
+    let mut request = ask("hi", false);
+    request["max_tokens"] = json!(64_000);
+    let response = gateway.message(request).await;
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "native");
+    {
+        let calls = gateway.calls.lock().unwrap();
+        let (path, headers, body) = &calls[0];
+        assert_eq!(path, "claude/v1/messages");
+        assert_eq!(headers["x-api-key"], "provider-key");
+        assert_eq!(headers["anthropic-beta"], "some-beta");
+        assert_eq!(headers["anthropic-version"], "2023-06-01");
+        assert_eq!(body["model"], "claude-model");
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        assert_eq!(body["max_tokens"], 100);
+    }
+    // 5 input, 3 five-minute writes at 1.25x, 4 one-hour writes at 2x and 2 output at $2.
+    assert_eq!(gateway.ledger.totals("app").unwrap().spent_micros, 21);
+
+    let response = gateway.message(ask("hi", true)).await;
+    let text = response.text().await.unwrap();
+    assert!(text.contains("event: message_start") && text.contains("event: message_stop"));
+    assert!(!text.contains("[DONE]"));
+    assert_eq!(gateway.outcomes().last().unwrap(), "completed");
+
+    let count = gateway
+        .client
+        .post(format!("{}/v1/messages/count_tokens", gateway.url))
+        .bearer_auth("app-key")
+        .json(&ask("hi", false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(count.json::<Value>().await.unwrap()["input_tokens"], 42);
+
+    let before = gateway.servers().len();
+    let mut rejected = vec![ask("hi", false); 4];
+    rejected[0]["model"] = json!("other");
+    rejected[1]["thinking"] = json!({"type":"enabled","budget_tokens":100});
+    rejected[1]["max_tokens"] = json!(101);
+    rejected[2]["speed"] = json!("fast");
+    rejected[3]["tools"] = json!([{"type":"web_search_20260209","name":"web_search"}]);
+    for body in rejected {
+        let response = gateway.message(body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["type"], "error");
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+    }
+    assert_eq!(gateway.servers().len(), before);
+}
+
+#[tokio::test]
+async fn cancelled_streams_settle_with_an_estimate() {
+    let gateway = Harness::start(json!({}), &[("claude", "anthropic", "claude", json!({}))]).await;
+    // Text is counted by its bytes. Withheld thinking is counted by its duration, up to the limit.
+    for (prompt, output) in [("hang", 5..=5), ("hang thinking", 40..=50)] {
+        let response = gateway
+            .message(json!({"model":"claude","max_tokens":50,"stream":true,
+                "messages":[{"role":"user","content":prompt}]}))
+            .await;
+        let mut body = response.bytes_stream();
+        body.next().await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(body);
+        let mut row = None;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            row = gateway.ledger.report(None, 1).unwrap().pop();
+            if row.as_ref().is_some_and(|row| row.outcome != "pending") {
+                break;
+            }
+        }
+        let row = row.unwrap();
+        assert_eq!(row.outcome, "interrupted_estimate");
+        assert!(output.contains(&row.usage.unwrap().output), "{prompt}");
+    }
+    assert_eq!(gateway.ledger.totals("app").unwrap().held_micros, 0);
+}
+
+#[tokio::test]
+async fn cloud_platforms_get_their_own_urls_bodies_and_framing() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":30}),
+        &[
+            ("azure", "azure", "good", json!({})),
+            (
+                "bedrock",
+                "bedrock",
+                "bedrock",
+                json!({"region":"us-east-1","model":"us.anthropic.c:0"}),
+            ),
+            (
+                "claude",
+                "vertex",
+                "vertex",
+                json!({"key_env":null,"project":"p","model":"claude-x"}),
+            ),
+            (
+                "gemini",
+                "vertex",
+                "vertex",
+                json!({"key_env":null,"project":"p","region":"us-east5","model":"google/gemini-x"}),
+            ),
+        ],
+    )
+    .await;
+    let ask = |model: &str, stream: bool| {
+        json!({"model":model,"max_tokens":50,"stream":stream,
+        "messages":[{"role":"user","content":"hi"}]})
+    };
+    let call = |index: usize| gateway.calls.lock().unwrap()[index].clone();
+    let last = || gateway.ledger.report(None, 1).unwrap().pop().unwrap();
+
+    assert_eq!(gateway.chat("azure").await.status(), StatusCode::OK);
+    let (path, headers, body) = call(0);
+    assert_eq!(path, "good/openai/v1/chat/completions");
+    assert_eq!(headers["api-key"], "provider-key");
+    assert!(!headers.contains_key("authorization"));
+    assert_eq!(body["model"], "azure-model");
+    assert_eq!(body["max_completion_tokens"], 100);
+
+    assert_eq!(
+        gateway.message(ask("bedrock", false)).await.status(),
+        StatusCode::OK
+    );
+    let (path, headers, body) = call(1);
+    assert_eq!(path, "bedrock/model/us.anthropic.c:0/invoke");
+    assert_eq!(headers["authorization"], "Bearer provider-key");
+    assert_eq!(body["anthropic_version"], "bedrock-2023-05-31");
+    assert_eq!(body["anthropic_beta"], json!(["some-beta"]));
+    assert!(body["model"].is_null() && body["stream"].is_null() && body["service_tier"].is_null());
+    assert_eq!(last().cost_micros, Some(21));
+
+    // Bedrock's binary frames reach the client as ordinary server-sent events.
+    let text = gateway
+        .message(ask("bedrock", true))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(text.contains("event: message_start") && text.contains("cloud"));
+    assert_eq!(
+        (last().outcome.as_str(), last().cost_micros),
+        ("completed", Some(11))
+    );
+
+    assert_eq!(
+        gateway.message(ask("claude", false)).await.status(),
+        StatusCode::OK
+    );
+    let (path, headers, body) = call(3);
+    assert_eq!(
+        path,
+        "vertex/v1/projects/p/locations/global/publishers/anthropic/models/claude-x:rawPredict"
+    );
+    assert_eq!(headers["anthropic-beta"], "some-beta");
+    assert_eq!(body["anthropic_version"], "vertex-2023-10-16");
+    assert!(body["model"].is_null());
+
+    assert_eq!(gateway.chat("gemini").await.status(), StatusCode::OK);
+    let (path, _, body) = call(4);
+    assert_eq!(
+        path,
+        "vertex/v1/projects/p/locations/us-east5/endpoints/openapi/chat/completions"
+    );
+    assert_eq!(body["model"], "google/gemini-x");
+    // Thinking appears only in the total, and is billed as output.
+    assert_eq!(last().usage.unwrap().output, 32);
+}
+
+#[tokio::test]
+async fn pools_avoid_failing_routes_until_they_recover() {
+    let gateway = Harness::start_with(
+        json!({"pools":{"team":{"routes":{"bad":1_000_000,"fine":1}}}}),
+        json!({"allowed_routes":["team"],"requests_per_minute":100}),
+        &[
+            ("bad", "openai", "busy", json!({"retries":0})),
+            ("fine", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    for _ in 0..5 {
+        let response = gateway.chat("team").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(header(&response, "x-relayorb-route"), "fine");
+    }
+    // The heavily weighted route fails once and then sits out its cooldown.
+    assert_eq!(
+        gateway
+            .servers()
+            .iter()
+            .filter(|name| *name == "busy")
+            .count(),
+        1
+    );
+    // Members answer only through the pool.
+    assert_eq!(gateway.chat("fine").await.status(), StatusCode::FORBIDDEN);
+    let models: Value = gateway
+        .client
+        .get(format!("{}/v1/models", gateway.url))
+        .bearer_auth("app-key")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ids: Vec<_> = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["id"])
+        .collect();
+    assert_eq!(ids, ["bad-model", "fine-model", "team"]);
+}
+
+#[tokio::test]
+async fn cached_answers_cost_nothing_and_stay_with_their_app() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":4,"cache_ttl_seconds":60}),
+        &[("claude", "anthropic", "claude", json!({}))],
+    )
+    .await;
+    let ask = json!({"model":"claude","max_tokens":50,"stream":true,
+        "messages":[{"role":"user","content":"hi"}]});
+    let first = gateway.message(ask.clone()).await;
+    assert!(!first.headers().contains_key("x-relayorb-cache"));
+    let first = first.text().await.unwrap();
+    let spent = gateway.ledger.totals("app").unwrap().spent_micros;
+    let again = gateway.message(ask.clone()).await;
+    assert_eq!(header(&again, "x-relayorb-cache"), "hit");
+    assert_eq!(header(&again, "content-type"), "text/event-stream");
+    assert_eq!(again.text().await.unwrap(), first);
+    assert_eq!(gateway.ledger.totals("app").unwrap().spent_micros, spent);
+    assert_eq!(gateway.outcomes(), ["completed", "cached"]);
+
+    let fresh = gateway
+        .client
+        .post(format!("{}/v1/messages", gateway.url))
+        .bearer_auth("app-key")
+        .header("anthropic-beta", "some-beta")
+        .header("cache-control", "no-cache")
+        .json(&ask)
+        .send()
+        .await
+        .unwrap();
+    assert!(!fresh.headers().contains_key("x-relayorb-cache"));
+    fresh.text().await.unwrap();
+    assert_eq!(gateway.servers().len(), 2);
+    // Cached answers still count toward the rate limit.
+    assert_eq!(gateway.message(ask.clone()).await.status(), StatusCode::OK);
+    assert_eq!(
+        gateway.message(ask).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn web_search_is_capped_reserved_and_charged() {
+    let priced = json!({"prices":{"input_micros_per_million":1_000_000,
+        "output_micros_per_million":2_000_000,"web_search_micros_per_call":10_000}});
+    let gateway = Harness::start(json!({}), &[("claude", "anthropic", "search", priced)]).await;
+    let response = gateway
+        .message(json!({"model":"claude","max_tokens":50,
+            "tools":[{"type":"web_search_20260209","name":"web_search","max_uses":8}],
+            "messages":[{"role":"user","content":"hi"}]}))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        gateway.calls.lock().unwrap()[0].2["tools"][0]["max_uses"],
+        3
+    );
+    let row = gateway.ledger.report(None, 1).unwrap().pop().unwrap();
+    assert_eq!(row.usage.unwrap().web_searches, 2);
+    assert_eq!(row.cost_micros, Some(20_021));
+    // Three searches, their results, and four readings of the prompt.
+    assert!(row.reserved_micros.unwrap() > 30_000 + 120_000);
+}
+
+#[tokio::test]
+async fn keys_can_be_managed_without_a_restart() {
+    let gateway = Harness::start(json!({}), &[("main", "openai", "good", json!({}))]).await;
+    let ask = |key: &str| {
+        gateway
+            .client
+            .post(format!("{}/v1/chat/completions", gateway.url))
+            .bearer_auth(key)
+            .json(&json!({"model":"main","messages":[{"role":"user","content":"hi"}]}))
+            .send()
+    };
+    let limits =
+        json!({"allowed_routes":["main"],"requests_per_minute":10,"daily_budget_micros":100_000});
+
+    // App keys and missing keys can't reach the admin API.
+    for key in ["app-key", "", "wrong"] {
+        let status = gateway
+            .client
+            .get(format!("{}/admin/api/overview", gateway.url))
+            .bearer_auth(key)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        ask("admin-key").await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    for (name, settings) in [
+        ("app", limits.clone()),
+        ("bad name", limits.clone()),
+        (
+            "x",
+            json!({"allowed_routes":["nope"],"requests_per_minute":1,"budget_micros":1}),
+        ),
+        (
+            "x",
+            json!({"allowed_routes":["main"],"requests_per_minute":1}),
+        ),
+    ] {
+        let body = json!({"name":name,"settings":settings});
+        assert_eq!(
+            gateway.admin("POST", "keys", body).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let body = json!({"name":"alice","settings":limits});
+    let (status, created) = gateway.admin("POST", "keys", body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let key = created["key"].as_str().unwrap().to_owned();
+    assert_eq!(ask(&key).await.unwrap().status(), StatusCode::OK);
+
+    let mut tighter = limits.clone();
+    tighter["daily_budget_micros"] = json!(20);
+    assert_eq!(
+        gateway.admin("PATCH", "keys/alice", tighter).await.0,
+        StatusCode::OK
+    );
+    let denied = ask(&key).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::PAYMENT_REQUIRED);
+    let denied: Value = denied.json().await.unwrap();
+    assert!(denied["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("daily budget"));
+
+    let (_, overview) = gateway.admin("GET", "overview", json!({})).await;
+    let alice = &overview["apps"][1];
+    assert_eq!(
+        (&alice["app"], &alice["spent_today_micros"]),
+        (&json!("alice"), &json!(14))
+    );
+    assert_eq!(overview["daily"][0]["spent_micros"], 14);
+    let listed = overview.to_string();
+    assert!(!listed.contains(&key) && !listed.contains("PROVIDER") && !listed.contains("digest"));
+
+    assert_eq!(
+        gateway.admin("DELETE", "keys/alice", json!({})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(ask(&key).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    // The name can't be reused, so its spending history stays unambiguous.
+    assert_eq!(
+        gateway.admin("POST", "keys", body).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let expired = json!({"name":"bob","expires_ms":1,"settings":limits});
+    assert_eq!(
+        gateway.admin("POST", "keys", expired).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let page = gateway
+        .client
+        .get(format!("{}/admin", gateway.url))
+        .send()
+        .await
+        .unwrap();
+    assert!(header(&page, "content-security-policy").contains("default-src 'none'"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_requests_never_exceed_the_budget() {
+    // Each request reserves about 2,300 and costs 14, so the budget admits a few at a time.
+    let gateway = Arc::new(
+        Harness::start(
+            json!({"requests_per_minute":10_000,"daily_budget_micros":10_000}),
+            &[
+                (
+                    "main",
+                    "openai",
+                    "busy",
+                    json!({"retries":1,"cooldown_seconds":0,"fallbacks":["backup"]}),
+                ),
+                ("backup", "openai", "good", json!({})),
+            ],
+        )
+        .await,
+    );
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..100 {
+        let gateway = gateway.clone();
+        tasks.spawn(async move { gateway.chat("main").await.status() });
+    }
+    let mut most = 0;
+    let mut finished = 0;
+    while finished < 100 {
+        tokio::select! {
+            Some(status) = tasks.join_next() => {
+                finished += 1;
+                let status = status.unwrap();
+                assert!([200, 402, 529].contains(&status.as_u16()), "{status}");
+            }
+            _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+        }
+        let totals = gateway.ledger.totals("app").unwrap();
+        most = most.max(totals.spent_micros + totals.held_micros);
+    }
+    assert!(most <= 10_000, "{most}");
+    assert_eq!(gateway.ledger.totals("app").unwrap().held_micros, 0);
+}
+
+#[test]
+fn hosted_search_is_bounded_wherever_it_appears() {
+    let config = config(|_| {}).unwrap();
+    let prepare = |api, body: Value| provider::prepare_for(api, body, &config.routes["one"]);
+    let tool = json!({"type":"web_search"});
+    for body in [
+        json!({"input":"hi","tools":[tool]}),
+        json!({"input":[{"type":"additional_tools","tools":[tool]}]}),
+        json!({"input":[{"type":"tool_search_output","tools":[{"type":"namespace","tools":[tool]}]}]}),
+    ] {
+        let prepared = prepare(Api::Responses, body).unwrap();
+        assert_eq!(prepared.demand.web_searches, 3);
+        assert_eq!(prepared.body["max_tool_calls"], 3);
+    }
+    let unlimited = json!({"type":"web_search","return_token_budget":"unlimited"});
+    assert!(prepare(Api::Responses, json!({"input":"hi","tools":[unlimited]})).is_err());
+
+    let search = |commands: Value| prepare(Api::Search, json!({"commands":commands}));
+    let prepared = search(json!({"search_query":[{"q":"a"},{"q":"b"}]})).unwrap();
+    let prices = &config.routes["one"].prices;
+    assert_eq!(prices.reserve(prepared.demand).unwrap(), 20_000);
+    let open = search(json!({"open":[{"ref_id":"x"}]})).unwrap();
+    assert_eq!(prices.reserve(open.demand).unwrap(), 0);
+}
+
+#[test]
+fn budgets_reset_with_the_calendar_and_restarts_release_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let ledger = Ledger::open(&path).unwrap();
+    let config = config(|_| {}).unwrap();
+    let route = &config.routes["one"];
+    let app = App {
+        requests_per_minute: 100,
+        daily_budget_micros: Some(100),
+        monthly_budget_micros: Some(150),
+        ..App::default()
+    };
+    let admit = |reserve| ledger.admit("a", &app, &claim(route, reserve)).unwrap();
+    let Admission::Accepted(id) = admit(100) else {
+        panic!("a fresh budget should admit")
+    };
+    assert!(matches!(admit(1), Admission::OverBudget(_, "daily")));
+    ledger.finish(&id, "completed", None, Some(90)).unwrap();
+
+    // Move that spending to an earlier month.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("UPDATE gateway_spend SET day = day - 40", [])
+        .unwrap();
+    let totals = ledger.totals("a").unwrap();
+    assert_eq!(
+        (totals.spent_micros, totals.spent_this_month_micros),
+        (90, 0)
+    );
+    assert!(matches!(admit(100), Admission::Accepted(_)));
+
+    // A crash loses the usage, so the whole reservation is charged and nothing stays held.
+    ledger.recover().unwrap();
+    let totals = ledger.totals("a").unwrap();
+    assert_eq!((totals.spent_today_micros, totals.held_micros), (100, 0));
+}
+
+#[test]
+fn long_context_rates_cover_the_whole_request() {
+    let config = config(|c| {
+        c["routes"]["one"]["prices"]["long_context"] = json!({"above_input_tokens":1000,
+            "input_micros_per_million":4_000_000,"output_micros_per_million":20_000_000});
+    })
+    .unwrap();
+    let prices = &config.routes["one"].prices;
+    let usage = |input| Usage {
+        input,
+        output: 100,
+        ..Usage::default()
+    };
+    assert_eq!(prices.cost(usage(1000)).unwrap(), 3000);
+    assert_eq!(prices.cost(usage(1001)).unwrap(), 6004);
+    let demand = Demand {
+        input_tokens: 1001,
+        output_tokens: 100,
+        cache: CacheWrites::Unspecified,
+        web_searches: 0,
+    };
+    assert_eq!(prices.reserve(demand).unwrap(), 6004);
+}
+
+#[test]
+fn remote_listening_must_be_chosen() {
+    assert!(config(|c| c["listen"] = json!("0.0.0.0:8787")).is_err());
+    assert!(config(|c| {
+        c["listen"] = json!("0.0.0.0:8787");
+        c["allow_remote"] = json!(true);
+    })
+    .is_ok());
+    // v0.4.0 accepted a config only with a lifetime budget; any one budget is enough now.
+    assert!(config(|c| c["apps"]["app"]["budget_micros"] = Value::Null).is_err());
+}
+
+#[tokio::test]
+async fn responses_and_embeddings_settle_and_refuse_unpriced_work() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":30}),
+        &[
+            (
+                "main",
+                "openai",
+                "busy-elsewhere",
+                json!({"fallbacks":["claude"]}),
+            ),
+            ("claude", "anthropic", "claude", json!({})),
+        ],
+    )
+    .await;
+    let send = |path: &str, body: Value| {
+        gateway
+            .client
+            .post(format!("{}/v1/{path}", gateway.url))
+            .bearer_auth("app-key")
+            .json(&body)
+            .send()
+    };
+    let last = || gateway.ledger.report(None, 1).unwrap().pop().unwrap();
+
+    let body = json!({"model":"main","input":"hi","max_output_tokens":9_999,
+        "tools":[{"type":"custom","name":"x"},{"type":"namespace","tools":[{"type":"function"}]}]});
+    assert_eq!(
+        send("responses", body).await.unwrap().status(),
+        StatusCode::OK
+    );
+    // 8 input, 4 cached at the input rate, 8 writes at 1.25x and 3 output at $2.
+    assert_eq!(last().cost_micros, Some(28));
+    assert_eq!(gateway.calls.lock().unwrap()[0].2["max_output_tokens"], 100);
+
+    for (input, event, outcome) in [
+        ("hi", "event: response.completed", "completed"),
+        ("fail", "event: response.failed", "provider_error"),
+    ] {
+        let response = send(
+            "responses",
+            json!({"model":"main","input":input,"stream":true}),
+        )
+        .await
+        .unwrap();
+        assert!(response.text().await.unwrap().contains(event));
+        assert_eq!(
+            (last().outcome.as_str(), last().cost_micros),
+            (outcome, Some(28))
+        );
+    }
+
+    let response = send("embeddings", json!({"model":"main","input":["a","b"]}))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(last().cost_micros, Some(8));
+
+    let before = gateway.servers().len();
+    for extra in [
+        json!({"background":true}),
+        json!({"tools":[{"type":"web_search"}]}),
+        json!({"tools":[{"type":"shell"}]}),
+        json!({"input":[{"type":"additional_tools","tools":[{"type":"code_interpreter"}]}]}),
+        json!({"tools":[{"type":"namespace","tools":[{"type":"mcp"}]}]}),
+        json!({"prompt_cache_options":{"ttl":"12h"}}),
+        json!({"model":"claude"}),
+    ] {
+        let mut body = json!({"model":"main","input":"hi"});
+        merge(&mut body, extra.clone());
+        let status = send("responses", body).await.unwrap().status();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{extra}");
+    }
+    assert_eq!(gateway.servers().len(), before);
+
+    // Stored context isn't visible here, so the whole window is reserved.
+    let route = config(|_| {}).unwrap().routes["one"].clone();
+    let body = json!({"input":"hi","previous_response_id":"r"});
+    let prepared = provider::prepare_for(Api::Responses, body, &route).unwrap();
+    assert_eq!(prepared.demand.input_tokens, 1_000_000);
+}
+
+fn claim(route: &Route, reserve: i64) -> Claim {
+    Claim {
+        retry_of: None,
+        alias: "one".into(),
+        route: route.clone(),
+        reserve,
+        record_shortfall: true,
+    }
+}
+
+fn config(edit: impl FnOnce(&mut Value)) -> anyhow::Result<Config> {
+    let route = |provider: &str| {
+        json!({"provider":provider,"model":"m","key_env":"K","context_tokens":1_000_000,
+            "max_output_tokens":1000,"prices":{"input_micros_per_million":2_000_000,"output_micros_per_million":10_000_000}})
+    };
+    let mut value = json!({"apps":{"app":{"key_env":"A","allowed_routes":["one","two"],
+        "requests_per_minute":1,"budget_micros":1}},
+        "routes":{"one":route("openai"),"two":route("anthropic")}});
+    edit(&mut value);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), value.to_string()).unwrap();
+    Config::read(file.path())
+}
+
+#[test]
+fn config_rejects_unsafe_or_dangling_routes() {
+    // The same model may be served by two routes; the first listed answers to its name.
+    let shared = config(|_| {}).unwrap();
+    assert_eq!(
+        shared.target(&shared.apps["app"], "m").unwrap().primary[0].0,
+        "one"
+    );
+    assert!(config(|c| c["routes"]["one"]["base_url"] = json!("https://example.com/v1")).is_ok());
+    assert!(config(|c| c["routes"]["one"]["base_url"] = json!("http://[::1]:9/v1")).is_ok());
+    for url in [
+        "http://example.com/v1",
+        "https://user:pw@example.com",
+        "file:///x",
+        "nope",
+    ] {
+        assert!(
+            config(|c| c["routes"]["one"]["base_url"] = json!(url)).is_err(),
+            "{url}"
+        );
+    }
+    assert!(config(|c| c["routes"]["one"]["key_env"] = Value::Null).is_err());
+    for fallbacks in [json!(["one"]), json!(["missing"]), json!(["two", "two"])] {
+        assert!(config(|c| c["routes"]["one"]["fallbacks"] = fallbacks).is_err());
+    }
+    assert!(config(|c| {
+        c["routes"]["one"]["fallbacks"] = json!(["two"]);
+        c["apps"]["app"]["allowed_routes"] = json!(["one"]);
+    })
+    .is_err());
+    assert!(
+        config(|c| c["routes"]["one"]["prices"]["input_micros_per_million"] = json!(0)).is_err()
+    );
+}
+
+#[test]
+fn reservations_follow_the_prompt_size() {
+    let config = config(|_| {}).unwrap();
+    let (openai, claude) = (&config.routes["one"], &config.routes["two"]);
+    let chat = |content: Value, route| {
+        provider::prepare(
+            json!({"messages":[{"role":"user","content":content}]}),
+            route,
+        )
+        .unwrap()
+    };
+    let short = chat(json!("hi"), claude);
+    assert!(short.demand.input_tokens < 2_500);
+    let long = "é".repeat(10_000);
+    assert!(chat(json!(long), openai).demand.input_tokens > 20_000);
+
+    let image = json!([{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},
+        {"type":"text","text":"what is this?"}]);
+    assert_eq!(chat(image.clone(), openai).demand.input_tokens, 1_000_000);
+    let prepared = chat(image, claude);
+    assert!((4_784..8_000).contains(&prepared.demand.input_tokens));
+    assert_eq!(
+        prepared.body["messages"][0]["content"][0],
+        json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}})
+    );
+
+    let native = |body: Value| provider::prepare_messages(body, claude).unwrap();
+    let pdf = native(
+        json!({"max_tokens":10,"messages":[{"role":"user","content":[
+        {"type":"document","source":{"type":"url","url":"https://example.com/a.pdf"}}]}]}),
+    );
+    assert_eq!(pdf.demand.input_tokens, 1_000_000);
+    let cached = native(
+        json!({"max_tokens":10,"messages":[{"role":"user","content":"hi"}],
+        "system":[{"type":"text","text":"a","cache_control":{"type":"ephemeral"}},
+            {"type":"text","text":"b","cache_control":{"type":"ephemeral","ttl":"1h"}}]}),
+    );
+    assert_eq!(cached.demand.cache, CacheWrites::OneHour);
+    assert_eq!(
+        claude
+            .prices
+            .reserve(Demand {
+                input_tokens: 1_000_000,
+                output_tokens: 0,
+                cache: cached.demand.cache,
+                web_searches: 0,
+            })
+            .unwrap(),
+        4_000_000
+    );
+    let usage = Usage {
+        cache_write_1h: 1_000_000,
+        ..Usage::default()
+    };
+    assert_eq!(claude.prices.cost(usage).unwrap(), 4_000_000);
+}
+
+#[test]
+fn chat_options_translate_to_claude() {
+    let config = config(|_| {}).unwrap();
+    let prepare = |extra: Value| {
+        let mut body = json!({"messages":[{"role":"user","content":"hi"},
+            {"role":"assistant","content":"yes","refusal":null,"annotations":[]},
+            {"role":"user","content":"go on"}]});
+        merge(&mut body, extra);
+        provider::prepare(body, &config.routes["two"])
+    };
+    let body = prepare(json!({"reasoning_effort":"low","user":"u1","presence_penalty":0,
+        "response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object"}}}}))
+    .unwrap()
+    .body;
+    assert_eq!(
+        body["output_config"],
+        json!({"effort":"low","format":{"type":"json_schema","schema":{"type":"object"}}})
+    );
+    assert_eq!(body["metadata"]["user_id"], "u1");
+    assert!(prepare(json!({"seed":1})).is_err());
+    assert!(prepare(json!({"response_format":{"type":"json_object"}})).is_err());
+}
+
+#[test]
+fn ledgers_from_v0_4_0_gain_the_new_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE gateway_requests (id TEXT PRIMARY KEY, started_ms INTEGER NOT NULL, app TEXT NOT NULL,
+            route TEXT, provider TEXT, model TEXT, outcome TEXT NOT NULL, provider_status INTEGER,
+            provider_request_id TEXT, reserved_micros INTEGER, cost_micros INTEGER, input_tokens INTEGER,
+            cache_read_tokens INTEGER, cache_write_tokens INTEGER, output_tokens INTEGER);
+         INSERT INTO gateway_requests VALUES ('a',1,'app','r','openai','m','completed',200,NULL,9,5,1,0,0,2);",
+    )
+    .unwrap();
+    drop(conn);
+    // Diagnosis is read-only and must work before the upgrade.
+    assert_eq!(Ledger::diagnose(&path, None).unwrap().0.unwrap().id, "a");
+    let ledger = Ledger::open(&path).unwrap();
+    Ledger::open(&path).unwrap();
+    let row = ledger.report(None, 1).unwrap().pop().unwrap();
+    assert_eq!((row.usage.unwrap().output, row.retry_of), (2, None));
+    assert_eq!(ledger.totals("app").unwrap().spent_micros, 5);
+}
+
+#[tokio::test]
+async fn a_lost_request_is_charged_for_the_searches_it_was_allowed() {
+    let priced = json!({"retries":0,"prices":{"input_micros_per_million":1_000_000,
+        "output_micros_per_million":2_000_000,"web_search_micros_per_call":10_000}});
+    let gateway = Harness::start(json!({}), &[("claude", "anthropic", "crash", priced)]).await;
+    gateway
+        .message(json!({"model":"claude","max_tokens":50,
+            "tools":[{"type":"web_search_20260209","name":"web_search","max_uses":2}],
+            "messages":[{"role":"user","content":"hi"}]}))
+        .await;
+    let row = gateway.ledger.report(None, 1).unwrap().pop().unwrap();
+    assert_eq!(row.outcome, "interrupted_estimate");
+    assert!(row.cost_micros.unwrap() > 20_000 + 60_000);
+    assert!(row.cost_micros <= row.reserved_micros);
+}
+
+#[tokio::test]
+async fn messages_are_required_and_stored_prompts_refused() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":9}),
+        &[
+            ("claude", "anthropic", "claude", json!({})),
+            ("gpt", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let post = |path: &'static str, body: Value| {
+        gateway
+            .client
+            .post(format!("{}/v1/{path}", gateway.url))
+            .bearer_auth("app-key")
+            .json(&body)
+            .send()
+    };
+    for (path, body) in [
+        ("messages", json!({"model":"claude","max_tokens":10})),
+        (
+            "messages",
+            json!({"model":"claude","max_tokens":10,"messages":[]}),
+        ),
+        ("chat/completions", json!({"model":"gpt"})),
+        ("chat/completions", json!({"model":"claude"})),
+        (
+            "responses",
+            json!({"model":"gpt","input":"hi","prompt":{"id":"p"}}),
+        ),
+        ("embeddings", json!({"model":"gpt"})),
+    ] {
+        let status = post(path, body.clone()).await.unwrap().status();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}");
+    }
+    assert!(gateway.servers().is_empty());
+}
+
+#[tokio::test]
+async fn a_short_budget_moves_a_request_to_a_cheaper_route_in_its_pool() {
+    let dear = json!({"prices":{"input_micros_per_million":900_000_000,
+        "output_micros_per_million":900_000_000}});
+    let gateway = Harness::start_with(
+        json!({"pools":{"pool":{"routes":{"dear":1_000_000,"cheap":1}},
+            "only":{"routes":{"dear":1},"fallbacks":["cheap"]}}}),
+        json!({"requests_per_minute":9,"allowed_routes":["pool","only"]}),
+        &[
+            ("dear", "openai", "good", dear),
+            ("cheap", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let response = gateway.chat("pool").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "x-relayorb-route"), "cheap");
+    // A fallback replaces a failing provider, not a short budget.
+    let denied = gateway.chat("only").await;
+    assert_eq!(denied.status(), StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(gateway.servers(), ["good"]);
+    // Trying the expensive route first isn't recorded as a denial.
+    assert_eq!(gateway.outcomes(), ["completed", "over_budget"]);
+}
+
+#[tokio::test]
+async fn fallbacks_wait_for_a_failure_when_a_budget_is_short() {
+    let dear = json!({"prices":{"input_micros_per_million":900_000_000,
+        "output_micros_per_million":900_000_000}});
+    let gateway = Harness::start_with(
+        json!({"pools":{"pool":{"routes":{"dear":1,"down":1},"fallbacks":["spare"]}}}),
+        json!({"requests_per_minute":9,"allowed_routes":["pool"]}),
+        &[
+            ("dear", "openai", "good", dear),
+            ("down", "openai", "offline", json!({"retries":0})),
+            ("spare", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    // The second request finds `down` cooling, so it is ordered after the fallback.
+    for _ in 0..2 {
+        let response = gateway.chat("pool").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(header(&response, "x-relayorb-route"), "spare");
+    }
+    assert!(!gateway.outcomes().contains(&"over_budget".to_owned()));
+}
+
+#[tokio::test]
+async fn a_cooling_route_is_tried_when_its_fallback_costs_too_much() {
+    let dear = json!({"prices":{"input_micros_per_million":900_000_000,
+        "output_micros_per_million":900_000_000}});
+    let gateway = Harness::start(
+        json!({"requests_per_minute":9}),
+        &[
+            (
+                "main",
+                "openai",
+                "flaky",
+                json!({"retries":0,"fallbacks":["dear"]}),
+            ),
+            ("dear", "openai", "good", dear),
+        ],
+    )
+    .await;
+    assert!(!gateway.chat("main").await.status().is_success());
+    let response = gateway.chat("main").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "x-relayorb-route"), "main");
+}
+
+#[tokio::test]
+async fn concurrent_pool_requests_share_what_is_left() {
+    // Room for one expensive reservation and several cheap ones.
+    let dear = json!({"prices":{"input_micros_per_million":300_000_000,
+        "output_micros_per_million":2_000_000}});
+    let gateway = Harness::start_with(
+        json!({"pools":{"pool":{"routes":{"dear":1_000_000,"cheap":1}}}}),
+        json!({"requests_per_minute":99,"allowed_routes":["pool"]}),
+        &[
+            ("dear", "openai", "good", dear),
+            ("cheap", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let replies = futures_util::future::join_all((0..20).map(|_| gateway.chat("pool"))).await;
+    assert!(replies.iter().all(|reply| reply.status() == StatusCode::OK));
+}
+
+#[tokio::test]
+async fn answers_without_usage_are_still_cached() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":9,"cache_ttl_seconds":60}),
+        &[("quiet", "openai", "quiet", json!({}))],
+    )
+    .await;
+    gateway.chat("quiet").await;
+    let again = gateway.chat("quiet").await;
+    assert_eq!(header(&again, "x-relayorb-cache"), "hit");
+}
+
+#[tokio::test]
+async fn unusable_answers_are_not_cached() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":9,"cache_ttl_seconds":60}),
+        &[
+            ("odd", "openai", "odd", json!({})),
+            ("empty", "openai", "empty", json!({})),
+        ],
+    )
+    .await;
+    for model in ["odd", "odd", "empty", "empty"] {
+        let response = gateway.chat(model).await;
+        assert!(!response.headers().contains_key("x-relayorb-cache"));
+    }
+    assert_eq!(gateway.servers().len(), 4);
+}
+
+#[test]
+fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let ledger = Ledger::open(&path).unwrap();
+    let config = config(|_| {}).unwrap();
+    let route = config.routes.values().next().unwrap();
+    let app = |daily: i64| -> App {
+        serde_json::from_value(json!({"allowed_routes":["r"],"requests_per_minute":9,
+            "daily_budget_micros":daily,"monthly_budget_micros":500}))
+        .unwrap()
+    };
+    let admit = |daily, reserve| {
+        ledger
+            .admit("app", &app(daily), &claim(route, reserve))
+            .unwrap()
+    };
+    let Admission::Accepted(id) = admit(400, 100) else {
+        panic!("fits")
+    };
+    ledger.finish(&id, "completed", None, Some(100)).unwrap();
+    // The daily budget is now below what was spent.
+    assert!(matches!(admit(50, 0), Admission::Accepted(_)));
+    let Admission::OverBudget(id, "daily") = admit(50, 1) else {
+        panic!("over the daily budget")
+    };
+    let receipt = Ledger::admission_receipt(&path, None, Some(&id)).unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    assert_eq!(receipt["period"], "daily");
+    assert_eq!(
+        receipt["other_budgets"],
+        json!([{"period":"monthly","budget_micros":"500","spent_micros":"100"}])
+    );
+}
+
+#[test]
+fn a_key_never_reaches_a_fallback_it_is_not_allowed() {
+    let config = config(|value| {
+        value["routes"]["one"]["fallbacks"] = json!(["two"]);
+    })
+    .unwrap();
+    let fallbacks = |allowed: Value| {
+        let app: App = serde_json::from_value(json!({"allowed_routes":allowed,
+            "requests_per_minute":1,"budget_micros":1}))
+        .unwrap();
+        config.target(&app, "one").unwrap().fallbacks.len()
+    };
+    assert_eq!(fallbacks(json!(["one"])), 0);
+    assert_eq!(fallbacks(json!(["one", "two"])), 1);
+}

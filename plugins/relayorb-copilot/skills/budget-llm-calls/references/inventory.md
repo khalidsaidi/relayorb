@@ -23,8 +23,8 @@ the constructor gets no arguments, so a client built as `OpenAI()` is configured
 `rg -n --hidden 'OPENAI_|ANTHROPIC_' -g '!*.lock' -g '!.git'`.
 
 Record for each client: file and line, how the key reaches it, how the base URL reaches
-it, and which service owns it. An `AzureOpenAI` client, or a base URL that is not the
-provider's default, fails the [fit check](fit-check.md).
+it, and which service owns it. An `AzureOpenAI` client needs an `azure` route. A base
+URL that is not the provider's default needs a route with that `base_url`.
 
 ## Call sites, models and output caps
 
@@ -33,19 +33,21 @@ provider's default, fails the [fit check](fit-check.md).
 rg -n 'chat\.completions\.(create|parse|stream|runTools)'
 # Anthropic messages
 rg -n 'messages\.(create|stream)\('
+# Responses and embeddings
+rg -n 'responses\.(create|stream|parse)|embeddings\.create'
 # Calls that do not fit
-rg -n 'responses\.(create|stream|parse)|embeddings\.create|images\.|audio\.|moderations\.'
+rg -n 'images\.(generate|edit)|audio\.|moderations\.|batches\.'
 # Model IDs written at the call site; also follow constants and settings
 rg -n "model[\"']?\s*[:=]\s*[\"'][^\"']+[\"']"
 # Output caps
 rg -n 'max_tokens|max_completion_tokens|maxTokens|maxCompletionTokens'
-# Fields and content the gateway refuses
-rg -n 'response_format|seed|logprobs|logit_bias|frequency_penalty|presence_penalty|reasoning_effort|service_tier|metadata|store|function_call|extra_body|image_url|input_audio'
+# Fields and content the gateway may refuse
+rg -n 'logprobs|logit_bias|service_tier|metadata|store|function_call|extra_body|input_audio'
 ```
 
 For each call site record the model ID, the output cap (or "none"), every keyword
 argument or body field, whether it streams, and whether any message content is not
-text. Follow model IDs and caps that come from configuration to their values. A call
+text. Note the size of the largest prompt. Follow model IDs and caps that come from configuration to their values. A call
 site with no output cap will be given the route's `max_output_tokens`.
 
 ## Real concurrency
@@ -59,7 +61,7 @@ rg -n 'Promise\.all(Settled)?\(|p-limit|pLimit|p-map|pMap|p-queue|PQueue|concurr
 rg -n --hidden 'celery|dramatiq|gunicorn|uvicorn|--workers|--concurrency|bullmq|new Worker\(|cluster\.fork|pm2|instances' -g '!.git'
 ```
 
-Work out, per service, the largest number of chat completion requests that can be open
+Work out, per service, the largest number of model requests that can be open
 at the same moment:
 
 - A loop that awaits each call: 1.

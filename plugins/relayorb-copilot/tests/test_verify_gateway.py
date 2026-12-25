@@ -67,7 +67,7 @@ class VerifyGatewayTest(unittest.TestCase):
         field = {
             "model": "openai",
             "messages": [{"role": "user", "content": "Say hello."}],
-            "response_format": {"type": "json_object"},
+            "logprobs": True,
         }
         limit = {
             "model": "openai",
@@ -82,6 +82,34 @@ class VerifyGatewayTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("unsupported request field for priced chat completions", result.stdout)
         self.assertIn("output limit is outside the configured route range", result.stdout)
+
+    def test_other_apis_budgets_and_servers(self):
+        app = self.config["apps"]["my-app"]
+        del app["budget_micros"]
+        app["daily_budget_micros"] = 5_000_000
+        app["allowed_routes"].append("local")
+        self.config["admin_key_env"] = "RELAYORB_ADMIN_KEY"
+        self.config["routes"]["local"] = {
+            "provider": "openai",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "local",
+            "context_tokens": 1000,
+            "max_output_tokens": 100,
+            "retries": 0,
+            "prices": {"input_micros_per_million": 0, "output_micros_per_million": 0},
+        }
+        support.write_json(self.path, self.config)
+        messages = [{"role": "user", "content": "Say hello."}]
+        result = self.verify(
+            "-r", "responses:" + self.request("r.json", {"model": "openai", "input": "Hello"}),
+            "-r", "messages:" + self.request(
+                "m.json", {"model": "claude", "max_tokens": 64, "messages": messages}
+            ),
+            "-r", self.request("l.json", {"model": "local", "messages": messages}),
+            self.path, "RELAYORB_APP_KEY", "openai", "claude", "local",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("fields accepted on a route with no price", result.stdout)
 
     def test_config_the_gateway_refuses_fails_at_start(self):
         self.config["routes"]["openai"]["prices"]["input_micros_per_million"] = 0

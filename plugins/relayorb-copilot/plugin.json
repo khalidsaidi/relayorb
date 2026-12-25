@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "relayorb",
-  "version": "0.5.0",
-  "description": "Put a repository's OpenAI and Anthropic chat completion calls behind a local RelayOrb gateway with a sized spending budget, and turn recordings of your own stdio MCP server into CI regression checks.",
+  "version": "0.6.0",
+  "description": "Put a repository's model calls behind a local RelayOrb gateway with a sized spending budget, and turn recordings of your own stdio MCP server into CI regression checks.",
   "author": {
     "name": "Khalid Saidi",
     "url": "https://github.com/khalidsaidi"

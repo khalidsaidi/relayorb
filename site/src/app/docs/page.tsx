@@ -4,14 +4,16 @@ import { CodeBlock } from "@/components/CodeBlock";
 import { JsonLd } from "@/components/JsonLd";
 import { guides } from "@/lib/guides";
 import { breadcrumbs, siteName, siteUrl } from "@/lib/seo";
+import { ComparisonTable } from "@/components/ComparisonTable";
 import {
-  cargoInstallCommand, commands, gatewayCommands, gatewayRequest, gatewayStartCommand,
-  gatewayUsageCommand, installCommand, links, npmInstallCommand,
+  cargoInstallCommand, claudeCodeSetup, codexSetup, commands, dockerCommand, gatewayCommands, gatewayProviders,
+  gatewayRequest, gatewayUsageCommand, installCommand, keyCommands, links, npmInstallCommand, poolExample,
+  quickstartCommand, teamCommands,
 } from "@/lib/site";
 
 const title = "RelayOrb docs | LLM gateway and MCP recorder";
 const description =
-  "Set up a local gateway for OpenAI and Claude, configure app budgets, and record or replay MCP tool calls.";
+  "Run an LLM gateway for Claude Code, Codex and your apps, with keys, budgets and fallbacks. Record or replay MCP tool calls.";
 
 export const metadata: Metadata = {
   title: { absolute: title },
@@ -73,7 +75,7 @@ export default function DocsPage() {
       <main className="mx-auto w-full max-w-3xl px-4 pt-10 pb-16 sm:px-8 sm:pt-16">
         <h1 className="text-3xl font-semibold sm:text-5xl">RelayOrb docs</h1>
         <p className="mt-4 text-lg text-slate-300">
-          RelayOrb routes model requests to OpenAI and Claude through one local endpoint.
+          RelayOrb is a self-hosted gateway for model requests, with a key and a budget for each person or app.
           The same CLI can record, inspect, and replay MCP tool calls.
         </p>
 
@@ -94,29 +96,77 @@ export default function DocsPage() {
         </section>
 
         <section id="gateway" className="mt-10 scroll-mt-20">
-          <h2 className="text-2xl font-semibold">Local LLM gateway</h2>
+          <h2 className="text-2xl font-semibold">LLM gateway</h2>
           <div className="mt-3 space-y-4 text-slate-300">
+            <p>Set <code>OPENAI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code> or both, then run one of these.</p>
+            <CodeBlock title="Quickstart" code={quickstartCommand} snippetId="docs_gateway_quickstart" />
+            <CodeBlock title="Docker" code={dockerCommand} snippetId="docs_gateway_docker" />
             <p>
-              Save the <a className="text-cyan-200" href="/gateway.example.json" download="relayorb.json">example configuration</a> as <code>relayorb.json</code>.
-              Set <code>OPENAI_API_KEY</code> and <code>ANTHROPIC_API_KEY</code> in your shell.
-              Generate a separate secret for <code>RELAYORB_APP_KEY</code> with <code>openssl rand -hex 32</code>.
+              Quickstart writes <code>relayorb.json</code> with current models and prices, then prints a key with a $20 daily
+              budget and the dashboard address. Set <code>RELAYORB_KEY</code> to that key for the examples below.
+              Check the prices against your provider accounts.
             </p>
-            <CodeBlock title="Start the gateway" code={gatewayStartCommand} snippetId="docs_gateway_start" />
-            <CodeBlock title="Send a request from a second shell" code={gatewayRequest} snippetId="docs_gateway_request" />
+            <CodeBlock title="Send a request" code={gatewayRequest} snippetId="docs_gateway_request" />
+            <CodeBlock title="Claude Code" code={claudeCodeSetup} snippetId="docs_gateway_claude_code" />
+            <CodeBlock title="Codex: ~/.codex/config.toml" code={codexSetup} snippetId="docs_gateway_codex" />
             <p>
-              Set the same <code>RELAYORB_APP_KEY</code> in the second shell. Use <code>claude</code> as the model to route to Anthropic.
-              For streaming, add <code>&quot;stream&quot;: true</code> and use <code>curl -N</code>.
-              <code className="ml-1">GET /v1/models</code> lists models and aliases available to the app key.
+              The gateway serves <code>/v1/chat/completions</code>, <code>/v1/responses</code>, <code>/v1/messages</code>,{" "}
+              <code>/v1/embeddings</code> and <code>/v1/models</code>. Hosted web search is priced and limited to 3 searches a
+              request. Hosted tools it can&apos;t price are refused.
             </p>
-            <CodeBlock title="Inspect usage and remaining budget" code={gatewayUsageCommand} snippetId="docs_gateway_usage" />
+
+            <h3 id="budgets" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Keys and budgets</h3>
+            <CodeBlock title="Manage keys while the gateway runs" code={keyCommands} snippetId="docs_gateway_keys" />
             <p>
-              Each app has a separate key, list of allowed routes, rolling 60-second request limit, and total budget in USD micros.
-              Check model limits and prices against your providers before use. The gateway reserves against the model&apos;s context limit and
-              the request&apos;s capped output. It releases unused funds when provider usage arrives. An unresolved request retains its
-              reservation across restarts, until you reconcile the charge.
+              A key can have a daily, monthly and lifetime budget, and a request must fit all of them. Days and months follow
+              UTC. Before each call, the gateway reserves the most it could cost, and refuses it with status 402 if that
+              doesn&apos;t fit. The reported usage then replaces the reservation. A cancelled request settles itself with a high
+              estimate, which you can correct with <code>relayorb gateway reconcile</code>.
+            </p>
+            <CodeBlock title="See spend and remaining budgets" code={gatewayUsageCommand} snippetId="docs_gateway_usage" />
+
+            <h3 id="team" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Share it with a team</h3>
+            <CodeBlock title="Listen for other machines" code={teamCommands} snippetId="docs_gateway_team" />
+            <p>
+              Without <code>--allow-remote</code>, only your own machine can connect. The dashboard at <code>/admin</code> needs
+              the admin key and shows spend, keys and requests. RelayOrb speaks plain HTTP, so put it behind a TLS proxy or
+              on a private network.
+            </p>
+
+            <h3 id="providers" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Providers</h3>
+            <p>
+              Add routes to <code>relayorb.json</code>. Each names a <code>provider</code>, a <code>model</code>, token limits and{" "}
+              <code>prices</code> in USD micros per million tokens. The{" "}
+              <a className="text-cyan-200" href="/gateway.example.json" download="relayorb.json">example configuration</a> shows
+              the format.
+            </p>
+            <dl className="divide-y divide-slate-800 text-sm">
+              {gatewayProviders.map(provider => (
+                <div key={provider.name} className="grid gap-1 py-2 sm:grid-cols-[14rem_1fr]">
+                  <dt className="text-white"><code>{provider.name}</code></dt>
+                  <dd>{provider.settings}</dd>
+                </div>
+              ))}
+            </dl>
+
+            <h3 id="routing" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Load balancing and fallbacks</h3>
+            <CodeBlock title="Spread requests by weight" code={poolExample} snippetId="docs_gateway_pool" />
+            <p>
+              Use the pool name as the model. Temporary failures are retried once by default, then the next route and the
+              fallbacks are tried. A failing route is tried last for 30 seconds. Set <code>retries</code>,{" "}
+              <code>fallbacks</code> and <code>cooldown_seconds</code> on a route to change this.
             </p>
             <p>
-              To diagnose a blocked request, export its denial receipt from a current source build.
+              To answer repeated identical requests from memory at no cost, create a key with <code>--cache-ttl 600</code>.
+              The cache is off by default.
+            </p>
+
+            <h3 id="litellm" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">RelayOrb vs LiteLLM</h3>
+            <ComparisonTable />
+
+            <h3 id="denials" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Blocked requests</h3>
+            <p>
+              To diagnose a blocked request, export its denial receipt with <code>relayorb gateway export-denial</code>.
               Connect your Streamable HTTP MCP client to <code className="break-all">https://mcp.relayorb.com</code> and share the receipt.
               The companion can check whether a different budget or rate limit would have admitted that request.
               See the <a className="text-cyan-200" href="https://github.com/khalidsaidi/relayorb#replay-a-blocked-request">export command</a> and <a className="text-cyan-200" href="https://mcp.relayorb.com/review-0.4.3.mp4">watch the replay</a>.

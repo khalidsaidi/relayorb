@@ -1,0 +1,775 @@
+//! One attempt at a provider: credentials, sending, streaming, and settling the cost.
+
+use std::{
+    collections::BTreeMap,
+    io,
+    pin::Pin,
+    time::{Duration, Instant},
+};
+
+use anyhow::Result;
+use axum::{
+    body::{Body, Bytes},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{sse::Event, IntoResponse, Response, Sse},
+    Json,
+};
+use eventsource_stream::Eventsource;
+use futures_util::{Stream, StreamExt};
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+
+use super::{
+    cache,
+    cloud::{AwsKeys, EventStream, GoogleTokens},
+    config::{self, Api, Config, Demand, Provider, Route, Usage, Wire},
+    http::{database, error, internal, Gateway},
+    ledger::Ledger,
+    provider::{self, Estimate, Step},
+};
+
+pub struct Credentials {
+    keys: BTreeMap<String, HeaderValue>,
+    aws: Option<AwsKeys>,
+    google: Option<GoogleTokens>,
+}
+
+impl Credentials {
+    pub fn load(config: &Config, client: &reqwest::Client) -> Result<Self> {
+        let mut keys = BTreeMap::new();
+        for route in config.routes.values() {
+            if let Some(name) = &route.key_env {
+                let mut key = HeaderValue::from_str(&config::secret(name)?)?;
+                key.set_sensitive(true);
+                keys.insert(name.clone(), key);
+            }
+        }
+        let uses = |provider| {
+            config
+                .routes
+                .values()
+                .any(|route| route.provider == provider && route.key_env.is_none())
+        };
+        Ok(Self {
+            keys,
+            aws: uses(Provider::Bedrock)
+                .then(AwsKeys::from_env)
+                .transpose()?,
+            google: uses(Provider::Vertex)
+                .then(|| GoogleTokens::from_env(client.clone()))
+                .transpose()?,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn for_test(keys: BTreeMap<String, HeaderValue>) -> Self {
+        Self {
+            keys,
+            aws: None,
+            google: None,
+        }
+    }
+
+    async fn authorize(
+        &self,
+        route: &Route,
+        url: &reqwest::Url,
+        body: &[u8],
+        headers: &mut HeaderMap,
+    ) -> Result<()> {
+        let key = route.key_env.as_ref().map(|name| &self.keys[name]);
+        let bearer = |key: &HeaderValue| {
+            let mut value = HeaderValue::from_bytes(&[b"Bearer ", key.as_bytes()].concat())?;
+            value.set_sensitive(true);
+            anyhow::Ok(value)
+        };
+        match (route.provider, key) {
+            (Provider::Openai | Provider::Bedrock, Some(key)) => {
+                headers.insert(header::AUTHORIZATION, bearer(key)?);
+            }
+            (Provider::Anthropic, Some(key)) => {
+                headers.insert("x-api-key", key.clone());
+            }
+            (Provider::Azure, Some(key)) => {
+                headers.insert("api-key", key.clone());
+            }
+            (Provider::Bedrock, None) => {
+                if let Some(aws) = &self.aws {
+                    let region = route.region.as_deref().unwrap_or_default();
+                    headers.extend(aws.sign(
+                        "POST",
+                        url,
+                        region,
+                        "bedrock",
+                        body,
+                        crate::store::now_ms(),
+                    )?);
+                }
+            }
+            (Provider::Vertex, _) => {
+                if let Some(google) = &self.google {
+                    headers.insert(header::AUTHORIZATION, google.authorization().await?);
+                }
+            }
+            (Provider::Openai | Provider::Anthropic | Provider::Azure, None) => {}
+        }
+        Ok(())
+    }
+}
+
+/// Where a finished response is remembered.
+#[derive(Clone)]
+pub struct CacheSlot {
+    pub key: cache::Key,
+    pub ttl: Duration,
+    pub route: String,
+}
+
+impl CacheSlot {
+    pub fn for_route(mut self, route: &str) -> Self {
+        route.clone_into(&mut self.route);
+        self
+    }
+}
+
+/// An admitted attempt whose cost isn't known yet.
+#[derive(Clone)]
+pub struct Charge {
+    ledger: Ledger,
+    id: String,
+    route: Route,
+    reserve: i64,
+    demand: Demand,
+    started: Instant,
+}
+
+impl Charge {
+    pub fn new(ledger: Ledger, id: String, route: Route, reserve: i64, demand: Demand) -> Self {
+        Self {
+            ledger,
+            id,
+            route,
+            reserve,
+            demand,
+            started: Instant::now(),
+        }
+    }
+
+    /// Records the reported usage, or a high estimate when the provider reported none.
+    async fn settle(
+        &self,
+        outcome: &'static str,
+        usage: Option<Usage>,
+        estimate: Estimate,
+    ) -> Result<()> {
+        let exact = usage.and_then(|usage| Some((usage, self.route.prices.cost(usage).ok()?)));
+        let (outcome, usage, cost) = match exact {
+            Some((usage, cost)) if cost > self.reserve => ("over_reservation", Some(usage), cost),
+            Some((usage, cost)) => (outcome, Some(usage), cost),
+            None => {
+                let (usage, cost) = self.estimate(estimate);
+                let outcome = if outcome == "completed" {
+                    "completed_estimate"
+                } else {
+                    "interrupted_estimate"
+                };
+                (outcome, usage, cost)
+            }
+        };
+        let (ledger, id) = (self.ledger.clone(), self.id.clone());
+        database(move || ledger.finish(&id, outcome, usage, Some(cost))).await
+    }
+
+    fn estimate(&self, seen: Estimate) -> (Option<Usage>, i64) {
+        let output_tokens = seen.output_tokens.min(self.demand.output_tokens.into());
+        // Searching rereads the prompt, so input reported before a search isn't the total.
+        if let Some(mut usage) = seen.input.filter(|_| seen.web_searches == 0) {
+            usage.output = usage.output.max(output_tokens);
+            if let Ok(cost) = self.route.prices.cost(usage) {
+                return (Some(usage), cost.min(self.reserve));
+            }
+        }
+        let cost = self.route.prices.reserve(Demand {
+            output_tokens: u32::try_from(output_tokens).unwrap_or(u32::MAX),
+            web_searches: seen.web_searches.min(self.demand.web_searches),
+            ..self.demand
+        });
+        (None, cost.unwrap_or(self.reserve).min(self.reserve))
+    }
+
+    async fn not_charged(&self, outcome: &'static str) -> Result<()> {
+        let (ledger, id) = (self.ledger.clone(), self.id.clone());
+        database(move || ledger.finish(&id, outcome, None, Some(0))).await
+    }
+
+    async fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {
+        let field = match self.route.provider {
+            Provider::Anthropic => "request-id",
+            Provider::Bedrock => "x-amzn-requestid",
+            Provider::Openai | Provider::Azure | Provider::Vertex => "x-request-id",
+        };
+        let upstream_id = headers
+            .get(field)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| {
+                value.len() <= 128
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+            })
+            .map(str::to_owned);
+        let charge = self.clone();
+        database(move || {
+            charge
+                .ledger
+                .note_provider(&charge.id, status.as_u16(), upstream_id.as_deref())
+        })
+        .await
+    }
+}
+
+pub struct Attempt {
+    pub response: Response,
+    /// Set when the failure is temporary and another attempt could succeed.
+    pub retry: Option<Retry>,
+}
+
+pub struct Retry {
+    pub after: Option<Duration>,
+    pub same_route: bool,
+}
+
+impl From<Response> for Attempt {
+    fn from(response: Response) -> Self {
+        Self {
+            response,
+            retry: None,
+        }
+    }
+}
+
+fn retryable(status: StatusCode, headers: &HeaderMap) -> Option<Retry> {
+    // 424 is how Bedrock reports a failure inside the model.
+    if !matches!(
+        status.as_u16(),
+        408 | 409 | 424 | 429 | 500 | 502 | 503 | 504 | 529
+    ) {
+        return None;
+    }
+    let header = |name| {
+        headers
+            .get(name)
+            .and_then(|value: &HeaderValue| value.to_str().ok())
+    };
+    Some(Retry {
+        after: header("retry-after")
+            .and_then(|value| value.parse().ok())
+            .map(Duration::from_secs),
+        same_route: header("x-should-retry") != Some("false"),
+    })
+}
+
+fn endpoint(state: &Gateway, route: &Route, api: Api, stream: bool) -> String {
+    #[cfg(test)]
+    if let Some(url) = state
+        .endpoints
+        .as_ref()
+        .filter(|_| route.base_url.is_none())
+        .and_then(|endpoints| endpoints.get(route.provider.name()))
+    {
+        return url.clone();
+    }
+    let _ = state;
+    route.endpoint(api, stream)
+}
+
+enum SendError {
+    /// The provider can't have seen the request.
+    NotSent(&'static str),
+    /// The connection failed after the request may have arrived.
+    Lost { timed_out: bool },
+}
+
+/// Puts a request into the form its platform expects and sends it.
+async fn send(
+    state: &Gateway,
+    route: &Route,
+    mut url: String,
+    mut body: Value,
+    client: &HeaderMap,
+    waits_for_whole_reply: bool,
+) -> Result<reqwest::Response, SendError> {
+    const NO_CREDENTIALS: SendError =
+        SendError::NotSent("RelayOrb could not get credentials for the model provider.");
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    if route.wire() == Wire::Anthropic {
+        let beta: Vec<&HeaderValue> = client.get_all("anthropic-beta").iter().collect();
+        match route.provider {
+            Provider::Bedrock => {
+                if let Some(fields) = body.as_object_mut() {
+                    fields.shift_remove("model");
+                    fields.shift_remove("stream");
+                    fields.insert("anthropic_version".into(), json!("bedrock-2023-05-31"));
+                    let names: Vec<&str> = beta
+                        .iter()
+                        .filter_map(|value| value.to_str().ok())
+                        .flat_map(|value| value.split(','))
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .collect();
+                    if !names.is_empty() {
+                        fields.insert("anthropic_beta".into(), json!(names));
+                    }
+                }
+            }
+            Provider::Vertex => {
+                if let Some(fields) = body.as_object_mut() {
+                    fields.shift_remove("model");
+                    fields.insert("anthropic_version".into(), json!("vertex-2023-10-16"));
+                }
+                for value in beta {
+                    headers.append("anthropic-beta", value.clone());
+                }
+            }
+            _ => {
+                // Anthropic SDKs mark beta requests in the query as well as the header.
+                if !beta.is_empty() {
+                    url.push_str("?beta=true");
+                }
+                for (name, value) in client {
+                    if name.as_str().starts_with("anthropic-") {
+                        headers.append(name, value.clone());
+                    }
+                }
+                headers
+                    .entry("anthropic-version")
+                    .or_insert(HeaderValue::from_static("2023-06-01"));
+            }
+        }
+    }
+    let (Ok(url), Ok(bytes)) = (reqwest::Url::parse(&url), serde_json::to_vec(&body)) else {
+        return Err(SendError::NotSent(
+            "RelayOrb could not build the provider request.",
+        ));
+    };
+    if let Err(err) = state
+        .credentials
+        .authorize(route, &url, &bytes, &mut headers)
+        .await
+    {
+        eprintln!("relayorb gateway: {err}");
+        return Err(NO_CREDENTIALS);
+    }
+    let http = if waits_for_whole_reply {
+        &state.patient_client
+    } else {
+        &state.client
+    };
+    let request = http.post(url).headers(headers).body(bytes);
+    request.send().await.map_err(|err| {
+        if err.is_connect() {
+            SendError::NotSent("RelayOrb could not complete the connection to the model provider.")
+        } else {
+            SendError::Lost {
+                timed_out: err.is_timeout(),
+            }
+        }
+    })
+}
+
+pub async fn count_tokens(
+    state: &Gateway,
+    route: &Route,
+    mut body: Value,
+    client: &HeaderMap,
+) -> Option<(StatusCode, Bytes)> {
+    provider::target_messages(&mut body, route).ok()?;
+    let url = format!(
+        "{}/count_tokens",
+        endpoint(state, route, Api::Messages, false)
+    );
+    let counted = async {
+        let response = send(state, route, url, body, client, false).await.ok()?;
+        Some((response.status(), response.bytes().await.ok()?))
+    };
+    tokio::time::timeout(Duration::from_secs(60), counted)
+        .await
+        .ok()?
+}
+
+pub async fn attempt(
+    state: &std::sync::Arc<Gateway>,
+    client: &HeaderMap,
+    api: Api,
+    prepared: &provider::Request,
+    charge: Charge,
+    slot: Option<CacheSlot>,
+) -> Attempt {
+    let started = charge.started;
+    let wire = charge.route.wire();
+    let retry = |same_route| {
+        Some(Retry {
+            after: None,
+            same_route,
+        })
+    };
+    let url = endpoint(state, &charge.route, api, prepared.stream);
+    let body = prepared.body.clone();
+    let sent = send(state, &charge.route, url, body, client, !prepared.stream).await;
+    let response = match sent {
+        Ok(response) => response,
+        Err(failure) => {
+            // A request that already ran out of time would only run out, and be charged, again.
+            let same_route = !matches!(failure, SendError::Lost { timed_out: true });
+            let (settled, message) = match failure {
+                SendError::NotSent(message) => {
+                    (charge.not_charged("upstream_error").await, message)
+                }
+                SendError::Lost { .. } => (
+                    charge
+                        .settle(
+                            "interrupted",
+                            None,
+                            Estimate::hidden(&charge.route, started, prepared.demand),
+                        )
+                        .await,
+                    "RelayOrb lost the connection to the model provider.",
+                ),
+            };
+            if settled.is_err() {
+                return internal(api).into();
+            }
+            return Attempt {
+                response: error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
+                retry: retry(same_route),
+            };
+        }
+    };
+    let status = response.status();
+    if charge.annotate(status, response.headers()).await.is_err() {
+        return internal(api).into();
+    }
+    let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
+    let failed = retryable(status, response.headers());
+    let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
+    let streams = content_type
+        .as_ref()
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.starts_with("text/event-stream")
+                || value.starts_with("application/vnd.amazon.eventstream")
+        });
+    if status.is_success() && prepared.stream && streams {
+        return stream(
+            state.clone(),
+            response,
+            charge,
+            prepared.include_usage,
+            api,
+            slot,
+        )
+        .into();
+    }
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let settled = charge
+                .settle(
+                    "interrupted",
+                    None,
+                    Estimate::hidden(&charge.route, started, prepared.demand),
+                )
+                .await;
+            if settled.is_err() {
+                return internal(api).into();
+            }
+            return Attempt {
+                response: error(
+                    api,
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_body",
+                    "The model provider response was interrupted.",
+                ),
+                // A successful status means the provider did the work and may have charged for it.
+                retry: retry(true).filter(|_| !status.is_success()),
+            };
+        }
+    };
+    let json = serde_json::from_slice::<Value>(&bytes).ok();
+    let answered = json.as_ref().is_some_and(|value| {
+        value["error"].is_null()
+            && (value["status"].is_null() || value["status"] == "completed")
+            && (api == Api::Search
+                || ["choices", "content", "output", "data"]
+                    .iter()
+                    .any(|field| {
+                        value[*field]
+                            .as_array()
+                            .is_some_and(|list| !list.is_empty())
+                    }))
+    });
+    let usage = match (&json, api) {
+        // This endpoint reports no usage, so the cost is the fee for each query sent.
+        (Some(_), Api::Search) => status.is_success().then(|| Usage {
+            web_searches: prepared.demand.web_searches.into(),
+            ..Usage::default()
+        }),
+        (Some(json), _) => provider::reported_usage(wire, api, json),
+        (None, _) => None,
+    };
+    let settlement = if status.is_success() {
+        let mut estimate = Estimate::hidden(&charge.route, started, prepared.demand);
+        estimate.output_tokens = estimate.output_tokens.max(bytes.len() as u64);
+        charge.settle("completed", usage, estimate).await
+    } else if usage.is_some() {
+        charge
+            .settle(
+                "provider_error",
+                usage,
+                Estimate::hidden(&charge.route, started, prepared.demand),
+            )
+            .await
+    } else if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT
+        || status.as_u16() == 529
+    {
+        // The provider refused the request before running the model.
+        charge.not_charged("provider_rejected").await
+    } else if json.is_some() && status != StatusCode::GATEWAY_TIMEOUT {
+        // The provider's own error reply, with no usage to bill.
+        charge.not_charged("provider_error").await
+    } else {
+        // A timeout, or a proxy's error page: the model may have run.
+        charge
+            .settle(
+                "interrupted",
+                None,
+                Estimate::hidden(&charge.route, started, prepared.demand),
+            )
+            .await
+    };
+    if settlement.is_err() {
+        return internal(api).into();
+    }
+    if status.is_success() && prepared.stream {
+        return error(
+            api,
+            StatusCode::BAD_GATEWAY,
+            "upstream_stream",
+            "The model provider returned an unexpected stream format.",
+        )
+        .into();
+    }
+    if status.is_success() {
+        let body = if wire == Wire::Anthropic && api == Api::Chat {
+            let completion = json
+                .as_ref()
+                .and_then(|value| provider::claude_completion(value, usage).ok());
+            let Some(completion) = completion else {
+                return error(
+                    api,
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_body",
+                    "The model provider returned an invalid completion.",
+                )
+                .into();
+            };
+            Bytes::from(completion.to_string())
+        } else {
+            bytes
+        };
+        let content_type = HeaderValue::from_static("application/json");
+        if let Some(slot) = slot.filter(|_| answered) {
+            state.cache.insert(
+                slot.key,
+                slot.ttl,
+                &slot.route,
+                content_type.clone(),
+                body.clone(),
+            );
+        }
+        let mut output = (status, Body::from(body)).into_response();
+        output
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, content_type);
+        return output.into();
+    }
+    // Keep a provider's error as it is when it has the shape clients expect.
+    let mut output = match json {
+        Some(value)
+            if value["error"].is_object() && (api != Api::Messages || value["type"] == "error") =>
+        {
+            (status, Json(value)).into_response()
+        }
+        value => {
+            let message = value
+                .as_ref()
+                .and_then(|value| {
+                    [
+                        "/error/message",
+                        "/0/error/message",
+                        "/message",
+                        "/Message",
+                        "/error",
+                    ]
+                    .iter()
+                    .find_map(|path| value.pointer(path)?.as_str())
+                })
+                .unwrap_or("The model provider returned an error.");
+            error(api, status, "provider_error", message)
+        }
+    };
+    if let Some(value) = retry_after {
+        output.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    Attempt {
+        response: output,
+        retry: failed,
+    }
+}
+
+type Events = Pin<Box<dyn Stream<Item = Result<(String, String)>> + Send>>;
+
+/// Reads (event name, data) pairs from server-sent events or Bedrock's binary framing.
+fn events(response: reqwest::Response, provider: Provider) -> Events {
+    if provider != Provider::Bedrock {
+        return response
+            .bytes_stream()
+            .eventsource()
+            .map(|event| {
+                let event = event?;
+                Ok((event.event, event.data))
+            })
+            .boxed();
+    }
+    let state = (response.bytes_stream(), EventStream::default());
+    futures_util::stream::try_unfold(state, |(mut bytes, mut frames)| async move {
+        loop {
+            if let Some(data) = frames.next()? {
+                let name = serde_json::from_str::<Value>(&data)?["type"]
+                    .as_str()
+                    .unwrap_or("message")
+                    .to_owned();
+                return Ok(Some(((name, data), (bytes, frames))));
+            }
+            match bytes.next().await {
+                Some(part) => frames.push(&part?),
+                None => return Ok(None),
+            }
+        }
+    })
+    .boxed()
+}
+
+fn stream(
+    state: std::sync::Arc<Gateway>,
+    response: reqwest::Response,
+    charge: Charge,
+    include_usage: bool,
+    api: Api,
+    slot: Option<CacheSlot>,
+) -> Response {
+    // These clients dispatch on the event name.
+    let named = matches!(api, Api::Messages | Api::Responses);
+    let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(4);
+    tokio::spawn(async move {
+        let mut codec =
+            provider::Stream::new(charge.route.wire(), api, include_usage, charge.started);
+        let mut events = events(response, charge.route.provider);
+        let mut transcript = slot.as_ref().map(|_| String::new());
+        loop {
+            let next = tokio::select! {
+                _ = send.closed() => break,
+                next = events.next() => next,
+            };
+            let Some(Ok((name, data))) = next else {
+                break;
+            };
+            let step = codec.read(data);
+            let emit = |data: String| {
+                let event = Event::default();
+                if named {
+                    event.event(&name).data(data)
+                } else {
+                    event.data(data)
+                }
+            };
+            if let (Some(transcript), Ok(Step::Data(events) | Step::Done(events))) =
+                (&mut transcript, &step)
+            {
+                for data in events {
+                    if named {
+                        transcript.push_str(&format!("event: {name}\n"));
+                    }
+                    transcript.push_str(&format!("data: {data}\n\n"));
+                }
+            }
+            match step {
+                Ok(Step::Data(events)) => {
+                    for event in events {
+                        if send.send(Ok(emit(event))).await.is_err() {
+                            let _ = charge
+                                .settle("interrupted", codec.usage(), codec.estimate(&charge.route))
+                                .await;
+                            return;
+                        }
+                    }
+                }
+                Ok(Step::Done(events)) => {
+                    if charge
+                        .settle("completed", codec.usage(), codec.estimate(&charge.route))
+                        .await
+                        .is_err()
+                    {
+                        let _ = send
+                            .send(Err(io::Error::other("ledger settlement failed")))
+                            .await;
+                        return;
+                    }
+                    if let Some((slot, transcript)) = slot.zip(transcript) {
+                        state.cache.insert(
+                            slot.key,
+                            slot.ttl,
+                            &slot.route,
+                            HeaderValue::from_static("text/event-stream"),
+                            transcript.into(),
+                        );
+                    }
+                    for event in events {
+                        if send.send(Ok(emit(event))).await.is_err() {
+                            break;
+                        }
+                    }
+                    return;
+                }
+                Ok(Step::UpstreamError(event)) => {
+                    let _ = charge
+                        .settle(
+                            "provider_error",
+                            codec.usage(),
+                            codec.estimate(&charge.route),
+                        )
+                        .await;
+                    let _ = send
+                        .send(Ok(Event::default()
+                            .event(if named { name.as_str() } else { "error" })
+                            .data(event)))
+                        .await;
+                    return;
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = charge
+            .settle("interrupted", codec.usage(), codec.estimate(&charge.route))
+            .await;
+        let _ = send
+            .send(Err(io::Error::other("upstream stream interrupted")))
+            .await;
+    });
+    Sse::new(ReceiverStream::new(receive)).into_response()
+}

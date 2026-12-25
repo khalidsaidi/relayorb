@@ -1,7 +1,7 @@
 {
   "name": "@khalidsaidi/relayorb",
   "version": "0.0.0-dev",
-  "description": "Local LLM gateway for OpenAI and Claude with model routing, per-app rate limits, and spending budgets.",
+  "description": "Self-hosted LLM gateway for Claude Code, Codex and your apps, with per-user keys, hard budgets, fallbacks and a dashboard.",
   "keywords": [
     "mcp",
     "mcp-server",
