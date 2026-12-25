@@ -1,7 +1,7 @@
 //! The client-facing API: authentication, admission, and choosing which route to try next.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -35,6 +35,8 @@ pub struct Gateway {
     pub(super) credentials: Credentials,
     pub(super) ledger: Ledger,
     pub(super) client: reqwest::Client,
+    /// For replies that aren't streamed, which send nothing until they are complete.
+    pub(super) patient_client: reqwest::Client,
     pub(super) cooldowns: Cooldowns,
     pub(super) cache: Cache,
     #[cfg(test)]
@@ -80,21 +82,24 @@ impl Gateway {
                 Ok(digest)
             })
             .transpose()?;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(15))
-            // A reply that isn't streamed sends nothing until it is complete.
-            .read_timeout(Duration::from_secs(600))
-            .timeout(Duration::from_secs(3_600))
-            .build()?;
+        let client = |silence| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(silence))
+                .timeout(Duration::from_secs(3_600))
+                .build()
+        };
+        let (client, patient_client) = (client(300)?, client(600)?);
         Ok(Self {
             credentials: Credentials::load(&config, &client)?,
             keys,
             admin_key,
             ledger,
             client,
+            patient_client,
             cooldowns: Cooldowns::default(),
             cache: Cache::default(),
             config,
@@ -123,6 +128,7 @@ impl Gateway {
             credentials: Credentials::for_test(provider_keys),
             ledger,
             client: reqwest::Client::new(),
+            patient_client: reqwest::Client::new(),
             cooldowns: Cooldowns::default(),
             cache: Cache::default(),
             endpoints: None,
@@ -360,10 +366,27 @@ async fn run_request(
     let mut first_id: Option<String> = None;
     let mut failure: Option<Response> = None;
     let mut refusal: Option<(&str, &Route, &'static str, String)> = None;
-    let mut denied: Option<Admission> = None;
-    for (alias, route) in state.cooldowns.order(&state.config, &target) {
-        // A short budget moves a request within its pool. Fallbacks are for provider failures.
-        if denied.is_some() && failure.is_none() && !target.is_primary(alias) {
+    // A short budget moves a request to a cheaper route in its pool. Fallbacks are for provider
+    // failures, so they wait until one happens. A denial is recorded only once no route fits.
+    let mut last_chance = target.primary.len() == 1;
+    let mut too_dear: Option<(&str, &Route)> = None;
+    let mut waiting = Vec::new();
+    let mut queue = VecDeque::from(state.cooldowns.order(&state.config, &target));
+    loop {
+        let Some((alias, route)) = queue.pop_front() else {
+            if failure.is_some() && !waiting.is_empty() {
+                queue.extend(waiting.drain(..));
+                continue;
+            }
+            let Some(first) = too_dear.take().filter(|_| failure.is_none()) else {
+                break;
+            };
+            last_chance = true;
+            queue.push_back(first);
+            continue;
+        };
+        if too_dear.is_some() && failure.is_none() && !target.is_primary(alias) {
+            waiting.push((alias, route));
             continue;
         }
         let prepared = provider::prepare_for(api, value.clone(), route)
@@ -383,6 +406,19 @@ async fn run_request(
                 continue;
             }
         };
+        if !last_chance || failure.is_some() {
+            let (ledger, name, app) = (state.ledger.clone(), app_name.clone(), app.clone());
+            match database(move || ledger.fits(&name, &app, reserve)).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    if failure.is_none() {
+                        too_dear.get_or_insert((alias, route));
+                    }
+                    continue;
+                }
+                Err(_) => return failure.unwrap_or_else(|| internal(api)),
+            }
+        }
         for attempt in 0..=route.retries {
             if let Some(failed) = failure.take_if(|_| client.is_closed()) {
                 return failed;
@@ -402,10 +438,6 @@ async fn run_request(
                 Ok(Admission::Accepted(id)) => id,
                 // A cheaper fallback may still fit, so keep the provider's error and move on.
                 Ok(Admission::OverBudget(..)) if failure.is_some() => break,
-                Ok(over @ Admission::OverBudget(..)) => {
-                    denied.get_or_insert(over);
-                    break;
-                }
                 Ok(limited) => return denial(api, limited),
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
@@ -441,9 +473,6 @@ async fn run_request(
                 _ = tokio::time::sleep(wait) => {}
             }
         }
-    }
-    if let (None, Some(denied)) = (&failure, denied) {
-        return denial(api, denied);
     }
     match (failure, refusal) {
         (Some(failed), _) => failed,

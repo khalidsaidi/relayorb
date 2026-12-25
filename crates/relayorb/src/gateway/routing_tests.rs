@@ -103,6 +103,7 @@ async fn upstream(
         "odd" => {
             Json(json!({"error":{"message":"no answer"},"usage":chat["usage"]})).into_response()
         }
+        "quiet" => Json(json!({"choices":chat["choices"]})).into_response(),
         "busy" => overloaded.into_response(),
         "flaky" if seen == 1 => overloaded.into_response(),
         "flaky" => Json(chat).into_response(),
@@ -402,10 +403,7 @@ async fn an_attempt_with_unknown_cost_is_charged_and_limits_the_retry() {
     let response = gateway.chat("main").await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(gateway.servers(), ["crash"]);
-    assert_eq!(
-        gateway.outcomes(),
-        ["interrupted_estimate", "over_budget", "over_budget"]
-    );
+    assert_eq!(gateway.outcomes(), ["interrupted_estimate", "over_budget"]);
     let totals = gateway.ledger.totals("app").unwrap();
     assert_eq!(totals.held_micros, 0);
     assert!((2_000..=3_000).contains(&totals.spent_micros));
@@ -1274,6 +1272,43 @@ async fn a_short_budget_moves_a_request_to_a_cheaper_route_in_its_pool() {
     let denied = gateway.chat("only").await;
     assert_eq!(denied.status(), StatusCode::PAYMENT_REQUIRED);
     assert_eq!(gateway.servers(), ["good"]);
+    // Trying the expensive route first isn't recorded as a denial.
+    assert_eq!(gateway.outcomes(), ["completed", "over_budget"]);
+}
+
+#[tokio::test]
+async fn fallbacks_wait_for_a_failure_when_a_budget_is_short() {
+    let dear = json!({"prices":{"input_micros_per_million":900_000_000,
+        "output_micros_per_million":900_000_000}});
+    let gateway = Harness::start_with(
+        json!({"pools":{"pool":{"routes":{"dear":1,"down":1},"fallbacks":["spare"]}}}),
+        json!({"requests_per_minute":9,"allowed_routes":["pool"]}),
+        &[
+            ("dear", "openai", "good", dear),
+            ("down", "openai", "offline", json!({"retries":0})),
+            ("spare", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    // The second request finds `down` cooling, so it is ordered after the fallback.
+    for _ in 0..2 {
+        let response = gateway.chat("pool").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(header(&response, "x-relayorb-route"), "spare");
+    }
+    assert!(!gateway.outcomes().contains(&"over_budget".to_owned()));
+}
+
+#[tokio::test]
+async fn answers_without_usage_are_still_cached() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":9,"cache_ttl_seconds":60}),
+        &[("quiet", "openai", "quiet", json!({}))],
+    )
+    .await;
+    gateway.chat("quiet").await;
+    let again = gateway.chat("quiet").await;
+    assert_eq!(header(&again, "x-relayorb-cache"), "hit");
 }
 
 #[tokio::test]

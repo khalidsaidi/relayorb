@@ -61,6 +61,15 @@ pub struct Totals {
 }
 
 impl Totals {
+    fn remaining(&self, budget: i64, spent: i64) -> i128 {
+        i128::from(budget) - i128::from(spent) - i128::from(self.held_micros)
+    }
+
+    /// Something free, such as a cached answer, fits even an overdrawn budget.
+    fn fits(&self, budget: i64, spent: i64, reserve: i64) -> bool {
+        reserve <= 0 || self.remaining(budget, spent) >= i128::from(reserve)
+    }
+
     /// Each budget the app has, with what was spent in its period.
     pub fn budgets(&self, app: &App) -> impl Iterator<Item = (&'static str, i64, i64)> {
         [
@@ -228,6 +237,15 @@ impl Ledger {
         Ok(())
     }
 
+    /// Whether a reservation would fit right now, without making or recording one.
+    pub fn fits(&self, app_name: &str, app: &App, reserve: i64) -> Result<bool> {
+        let totals = totals(&self.connection(), app_name)?;
+        let fits = totals
+            .budgets(app)
+            .all(|(_, budget, spent)| totals.fits(budget, spent, reserve));
+        Ok(fits)
+    }
+
     /// Reserves funds for one provider attempt. The client's request counts toward the rate
     /// limit once, so attempts that name an earlier one in `retry_of` skip that check.
     pub fn admit(
@@ -257,23 +275,18 @@ impl Ledger {
         } else {
             Some(totals(&tx, app_name)?)
         };
-        let remaining = |totals: &Totals, budget: i64, spent: i64| {
-            i128::from(budget) - i128::from(spent) - i128::from(totals.held_micros)
-        };
         // The tightest budget decides, and it's the one a denial reports.
         let tightest = totals.as_ref().and_then(|totals| {
             totals
                 .budgets(app)
-                .min_by_key(|(_, budget, spent)| remaining(totals, *budget, *spent))
+                .min_by_key(|(_, budget, spent)| totals.remaining(*budget, *spent))
         });
         let exhausted = totals
             .as_ref()
             .zip(tightest)
             .and_then(|(totals, tightest)| {
                 let (period, budget, spent) = tightest;
-                // Something free, such as a cached answer, fits even an overdrawn budget.
-                (reserve > 0 && remaining(totals, budget, spent) < i128::from(reserve))
-                    .then_some(period)
+                (!totals.fits(budget, spent, reserve)).then_some(period)
             });
         let (decision, outcome, held) = if rate_limited {
             (Admission::RateLimited(id.clone()), "rate_limited", None)

@@ -298,6 +298,7 @@ async fn send(
     mut url: String,
     mut body: Value,
     client: &HeaderMap,
+    waits_for_whole_reply: bool,
 ) -> Result<reqwest::Response, SendError> {
     const NO_CREDENTIALS: SendError =
         SendError::NotSent("RelayOrb could not get credentials for the model provider.");
@@ -364,7 +365,12 @@ async fn send(
         eprintln!("relayorb gateway: {err}");
         return Err(NO_CREDENTIALS);
     }
-    let request = state.client.post(url).headers(headers).body(bytes);
+    let http = if waits_for_whole_reply {
+        &state.patient_client
+    } else {
+        &state.client
+    };
+    let request = http.post(url).headers(headers).body(bytes);
     request.send().await.map_err(|err| {
         if err.is_connect() {
             SendError::NotSent("RelayOrb could not complete the connection to the model provider.")
@@ -387,8 +393,13 @@ pub async fn count_tokens(
         "{}/count_tokens",
         endpoint(state, route, Api::Messages, false)
     );
-    let response = send(state, route, url, body, client).await.ok()?;
-    Some((response.status(), response.bytes().await.ok()?))
+    let counted = async {
+        let response = send(state, route, url, body, client, false).await.ok()?;
+        Some((response.status(), response.bytes().await.ok()?))
+    };
+    tokio::time::timeout(Duration::from_secs(60), counted)
+        .await
+        .ok()?
 }
 
 pub async fn attempt(
@@ -408,7 +419,8 @@ pub async fn attempt(
         })
     };
     let url = endpoint(state, &charge.route, api, prepared.stream);
-    let sent = send(state, &charge.route, url, prepared.body.clone(), client).await;
+    let body = prepared.body.clone();
+    let sent = send(state, &charge.route, url, body, client, !prepared.stream).await;
     let response = match sent {
         Ok(response) => response,
         Err(failure) => {
@@ -489,9 +501,14 @@ pub async fn attempt(
         }
     };
     let json = serde_json::from_slice::<Value>(&bytes).ok();
-    let answered = json
-        .as_ref()
-        .is_some_and(|value| value["error"].is_null() && value["status"] != "failed");
+    let answered = json.as_ref().is_some_and(|value| {
+        value["error"].is_null()
+            && value["status"] != "failed"
+            && (api == Api::Search
+                || ["choices", "content", "output", "data"]
+                    .iter()
+                    .any(|field| value[*field].is_array()))
+    });
     let usage = match (&json, api) {
         // This endpoint reports no usage, so the cost is the fee for each query sent.
         (Some(_), Api::Search) => status.is_success().then(|| Usage {
@@ -562,7 +579,7 @@ pub async fn attempt(
             bytes
         };
         let content_type = HeaderValue::from_static("application/json");
-        if let Some(slot) = slot.filter(|_| answered && usage.is_some()) {
+        if let Some(slot) = slot.filter(|_| answered) {
             state.cache.insert(
                 slot.key,
                 slot.ttl,

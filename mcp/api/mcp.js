@@ -61,7 +61,8 @@ function replayDenial({ receipt, budget_micros, requests_per_minute }) {
       requests_per_minute: rate,
     },
     admission_requirements_at_recorded_state: {
-      budget_micros: required.toString(),
+      // A free request fits whatever is left.
+      budget_micros: free ? receipt.budget_micros : required.toString(),
       requests_per_minute: receipt.requests_in_window + 1,
       ...(blocking.length === 0 ? {} : {
         other_budgets: blocking.map(other => ({ period: other.period, budget_micros: needs(other).toString() })),
@@ -156,7 +157,8 @@ function createServer() {
         input_micros_per_million: usdMicros.positive(),
         output_micros_per_million: usdMicros.positive(),
         cache_read_micros_per_million: usdMicros.optional(),
-        cache_write_micros_per_million: usdMicros.optional(),
+        cache_write_micros_per_million: usdMicros.optional()
+          .describe("For OpenAI models without one, supply 1.25 times this input rate."),
       }).optional().describe("The route’s long_context rates, which apply to the whole request past the threshold."),
       remaining_micros: usdMicros.optional().describe("Budget remaining after existing spend and holds, from relayorb gateway usage."),
     }),
