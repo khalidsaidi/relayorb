@@ -40,7 +40,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function GuidePage({ params }: Props) {
   const guide = getGuide((await params).slug);
   if (!guide) notFound();
-  const related = guides.filter(g => g.slug !== guide.slug).slice(0, 4);
+  const related = guides.filter(g => g.slug !== guide.slug && g.topic === guide.topic).slice(0, 4);
 
   return (
     <div className="relative min-h-screen text-slate-100">
@@ -110,7 +110,7 @@ export default async function GuidePage({ params }: Props) {
             <h2 className="text-xl font-semibold">Install RelayOrb</h2>
             <p className="mt-2 text-slate-300">
               Free and open source (Apache-2.0). A single binary for macOS, Linux, and Windows.
-              MCP recordings stay on your machine.
+              It runs on your machine, and so does its data.
             </p>
             <div className="mt-4 min-w-0">
               <CodeBlock title="macOS / Linux" code={installCommand} snippetId={`install_${guide.slug}`} />

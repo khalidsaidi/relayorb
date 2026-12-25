@@ -14,8 +14,10 @@ ledger is `~/.relayorb/gateway.db`.
 Answer from `latest_request` and `explanation`. Report the request ID and route
 when recorded, and include the provider HTTP status if available. A gateway
 denial happens before forwarding. Use `current_app_holds` to name any requests
-that still hold funds. A pending hold can settle on its own. An unresolved hold
-requires the owner to determine the provider charge before reconciliation.
+that still hold funds. A pending hold can settle on its own. Cancelled
+and interrupted requests settle with a high estimate, which the owner can
+correct with `relayorb gateway reconcile`. Only ledgers from v0.4.0 can hold an
+unresolved request, which needs the same command.
 
 The hold list reflects diagnosis time, so it cannot establish exactly which
 holds existed when an earlier request was denied. A missing or invalid app key

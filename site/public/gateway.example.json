@@ -11,19 +11,27 @@
   "routes": {
     "openai": {
       "provider": "openai",
-      "model": "gpt-5.4-mini-2026-03-17",
+      "model": "gpt-6-luna",
       "key_env": "OPENAI_API_KEY",
-      "context_tokens": 400000,
+      "context_tokens": 1050000,
       "max_output_tokens": 1024,
       "prices": {
-        "input_micros_per_million": 750000,
-        "output_micros_per_million": 4500000,
-        "cache_read_micros_per_million": 75000
+        "input_micros_per_million": 100000,
+        "output_micros_per_million": 500000,
+        "cache_read_micros_per_million": 10000,
+        "cache_write_micros_per_million": 125000,
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input_micros_per_million": 200000,
+          "output_micros_per_million": 750000,
+          "cache_read_micros_per_million": 20000,
+          "cache_write_micros_per_million": 250000
+        }
       }
     },
     "claude": {
       "provider": "anthropic",
-      "model": "claude-sonnet-5-5",
+      "model": "claude-sonnet-5-6",
       "key_env": "ANTHROPIC_API_KEY",
       "context_tokens": 1000000,
       "max_output_tokens": 1024,

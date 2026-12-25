@@ -6,8 +6,8 @@ import { breadcrumbs } from "@/lib/seo";
 
 type Row = Record<string, string>;
 
-const title = `RelayOrb test results: ${results.platforms.length} platforms, real MCP servers`;
-const description = `RelayOrb ${results.version} tested against 7 real MCP servers and 10 stress tests on Linux, macOS, and Windows, with the binary and the npm package. Includes bugs found and what is not tested yet.`;
+const title = "RelayOrb test results: live providers, agents and MCP servers";
+const description = `RelayOrb ${results.version} tested with live model providers, Claude Code and Codex, 7 real MCP servers and 10 stress tests. Includes bugs found and what is not tested yet.`;
 
 export const metadata: Metadata = {
   title: { absolute: title },
@@ -38,7 +38,7 @@ function Cell({ value }: { value: string }) {
   const tone =
     value === "pass" || /^\d+\/\d+/.test(value) && value.split(" ")[0].split("/")[0] === value.split(" ")[0].split("/")[1]
       ? "text-emerald-300"
-      : value === "skipped" || value === "-"
+      : value === "skipped" || value === "-" || value === "not live tested"
         ? "text-slate-500"
         : "text-rose-300";
   return <td className={`px-3 py-2 text-sm whitespace-nowrap ${tone}`}>{value}</td>;
@@ -86,8 +86,26 @@ export default function TestingPage() {
       <main className="mx-auto w-full max-w-5xl px-4 pt-10 pb-16 sm:px-8 sm:pt-16">
         <h1 className="text-3xl font-semibold sm:text-5xl">Test results</h1>
         <p className="mt-4 max-w-3xl text-lg text-slate-300">
-          RelayOrb <strong>{results.version}</strong>, tested {results.date} on {p.join(", ")}. Every number on
-          this page comes from the{" "}
+          What was tested, on which systems, and what wasn&apos;t.
+        </p>
+
+        <section className="mt-10">
+          <h2 className="text-2xl font-semibold">LLM gateway</h2>
+          <p className="mt-3 max-w-3xl text-slate-300">
+            RelayOrb {results.gateway.version}, tested by hand with paid requests on {results.gateway.date}, on Linux
+            x64. The automated tests, which use mock providers, run on Linux, macOS and Windows for every change.
+          </p>
+          <Table
+            head={["Test", "What was checked", "Result"]}
+            rows={results.gateway.tests}
+            keys={["test", "detail", "result"]}
+            status={1}
+          />
+        </section>
+
+        <h2 className="mt-14 text-3xl font-semibold">MCP recorder</h2>
+        <p className="mt-4 max-w-3xl text-slate-300">
+          RelayOrb {results.version}, tested {results.date} on {p.join(", ")}. The numbers below come from the{" "}
           <a className="text-cyan-200" href="https://github.com/khalidsaidi/relayorb/tree/main/tests/compat">
             compatibility suite
           </a>{" "}
@@ -99,12 +117,12 @@ export default function TestingPage() {
         </p>
 
         <section className="mt-10">
-          <h2 className="text-2xl font-semibold">Summary</h2>
+          <h3 className="text-2xl font-semibold">Summary</h3>
           <Table head={["", ...p]} rows={summaryRows} keys={["name", ...p]} status={p.length} />
         </section>
 
         <section className="mt-12">
-          <h2 className="text-2xl font-semibold">Real MCP servers</h2>
+          <h3 className="text-2xl font-semibold">Real MCP servers</h3>
           <p className="mt-3 max-w-3xl text-slate-300">Each server goes through every step:</p>
           <ul className="mt-3 list-disc space-y-1 pl-6 text-sm text-slate-300">
             {results.steps.map(s => (
@@ -127,7 +145,7 @@ export default function TestingPage() {
         </section>
 
         <section className="mt-12">
-          <h2 className="text-2xl font-semibold">Stress tests</h2>
+          <h3 className="text-2xl font-semibold">Stress tests</h3>
           <Table
             head={["Test", "What happened", ...p]}
             rows={results.stress as Row[]}
@@ -138,7 +156,7 @@ export default function TestingPage() {
         </section>
 
         <section className="mt-12">
-          <h2 className="text-2xl font-semibold">Real agents</h2>
+          <h3 className="text-2xl font-semibold">Real agents</h3>
           <Table
             head={["Agent", "Setup", "Result", "Date"]}
             rows={results.agents as Row[]}
@@ -149,7 +167,7 @@ export default function TestingPage() {
 
         {"findings" in results && results.findings.length > 0 && (
           <section className="mt-12">
-            <h2 className="text-2xl font-semibold">Compatibility notes</h2>
+            <h3 className="text-2xl font-semibold">Compatibility notes</h3>
             <p className="mt-1 text-sm text-slate-400">Found while testing agents. Not RelayOrb bugs.</p>
             <ul className="mt-3 list-disc space-y-2 pl-6 text-sm text-slate-300">
               {results.findings.map(x => (
@@ -163,7 +181,7 @@ export default function TestingPage() {
 
         {"soak" in results && results.soak && (
           <section className="mt-12">
-            <h2 className="text-2xl font-semibold">Soak test</h2>
+            <h3 className="text-2xl font-semibold">Soak test</h3>
             <p className="mt-3 max-w-3xl text-slate-300">
               One recording ({results.soak.relayorb}) kept busy for {results.soak.minutes} minutes: {results.soak.calls.toLocaleString("en-US")} calls
               ({results.soak.large_responses.toLocaleString("en-US")} with 200 KB responses,{" "}
@@ -180,7 +198,7 @@ export default function TestingPage() {
 
         <section className="mt-12 grid gap-6 md:grid-cols-2">
           <div className="rounded-2xl border border-slate-700/70 bg-slate-950/70 p-5">
-            <h2 className="text-xl font-semibold">Bugs this suite found</h2>
+            <h3 className="text-xl font-semibold">Bugs this suite found</h3>
             <p className="mt-1 text-sm text-slate-400">All fixed.</p>
             <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-slate-300">
               {results.fixed.map(x => (
@@ -191,7 +209,7 @@ export default function TestingPage() {
             </ul>
           </div>
           <div className="rounded-2xl border border-slate-700/70 bg-slate-950/70 p-5">
-            <h2 className="text-xl font-semibold">Not tested yet</h2>
+            <h3 className="text-xl font-semibold">Not tested yet</h3>
             <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-slate-300">
               {results.not_tested.map(x => (
                 <li key={x}>

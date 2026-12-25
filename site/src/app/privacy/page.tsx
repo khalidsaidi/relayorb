@@ -35,8 +35,14 @@ export default function PrivacyPage() {
         <h2 className="text-xl font-medium text-slate-100">RelayOrb CLI</h2>
         <p>
           The gateway sends admitted requests to the provider you configure. The provider processes
-          those requests under your provider account. The local gateway ledger stores request metadata,
-          usage and cost estimates. It omits provider keys, prompts and responses.
+          those requests under your provider account. The gateway ledger on your machine stores
+          key names, hashes of the keys you create, request metadata, usage and costs. It omits provider keys,
+          prompts and responses.
+        </p>
+        <p>
+          The response cache is off by default. If you turn it on, answers stay in the gateway&apos;s memory until
+          they expire or it stops. If you share a gateway, whoever holds its admin key can see each key&apos;s
+          spend and requests in the dashboard, without prompts or responses.
         </p>
         <p>
           The MCP recorder saves full tool messages locally. Recordings can include file contents

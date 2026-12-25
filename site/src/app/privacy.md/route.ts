@@ -8,7 +8,8 @@ Canonical source: https://relayorb.com/privacy
 
 ## RelayOrb CLI
 
-- The gateway sends requests to the provider selected in your configuration. The local ledger stores request metadata, usage and cost estimates. It omits provider keys, prompts and responses.
+- The gateway sends requests to the provider selected in your configuration. The gateway ledger on your machine stores key names, hashes of the keys you create, request metadata, usage and costs. It omits provider keys, prompts and responses.
+- The response cache is off by default. If you turn it on, answers stay in the gateway's memory until they expire or it stops. On a shared gateway, whoever holds the admin key can see each key's spend and requests, without prompts or responses.
 - The MCP recorder saves full tool messages locally. Review recordings before sharing because tool messages can contain file contents or secrets.
 
 ## Hosted MCP companion

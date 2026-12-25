@@ -30,9 +30,9 @@ export default async function Image({ params }: { params: Promise<{ slug: string
           RelayOrb guide
         </div>
         <div style={{ fontSize: 64, fontWeight: 700, lineHeight: 1.15, maxWidth: 1000 }}>
-          {guide?.h1 ?? "MCP guides"}
+          {guide?.h1 ?? "RelayOrb guides"}
         </div>
-        <div style={{ fontSize: 30, color: "#94a3b8" }}>relayorb.com · MCP recording and replay</div>
+        <div style={{ fontSize: 30, color: "#94a3b8" }}>relayorb.com · Open source</div>
       </div>
     ),
     size,

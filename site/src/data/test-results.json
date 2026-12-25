@@ -1,7 +1,68 @@
 {
-  "version": "0.3.3",
-  "date": "2026-10-06",
-  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/37536987910",
+  "gateway": {
+    "version": "0.5.0",
+    "date": "2026-12-25",
+    "tests": [
+      {
+        "test": "OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex",
+        "detail": "streamed and not streamed; recorded cost compared with the usage the provider reported, at its published prices",
+        "result": "pass"
+      },
+      {
+        "test": "Claude Code 2.1.358, default model",
+        "detail": "tool calls, streaming, web search, cancelled mid-request",
+        "result": "pass"
+      },
+      {
+        "test": "Codex 0.179.0, default model",
+        "detail": "tool calls, streaming, web search, cancelled mid-request",
+        "result": "pass"
+      },
+      {
+        "test": "80 concurrent requests, $0.02 budget",
+        "detail": "spent plus reserved peaked at $0.018535",
+        "result": "pass"
+      },
+      {
+        "test": "Killed with 29 requests in flight",
+        "detail": "the restarted gateway counted all of them against the budget",
+        "result": "pass"
+      },
+      {
+        "test": "Pool with one broken route",
+        "detail": "12 of 12 requests answered by the working route",
+        "result": "pass"
+      },
+      {
+        "test": "Docker image",
+        "detail": "started, answered paid requests, created and revoked a key",
+        "result": "pass"
+      },
+      {
+        "test": "Upgrade from v0.4.0",
+        "detail": "opened a v0.4.0 config and ledger and served from them",
+        "result": "pass"
+      },
+      {
+        "test": "Bedrock",
+        "detail": "no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server",
+        "result": "not live tested"
+      },
+      {
+        "test": "Claude on Vertex",
+        "detail": "the test project had no quota for Claude; checked against a mock server",
+        "result": "not live tested"
+      },
+      {
+        "test": "OpenRouter",
+        "detail": "no account was available; it uses the same code as Groq",
+        "result": "not live tested"
+      }
+    ]
+  },
+  "version": "0.5.0",
+  "date": "2026-12-25",
+  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51841660999",
   "platforms": [
     "Linux x64",
     "Linux arm64",
@@ -24,7 +85,7 @@
       "macOS x64 (Rosetta)": "10/10",
       "Windows x64": "9/9 (1 skipped)"
     },
-    "npm package (npx, 0.3.2)": {
+    "npm package (npx, 0.4.0)": {
       "Linux x64": "2/2",
       "Linux arm64": "2/2",
       "macOS arm64": "2/2",
@@ -144,7 +205,7 @@
   "stress": [
     {
       "test": "large_payload",
-      "detail": "5 MB response relayed, recorded, and replayed intact (0.10s through the proxy)",
+      "detail": "5 MB response relayed, recorded, and replayed intact (0.11s through the proxy)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -153,7 +214,7 @@
     },
     {
       "test": "long_session",
-      "detail": "2,000 sequential calls, all recorded (0.25 ms per round trip incl. client)",
+      "detail": "2,000 sequential calls, all recorded (0.35 ms per round trip incl. client)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -278,258 +339,258 @@
     }
   ],
   "soak": {
-    "relayorb": "relayorb 0.3.2",
-    "os": "Linux 6.6.87.2-microsoft-standard-WSL2 x86_64",
-    "date": "2026-10-06",
+    "relayorb": "relayorb 0.4.0",
+    "os": "Linux 7.0.0-1018-aws x86_64",
+    "date": "2026-12-15",
     "minutes": 60.0,
-    "calls": 167111,
-    "recorded_calls": 167111,
-    "large_responses": 3343,
-    "notifications": 84400,
-    "rss_mb_after_warmup": 9.9,
-    "rss_mb_end": 9.9,
-    "rss_growth_mb": 0.0,
-    "db_mb": 776.0,
+    "calls": 172215,
+    "recorded_calls": 172215,
+    "large_responses": 3445,
+    "notifications": 87000,
+    "rss_mb_after_warmup": 12.4,
+    "rss_mb_end": 12.9,
+    "rss_growth_mb": 0.5,
+    "db_mb": 799.7,
     "rss_samples": [
       [
         0.0,
-        6.9
+        8.7
       ],
       [
         1.0,
-        9.8
+        12.4
       ],
       [
         2.0,
-        9.8
+        12.4
       ],
       [
         3.0,
-        9.8
+        12.4
       ],
       [
         4.0,
-        9.9
+        12.4
       ],
       [
         5.0,
-        9.9
+        12.4
       ],
       [
         6.0,
-        9.9
+        12.4
       ],
       [
         7.0,
-        9.9
+        12.8
       ],
       [
         8.0,
-        9.9
+        12.8
       ],
       [
         9.0,
-        9.9
+        12.8
       ],
       [
         10.0,
-        9.9
+        12.8
       ],
       [
         11.0,
-        9.9
+        12.8
       ],
       [
         12.0,
-        9.9
+        12.8
       ],
       [
         13.0,
-        9.9
+        12.8
       ],
       [
         14.0,
-        9.9
+        12.8
       ],
       [
         15.0,
-        9.9
+        12.8
       ],
       [
         16.0,
-        9.9
+        12.8
       ],
       [
         17.0,
-        9.9
+        12.8
       ],
       [
         18.0,
-        9.9
+        12.9
       ],
       [
         19.0,
-        9.9
+        12.9
       ],
       [
         20.0,
-        9.9
+        12.9
       ],
       [
         21.0,
-        9.9
+        12.9
       ],
       [
         22.0,
-        9.9
+        12.9
       ],
       [
         23.0,
-        9.9
+        12.9
       ],
       [
         24.0,
-        9.9
+        12.9
       ],
       [
         25.0,
-        9.9
+        12.9
       ],
       [
         26.0,
-        9.9
+        12.9
       ],
       [
         27.0,
-        9.9
+        12.9
       ],
       [
         28.0,
-        9.9
+        12.9
       ],
       [
         29.0,
-        9.9
+        12.9
       ],
       [
         30.0,
-        9.9
+        12.9
       ],
       [
         31.0,
-        9.9
+        12.9
       ],
       [
         32.0,
-        9.9
+        12.9
       ],
       [
         33.0,
-        9.9
+        12.9
       ],
       [
         34.0,
-        9.9
+        12.9
       ],
       [
         35.0,
-        9.9
+        12.9
       ],
       [
         36.0,
-        9.9
+        12.9
       ],
       [
         37.0,
-        9.9
+        12.9
       ],
       [
         38.0,
-        9.9
+        12.9
       ],
       [
         39.0,
-        9.9
+        12.9
       ],
       [
         40.0,
-        9.9
+        12.9
       ],
       [
         41.0,
-        9.9
+        12.9
       ],
       [
         42.0,
-        9.9
+        12.9
       ],
       [
         43.0,
-        9.9
+        12.9
       ],
       [
         44.0,
-        9.9
+        12.9
       ],
       [
         45.0,
-        9.9
+        12.9
       ],
       [
         46.0,
-        9.9
+        12.9
       ],
       [
         47.0,
-        9.9
+        12.9
       ],
       [
         48.0,
-        9.9
+        12.9
       ],
       [
         49.0,
-        9.9
+        12.9
       ],
       [
         50.0,
-        9.9
+        12.9
       ],
       [
         51.0,
-        9.9
+        12.9
       ],
       [
         52.0,
-        9.9
+        12.9
       ],
       [
         53.0,
-        9.9
+        12.9
       ],
       [
         54.0,
-        9.9
+        12.9
       ],
       [
         55.0,
-        9.9
+        12.9
       ],
       [
         56.0,
-        9.9
+        12.9
       ],
       [
         57.0,
-        9.9
+        12.9
       ],
       [
         58.0,
-        9.9
+        12.9
       ],
       [
         59.0,
-        9.9
+        12.9
       ]
     ],
     "passed": true

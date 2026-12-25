@@ -132,7 +132,7 @@ function createServer() {
           apps: { [app_name]: { key_env: "RELAYORB_APP_KEY", allowed_routes: routes, requests_per_minute, budget_micros } },
           routes: selectedRoutes,
         },
-        next_step: "Save config locally and set the named environment variables in your shell. Check your provider model limits and prices, then run relayorb gateway serve --config relayorb.json.",
+        next_step: "Save config locally, for RelayOrb 0.5.0 or newer, and set the named environment variables in your shell. Check your provider model limits and prices, then run relayorb gateway serve --config relayorb.json.",
         source: exampleUrl,
       });
     } catch {

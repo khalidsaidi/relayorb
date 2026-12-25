@@ -107,7 +107,7 @@ python3 scripts/size_budget.py relayorb.json --app my-app=3
 
 ```text
 app my-app: lifetime budget 5000000 micros ($5.000000), spent 0, held 0
-  route openai: holds up to 379608 micros ($0.379608) per in-flight request
+  route openai: holds up to 263268 micros ($0.263268) per in-flight request
   route claude: holds up to 2510240 micros ($2.510240) per in-flight request
   admits 1 concurrent request(s) on its most expensive route (claude)
   concurrency 3 needs a budget of at least 7530720 micros ($7.530720): TOO SMALL by 2530720 micros
@@ -117,7 +117,7 @@ With `--prompt-bytes 8000`, the same app fits:
 
 ```text
 app my-app: lifetime budget 5000000 micros ($5.000000), spent 0, held 0
-  route openai: holds up to 14028 micros ($0.014028) per in-flight request
+  route openai: holds up to 1768 micros ($0.001768) per in-flight request
   route claude: holds up to 35360 micros ($0.035360) per in-flight request
   admits 141 concurrent request(s) on its most expensive route (claude)
   concurrency 3 needs a budget of at least 106080 micros ($0.106080): OK, 4893920 micros can be spent before this concurrency is denied

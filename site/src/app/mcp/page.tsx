@@ -27,6 +27,18 @@ export const metadata: Metadata = {
   title: "MCP recorder",
   description: "Record, inspect, replay, and compare real MCP tool calls.",
   alternates: { canonical: "/mcp" },
+  openGraph: {
+    url: "/mcp",
+    title: "MCP recorder | RelayOrb",
+    description: "Record, inspect, replay, and compare real MCP tool calls.",
+    images: ["/og-image.png"],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "MCP recorder | RelayOrb",
+    description: "Record, inspect, replay, and compare real MCP tool calls.",
+    images: ["/og-image.png"],
+  },
 };
 
 const homeFaq = [
@@ -367,7 +379,7 @@ export default function HomePage() {
             </p>
           </Reveal>
           <ul className="mt-6 grid gap-3 sm:grid-cols-2">
-            {guides.map(guide => (
+            {guides.filter(guide => guide.topic !== "gateway").map(guide => (
               <li key={guide.slug}>
                 <Link
                   href={`/guides/${guide.slug}`}

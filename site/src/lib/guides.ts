@@ -14,6 +14,8 @@ export type Faq = { q: string; a: string };
 
 export type Guide = {
   slug: string;
+  /** Guides are about MCP unless they say otherwise. */
+  topic?: "gateway";
   /** <title>, kept under ~60 characters. */
   title: string;
   h1: string;
@@ -29,6 +31,223 @@ export type Guide = {
 const fsServer = "npx -y @modelcontextprotocol/server-filesystem";
 
 export const guides: Guide[] = [
+  {
+    slug: "claude-code-spending-limit",
+    topic: "gateway",
+    title: "Claude Code spending limit: set a hard daily budget",
+    h1: "Set a hard spending limit for Claude Code",
+    description:
+      "Put a self-hosted gateway in front of Claude Code, give it a key with a daily or monthly budget, and see what each request costs.",
+    keywords: ["claude code spending limit", "claude code budget", "claude code cost", "claude code gateway", "ANTHROPIC_BASE_URL"],
+    intro:
+      "If you use Claude Code with an Anthropic API key, a long session can cost more than you planned. RelayOrb is a small gateway you run yourself. It checks each request against a budget before it reaches Anthropic and refuses what doesn't fit.",
+    sections: [
+      {
+        heading: "Start the gateway",
+        body: [
+          "With your Anthropic API key in the environment, quickstart writes relayorb.json with current Claude models and prices, prints a key with a $20 daily budget and serves on your own machine. Check the prices against your Anthropic account.",
+        ],
+        code: {
+          title: "Terminal",
+          code: `export ANTHROPIC_API_KEY=...
+npx @khalidsaidi/relayorb gateway quickstart`,
+        },
+      },
+      {
+        heading: "Choose your own budget",
+        body: [
+          "Leave the gateway running and create a key in another terminal. A key can have a daily, monthly and lifetime budget, and a request must fit all of them. Days and months follow UTC. The new key works at once.",
+        ],
+        code: {
+          title: "A key with two budgets",
+          code: `npx @khalidsaidi/relayorb gateway key create claude-code \\
+  --daily-usd 10 --monthly-usd 150`,
+        },
+      },
+      {
+        heading: "Point Claude Code at it",
+        body: [
+          "Set two environment variables, with the key you just created in RELAYORB_KEY. Tool calls, streaming and web search work with Claude Code's default settings.",
+        ],
+        code: {
+          title: "Terminal",
+          code: `ANTHROPIC_BASE_URL=http://127.0.0.1:8787 \\
+ANTHROPIC_AUTH_TOKEN=$RELAYORB_KEY claude`,
+        },
+      },
+      {
+        heading: "See what it spent",
+        body: [
+          "The usage command shows spend, what is still reserved and recent requests with their token counts and cost. Prompts and responses are never written to the ledger.",
+        ],
+        code: { title: "Terminal", code: "npx @khalidsaidi/relayorb gateway usage --app claude-code" },
+      },
+      {
+        heading: "Why the budget holds",
+        body: [
+          "Before each call, RelayOrb reserves the most it could cost, from the prompt size, the output limit and the allowed web searches. Parallel subagents each need their own reservation, so together they can't pass the limit. The actual cost replaces the reservation when Anthropic reports usage. This relies on the prices in your config being right.",
+        ],
+      },
+    ],
+    faq: [
+      {
+        q: "Does this work with a Claude Pro or Max subscription?",
+        a: "No. The gateway calls the API with an API key, which Anthropic bills by usage. A subscription has its own limits.",
+      },
+      {
+        q: "What happens when the budget runs out?",
+        a: "The gateway refuses the request with status 402 and says which budget was short. Raise it with relayorb gateway key update, or wait for the next day or month.",
+      },
+      {
+        q: "Are cancelled requests charged?",
+        a: "Yes. The provider may still bill the work it did. RelayOrb settles a cancelled request with a high estimate, and you can correct it with relayorb gateway reconcile.",
+      },
+    ],
+    updated: "2026-12-25",
+  },
+  {
+    slug: "codex-spending-limit",
+    topic: "gateway",
+    title: "Codex spending limit: a hard budget for OpenAI Codex",
+    h1: "Set a hard spending limit for Codex",
+    description:
+      "Route OpenAI Codex through a self-hosted gateway with a daily or monthly budget. Includes the config.toml settings and how to see the cost.",
+    keywords: ["codex spending limit", "codex budget", "codex cost", "codex model_provider", "codex config.toml base_url"],
+    intro:
+      "When Codex uses an OpenAI API key, every request is billed. RelayOrb is a small gateway you run yourself that gives Codex a key with a budget and refuses requests that don't fit it.",
+    sections: [
+      {
+        heading: "Start the gateway",
+        body: [
+          "With your OpenAI API key in the environment, quickstart writes relayorb.json with current models and prices, prints a key with a $20 daily budget and serves on your own machine. Check the prices against your OpenAI account.",
+        ],
+        code: {
+          title: "Terminal",
+          code: `export OPENAI_API_KEY=...
+npx @khalidsaidi/relayorb gateway quickstart`,
+        },
+      },
+      {
+        heading: "Add it to config.toml",
+        body: [
+          "Codex reads the key from RELAYORB_KEY, so set that to the key quickstart printed. The last line lets Codex keep using web search.",
+        ],
+        code: {
+          title: "~/.codex/config.toml",
+          code: `model_provider = "relayorb"
+
+[model_providers.relayorb]
+name = "RelayOrb"
+base_url = "http://127.0.0.1:8787/v1"
+env_key = "RELAYORB_KEY"
+wire_api = "responses"
+supports_standalone_web_search = true`,
+        },
+      },
+      {
+        heading: "Change the budget",
+        body: [
+          "Create a key with the budget you want, or change an existing one. Both take effect while the gateway runs.",
+        ],
+        code: {
+          title: "Terminal",
+          code: `npx @khalidsaidi/relayorb gateway key create codex --daily-usd 10
+npx @khalidsaidi/relayorb gateway key update codex --daily-usd 15
+npx @khalidsaidi/relayorb gateway usage --app codex`,
+        },
+      },
+    ],
+    faq: [
+      {
+        q: "Does this work when I sign in to Codex with ChatGPT?",
+        a: "No. The gateway calls the OpenAI API with an API key, which OpenAI bills by usage. A ChatGPT plan has its own limits.",
+      },
+      {
+        q: "Can I limit which models Codex uses?",
+        a: "Yes. Add --route with a model name when you create the key, once for each model it may use.",
+      },
+      {
+        q: "How do I go back?",
+        a: "Remove the model_provider line from config.toml.",
+      },
+    ],
+    updated: "2026-12-25",
+  },
+  {
+    slug: "team-llm-gateway",
+    topic: "gateway",
+    title: "Self-hosted LLM gateway for a small team",
+    h1: "Share one LLM gateway with a small team",
+    description:
+      "Run a self-hosted LLM gateway in Docker, give each teammate a key and a budget, and watch spend in a dashboard. No database server needed.",
+    keywords: ["self-hosted llm gateway", "llm gateway for teams", "llm proxy docker", "litellm alternative", "virtual keys"],
+    intro:
+      "Instead of handing out provider API keys, run one gateway that holds them. Each person or app gets a RelayOrb key with its own models and budget, which you can revoke at any time.",
+    sections: [
+      {
+        heading: "Run it in Docker",
+        body: [
+          "Choose an admin key and keep it safe. This publishes the gateway only on the server itself, for a TLS proxy to forward to. Config and spending data stay in the relayorb volume.",
+        ],
+        code: {
+          title: "On the server",
+          code: `export RELAYORB_ADMIN_KEY="$(openssl rand -hex 32)"
+docker run -d --name relayorb --restart unless-stopped \\
+  -p 127.0.0.1:8787:8787 -v relayorb:/data \\
+  -e OPENAI_API_KEY -e ANTHROPIC_API_KEY -e RELAYORB_ADMIN_KEY \\
+  ghcr.io/khalidsaidi/relayorb`,
+        },
+      },
+      {
+        heading: "Put TLS in front",
+        body: [
+          "RelayOrb speaks plain HTTP. Put a TLS proxy such as Caddy or nginx in front of it, or keep it on a private network. Let long streams through without buffering.",
+        ],
+        code: {
+          title: "Caddyfile",
+          code: `llm.example.com {
+  reverse_proxy 127.0.0.1:8787
+}`,
+        },
+      },
+      {
+        heading: "Give each person a key",
+        body: [
+          "Open /admin, sign in with the admin key and create keys there, or use the command line. A key is shown once and stored as a hash. Revoking it takes effect on the next request.",
+        ],
+        code: {
+          title: "On the server",
+          code: `docker exec relayorb relayorb gateway key create alice \\
+  --daily-usd 10 --monthly-usd 100
+docker exec relayorb relayorb gateway key revoke alice`,
+        },
+      },
+      {
+        heading: "Know the limits",
+        body: ["RelayOrb is built for one small team on one server. Look at a larger gateway such as LiteLLM if you need any of these:"],
+        list: [
+          "Several gateway instances sharing budgets",
+          "Single sign-on, audit logs or guardrails",
+          "Image, audio or batch endpoints, or providers without an OpenAI-compatible API",
+        ],
+      },
+    ],
+    faq: [
+      {
+        q: "Do I need PostgreSQL or Redis?",
+        a: "No. Keys, budgets and spend are in one SQLite file, which one gateway process uses at a time.",
+      },
+      {
+        q: "Can the admin read people's prompts?",
+        a: "Not in RelayOrb. The dashboard and ledger show who used which model, when, and the cost. Prompts and responses are not stored.",
+      },
+      {
+        q: "Which providers can it use?",
+        a: "OpenAI, Anthropic, Azure OpenAI, Amazon Bedrock, Google Vertex AI, and servers with a compatible API such as OpenRouter, Groq, vLLM or Ollama.",
+      },
+    ],
+    updated: "2026-12-25",
+  },
   {
     slug: "what-is-mcp",
     title: "What is MCP? What is an MCP server? (Plain-English guide)",

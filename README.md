@@ -186,26 +186,33 @@ The [GitHub Copilot plugin](plugins/relayorb-copilot) works in your own reposito
 <!-- tested:start -->
 ## Tested
 
-RelayOrb 0.5.0 was tested on December 25, 2026 with paid requests, and each recorded cost was compared with the usage the provider reported at its published prices.
+The gateway was tested with paid requests, and each recorded cost was compared with the usage the provider reported at its published prices.
 
 | Live test | Result |
 |---|---|
-| OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex | Passed, streaming and not |
-| Claude Code 2.1.358 and Codex 0.179.0, default models | Tool calls, streaming, web search and cancellation passed |
-| 80 concurrent requests against a $0.02 budget, and a forced kill with 29 in flight | Budget held |
-| Bedrock, Claude on Vertex, OpenRouter | **Not live tested.** No working account was available. Bedrock signing is checked against AWS's published test vector, and all three are tested against mock servers |
+| OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex | pass |
+| Claude Code 2.1.358, default model | pass |
+| Codex 0.179.0, default model | pass |
+| 80 concurrent requests, $0.02 budget | pass |
+| Killed with 29 requests in flight | pass |
+| Pool with one broken route | pass |
+| Docker image | pass |
+| Upgrade from v0.4.0 | pass |
+| Bedrock | **not live tested**: no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server |
+| Claude on Vertex | **not live tested**: the test project had no quota for Claude; checked against a mock server |
+| OpenRouter | **not live tested**: no account was available; it uses the same code as Groq |
 
-### Historical MCP results
+### MCP recorder
 
-RelayOrb 0.3.3 is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, crashes and kills, batches, unicode, and notification floods. They run on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64:
+RelayOrb 0.5.0 is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, crashes and kills, batches, unicode, and notification floods. They run on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64:
 
 | | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 0.3.2) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 0.4.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
-Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (167,111 calls) recorded every call with flat memory (9.9 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
+Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (172,215 calls) recorded every call with flat memory (12.9 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
 <!-- tested:end -->
 
 ## Install
