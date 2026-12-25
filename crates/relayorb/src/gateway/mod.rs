@@ -1,18 +1,28 @@
-//! Local request broker for model routing, rate limits and token budgets.
+//! Request broker for model routing, rate limits and token budgets.
 
+mod admin;
+mod balance;
+mod cache;
+mod cloud;
 mod config;
 mod http;
+mod keys;
 mod ledger;
 mod provider;
+mod quickstart;
+mod upstream;
 
-use std::{fs, path::PathBuf};
+use std::{
+    env, fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use clap::{Args, Subcommand};
-use serde::Serialize;
 
-use config::Config;
-use ledger::{Ledger, Totals};
+use config::{App, Config};
+use ledger::Ledger;
 
 #[derive(Args)]
 pub struct Command {
@@ -22,9 +32,29 @@ pub struct Command {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Serve OpenAI chat completions and Anthropic messages on a local address
+    /// Serve the OpenAI and Anthropic APIs, on this machine only unless told otherwise
     Serve {
         #[arg(long, default_value = "relayorb.json")]
+        config: PathBuf,
+        #[command(flatten)]
+        address: Address,
+    },
+    /// Set up routes and a first key from OPENAI_API_KEY and ANTHROPIC_API_KEY, then serve
+    Quickstart {
+        /// Written if it doesn't exist
+        #[arg(long, default_value = "relayorb.json")]
+        config: PathBuf,
+        #[command(flatten)]
+        address: Address,
+        /// Daily budget for the first key, in dollars
+        #[arg(long, default_value = "20", value_parser = parse_usd)]
+        daily_usd: i64,
+    },
+    /// Create, change, list or revoke keys while the gateway runs
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+        #[arg(long, default_value = "relayorb.json", global = true)]
         config: PathBuf,
     },
     /// Show app budgets and recent requests
@@ -53,7 +83,7 @@ enum Action {
         #[arg(long)]
         request_id: Option<String>,
     },
-    /// Settle an unresolved request using the provider's charge in USD micros
+    /// Correct an estimated or unresolved request to the provider's charge in USD micros
     Reconcile {
         request_id: String,
         #[arg(long)]
@@ -61,13 +91,103 @@ enum Action {
     },
 }
 
-#[derive(Serialize)]
-struct AppUsage<'a> {
-    app: &'a str,
-    budget_micros: i64,
-    spent_micros: i64,
-    reserved_micros: i64,
-    remaining_micros: i64,
+#[derive(Args)]
+struct Address {
+    /// Listen here instead of the config's address
+    #[arg(long)]
+    listen: Option<SocketAddr>,
+    /// Allow an address that other machines can reach
+    #[arg(long)]
+    allow_remote: bool,
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Create a key and print it once
+    Create {
+        name: String,
+        #[command(flatten)]
+        limits: Limits,
+        /// Stop accepting the key after this many days
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=36_500))]
+        expires_days: Option<u32>,
+    },
+    /// Change some of a key's limits, effective on its next request
+    Update {
+        name: String,
+        #[command(flatten)]
+        limits: Limits,
+    },
+    /// Stop accepting a key
+    Revoke { name: String },
+    /// Show every key with its limits and spending
+    List,
+}
+
+#[derive(Args)]
+struct Limits {
+    /// Route or pool the key may use (repeatable) [default when creating: all of them]
+    #[arg(long = "route", value_name = "ROUTE")]
+    routes: Vec<String>,
+    /// Requests allowed in any 60 seconds [default when creating: 60]
+    #[arg(long)]
+    rpm: Option<u32>,
+    /// Lifetime budget in dollars; 0 removes it
+    #[arg(long, value_parser = parse_usd)]
+    budget_usd: Option<i64>,
+    /// Budget for each UTC day in dollars; 0 removes it
+    #[arg(long, value_parser = parse_usd)]
+    daily_usd: Option<i64>,
+    /// Budget for each UTC month in dollars; 0 removes it
+    #[arg(long, value_parser = parse_usd)]
+    monthly_usd: Option<i64>,
+    /// Answer repeated identical requests from memory for this many seconds; 0 turns it off
+    #[arg(long)]
+    cache_ttl: Option<u32>,
+}
+
+impl Limits {
+    fn apply(self, app: &mut App) {
+        if !self.routes.is_empty() {
+            app.allowed_routes = self.routes;
+        }
+        app.requests_per_minute = self.rpm.unwrap_or(app.requests_per_minute);
+        app.cache_ttl_seconds = self.cache_ttl.unwrap_or(app.cache_ttl_seconds);
+        for (new, budget) in [
+            (self.budget_usd, &mut app.budget_micros),
+            (self.daily_usd, &mut app.daily_budget_micros),
+            (self.monthly_usd, &mut app.monthly_budget_micros),
+        ] {
+            if let Some(micros) = new {
+                *budget = (micros > 0).then_some(micros);
+            }
+        }
+    }
+}
+
+/// Reads dollars exactly, to the microdollar.
+fn parse_usd(text: &str) -> Result<i64> {
+    let digits = text.strip_prefix('$').unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let numeric = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    ensure!(
+        !whole.is_empty() && numeric(whole) && numeric(fraction) && fraction.len() <= 6,
+        "expected dollars, such as 5 or 2.50"
+    );
+    whole
+        .parse::<i64>()?
+        .checked_mul(1_000_000)
+        .and_then(|micros| micros.checked_add(format!("{fraction:0<6}").parse().ok()?))
+        .context("amount is too large")
+}
+
+fn all_routes(config: &Config) -> Vec<String> {
+    config
+        .pools
+        .keys()
+        .chain(config.routes.keys())
+        .cloned()
+        .collect()
 }
 
 fn usd(micros: i64) -> String {
@@ -87,7 +207,9 @@ fn explain_outcome(outcome: &str) -> &str {
         "provider_error" => "The provider returned an error. RelayOrb accounted for the reported usage.",
         "interrupted" => "The stream ended before completion. RelayOrb accounted for the reported usage.",
         "upstream_error" => "RelayOrb could not connect to the provider. Nothing was charged.",
-        "interrupted_estimate" => "The Claude stream ended early. RelayOrb charged the reported input and a high estimate of the output received.",
+        "interrupted_estimate" => "The request ended before the provider reported its usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
+        "completed_estimate" => "The provider reported no usable usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
+        "cached" => "RelayOrb answered from its response cache at no cost.",
         "unresolved" => "RelayOrb could not settle the request. Its reservation remains held until reconciliation.",
         "pending" => "The request is awaiting settlement and its reservation is held.",
         "completed" => "RelayOrb recorded this request as completed and settled its usage.",
@@ -97,32 +219,184 @@ fn explain_outcome(outcome: &str) -> &str {
     }
 }
 
+/// Resolves when the process is asked to stop, by Ctrl-C or by a service manager.
+async fn stop_signal() {
+    let interrupt = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = interrupt => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = interrupt.await;
+}
+
+/// Runs a gateway. `ready` runs once this process owns the ledger and its address, and may
+/// print the first key.
+async fn serve(
+    config: Config,
+    db: &Path,
+    admin_key: Option<String>,
+    ready: impl FnOnce(&Config, &Ledger, SocketAddr) -> Result<()>,
+) -> Result<()> {
+    let ledger = Ledger::open(db)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(db.with_extension("gateway.lock"))?;
+    lock.try_lock()
+        .context("another gateway is serving this ledger")?;
+    let server = http::Gateway::new(config, ledger.clone(), admin_key)?;
+    let listener = tokio::net::TcpListener::bind(server.config.listen)
+        .await
+        .with_context(|| format!("listen on {}", server.config.listen))?;
+    ledger.recover()?;
+    let address = listener.local_addr()?;
+    if server.config.apps.is_empty() && server.admin_key.is_none() && ledger.keys()?.is_empty() {
+        eprintln!(
+            "No keys exist yet. Create one with: relayorb gateway key create NAME --daily-usd 5"
+        );
+    }
+    ready(&server.config, &ledger, address)?;
+    eprintln!("RelayOrb gateway listening at http://{address}/v1");
+    if server.admin_key.is_some() {
+        eprintln!("Dashboard at http://{address}/admin");
+    }
+    if !address.ip().is_loopback() {
+        eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
+    }
+    axum::serve(listener, server.router())
+        .with_graceful_shutdown(stop_signal())
+        .await?;
+    Ok(())
+}
+
+fn first_key(config: &Config, ledger: &Ledger, daily: i64, address: SocketAddr) -> Result<()> {
+    if !config.apps.is_empty() || !ledger.keys()?.is_empty() {
+        return Ok(());
+    }
+    let app = App {
+        allowed_routes: all_routes(config),
+        requests_per_minute: 120,
+        daily_budget_micros: Some(daily),
+        ..App::default()
+    };
+    let key = admin::create_key(config, ledger, "default", &app, None)?;
+    let port = address.port();
+    eprintln!(
+        "\nYour key, shown only this once ({} a day):\n\n  {key}\n\n\
+         Claude Code:\n  ANTHROPIC_BASE_URL=http://127.0.0.1:{port} ANTHROPIC_AUTH_TOKEN={key} claude\n\n\
+         OpenAI SDKs:\n  OPENAI_BASE_URL=http://127.0.0.1:{port}/v1 OPENAI_API_KEY={key}\n",
+        usd(daily)
+    );
+    Ok(())
+}
+
+fn change_keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
+    let ledger = Ledger::open(db)?;
+    match action {
+        KeyAction::Create {
+            name,
+            limits,
+            expires_days,
+        } => {
+            let config = Config::read(config)?;
+            let mut app = App {
+                allowed_routes: all_routes(&config),
+                requests_per_minute: 60,
+                ..App::default()
+            };
+            limits.apply(&mut app);
+            let expires =
+                expires_days.map(|days| crate::store::now_ms() + i64::from(days) * 86_400_000);
+            let key = admin::create_key(&config, &ledger, &name, &app, expires)?;
+            eprintln!("Created {name}. The key is shown only this once:");
+            println!("{key}");
+        }
+        KeyAction::Update { name, limits } => {
+            let config = Config::read(config)?;
+            let Some(record) = ledger.keys()?.into_iter().find(|key| key.name == name) else {
+                bail!("no key named {name}");
+            };
+            let mut app = record.settings;
+            limits.apply(&mut app);
+            admin::update_key(&config, &ledger, &name, &app)?;
+            println!("Updated {name}");
+        }
+        KeyAction::Revoke { name } => {
+            ledger.revoke_key(&name)?;
+            println!("Revoked {name}");
+        }
+        KeyAction::List => {
+            for key in ledger.keys()? {
+                let totals = ledger.totals(&key.name)?;
+                let state = match (key.revoked_ms, key.expires_ms) {
+                    (Some(_), _) => "revoked".to_owned(),
+                    (None, Some(expires)) if expires <= crate::store::now_ms() => {
+                        "expired".to_owned()
+                    }
+                    (None, Some(expires)) => {
+                        format!("active until {} UTC", crate::show::format_utc(expires))
+                    }
+                    (None, None) => "active".to_owned(),
+                };
+                println!(
+                    "{}  {state}  {} rpm  routes {}",
+                    key.name,
+                    key.settings.requests_per_minute,
+                    key.settings.allowed_routes.join(",")
+                );
+                for (period, budget, spent) in totals.budgets(&key.settings) {
+                    println!("  {period}  {} of {}", usd(spent), usd(budget));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn run(command: Command, db: PathBuf) -> Result<()> {
     match command.action {
-        Action::Serve { config } => {
-            let config = Config::read(&config)?;
-            let listen = config.listen;
-            let ledger = Ledger::open(&db)?;
-            let lock = fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(db.with_extension("gateway.lock"))?;
-            lock.try_lock()
-                .context("another gateway is serving this ledger")?;
-            let server = http::Gateway::new(config, ledger.clone())?;
-            let listener = tokio::net::TcpListener::bind(listen).await?;
-            ledger.recover()?;
-            eprintln!(
-                "RelayOrb gateway listening at http://{}/v1",
-                listener.local_addr()?
-            );
-            axum::serve(listener, server.router())
-                .with_graceful_shutdown(async {
-                    let _ = tokio::signal::ctrl_c().await;
-                })
-                .await?;
+        Action::Serve { config, address } => {
+            let config = Config::read_with(&config, address.listen, address.allow_remote)?;
+            serve(config, &db, None, |_, _, _| Ok(())).await?;
         }
+        Action::Quickstart {
+            config,
+            address,
+            daily_usd,
+        } => {
+            let config = quickstart::load(&config, address.listen, address.allow_remote)?;
+            // Without a chosen admin key, make one that lasts until the gateway stops.
+            let chosen = env::var("RELAYORB_ADMIN_KEY")
+                .ok()
+                .filter(|key| !key.is_empty());
+            let generated =
+                (chosen.is_none() && config.admin_key_env.is_none()).then(keys::generate);
+            let shown = generated.clone();
+            serve(
+                config,
+                &db,
+                chosen.or(generated),
+                |config, ledger, address| {
+                    first_key(config, ledger, daily_usd, address)?;
+                    if let Some(key) = shown {
+                        eprintln!(
+                            "Admin key for the dashboard until this gateway stops:\n\n  {key}\n"
+                        );
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
+        }
+        Action::Key { action, config } => change_keys(action, &config, &db)?,
         Action::Usage {
             config,
             app,
@@ -130,30 +404,11 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             json,
         } => {
             let config = Config::read(&config)?;
-            if let Some(app) = &app {
-                anyhow::ensure!(config.apps.contains_key(app), "unknown app {app}");
-            }
             let ledger = Ledger::open(&db)?;
-            let mut summaries = Vec::new();
-            for (name, settings) in &config.apps {
-                if app.as_ref().is_some_and(|app| app != name) {
-                    continue;
-                }
-                let Totals {
-                    spent_micros,
-                    held_micros,
-                } = ledger.totals(name)?;
-                summaries.push(AppUsage {
-                    app: name,
-                    budget_micros: settings.budget_micros,
-                    spent_micros,
-                    reserved_micros: held_micros,
-                    remaining_micros: settings
-                        .budget_micros
-                        .saturating_sub(spent_micros)
-                        .saturating_sub(held_micros)
-                        .max(0),
-                });
+            let mut summaries = admin::summaries(&config, &ledger)?;
+            if let Some(app) = &app {
+                summaries.retain(|summary| summary.app == *app);
+                ensure!(!summaries.is_empty(), "unknown app {app}");
             }
             let requests = ledger.report(app.as_deref(), limit)?;
             if json {
@@ -165,10 +420,17 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                 );
             } else {
                 for row in summaries {
+                    let budgets: String = [
+                        ("budget", row.budget_micros),
+                        ("daily budget", row.daily_budget_micros),
+                        ("monthly budget", row.monthly_budget_micros),
+                    ]
+                    .into_iter()
+                    .filter_map(|(label, budget)| Some(format!("  {label} {}", usd(budget?))))
+                    .collect();
                     println!(
-                        "{}  budget {}  estimated spend {}  reserved {}  available {}",
+                        "{}{budgets}  estimated spend {}  reserved {}  available {}",
                         row.app,
-                        usd(row.budget_micros),
                         usd(row.spent_micros),
                         usd(row.reserved_micros),
                         usd(row.remaining_micros)
@@ -191,6 +453,9 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                             usage.cache_write.saturating_add(usage.cache_write_1h),
                             usage.output
                         );
+                        if usage.web_searches > 0 {
+                            println!("  Web searches  {}", usage.web_searches);
+                        }
                     }
                     if let Some(cost) = request.cost_micros {
                         println!("  Cost  {}", usd(cost));

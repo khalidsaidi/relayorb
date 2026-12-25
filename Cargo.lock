@@ -973,11 +973,13 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "clap",
  "eventsource-stream",
  "futures-util",
  "hex",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

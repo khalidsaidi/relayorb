@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
-    config::{digest, App, Config, Prices, Provider, Route, Usage},
+    config::{digest, App, Config, Usage},
     http::Gateway,
     ledger::Ledger,
 };
@@ -122,29 +122,11 @@ async fn mock(
     Sse::new(ReceiverStream::new(receive)).into_response()
 }
 
-fn route(provider: Provider) -> Route {
-    Route {
-        provider,
-        model: match provider {
-            Provider::Openai => "openai-test-model",
-            Provider::Anthropic => "claude-test-model",
-        }
-        .into(),
-        key_env: Some(provider.name().into()),
-        base_url: None,
-        retries: 0,
-        fallbacks: Vec::new(),
-        context_tokens: 100,
-        max_output_tokens: 10,
-        cache_prompt: false,
-        prices: Prices {
-            input_micros_per_million: 1_000_000,
-            output_micros_per_million: 2_000_000,
-            cache_read_micros_per_million: Some(500_000),
-            cache_write_micros_per_million: Some(2_000_000),
-            cache_write_1h_micros_per_million: None,
-        },
-    }
+fn route(provider: &str, model: &str) -> Value {
+    json!({"provider":provider,"model":model,"key_env":provider,"retries":0,
+        "context_tokens":100,"max_output_tokens":10,
+        "prices":{"input_micros_per_million":1_000_000,"output_micros_per_million":2_000_000,
+            "cache_read_micros_per_million":500_000,"cache_write_micros_per_million":2_000_000}})
 }
 
 async fn listener() -> (tokio::net::TcpListener, String) {
@@ -179,10 +161,11 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         (
             name.to_owned(),
             App {
-                key_env: name.to_owned(),
+                key_env: Some(name.to_owned()),
                 allowed_routes: aliases.into_iter().map(str::to_owned).collect(),
                 requests_per_minute: rate,
-                budget_micros: budget,
+                budget_micros: Some(budget),
+                ..App::default()
             },
         )
     })
@@ -194,14 +177,12 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
     let (gateway_socket, url) = listener().await;
     let mut gateway = Gateway::for_test(
         Config {
-            listen: gateway_socket.local_addr().unwrap(),
             apps,
-            routes: [
-                ("fast".into(), route(Provider::Openai)),
-                ("claude".into(), route(Provider::Anthropic)),
-            ]
-            .into_iter()
-            .collect(),
+            ..serde_json::from_value(json!({"routes":{
+                "fast":route("openai", "openai-test-model"),
+                "claude":route("anthropic", "claude-test-model"),
+            }}))
+            .unwrap()
         },
         ledger.clone(),
         keys,
@@ -376,7 +357,8 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
             cache_read: 4,
             cache_write: 3,
             cache_write_1h: 0,
-            output: 8
+            output: 8,
+            web_searches: 0
         }
     );
     assert_eq!(ledger.totals("client").unwrap().spent_micros, 58);
@@ -431,13 +413,13 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .into_iter()
         .find(|row| row.id == id)
         .unwrap();
-    assert_eq!(lost.outcome, "unresolved");
-    assert_eq!(reopened.totals("client").unwrap().held_micros, 220);
+    // The provider reported no usage, so the request is charged at its ceiling and holds nothing.
+    assert_eq!(lost.outcome, "interrupted_estimate");
+    assert_eq!(lost.cost_micros, Some(220));
+    assert_eq!(reopened.totals("client").unwrap().held_micros, 0);
     let (latest, holds) = Ledger::diagnose(&path, Some("client")).unwrap();
     assert_eq!(latest.unwrap().id, id);
-    assert_eq!(holds.len(), 1);
-    assert_eq!(holds[0].id, id);
-    assert_eq!(holds[0].outcome, "unresolved");
+    assert!(holds.is_empty());
     reopened.reconcile(&id, 15).unwrap();
     let totals = reopened.totals("client").unwrap();
     assert_eq!((totals.spent_micros, totals.held_micros), (102, 0));

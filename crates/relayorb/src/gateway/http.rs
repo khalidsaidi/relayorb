@@ -1,55 +1,85 @@
-use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
+//! The client-facing API: authentication, admission, and choosing which route to try next.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{ensure, Result};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{sse::Event, IntoResponse, Response, Sse},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
-use eventsource_stream::Eventsource;
-use futures_util::StreamExt;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot};
-use tokio_stream::wrappers::ReceiverStream;
+use tokio::sync::oneshot;
 
 use super::{
-    config::{self, Api, App, Config, Provider, Route, Usage},
+    admin,
+    balance::Cooldowns,
+    cache::{self, Cache},
+    config::{self, Api, App, Config, Provider, Route},
     ledger::{Admission, Ledger},
-    provider::{self, Step},
+    provider,
+    upstream::{self, CacheSlot, Charge, Credentials},
 };
 
 pub struct Gateway {
-    config: Config,
+    pub(super) config: Config,
     keys: BTreeMap<String, [u8; 32]>,
-    provider_keys: BTreeMap<String, HeaderValue>,
-    ledger: Ledger,
-    client: reqwest::Client,
+    pub(super) admin_key: Option<[u8; 32]>,
+    pub(super) credentials: Credentials,
+    pub(super) ledger: Ledger,
+    pub(super) client: reqwest::Client,
+    pub(super) cooldowns: Cooldowns,
+    pub(super) cache: Cache,
     #[cfg(test)]
     pub endpoints: Option<BTreeMap<&'static str, String>>,
 }
 
 impl Gateway {
-    pub fn new(config: Config, ledger: Ledger) -> Result<Self> {
+    /// `admin_key` overrides the one named in the config.
+    pub fn new(config: Config, ledger: Ledger, admin_key: Option<String>) -> Result<Self> {
         let mut keys = BTreeMap::new();
         for (name, app) in &config.apps {
-            let digest = config::digest(&config::secret(&app.key_env)?);
+            let variable = app.key_env.as_deref().unwrap_or_default();
+            let digest = config::digest(&config::secret(variable)?);
             ensure!(
                 !keys.values().any(|key| config::matches_key(key, &digest)),
                 "each app must have a distinct key"
             );
             keys.insert(name.clone(), digest);
         }
-        let mut provider_keys = BTreeMap::new();
-        for route in config.routes.values() {
-            if let Some(name) = &route.key_env {
-                let mut key = HeaderValue::from_str(&config::secret(name)?)?;
-                key.set_sensitive(true);
-                provider_keys.insert(name.clone(), key);
-            }
+        for key in ledger.keys()? {
+            ensure!(
+                !config.apps.contains_key(&key.name),
+                "{} is both an app in the config and a created key; rename the app",
+                key.name
+            );
         }
+        let admin_key = match (admin_key, &config.admin_key_env) {
+            (Some(key), _) => Some(key),
+            (None, Some(variable)) => Some(config::secret(variable)?),
+            (None, None) => None,
+        };
+        let admin_key = admin_key
+            .map(|key| {
+                ensure!(
+                    key.len() >= 32,
+                    "the admin key needs at least 32 characters"
+                );
+                let digest = config::digest(&key);
+                ensure!(
+                    !keys.values().any(|key| config::matches_key(key, &digest)),
+                    "the admin key must differ from every app key"
+                );
+                Ok(digest)
+            })
+            .transpose()?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -59,14 +89,23 @@ impl Gateway {
             .timeout(Duration::from_secs(600))
             .build()?;
         Ok(Self {
-            config,
+            credentials: Credentials::load(&config, &client)?,
             keys,
-            provider_keys,
+            admin_key,
             ledger,
             client,
+            cooldowns: Cooldowns::default(),
+            cache: Cache::default(),
+            config,
             #[cfg(test)]
             endpoints: None,
         })
+    }
+
+    #[cfg(test)]
+    pub fn with_admin_key(mut self, key: &str) -> Self {
+        self.admin_key = Some(config::digest(key));
+        self
     }
 
     #[cfg(test)]
@@ -79,109 +118,89 @@ impl Gateway {
         Self {
             config,
             keys: app_keys,
-            provider_keys,
+            admin_key: None,
+            credentials: Credentials::for_test(provider_keys),
             ledger,
             client: reqwest::Client::new(),
+            cooldowns: Cooldowns::default(),
+            cache: Cache::default(),
             endpoints: None,
         }
     }
 
-    fn endpoint(&self, route: &Route, api: Api) -> String {
-        #[cfg(test)]
-        if let Some(url) = self
-            .endpoints
-            .as_ref()
-            .filter(|_| route.base_url.is_none())
-            .and_then(|endpoints| endpoints.get(route.provider.name()))
-        {
-            return url.clone();
-        }
-        route.endpoint(api)
-    }
-
     pub fn router(self) -> Router {
-        Router::new()
+        let admin = self.admin_key.is_some();
+        let router = Router::new()
+            .route("/health", get(|| async { "ok" }))
             .route("/v1/models", get(models))
             .route("/v1/chat/completions", post(complete))
             .route("/v1/responses", post(responses))
             .route("/v1/embeddings", post(embeddings))
             .route("/v1/messages", post(messages))
-            .route("/v1/messages/count_tokens", post(count_tokens))
-            .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
-            .with_state(Arc::new(self))
-    }
-
-    /// Builds a provider request with the route's credential and the client's Anthropic headers.
-    fn request(&self, route: &Route, url: String, client: &HeaderMap) -> reqwest::RequestBuilder {
-        // Anthropic SDKs mark beta requests in the query as well as the header.
-        let beta = route.provider == Provider::Anthropic && client.contains_key("anthropic-beta");
-        let mut request = self.client.post(if beta {
-            format!("{url}?beta=true")
+            .route("/v1/messages/count_tokens", post(count_tokens));
+        let state = Arc::new(self);
+        let router = if admin {
+            router.merge(admin::router(state.clone()))
         } else {
-            url
-        });
-        let key = route.key_env.as_ref().map(|name| &self.provider_keys[name]);
-        match route.provider {
-            Provider::Openai => {
-                if let Some(key) = key {
-                    let mut value = HeaderValue::from_bytes(&[b"Bearer ", key.as_bytes()].concat())
-                        .expect("validated provider key");
-                    value.set_sensitive(true);
-                    request = request.header(header::AUTHORIZATION, value);
-                }
-            }
-            Provider::Anthropic => {
-                if let Some(key) = key {
-                    request = request.header("x-api-key", key);
-                }
-                let mut forwarded = HeaderMap::new();
-                for (name, value) in client {
-                    if name.as_str().starts_with("anthropic-") {
-                        forwarded.append(name, value.clone());
-                    }
-                }
-                forwarded
-                    .entry("anthropic-version")
-                    .or_insert(HeaderValue::from_static("2023-06-01"));
-                request = request.headers(forwarded);
-            }
-        }
-        request
-    }
-
-    fn app(&self, headers: &HeaderMap) -> Option<(&str, &App)> {
-        // Anthropic clients may send the app key in x-api-key instead.
-        let token = if let Some(header) = headers.get(header::AUTHORIZATION) {
-            let (scheme, token) = header.to_str().ok()?.split_once(' ')?;
-            scheme.eq_ignore_ascii_case("bearer").then_some(token)?
-        } else {
-            headers.get("x-api-key")?.to_str().ok()?
+            router
         };
-        if token.is_empty() {
-            return None;
-        }
-        let actual = config::digest(token);
-        self.keys
+        router
+            .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+            .with_state(state)
+    }
+
+    /// Finds the app that a request's key belongs to.
+    async fn app(&self, headers: &HeaderMap) -> Result<Option<(String, App)>> {
+        let Some(actual) = sent_key(headers) else {
+            return Ok(None);
+        };
+        if let Some((name, _)) = self
+            .keys
             .iter()
             .find(|(_, key)| config::matches_key(key, &actual))
-            .map(|(name, _)| (name.as_str(), &self.config.apps[name]))
+        {
+            return Ok(Some((name.clone(), self.config.apps[name].clone())));
+        }
+        let ledger = self.ledger.clone();
+        database(move || ledger.authenticate(&actual)).await
     }
 }
 
+/// The digest of the key a client sent. Anthropic clients may use x-api-key.
+pub(super) fn sent_key(headers: &HeaderMap) -> Option<[u8; 32]> {
+    let token = if let Some(header) = headers.get(header::AUTHORIZATION) {
+        let (scheme, token) = header.to_str().ok()?.split_once(' ')?;
+        scheme.eq_ignore_ascii_case("bearer").then_some(token)?
+    } else {
+        headers.get("x-api-key")?.to_str().ok()?
+    };
+    (!token.is_empty()).then(|| config::digest(token))
+}
+
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
+const MAX_COOLDOWN: Duration = Duration::from_secs(600);
 
 async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
-    let Some((_, app)) = state.app(&headers) else {
-        return unauthorized(Api::Chat);
+    let app = match state.app(&headers).await {
+        Ok(Some((_, app))) => app,
+        Ok(None) => return unauthorized(Api::Chat),
+        Err(_) => return internal(Api::Chat),
     };
     let mut models = BTreeMap::new();
     for alias in &app.allowed_routes {
-        let route = &state.config.routes[alias];
-        for id in [alias, &route.model] {
-            models.insert(
-                id,
-                json!({"id":id,"object":"model","created":0,"owned_by":route.provider.name()}),
-            );
+        let routes: BTreeSet<&String> = match state.config.pools.get(alias) {
+            Some(pool) => pool.routes.keys().collect(),
+            None => [alias].into(),
+        };
+        for route in routes
+            .into_iter()
+            .filter_map(|name| state.config.routes.get(name))
+        {
+            for id in [alias, &route.model] {
+                models.entry(id).or_insert_with(|| {
+                    json!({"id":id,"object":"model","created":0,"owned_by":route.provider.name()})
+                });
+            }
         }
     }
     Json(json!({"object":"list","data":models.into_values().collect::<Vec<_>>()})).into_response()
@@ -223,10 +242,12 @@ async fn count_tokens(
     body: Bytes,
 ) -> Response {
     let api = Api::Messages;
-    let Some((_, app)) = state.app(&headers) else {
-        return unauthorized(api);
+    let app = match state.app(&headers).await {
+        Ok(Some((_, app))) => app,
+        Ok(None) => return unauthorized(api),
+        Err(_) => return internal(api),
     };
-    let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(value) = serde_json::from_slice::<Value>(&body) else {
         return error(
             api,
             StatusCode::BAD_REQUEST,
@@ -234,9 +255,9 @@ async fn count_tokens(
             "Expected a JSON request body.",
         );
     };
-    let Some((_, route)) = value["model"]
+    let Some(target) = value["model"]
         .as_str()
-        .and_then(|model| state.config.route(app, model))
+        .and_then(|model| state.config.target(&app, model))
     else {
         return error(
             api,
@@ -245,34 +266,27 @@ async fn count_tokens(
             "This app cannot use that model or route.",
         );
     };
-    if route.provider != Provider::Anthropic
-        || provider::target_messages(&mut value, route).is_err()
-    {
+    let route = target
+        .primary
+        .iter()
+        .filter_map(|(name, _)| state.config.routes.get(*name))
+        .find(|route| route.provider == Provider::Anthropic);
+    let Some(route) = route else {
         return error(
             api,
-            StatusCode::BAD_REQUEST,
+            StatusCode::NOT_FOUND,
             "unsupported_request",
             "Token counting requires a route with the anthropic provider.",
         );
-    }
-    let url = format!("{}/count_tokens", state.endpoint(route, api));
-    let sent = state
-        .request(route, url, &headers)
-        .json(&value)
-        .send()
-        .await;
-    let (status, bytes) = match sent {
-        Ok(response) => (response.status(), response.bytes().await),
-        Err(err) => (StatusCode::BAD_GATEWAY, Err(err)),
     };
-    match bytes {
-        Ok(bytes) => (
+    match upstream::count_tokens(&state, route, value, &headers).await {
+        Some((status, bytes)) => (
             status,
             [(header::CONTENT_TYPE, "application/json")],
             Body::from(bytes),
         )
             .into_response(),
-        Err(_) => error(
+        None => error(
             api,
             StatusCode::BAD_GATEWAY,
             "upstream_connection",
@@ -288,14 +302,16 @@ async fn run_request(
     api: Api,
     mut client: oneshot::Sender<()>,
 ) -> Response {
-    let Some((app_name, app)) = state.app(&headers) else {
-        return unauthorized(api);
+    let (app_name, app) = match state.app(&headers).await {
+        Ok(Some(app)) => app,
+        Ok(None) => return unauthorized(api),
+        Err(_) => return internal(api),
     };
     let Ok(value) = serde_json::from_slice::<Value>(&body) else {
         return reject(
             &state.ledger,
             api,
-            app_name,
+            &app_name,
             None,
             StatusCode::BAD_REQUEST,
             "invalid_json",
@@ -307,7 +323,7 @@ async fn run_request(
         return reject(
             &state.ledger,
             api,
-            app_name,
+            &app_name,
             None,
             StatusCode::BAD_REQUEST,
             "missing_model",
@@ -315,11 +331,11 @@ async fn run_request(
         )
         .await;
     };
-    let Some((alias, route)) = state.config.route(app, model) else {
+    let Some(target) = state.config.target(&app, model) else {
         return reject(
             &state.ledger,
             api,
-            app_name,
+            &app_name,
             None,
             StatusCode::FORBIDDEN,
             "route_denied",
@@ -328,115 +344,71 @@ async fn run_request(
         .await;
     };
 
-    let fallbacks = route
-        .fallbacks
-        .iter()
-        .map(|name| (name.as_str(), &state.config.routes[name]));
+    let cache_slot = cache_slot(&app_name, &app, api, &headers, &value);
+    if let Some(slot) = &cache_slot {
+        if let Some(entry) = state.cache.get(&slot.key) {
+            return serve_cached(&state, api, &app_name, &app, entry).await;
+        }
+    }
+
     let mut first_id: Option<String> = None;
     let mut failure: Option<Response> = None;
-    for (alias, route) in std::iter::once((alias, route)).chain(fallbacks) {
-        let prepared = match provider::prepare_for(api, value.clone(), route) {
+    let mut refusal: Option<(&str, &Route, &'static str, String)> = None;
+    for (alias, route) in state.cooldowns.order(&state.config, &target) {
+        let prepared = provider::prepare_for(api, value.clone(), route)
+            .map_err(|err| ("unsupported_request", err.to_string()))
+            .and_then(|prepared| match route.prices.reserve(prepared.demand) {
+                Ok(reserve) => Ok((prepared, reserve)),
+                Err(_) => Err((
+                    "unpriced_request",
+                    "Cannot reserve a reliable upper cost for this request.".to_owned(),
+                )),
+            });
+        let (prepared, reserve) = match prepared {
             Ok(prepared) => prepared,
-            // A fallback that can't express this request is skipped.
-            Err(_) if failure.is_some() => continue,
-            Err(err) => {
-                return reject(
-                    &state.ledger,
-                    api,
-                    app_name,
-                    Some((alias, route)),
-                    StatusCode::BAD_REQUEST,
-                    "unsupported_request",
-                    &err.to_string(),
-                )
-                .await
-            }
-        };
-        let Ok(reserve) =
-            route
-                .prices
-                .reserve(prepared.input_ceiling, prepared.max_output, prepared.cache)
-        else {
-            if failure.is_some() {
+            // Another route may be able to express this request.
+            Err((code, message)) => {
+                refusal.get_or_insert((alias, route, code, message));
                 continue;
             }
-            return reject(
-                &state.ledger,
-                api,
-                app_name,
-                Some((alias, route)),
-                StatusCode::BAD_REQUEST,
-                "unpriced_request",
-                "Cannot reserve a reliable upper cost for this request.",
-            )
-            .await;
         };
         for attempt in 0..=route.retries {
             if let Some(failed) = failure.take_if(|_| client.is_closed()) {
                 return failed;
             }
             // Every attempt reserves its own funds, so a retry can't exceed the budget.
-            let admission = {
-                let (retry_of, app_name, app, alias, route, ledger) = (
-                    first_id.clone(),
-                    app_name.to_owned(),
-                    app.clone(),
-                    alias.to_owned(),
-                    route.clone(),
-                    state.ledger.clone(),
-                );
-                database(move || {
-                    ledger.admit(
-                        retry_of.as_deref(),
-                        &app_name,
-                        &app,
-                        &alias,
-                        &route,
-                        reserve,
-                    )
-                })
-                .await
-            };
+            let admission = admit(
+                &state.ledger,
+                first_id.clone(),
+                &app_name,
+                &app,
+                alias,
+                route,
+                reserve,
+            )
+            .await;
             let id = match admission {
                 Ok(Admission::Accepted(id)) => id,
-                Ok(Admission::RateLimited(id)) => {
-                    let mut response = error(
-                        api,
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "rate_limited",
-                        "This app has reached its requests-per-minute limit.",
-                    );
-                    response
-                        .headers_mut()
-                        .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
-                    return with_request_id(response, &id);
-                }
-                Ok(Admission::OverBudget(id)) => {
-                    // A cheaper fallback may still fit, so keep the provider's error and move on.
-                    if failure.is_some() {
-                        break;
-                    }
-                    return with_request_id(
-                        error(api, StatusCode::PAYMENT_REQUIRED, "over_budget",
-                            "This app's remaining budget cannot cover the request and its outstanding reservations."),
-                        &id,
-                    );
-                }
+                // A cheaper fallback may still fit, so keep the provider's error and move on.
+                Ok(Admission::OverBudget(..)) if failure.is_some() => break,
+                Ok(denied) => return denial(api, denied),
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
             first_id.get_or_insert_with(|| id.clone());
-            let charge = Charge {
-                ledger: state.ledger.clone(),
-                id: id.clone(),
-                route: route.clone(),
+            let charge = Charge::new(
+                state.ledger.clone(),
+                id.clone(),
+                route.clone(),
                 reserve,
-            };
-            let attempted = upstream(&state, &headers, api, &prepared, charge).await;
-            let mut response = with_request_id(attempted.response, &id);
-            if let Ok(name) = HeaderValue::from_str(alias) {
-                response.headers_mut().insert("x-relayorb-route", name);
-            }
+                prepared.demand,
+            );
+            let slot = cache_slot.clone().map(|slot| slot.for_route(alias));
+            let attempted = upstream::attempt(&state, &headers, api, &prepared, charge, slot).await;
+            let response = with_route(with_request_id(attempted.response, &id), alias);
             let Some(retry) = attempted.retry else {
+                if response.status().is_success() {
+                    state.cooldowns.clear(alias);
+                }
                 return response;
             };
             failure = Some(response);
@@ -444,6 +416,9 @@ async fn run_request(
                 .after
                 .unwrap_or(Duration::from_millis(500 * (1 << attempt)));
             if attempt == route.retries || !retry.same_route || wait > MAX_RETRY_WAIT {
+                let cooldown = Duration::from_secs(route.cooldown_seconds.into());
+                let wanted = retry.after.unwrap_or_default().min(MAX_COOLDOWN);
+                state.cooldowns.start(alias, cooldown.max(wanted));
                 break;
             }
             tokio::select! {
@@ -452,73 +427,156 @@ async fn run_request(
             }
         }
     }
-    failure.unwrap_or_else(|| internal(api))
+    match (failure, refusal) {
+        (Some(failed), _) => failed,
+        (None, Some((alias, route, code, message))) => {
+            reject(
+                &state.ledger,
+                api,
+                &app_name,
+                Some((alias, route)),
+                StatusCode::BAD_REQUEST,
+                code,
+                &message,
+            )
+            .await
+        }
+        (None, None) => internal(api),
+    }
 }
 
-fn with_request_id(mut response: Response, id: &str) -> Response {
-    if let Ok(id) = HeaderValue::from_str(id) {
-        response.headers_mut().insert("x-relayorb-request-id", id);
+async fn admit(
+    ledger: &Ledger,
+    retry_of: Option<String>,
+    app_name: &str,
+    app: &App,
+    alias: &str,
+    route: &Route,
+    reserve: i64,
+) -> Result<Admission> {
+    let (ledger, app_name, app, alias, route) = (
+        ledger.clone(),
+        app_name.to_owned(),
+        app.clone(),
+        alias.to_owned(),
+        route.clone(),
+    );
+    database(move || {
+        ledger.admit(
+            retry_of.as_deref(),
+            &app_name,
+            &app,
+            &alias,
+            &route,
+            reserve,
+        )
+    })
+    .await
+}
+
+fn denial(api: Api, admission: Admission) -> Response {
+    match admission {
+        Admission::OverBudget(id, period) => with_request_id(
+            error(
+                api,
+                StatusCode::PAYMENT_REQUIRED,
+                "over_budget",
+                &format!(
+                    "This app's remaining {period} budget cannot cover the request and its outstanding reservations."
+                ),
+            ),
+            &id,
+        ),
+        Admission::RateLimited(id) | Admission::Accepted(id) => {
+            let mut response = error(
+                api,
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "This app has reached its requests-per-minute limit.",
+            );
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+            with_request_id(response, &id)
+        }
+    }
+}
+
+/// Decides whether a request may be answered from memory and remembered there.
+fn cache_slot(
+    app_name: &str,
+    app: &App,
+    api: Api,
+    headers: &HeaderMap,
+    value: &Value,
+) -> Option<CacheSlot> {
+    let bypass = headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("no-cache") || value.contains("no-store"));
+    // A conversation changes on the provider's side with every request.
+    if app.cache_ttl_seconds == 0 || bypass || !value["conversation"].is_null() {
+        return None;
+    }
+    let beta = headers
+        .get_all("anthropic-beta")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(CacheSlot {
+        key: cache::key(app_name, api, &beta, value),
+        ttl: Duration::from_secs(app.cache_ttl_seconds.into()),
+        route: String::new(),
+    })
+}
+
+/// Answers from memory. The request still counts toward the rate limit, and costs nothing.
+async fn serve_cached(
+    state: &Gateway,
+    api: Api,
+    app_name: &str,
+    app: &App,
+    entry: cache::Entry,
+) -> Response {
+    let Some(route) = state.config.routes.get(&entry.route) else {
+        return internal(api);
+    };
+    let id = match admit(&state.ledger, None, app_name, app, &entry.route, route, 0).await {
+        Ok(Admission::Accepted(id)) => id,
+        Ok(denied) => return denial(api, denied),
+        Err(_) => return internal(api),
+    };
+    let (ledger, settled) = (state.ledger.clone(), id.clone());
+    if database(move || ledger.finish(&settled, "cached", None, Some(0)))
+        .await
+        .is_err()
+    {
+        return internal(api);
+    }
+    let mut response = Response::new(Body::from(entry.body));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, entry.content_type);
+    headers.insert("x-relayorb-cache", HeaderValue::from_static("hit"));
+    with_route(with_request_id(response, &id), &entry.route)
+}
+
+fn with_request_id(response: Response, id: &str) -> Response {
+    with_header(response, "x-relayorb-request-id", id)
+}
+
+fn with_route(response: Response, alias: &str) -> Response {
+    with_header(response, "x-relayorb-route", alias)
+}
+
+fn with_header(mut response: Response, name: &'static str, value: &str) -> Response {
+    if let Ok(value) = HeaderValue::from_str(value) {
+        response.headers_mut().insert(name, value);
     }
     response
 }
 
-#[derive(Clone)]
-struct Charge {
-    ledger: Ledger,
-    id: String,
-    route: Route,
-    reserve: i64,
-}
-
-impl Charge {
-    async fn settle(self, outcome: &'static str, usage: Option<Usage>) -> Result<()> {
-        let cost = usage.and_then(|usage| self.route.prices.cost(usage).ok());
-        let outcome = match cost {
-            Some(amount) if amount > self.reserve => "over_reservation",
-            Some(_) => outcome,
-            None => "unresolved",
-        };
-        database(move || self.ledger.finish(&self.id, outcome, usage, cost)).await
-    }
-
-    async fn not_charged(self, outcome: &'static str) -> Result<()> {
-        database(move || self.ledger.finish(&self.id, outcome, None, Some(0))).await
-    }
-
-    /// Settles a stream that ended early from its final usage, or from an estimate.
-    async fn interrupted(self, outcome: &'static str, codec: &provider::Stream) -> Result<()> {
-        match (codec.usage(), codec.estimate()) {
-            (None, Some(estimate)) => self.settle("interrupted_estimate", Some(estimate)).await,
-            (usage, _) => self.settle(outcome, usage).await,
-        }
-    }
-
-    async fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {
-        let field = match self.route.provider {
-            Provider::Openai => "x-request-id",
-            Provider::Anthropic => "request-id",
-        };
-        let upstream_id = headers
-            .get(field)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| {
-                value.len() <= 128
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-            })
-            .map(str::to_owned);
-        let charge = self.clone();
-        database(move || {
-            charge
-                .ledger
-                .note_provider(&charge.id, status.as_u16(), upstream_id.as_deref())
-        })
-        .await
-    }
-}
-
-async fn database<T: Send + 'static>(
+pub(super) async fn database<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let result = tokio::task::spawn_blocking(operation).await?;
@@ -526,252 +584,6 @@ async fn database<T: Send + 'static>(
         eprintln!("relayorb gateway: ledger operation failed");
     }
     result
-}
-
-struct Attempt {
-    response: Response,
-    /// Set when the failure is temporary and another attempt could succeed.
-    retry: Option<Retry>,
-}
-
-struct Retry {
-    after: Option<Duration>,
-    same_route: bool,
-}
-
-impl From<Response> for Attempt {
-    fn from(response: Response) -> Self {
-        Self {
-            response,
-            retry: None,
-        }
-    }
-}
-
-fn retryable(status: StatusCode, headers: &HeaderMap) -> Option<Retry> {
-    if !matches!(
-        status.as_u16(),
-        408 | 409 | 429 | 500 | 502 | 503 | 504 | 529
-    ) {
-        return None;
-    }
-    let header = |name| {
-        headers
-            .get(name)
-            .and_then(|value: &HeaderValue| value.to_str().ok())
-    };
-    Some(Retry {
-        after: header("retry-after")
-            .and_then(|value| value.parse().ok())
-            .map(Duration::from_secs),
-        same_route: header("x-should-retry") != Some("false"),
-    })
-}
-
-async fn upstream(
-    state: &Gateway,
-    client: &HeaderMap,
-    api: Api,
-    prepared: &provider::Request,
-    charge: Charge,
-) -> Attempt {
-    let provider = charge.route.provider;
-    let sent = state
-        .request(&charge.route, state.endpoint(&charge.route, api), client)
-        .json(&prepared.body)
-        .send()
-        .await;
-    let retry = || {
-        Some(Retry {
-            after: None,
-            same_route: true,
-        })
-    };
-    let response = match sent {
-        Ok(response) => response,
-        Err(err) => {
-            // Without a connection the provider never saw the request, so nothing was charged.
-            let settled = if err.is_connect() {
-                charge.not_charged("upstream_error").await
-            } else {
-                charge.settle("upstream_error", None).await
-            };
-            if settled.is_err() {
-                return internal(api).into();
-            }
-            return Attempt {
-                response: error(
-                    api,
-                    StatusCode::BAD_GATEWAY,
-                    "upstream_connection",
-                    "RelayOrb could not complete the connection to the model provider.",
-                ),
-                retry: retry(),
-            };
-        }
-    };
-    let status = response.status();
-    if charge.annotate(status, response.headers()).await.is_err() {
-        return internal(api).into();
-    }
-    let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
-    let failed = retryable(status, response.headers());
-    let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
-    if status.is_success()
-        && prepared.stream
-        && content_type
-            .as_ref()
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.split(';').next() == Some("text/event-stream"))
-    {
-        return stream(response, charge, prepared.include_usage, api).into();
-    }
-    let bytes = match response.bytes().await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            let _ = charge.settle("upstream_error", None).await;
-            return Attempt {
-                response: error(
-                    api,
-                    StatusCode::BAD_GATEWAY,
-                    "upstream_body",
-                    "The model provider response was interrupted.",
-                ),
-                // A successful status means the provider did the work and may have charged for it.
-                retry: retry().filter(|_| !status.is_success()),
-            };
-        }
-    };
-    let json = serde_json::from_slice::<Value>(&bytes).ok();
-    let usage = json
-        .as_ref()
-        .and_then(|json| provider::reported_usage(provider, api, &json["usage"]));
-    // The provider refused these before running the model.
-    let definitive_rejection = matches!(status.as_u16(), 429 | 529)
-        || matches!(
-            status.as_u16(),
-            400 | 401 | 402 | 403 | 404 | 413 | 422 | 503
-        ) && json.as_ref().is_some_and(|value| !value["error"].is_null());
-    let outcome = if status.is_success() {
-        "completed"
-    } else {
-        "provider_error"
-    };
-    let settlement = if usage.is_none() && definitive_rejection {
-        charge.not_charged("provider_rejected").await
-    } else {
-        charge.settle(outcome, usage).await
-    };
-    if settlement.is_err() {
-        return internal(api).into();
-    }
-    if status.is_success() && prepared.stream {
-        return error(
-            api,
-            StatusCode::BAD_GATEWAY,
-            "upstream_stream",
-            "The model provider returned an unexpected stream format.",
-        )
-        .into();
-    }
-    if status.is_success() && provider == Provider::Anthropic && api == Api::Chat {
-        let completion = json
-            .as_ref()
-            .and_then(|value| provider::claude_completion(value, usage).ok());
-        return completion
-            .map_or_else(
-                || {
-                    error(
-                        api,
-                        StatusCode::BAD_GATEWAY,
-                        "upstream_body",
-                        "The model provider returned an invalid completion.",
-                    )
-                },
-                |value| (status, Json(value)).into_response(),
-            )
-            .into();
-    }
-    let mut output = (status, Body::from(bytes)).into_response();
-    for (name, value) in [
-        (header::CONTENT_TYPE, content_type),
-        (header::RETRY_AFTER, retry_after),
-    ] {
-        if let Some(value) = value {
-            output.headers_mut().insert(name, value);
-        }
-    }
-    Attempt {
-        response: output,
-        retry: failed,
-    }
-}
-
-fn stream(response: reqwest::Response, charge: Charge, include_usage: bool, api: Api) -> Response {
-    // These clients dispatch on the event name.
-    let named = matches!(api, Api::Messages | Api::Responses);
-    let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(4);
-    tokio::spawn(async move {
-        let mut codec = provider::Stream::new(charge.route.provider, include_usage, api);
-        let mut events = response.bytes_stream().eventsource();
-        loop {
-            let next = tokio::select! {
-                _ = send.closed() => break,
-                next = events.next() => next,
-            };
-            let (name, step) = match next {
-                Some(Ok(event)) => (event.event, codec.read(event.data)),
-                _ => break,
-            };
-            let emit = |data: String| {
-                let event = Event::default().data(data);
-                if named {
-                    event.event(&name)
-                } else {
-                    event
-                }
-            };
-            match step {
-                Ok(Step::Data(events)) => {
-                    for event in events {
-                        if send.send(Ok(emit(event))).await.is_err() {
-                            let _ = charge.interrupted("interrupted", &codec).await;
-                            return;
-                        }
-                    }
-                }
-                Ok(Step::Done(events)) => {
-                    if charge.settle("completed", codec.usage()).await.is_err() {
-                        let _ = send
-                            .send(Err(io::Error::other("ledger settlement failed")))
-                            .await;
-                        return;
-                    }
-                    for event in events {
-                        if send.send(Ok(emit(event))).await.is_err() {
-                            break;
-                        }
-                    }
-                    return;
-                }
-                Ok(Step::UpstreamError(event)) => {
-                    let _ = charge.interrupted("provider_error", &codec).await;
-                    let _ = send
-                        .send(Ok(Event::default()
-                            .event(if named { name.as_str() } else { "error" })
-                            .data(event)))
-                        .await;
-                    return;
-                }
-                Err(_) => break,
-            }
-        }
-        let _ = charge.interrupted("interrupted", &codec).await;
-        let _ = send
-            .send(Err(io::Error::other("upstream stream interrupted")))
-            .await;
-    });
-    Sse::new(ReceiverStream::new(receive)).into_response()
 }
 
 fn unauthorized(api: Api) -> Response {
@@ -787,7 +599,7 @@ fn unauthorized(api: Api) -> Response {
     response
 }
 
-fn internal(api: Api) -> Response {
+pub(super) fn internal(api: Api) -> Response {
     error(
         api,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -825,7 +637,7 @@ async fn reject(
     error(api, status, code, message)
 }
 
-fn error(api: Api, status: StatusCode, code: &str, message: &str) -> Response {
+pub(super) fn error(api: Api, status: StatusCode, code: &str, message: &str) -> Response {
     let body = match api {
         Api::Chat | Api::Responses | Api::Embeddings => {
             json!({"error":{"code":code,"type":code,"message":message}})
@@ -836,6 +648,7 @@ fn error(api: Api, status: StatusCode, code: &str, message: &str) -> Response {
                 401 => "authentication_error",
                 402 => "billing_error",
                 403 => "permission_error",
+                404 => "not_found_error",
                 429 => "rate_limit_error",
                 _ => "api_error",
             };

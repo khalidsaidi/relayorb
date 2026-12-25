@@ -1,6 +1,7 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -12,13 +13,18 @@ use uuid::Uuid;
 use super::config::{App, Route, Usage};
 use crate::store::now_ms;
 
+/// Clones share one connection. SQLite allows one writer at a time, and waiting for a lock here
+/// is fair, while many connections polling the file can starve each other.
 #[derive(Clone)]
-pub struct Ledger(PathBuf);
+pub struct Ledger(Arc<Mutex<Connection>>);
+
+const DAY_MS: i64 = 86_400_000;
 
 pub enum Admission {
     Accepted(String),
     RateLimited(String),
-    OverBudget(String),
+    /// Carries the budget period that ran out.
+    OverBudget(String, &'static str),
 }
 
 #[derive(Serialize)]
@@ -33,10 +39,29 @@ struct AdmissionReceipt {
     required_micros: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct Totals {
     pub spent_micros: i64,
+    pub spent_today_micros: i64,
+    pub spent_this_month_micros: i64,
     pub held_micros: i64,
+}
+
+impl Totals {
+    /// Each budget the app has, with what was spent in its period.
+    pub fn budgets(&self, app: &App) -> impl Iterator<Item = (&'static str, i64, i64)> {
+        [
+            ("lifetime", app.budget_micros, self.spent_micros),
+            ("daily", app.daily_budget_micros, self.spent_today_micros),
+            (
+                "monthly",
+                app.monthly_budget_micros,
+                self.spent_this_month_micros,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(period, budget, spent)| Some((period, budget?, spent)))
+    }
 }
 
 #[derive(Serialize)]
@@ -58,8 +83,11 @@ pub struct RequestRow {
 }
 
 // Columns introduced after v0.4.0. Existing ledgers gain them on open.
-const ADDED_COLUMNS: [(&str, &str); 2] =
-    [("cache_write_1h_tokens", "INTEGER"), ("retry_of", "TEXT")];
+const ADDED_COLUMNS: [(&str, &str); 3] = [
+    ("cache_write_1h_tokens", "INTEGER"),
+    ("web_searches", "INTEGER"),
+    ("retry_of", "TEXT"),
+];
 
 fn has_column(conn: &Connection, column: &str) -> Result<bool> {
     Ok(conn.query_row(
@@ -74,10 +102,14 @@ impl Ledger {
         if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             fs::create_dir_all(dir)?;
         }
-        let ledger = Self(path.to_path_buf());
-        let conn = ledger.connect()?;
+        let mut conn =
+            Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.execute_batch(
+        // The gateway and its commands may open an older ledger at the same time.
+        let upgrade = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        upgrade.execute_batch(
             "CREATE TABLE IF NOT EXISTS gateway_requests (
                 id TEXT PRIMARY KEY,
                 started_ms INTEGER NOT NULL,
@@ -97,33 +129,65 @@ impl Ledger {
             );
             CREATE INDEX IF NOT EXISTS gateway_requests_app_time
                 ON gateway_requests(app, started_ms DESC);
+            CREATE INDEX IF NOT EXISTS gateway_requests_holds
+                ON gateway_requests(app, reserved_micros) WHERE outcome IN ('pending','unresolved');
             CREATE TABLE IF NOT EXISTS gateway_admission_receipts (
                 request_id TEXT PRIMARY KEY,
                 receipt TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS gateway_keys (
+                name TEXT PRIMARY KEY,
+                digest BLOB NOT NULL UNIQUE,
+                settings TEXT NOT NULL,
+                created_ms INTEGER NOT NULL,
+                expires_ms INTEGER,
+                revoked_ms INTEGER
             );",
         )?;
         for (column, kind) in ADDED_COLUMNS {
-            if !has_column(&conn, column)? {
-                conn.execute_batch(&format!(
+            if !has_column(&upgrade, column)? {
+                upgrade.execute_batch(&format!(
                     "ALTER TABLE gateway_requests ADD COLUMN {column} {kind}"
                 ))?;
             }
         }
-        Ok(ledger)
+        // Daily sums keep admission fast as history grows. A trigger maintains them so they
+        // can't drift from the rows, whichever version writes to the ledger.
+        upgrade.execute_batch(
+            "CREATE TABLE IF NOT EXISTS gateway_spend (
+                app TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                spent_micros INTEGER NOT NULL,
+                PRIMARY KEY (app, day)
+            ) WITHOUT ROWID;
+            INSERT INTO gateway_spend
+                SELECT app, started_ms/86400000, SUM(cost_micros) FROM gateway_requests
+                WHERE cost_micros IS NOT NULL AND NOT EXISTS
+                    (SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='gateway_spend_update')
+                GROUP BY 1, 2;
+            CREATE TRIGGER IF NOT EXISTS gateway_spend_update
+                AFTER UPDATE OF cost_micros ON gateway_requests BEGIN
+                INSERT INTO gateway_spend VALUES (new.app, new.started_ms/86400000,
+                    COALESCE(new.cost_micros,0) - COALESCE(old.cost_micros,0))
+                ON CONFLICT (app, day) DO UPDATE SET spent_micros = spent_micros + excluded.spent_micros;
+            END;",
+        )?;
+        upgrade.commit()?;
+        Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
-    fn connect(&self) -> Result<Connection> {
-        let conn =
-            Connection::open(&self.0).with_context(|| format!("open {}", self.0.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        Ok(conn)
+    pub(super) fn connection(&self) -> MutexGuard<'_, Connection> {
+        // A panic can't leave a half-finished change: open transactions roll back when dropped.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    // The serving process holds the ledger's exclusive lock before recovering prior admissions.
+    /// Charges requests that were in flight when the last gateway stopped at their full
+    /// reservation, because the provider's charge can no longer be learned.
+    /// The serving process holds the ledger's exclusive lock before calling this.
     pub fn recover(&self) -> Result<()> {
-        self.connect()?.execute(
-            "UPDATE gateway_requests SET outcome = 'unresolved' WHERE outcome = 'pending'",
+        self.connection().execute(
+            "UPDATE gateway_requests SET outcome='interrupted_estimate', cost_micros=reserved_micros
+             WHERE outcome='pending'",
             [],
         )?;
         Ok(())
@@ -135,7 +199,7 @@ impl Ledger {
         outcome: &str,
         selection: Option<(&str, &Route)>,
     ) -> Result<()> {
-        self.connect()?.execute(
+        self.connection().execute(
             "INSERT INTO gateway_requests (id, started_ms, app, outcome, route, provider, model)
              VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
@@ -162,7 +226,7 @@ impl Ledger {
         route: &Route,
         reserve: i64,
     ) -> Result<Admission> {
-        let mut conn = self.connect()?;
+        let mut conn = self.connection();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
         let id = Uuid::new_v4().to_string();
@@ -180,14 +244,30 @@ impl Ledger {
         } else {
             Some(totals(&tx, app_name)?)
         };
-        let over_budget = totals.as_ref().is_some_and(|totals| {
-            i128::from(totals.spent_micros) + i128::from(totals.held_micros) + i128::from(reserve)
-                > i128::from(app.budget_micros)
+        let remaining = |totals: &Totals, budget: i64, spent: i64| {
+            i128::from(budget) - i128::from(spent) - i128::from(totals.held_micros)
+        };
+        // The tightest budget decides, and it's the one a denial reports.
+        let tightest = totals.as_ref().and_then(|totals| {
+            totals
+                .budgets(app)
+                .min_by_key(|(_, budget, spent)| remaining(totals, *budget, *spent))
         });
+        let exhausted = totals
+            .as_ref()
+            .zip(tightest)
+            .and_then(|(totals, tightest)| {
+                let (period, budget, spent) = tightest;
+                (remaining(totals, budget, spent) < i128::from(reserve)).then_some(period)
+            });
         let (decision, outcome, held) = if rate_limited {
             (Admission::RateLimited(id.clone()), "rate_limited", None)
-        } else if over_budget {
-            (Admission::OverBudget(id.clone()), "over_budget", None)
+        } else if let Some(period) = exhausted {
+            (
+                Admission::OverBudget(id.clone(), period),
+                "over_budget",
+                None,
+            )
         } else {
             (Admission::Accepted(id.clone()), "pending", Some(reserve))
         };
@@ -196,14 +276,15 @@ impl Ledger {
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![id, now, app_name, name, route.provider.name(), route.model, outcome, held, retry_of],
         )?;
-        if let Some(totals) = totals.filter(|_| held.is_none()) {
+        if let Some((totals, (_, budget, spent))) = totals.zip(tightest).filter(|_| held.is_none())
+        {
             let receipt = AdmissionReceipt {
                 schema: "relayorb.admission.v1",
                 outcome,
                 requests_per_minute: app.requests_per_minute,
                 requests_in_window: calls,
-                budget_micros: app.budget_micros.to_string(),
-                spent_micros: totals.spent_micros.to_string(),
+                budget_micros: budget.to_string(),
+                spent_micros: spent.to_string(),
                 held_micros: totals.held_micros.to_string(),
                 required_micros: reserve.to_string(),
             };
@@ -217,7 +298,7 @@ impl Ledger {
     }
 
     pub fn note_provider(&self, id: &str, status: u16, request_id: Option<&str>) -> Result<()> {
-        self.connect()?.execute(
+        self.connection().execute(
             "UPDATE gateway_requests SET provider_status=?2, provider_request_id=?3 WHERE id=?1",
             params![id, status, request_id],
         )?;
@@ -231,9 +312,10 @@ impl Ledger {
         usage: Option<Usage>,
         cost: Option<i64>,
     ) -> Result<()> {
-        let changed = self.connect()?.execute(
+        let changed = self.connection().execute(
             "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, input_tokens=?4,
-                cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7, cache_write_1h_tokens=?8
+                cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7, cache_write_1h_tokens=?8,
+                web_searches=?9
              WHERE id=?1 AND outcome='pending'",
             params![
                 id,
@@ -243,7 +325,8 @@ impl Ledger {
                 usage.map(|value| value.cache_read),
                 usage.map(|value| value.cache_write),
                 usage.map(|value| value.output),
-                usage.map(|value| value.cache_write_1h)
+                usage.map(|value| value.cache_write_1h),
+                usage.map(|value| value.web_searches)
             ],
         )?;
         ensure!(changed == 1, "request {id} already settled or missing");
@@ -252,17 +335,20 @@ impl Ledger {
 
     pub fn reconcile(&self, id: &str, cost: i64) -> Result<()> {
         ensure!(cost >= 0, "cost must be nonnegative");
-        let changed = self.connect()?.execute(
+        let changed = self.connection().execute(
             "UPDATE gateway_requests SET outcome='reconciled', cost_micros=?2
-             WHERE id=?1 AND outcome='unresolved'",
+             WHERE id=?1 AND outcome IN ('unresolved','interrupted_estimate','completed_estimate')",
             params![id, cost],
         )?;
-        ensure!(changed == 1, "no unresolved request with ID {id}");
+        ensure!(
+            changed == 1,
+            "no unresolved or estimated request with ID {id}"
+        );
         Ok(())
     }
 
     pub fn report(&self, app: Option<&str>, limit: u32) -> Result<Vec<RequestRow>> {
-        report(&self.connect()?, app, i64::from(limit), false)
+        report(&self.connection(), app, i64::from(limit), false)
     }
 
     pub fn diagnose(
@@ -306,7 +392,20 @@ impl Ledger {
     }
 
     pub fn totals(&self, app: &str) -> Result<Totals> {
-        totals(&self.connect()?, app)
+        totals(&self.connection(), app)
+    }
+
+    /// Spend per app for each of the last `days` UTC days, as (day number, app, micros).
+    pub fn daily_spend(&self, days: i64) -> Result<Vec<(i64, String, i64)>> {
+        let conn = self.connection();
+        let mut statement = conn.prepare(
+            "SELECT day, app, spent_micros FROM gateway_spend
+             WHERE day > ?1 AND spent_micros <> 0 ORDER BY day, app",
+        )?;
+        let rows = statement.query_map([now_ms() / DAY_MS - days], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 
@@ -324,11 +423,17 @@ fn report(
     holds_only: bool,
 ) -> Result<Vec<RequestRow>> {
     // Diagnosis opens the ledger read-only, so it may still have the v0.4.0 columns.
-    let added = if has_column(conn, "retry_of")? {
-        "cache_write_1h_tokens, retry_of"
-    } else {
-        "NULL, NULL"
-    };
+    let added = ADDED_COLUMNS
+        .iter()
+        .map(|(column, _)| {
+            Ok(if has_column(conn, column)? {
+                column
+            } else {
+                "NULL"
+            })
+        })
+        .collect::<Result<Vec<_>>>()?
+        .join(", ");
     let mut statement = conn.prepare(&format!(
         "SELECT id, started_ms, app, route, provider, model, outcome, provider_status,
             provider_request_id, reserved_micros, cost_micros, input_tokens,
@@ -346,6 +451,7 @@ fn report(
                 cache_write: row.get(13)?,
                 output: row.get(14)?,
                 cache_write_1h: row.get::<_, Option<u64>>(15)?.unwrap_or(0),
+                web_searches: row.get::<_, Option<u64>>(16)?.unwrap_or(0),
             })
         } else {
             None
@@ -363,7 +469,7 @@ fn report(
             reserved_micros: row.get(9)?,
             cost_micros: row.get(10)?,
             usage,
-            retry_of: row.get(16)?,
+            retry_of: row.get(17)?,
         })
     })?;
     Ok(records.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -371,10 +477,21 @@ fn report(
 
 fn totals(conn: &Connection, app: &str) -> Result<Totals> {
     Ok(conn.query_row(
-        "SELECT COALESCE(SUM(cost_micros),0),
-                COALESCE(SUM(CASE WHEN outcome IN ('pending','unresolved') THEN reserved_micros ELSE 0 END),0)
-         FROM gateway_requests WHERE app=?1",
-        [app],
-        |row| Ok(Totals { spent_micros: row.get(0)?, held_micros: row.get(1)? }),
+        "SELECT COALESCE(SUM(spent_micros),0),
+            COALESCE(SUM(spent_micros) FILTER (WHERE day = ?2),0),
+            COALESCE(SUM(spent_micros) FILTER (WHERE day >=
+                CAST(strftime('%s', ?2*86400, 'unixepoch', 'start of month') AS INTEGER)/86400),0),
+            (SELECT COALESCE(SUM(reserved_micros),0) FROM gateway_requests
+             WHERE app=?1 AND outcome IN ('pending','unresolved'))
+         FROM gateway_spend WHERE app=?1",
+        params![app, now_ms() / DAY_MS],
+        |row| {
+            Ok(Totals {
+                spent_micros: row.get(0)?,
+                spent_today_micros: row.get(1)?,
+                spent_this_month_micros: row.get(2)?,
+                held_micros: row.get(3)?,
+            })
+        },
     )?)
 }
