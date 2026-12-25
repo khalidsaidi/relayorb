@@ -503,11 +503,15 @@ pub async fn attempt(
     let json = serde_json::from_slice::<Value>(&bytes).ok();
     let answered = json.as_ref().is_some_and(|value| {
         value["error"].is_null()
-            && value["status"] != "failed"
+            && (value["status"].is_null() || value["status"] == "completed")
             && (api == Api::Search
                 || ["choices", "content", "output", "data"]
                     .iter()
-                    .any(|field| value[*field].is_array()))
+                    .any(|field| {
+                        value[*field]
+                            .as_array()
+                            .is_some_and(|list| !list.is_empty())
+                    }))
     });
     let usage = match (&json, api) {
         // This endpoint reports no usage, so the cost is the fee for each query sent.

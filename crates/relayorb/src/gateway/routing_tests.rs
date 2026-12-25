@@ -103,6 +103,7 @@ async fn upstream(
         "odd" => {
             Json(json!({"error":{"message":"no answer"},"usage":chat["usage"]})).into_response()
         }
+        "empty" => Json(json!({"choices":[]})).into_response(),
         "quiet" => Json(json!({"choices":chat["choices"]})).into_response(),
         "busy" => overloaded.into_response(),
         "flaky" if seen == 1 => overloaded.into_response(),
@@ -1362,14 +1363,17 @@ async fn answers_without_usage_are_still_cached() {
 async fn unusable_answers_are_not_cached() {
     let gateway = Harness::start(
         json!({"requests_per_minute":9,"cache_ttl_seconds":60}),
-        &[("odd", "openai", "odd", json!({}))],
+        &[
+            ("odd", "openai", "odd", json!({})),
+            ("empty", "openai", "empty", json!({})),
+        ],
     )
     .await;
-    for _ in 0..2 {
-        let response = gateway.chat("odd").await;
+    for model in ["odd", "odd", "empty", "empty"] {
+        let response = gateway.chat(model).await;
         assert!(!response.headers().contains_key("x-relayorb-cache"));
     }
-    assert_eq!(gateway.servers().len(), 2);
+    assert_eq!(gateway.servers().len(), 4);
 }
 
 #[test]
