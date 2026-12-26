@@ -277,6 +277,32 @@ impl ProviderList {
     }
 }
 
+/// How a new list differs from the one in use.
+struct Moves {
+    large: Vec<FarMove>,
+    total: usize,
+    missing: usize,
+    /// Large changes that weren't waiting for approval already.
+    moved: usize,
+}
+
+impl Moves {
+    /// Refuses a list that looks broken as a whole.
+    fn check(&self) -> Result<()> {
+        let (total, missing, moved) = (self.total, self.missing, self.moved);
+        ensure!(
+            missing * 4 <= total,
+            "the new list drops {missing} of {total} models"
+        );
+        ensure!(
+            // A few large changes wait one by one, also on a short list.
+            moved <= 3 || moved * 20 <= total,
+            "the new list changes {moved} of {total} prices more than {BIGGEST_MOVE}-fold"
+        );
+        Ok(())
+    }
+}
+
 /// A model that a new list moves further than providers usually do.
 struct FarMove {
     provider: String,
@@ -431,7 +457,13 @@ impl List {
             {
                 saved.with_models_from(&shipped)
             }
-            Some(saved) => shipped.with_models_from(&saved),
+            // A large change that came with an upgrade waits for approval like any other.
+            Some(saved) => {
+                let moves = saved.far_moves(&shipped, today());
+                shipped
+                    .with_models_from(&saved)
+                    .holding(&saved, &moves.large)
+            }
             None => shipped,
         }
     }
@@ -539,9 +571,8 @@ impl List {
             .count()
     }
 
-    /// Every model that `new` moves further than providers usually do, unless too many moved or
-    /// left for the list to be right. `self` is in use.
-    fn far_moves(&self, new: &Self, day: i64, accept: bool) -> Result<Vec<FarMove>> {
+    /// Every model that `new` moves further than providers usually do. `self` is in use.
+    fn far_moves(&self, new: &Self, day: i64) -> Moves {
         let (mut total, mut missing, mut moved) = (0_usize, 0_usize, 0_usize);
         let mut moves = Vec::new();
         for (name, provider) in &self.providers {
@@ -589,16 +620,12 @@ impl List {
                 }
             }
         }
-        ensure!(
-            accept || missing * 4 <= total,
-            "the new list drops {missing} of {total} models"
-        );
-        ensure!(
-            // A few large changes wait one by one, also on a short list.
-            accept || moved <= 3 || moved * 20 <= total,
-            "the new list changes {moved} of {total} prices more than {BIGGEST_MOVE}-fold"
-        );
-        Ok(moves)
+        Moves {
+            large: moves,
+            total,
+            missing,
+            moved,
+        }
     }
 }
 
@@ -630,6 +657,41 @@ impl Priced {
             published: list.published,
             basis,
         })
+    }
+
+    /// Loads the prices that apply now for a running gateway. The list can come from `prices
+    /// update` with another config, so a route that worked before keeps the limits it had if its
+    /// own don't fit the new ones. It always gets the new prices.
+    pub fn reload(&self, config: &Config, ledger: &Ledger) -> Result<Self> {
+        let mut new = Self::load(config, ledger)?;
+        let list = List::current(ledger)?;
+        for (name, route) in &mut new.routes {
+            let (Err(reason), Some(Ok(last))) = (&*route, self.routes.get(name)) else {
+                continue;
+            };
+            let mut kept = last.clone();
+            kept.warning = Some(format!(
+                "The current price list would turn this route off, so its last limits stay until \
+                 the gateway restarts: {reason}"
+            ));
+            let listed = RouteSettings {
+                context_tokens: None,
+                max_output_tokens: None,
+                ..config.routes[name].clone()
+            };
+            if let Ok(listed) = list.resolve(&listed, new.basis.1) {
+                kept.prices = listed.prices;
+                kept.listing = listed.listing;
+            }
+            if kept.warning != last.warning {
+                eprintln!(
+                    "Route {name}: {}",
+                    kept.warning.as_deref().unwrap_or_default()
+                );
+            }
+            *route = Ok(kept);
+        }
+        Ok(new)
     }
 
     pub fn is_current(&self, ledger: &Ledger) -> Result<bool> {
@@ -797,7 +859,11 @@ fn merge(
         "the published list is dated in the future ({})",
         new.published
     );
-    let moves = current.far_moves(&new, today(), accept)?;
+    let moves = current.far_moves(&new, today());
+    if !accept {
+        moves.check()?;
+    }
+    let moves = moves.large;
     let new = new.with_models_from(&current);
     let new = if accept {
         new.accepting()

@@ -666,11 +666,8 @@ impl Prices {
             let (was, now) = (was.above_input_tokens.into(), now.above_input_tokens.into());
             far(was, now) || far(now, was)
         });
-        // Without a price, search is off.
-        let search = self
-            .web_search_micros_per_call
-            .zip(other.web_search_micros_per_call)
-            .is_some_and(|(was, now)| far(was.into(), now.into()) || far(now.into(), was.into()));
+        let (was, now) = (self.search_fee(), other.search_fee());
+        let search = far(was.into(), now.into()) || far(now.into(), was.into());
         tokens || threshold || search
     }
 
@@ -778,7 +775,8 @@ impl Prices {
             cache_write_1h_micros_per_million: hour,
             web_search_micros_per_call: self
                 .web_search_micros_per_call
-                .max(other.web_search_micros_per_call),
+                .or(other.web_search_micros_per_call)
+                .map(|_| self.search_fee().max(other.search_fee())),
             long_context,
         }
     }
@@ -879,8 +877,9 @@ impl Prices {
         text
     }
 
-    fn search_fee(&self) -> i128 {
-        self.web_search_micros_per_call.unwrap_or(10_000).into()
+    /// What a search costs, also when the price isn't set.
+    fn search_fee(&self) -> i64 {
+        self.web_search_micros_per_call.unwrap_or(10_000)
     }
 
     pub fn validate(&self, allow_free: bool) -> Result<()> {
@@ -902,7 +901,10 @@ impl Prices {
                 + i128::from(demand.output_tokens) * rates.output
         };
         let tokens = price(self.standard()).max(self.long(input).map_or(0, price));
-        micros(tokens, i128::from(demand.web_searches) * self.search_fee())
+        micros(
+            tokens,
+            i128::from(demand.web_searches) * i128::from(self.search_fee()),
+        )
     }
 
     pub fn cost(&self, usage: Usage) -> Result<i64> {
@@ -915,7 +917,7 @@ impl Prices {
                 + i128::from(usage.cache_read) * rates.cache_read
                 + i128::from(usage.cache_write) * rates.cache_write
                 + i128::from(usage.cache_write_1h) * rates.cache_write_1h,
-            i128::from(usage.web_searches) * self.search_fee(),
+            i128::from(usage.web_searches) * i128::from(self.search_fee()),
         )
     }
 }

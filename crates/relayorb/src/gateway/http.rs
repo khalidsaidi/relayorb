@@ -154,24 +154,7 @@ impl Gateway {
         if self.priced().is_current(&self.ledger)? {
             return Ok(());
         }
-        let mut priced = Priced::load(&self.config, &self.ledger)?;
-        // The list can come from `prices update` with another config. A route that worked keeps
-        // its last price.
-        let before = self.priced();
-        for (name, route) in &mut priced.routes {
-            if let (Err(reason), Some(last)) = (
-                &*route,
-                before.routes.get(name).and_then(|old| old.as_ref().ok()),
-            ) {
-                let mut kept = last.clone();
-                kept.warning = Some(format!(
-                    "The current price list would turn this route off, so its last price stays \
-                     until the gateway restarts: {reason}"
-                ));
-                *route = Ok(kept);
-            }
-        }
-        let priced = Arc::new(priced);
+        let priced = Arc::new(self.priced().reload(&self.config, &self.ledger)?);
         *self.priced.write().unwrap_or_else(PoisonError::into_inner) = priced;
         Ok(())
     }

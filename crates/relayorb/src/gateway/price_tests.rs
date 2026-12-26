@@ -892,6 +892,26 @@ fn an_upgrade_brings_its_newer_prices() {
 }
 
 #[test]
+fn an_upgrade_does_not_accept_a_large_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    // The saved list still has ten times the price of the list in this binary.
+    let old = published(|list| {
+        list["revised"] = json!("2020-01-01T00:00:00Z");
+        scale(list, "input_micros_per_million", 10.0);
+    });
+    ledger
+        .save_prices(&old, "2097-01-01T00:00:00Z", None)
+        .unwrap();
+    let list = List::current(&ledger).unwrap();
+    let route = list
+        .resolve(&settings(json!({"model":model()})), prices::today())
+        .unwrap();
+    assert_eq!(route.prices.input_micros_per_million, shipped_input() * 10);
+    assert!(route.warning.is_some());
+}
+
+#[test]
 fn a_mirror_address_cannot_hold_a_password() {
     for (url, valid) in [
         ("https://mirror.example.com/v1.json", true),
@@ -919,6 +939,10 @@ fn only_a_rise_makes_a_first_cache_price_a_large_move() {
         "cache_read_micros_per_million":8}),
     );
     assert!(!old.moved_beyond(&new, 3));
+    // A search without a price costs a cent.
+    let mut search = old.clone();
+    search.web_search_micros_per_call = Some(1000);
+    assert!(old.moved_beyond(&search, 3) && search.moved_beyond(&old, 3));
     assert!(new.moved_beyond(&newer, 3) && newer.moved_beyond(&new, 3));
     // Without its cache price, cached input costs as much as new input.
     assert!(newer.moved_beyond(&old, 3));
@@ -1228,6 +1252,7 @@ async fn an_update_with_another_config_cannot_turn_off_a_running_route() {
         entry(list)["context_tokens"] = json!(limit / 2);
         let output = entry(list)["max_output_tokens"].as_u64().unwrap();
         entry(list)["max_output_tokens"] = json!(output / 2);
+        scale(list, "input_micros_per_million", 2.0);
     }))
     .await;
     let mine = config(dir.path(), &server.url, |config| {
@@ -1241,7 +1266,11 @@ async fn an_update_with_another_config_cannot_turn_off_a_running_route() {
     gateway.reload_prices().unwrap();
     let priced = gateway.priced();
     assert!(priced.unpriced().next().is_none());
-    assert!(priced.route("luna").unwrap().warning.is_some());
+    let route = priced.route("luna").unwrap();
+    assert!(route.warning.is_some());
+    // Its limits stay, but it still gets the new price.
+    assert_eq!(u64::from(route.max_output_tokens), limit / 2 + 1);
+    assert_eq!(route.prices.input_micros_per_million, shipped_input() * 2);
 }
 
 #[test]
@@ -1269,7 +1298,7 @@ fn the_higher_of_two_prices_covers_both() {
         let both = a.higher(b);
         assert!(both == b.higher(a));
         for large in [90_000, 150_000, 1_000_000] {
-            for kind in 0..5 {
+            for kind in 0..6 {
                 let mut usage = Usage {
                     input: large,
                     ..Usage::default()
@@ -1280,6 +1309,7 @@ fn the_higher_of_two_prices_covers_both() {
                     &mut usage.cache_write,
                     &mut usage.cache_write_1h,
                     &mut usage.output,
+                    &mut usage.web_searches,
                 ]
                 .into_iter()
                 .nth(kind)
