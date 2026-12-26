@@ -1,6 +1,6 @@
 # Test results
 
-RelayOrb **0.6.0**, tested 2026-12-26 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51867200597).
+RelayOrb **1.0.0**, tested 2026-12-26 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51924788330).
 
 ## LLM gateway
 
@@ -37,7 +37,7 @@ Run it yourself with `python3 tests/compat/harness.py --relayorb target/release/
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 0.5.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 0.6.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
 ### Real MCP servers
 
@@ -69,7 +69,7 @@ The GitHub server runs in Docker, so it is tested on Linux only.
 
 | Test | What happened | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|---|
-| large_payload | 5 MB response relayed, recorded, and replayed intact (0.11s through the proxy) | pass | pass | pass | pass | pass |
+| large_payload | 5 MB response relayed, recorded, and replayed intact (0.12s through the proxy) | pass | pass | pass | pass | pass |
 | long_session | 2,000 sequential calls, all recorded (0.22 ms per round trip incl. client) | pass | pass | pass | pass | pass |
 | concurrent | 5 recordings started at the same instant on a new database, 200 calls each, nothing lost | pass | pass | pass | pass | pass |
 | server_crash | server died mid-call: agent sees end-of-stream, relayorb exits with the server's code (3), session saved with the unanswered call | pass | pass | pass | pass | pass |
@@ -96,7 +96,7 @@ SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped ther
 
 ### Soak test
 
-One recording (relayorb 0.5.0) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 173,372 calls (3,468 with 200 KB responses, 87,600 notifications). Recorded: 173,372 of 173,372. Memory: 12.9 MB after warm-up, 12.9 MB at the end. Recordings database: 805.1 MB. Result: pass.
+One recording (relayorb 0.6.0) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 173,367 calls (3,468 with 200 KB responses, 87,600 notifications). Recorded: 173,367 of 173,367. Memory: 13.1 MB after warm-up, 13.5 MB at the end. Recordings database: 805.1 MB. Result: pass.
 
 ### Compatibility notes (not RelayOrb bugs)
 
