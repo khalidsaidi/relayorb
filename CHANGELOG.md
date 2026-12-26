@@ -22,6 +22,7 @@
 
 - Much faster: requests are written to the ledger in groups.
 - Error messages say what to do.
+- `gateway diagnose` explains the last request in words. Scripts that read its JSON need `--json` now.
 - `gateway quickstart` still works, and does the same as `relayorb start` with the config in the current folder.
 - The gateway reads the price list from `relayorb.com/prices/v2.json`. Older gateways keep using `v1.json`.
 
