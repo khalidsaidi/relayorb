@@ -81,6 +81,26 @@ pub fn bridge_key(body: &Value, route: &RouteSettings) -> Option<String> {
     Some(format!("{} {} {effort}", route.openai_root(), route.model))
 }
 
+/// The sampling settings that OpenAI's reasoning models may refuse.
+pub const SAMPLING: [&str; 2] = ["temperature", "top_p"];
+
+/// What to remember a refusal of a sampling setting by. Some models take them only with some
+/// efforts.
+pub fn sampling_key(body: &Value, route: &RouteSettings, field: &str) -> String {
+    let effort = body["reasoning_effort"].as_str().unwrap_or_default();
+    format!("{} {} {effort} {field}", route.openai_root(), route.model)
+}
+
+/// Which sampling setting OpenAI refused, if that is what this reply says.
+pub fn unwanted_sampling(reply: &Value, route: &RouteSettings) -> Option<&'static str> {
+    let error = &reply["error"];
+    let refused = ["unsupported_value", "unsupported_parameter"].map(Value::from);
+    if !is_openai(route) || !refused.contains(&error["code"]) {
+        return None;
+    }
+    SAMPLING.into_iter().find(|field| error["param"] == **field)
+}
+
 /// Prepares a chat completion that the provider will see as a response.
 pub fn prepare_bridged(body: Value, route: &Route) -> Result<Request> {
     let mut translation = Translation::new(Api::Chat, route);

@@ -77,6 +77,17 @@ pub fn upstream(path: &str, body: &Value) -> Option<Response> {
             "finish_reason":"tool_calls","message":{"role":"assistant","content":null,
             "tool_calls":calls()}}]}))
         .into_response(),
+        "fixed" if !body["temperature"].is_null() || !body["top_p"].is_null() => {
+            let param = ["temperature", "top_p"]
+                .into_iter()
+                .find(|field| !body[*field].is_null());
+            let error = json!({"error":{"message":"Only the default (1) value is supported.",
+                "type":"invalid_request_error","param":param,"code":"unsupported_value"}});
+            (StatusCode::BAD_REQUEST, Json(error)).into_response()
+        }
+        "fixed" => Json(json!({"model":"real","usage":usage,"choices":[{"index":0,
+            "finish_reason":"stop","message":{"role":"assistant","content":"one"}}]}))
+        .into_response(),
         "words" if is_stream => events(
             vec![
                 chunk(json!({"role":"assistant","content":"one tw"})),
@@ -630,6 +641,33 @@ async fn chat_with_tools_moves_to_responses_only_when_openai_asks_for_it() {
         .unwrap()
         .0
         .ends_with("chat/completions"));
+}
+
+#[tokio::test]
+async fn sampling_that_openai_refuses_is_left_out() {
+    let gateway = Harness::start(
+        plenty(),
+        &[
+            ("sol", "azure", "fixed", json!({})),
+            ("old", "azure", "tools", json!({})),
+        ],
+    )
+    .await;
+    let mut body = json!({"model":"sol","max_completion_tokens":50,"temperature":0.2,
+        "top_p":0.9,"messages":[{"role":"user","content":"hi"}]});
+    for _ in 0..2 {
+        let response = post(&gateway, "chat/completions", &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    // Each setting is refused once, at no cost.
+    let refused = "provider_rejected";
+    assert_eq!(
+        gateway.outcomes(),
+        [refused, refused, "completed", "completed"]
+    );
+    body["model"] = json!("old");
+    post(&gateway, "chat/completions", &body).await;
+    assert_eq!(last_body(&gateway)["temperature"], 0.2);
 }
 
 #[tokio::test]

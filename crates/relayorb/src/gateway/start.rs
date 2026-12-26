@@ -769,8 +769,7 @@ pub fn left_today(ledger: &Ledger, name: &str) -> Result<String> {
         Some(budget) => format!(
             "{} spent today through RelayOrb, {} of {} left",
             short_usd(round(spent)),
-            // Never more than there is.
-            short_usd((budget - spent - totals.held_micros).max(0) / 10_000 * 10_000),
+            short_usd(round_down((budget - spent - totals.held_micros).max(0))),
             short_usd(budget)
         ),
         None => format!("{} spent today through RelayOrb", short_usd(round(spent))),
@@ -781,6 +780,12 @@ pub fn left_today(ledger: &Ledger, name: &str) -> Result<String> {
 fn round(micros: i64) -> i64 {
     let step = if micros < 1_000_000 { 100 } else { 10_000 };
     (micros + step / 2) / step * step
+}
+
+/// The same, but never more than there is.
+fn round_down(micros: i64) -> i64 {
+    let step = if micros < 1_000_000 { 100 } else { 10_000 };
+    micros / step * step
 }
 
 #[cfg(test)]

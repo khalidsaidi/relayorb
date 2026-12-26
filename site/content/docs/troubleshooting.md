@@ -30,7 +30,7 @@ relayorb gateway diagnose
 | 400 | `unsupported_request` | The message names the field that [can't be priced](/docs/clients#refused) |
 | 502 | `upstream_connection` | The provider couldn't be reached, also after retries and fallbacks |
 
-An error with another code comes from the provider and is passed on unchanged. A 401 like that means the provider's key is wrong. The header `x-relayorb-request-id` is on every answer.
+An error with another code comes from the provider and is passed on unchanged. A 401 like that means the provider's key is wrong. The header `x-relayorb-request-id` is on every request that RelayOrb recorded.
 
 ## Claude Code or Codex doesn't use the gateway {#tools}
 

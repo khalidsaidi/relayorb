@@ -1206,7 +1206,13 @@ impl<'a> Converter<'a> {
         let mut limits = Limits::default();
         if let Some(budget) = number(&mut settings, "max_budget").filter(|budget| *budget > 0.0) {
             let duration = text(&mut settings, "budget_duration");
-            put_budget(&mut limits, budget, duration.as_deref());
+            if let Some(period) = put_budget(&mut limits, budget, duration.as_deref()) {
+                self.notes.add(
+                    "litellm_settings.budget_duration",
+                    duration.as_deref().unwrap_or_default(),
+                    format!("became a budget for {period}"),
+                );
+            }
         }
         let own_budget = limits.any();
         if !own_budget {

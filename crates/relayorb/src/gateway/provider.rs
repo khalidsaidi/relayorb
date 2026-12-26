@@ -817,7 +817,8 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
             .filter(|tokens| *tokens > 0 && *tokens <= route.max_output_tokens)
             .with_context(|| {
                 let most = route.max_output_tokens;
-                format!("the output limit must be from 1 to {most} tokens on this route")
+                format!("the output limit must be from 1 to {most} tokens on this route. Its owner can \
+                     raise max_output_tokens there")
             })?
     } else {
         default_output

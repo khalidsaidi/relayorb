@@ -275,6 +275,8 @@ pub struct Attempt {
     pub retry: Option<Retry>,
     /// Set when the model takes this request only through the Responses API.
     pub needs_bridge: bool,
+    /// Set when the model refuses this field's value, and works without it.
+    pub unwanted: Option<&'static str>,
 }
 
 pub struct Retry {
@@ -290,6 +292,7 @@ impl From<Response> for Attempt {
             response,
             retry: None,
             needs_bridge: false,
+            unwanted: None,
         }
     }
 }
@@ -605,6 +608,7 @@ pub async fn attempt(
                 response: error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
                 retry: retry(same_route),
                 needs_bridge: false,
+                unwanted: None,
             };
         }
     };
@@ -651,6 +655,7 @@ pub async fn attempt(
                 // A successful status means the provider did the work and may have charged for it.
                 retry: retry(true).filter(|_| !status.is_success()),
                 needs_bridge: false,
+                unwanted: None,
             };
         }
     };
@@ -782,6 +787,10 @@ pub async fn attempt(
         && translation.is_none()
         && translate::is_openai(&charge.route)
         && message.is_some_and(translate::tools_conflict);
+    let unwanted = json
+        .as_ref()
+        .filter(|_| status == StatusCode::BAD_REQUEST && api == Api::Chat && translation.is_none())
+        .and_then(|reply| translate::unwanted_sampling(reply, &charge.route));
     // Keep a provider's error as it is when it has the shape clients expect.
     let mut output = match json {
         Some(value) if api == Api::Messages && translation.is_some() => {
@@ -819,6 +828,7 @@ pub async fn attempt(
         response: output,
         retry: failed,
         needs_bridge,
+        unwanted,
     }
 }
 

@@ -53,6 +53,8 @@ pub struct Gateway {
     pub(super) uploads: Room,
     /// The models and efforts whose chat completions with tools go through the Responses API.
     bridged: Mutex<BTreeSet<String>>,
+    /// The models and efforts that refuse a sampling setting, which is left out for them.
+    unsampled: Mutex<BTreeSet<String>>,
     #[cfg(test)]
     pub endpoints: Option<BTreeMap<&'static str, String>>,
 }
@@ -124,6 +126,7 @@ impl Gateway {
             observer,
             uploads: Room::default(),
             bridged: Mutex::default(),
+            unsampled: Mutex::default(),
             reloading: Mutex::default(),
             file: config,
             #[cfg(test)]
@@ -166,6 +169,7 @@ impl Gateway {
             cache: Cache::default(),
             uploads: Room::default(),
             bridged: Mutex::default(),
+            unsampled: Mutex::default(),
             reloading: Mutex::default(),
             endpoints: None,
         }
@@ -674,10 +678,23 @@ async fn run_request(
             .flatten();
         let bridged = || state.bridged.lock().unwrap_or_else(PoisonError::into_inner);
         let is_bridged = bridge.as_ref().is_some_and(|key| bridged().contains(key));
+        let unsampled = || {
+            let known = state.unsampled.lock();
+            known.unwrap_or_else(PoisonError::into_inner)
+        };
+        let mut body = value.clone();
+        if let Some(fields) = body.as_object_mut().filter(|_| api == Api::Chat) {
+            let known = unsampled();
+            for field in translate::SAMPLING {
+                if known.contains(&translate::sampling_key(&value, route, field)) {
+                    fields.remove(field);
+                }
+            }
+        }
         let prepared = if is_bridged {
-            translate::prepare_bridged(value.clone(), route)
+            translate::prepare_bridged(body, route)
         } else {
-            media_requests::prepare(api, value.clone(), &files, route)
+            media_requests::prepare(api, body, &files, route)
         };
         let prepared = prepared
             .map_err(|err| ("unsupported_request", err.to_string()))
@@ -739,6 +756,13 @@ async fn run_request(
                 bridged().insert(key);
                 queue.push_front((alias, settings));
                 break;
+            }
+            if let Some(field) = attempted.unwanted {
+                // Refused before it ran, too. Only a field that was still there starts it over.
+                if unsampled().insert(translate::sampling_key(&value, route, field)) {
+                    queue.push_front((alias, settings));
+                    break;
+                }
             }
             let response = with_route(with_request_id(attempted.response, &id), alias);
             let Some(retry) = attempted.retry else {
@@ -971,7 +995,7 @@ pub(super) fn reject(
         return internal(api);
     };
     watch.refused(code, &id, selection.map(|(alias, _)| alias));
-    error(api, status, code, message)
+    with_request_id(error(api, status, code, message), &id)
 }
 
 pub(super) fn error(api: Api, status: StatusCode, code: &str, message: &str) -> Response {
