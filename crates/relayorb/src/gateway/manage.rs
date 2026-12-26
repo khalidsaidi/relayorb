@@ -274,12 +274,12 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
             println!("Updated {name}");
         }
         KeyAction::Rotate { name } => {
-            let key = ledger.rotate_key(TERMINAL.name(), &name)?;
+            let key = ledger.rotate_key(&TERMINAL, &name)?;
             eprintln!("The old key has stopped working. The new one is shown only this once:");
             println!("{key}");
         }
         KeyAction::Revoke { name } => {
-            ledger.revoke_key(TERMINAL.name(), &name)?;
+            ledger.revoke_key(&TERMINAL, &name)?;
             println!("Revoked {name}");
         }
         KeyAction::List => {
@@ -331,7 +331,7 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
             limits,
         } => {
             let config = live::config(&Config::read(config)?, &ledger)?;
-            ledger.save_group::<Team>(TERMINAL.name(), &config, &name, move |team| {
+            ledger.save_group::<Team>(&TERMINAL, &config, &name, move |team| {
                 let mut team = team.unwrap_or_default();
                 limits.apply(&mut team.limits);
                 if !routes.is_empty() {
@@ -342,7 +342,7 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
             println!("Saved team {name}");
         }
         TeamAction::Remove { name } => {
-            ledger.remove_group::<Team>(TERMINAL.name(), &name)?;
+            ledger.remove_group::<Team>(&TERMINAL, &name)?;
             println!("Removed team {name} and revoked its keys");
         }
         TeamAction::List => {
@@ -388,7 +388,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
                     Some((_, other)) => bail!("unknown team role {other}; write TEAM or TEAM:lead"),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            ledger.save_user(TERMINAL.name(), &config, &name, move |user| {
+            ledger.save_user(&TERMINAL, &config, &name, move |user| {
                 let mut user = user.unwrap_or_default();
                 user.role = role.unwrap_or(user.role);
                 user.teams.extend(teams);
@@ -406,7 +406,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
         }
         UserAction::Link { name, url } => {
             let config = live::config(&Config::read(config)?, &ledger)?;
-            let secret = ledger.sign_in_link(TERMINAL.name(), &name)?;
+            let secret = ledger.sign_in_link(&TERMINAL, &name)?;
             let url = url.or_else(|| Some(config.sso.as_ref()?.public_url.clone()));
             let base = url.unwrap_or_else(|| format!("http://127.0.0.1:{}", config.listen.port()));
             let base = base.trim_end_matches('/');
@@ -414,7 +414,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
             println!("{base}{}", admin::link_path(&secret));
         }
         UserAction::Remove { name } => {
-            ledger.remove_group::<User>(TERMINAL.name(), &name)?;
+            ledger.remove_group::<User>(&TERMINAL, &name)?;
             println!("Removed user {name} and revoked their keys");
         }
         UserAction::List => {
@@ -450,7 +450,7 @@ pub fn whole(limits: LimitArgs, config: &Path, db: &Path) -> Result<()> {
     let ledger = Ledger::open(db)?;
     if limits.any() {
         let config = live::config(&Config::read(config)?, &ledger)?;
-        ledger.save_group::<Whole>(TERMINAL.name(), &config, "", move |whole| {
+        ledger.save_group::<Whole>(&TERMINAL, &config, "", move |whole| {
             let mut whole = whole.unwrap_or_default();
             limits.apply(&mut whole.limits);
             Ok(whole)

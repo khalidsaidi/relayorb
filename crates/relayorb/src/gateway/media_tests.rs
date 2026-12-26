@@ -623,6 +623,9 @@ async fn a_batch_is_held_in_full_and_settles_after_a_restart() {
     assert_eq!(row.batch.as_deref(), Some("batch_1"));
     let totals = gateway.ledger.totals("app").unwrap();
     assert_eq!((totals.held_micros, totals.open_requests), (held, 0));
+    // Its real cost is still to come, so nobody can replace it yet.
+    let operator = super::manage::TERMINAL;
+    assert!(gateway.ledger.reconcile(&operator, &row.id, 0).is_err());
 
     // Starting again charges requests that were cut off, and not a running batch.
     gateway.ledger.recover().unwrap();

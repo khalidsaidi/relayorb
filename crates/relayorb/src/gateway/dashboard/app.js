@@ -372,7 +372,7 @@ const OUTCOMES = {
   interrupted_estimate: ["Cut off, cost estimated", "warn", "The request ended before the provider reported its usage, so the cost is a high estimate. Correct it if you know the real cost."],
   completed_estimate: ["Completed, cost estimated", "warn", "The provider reported no usage, so the cost is a high estimate. Correct it if you know the real cost."],
   over_reservation: ["Cost more than held", "bad", "The provider reported more than the most this request should have cost."],
-  unresolved: ["Cost unknown", "bad", "The cost couldn't be settled, so the money stays held until you correct it."],
+  unresolved: ["Batch running", "", "The most this batch can cost is held until it ends. Then the real cost replaces it."],
   reconciled: ["Corrected", "good", "Someone entered the real cost."],
   imported: ["Before the switch", "", "What was spent before the switch to RelayOrb."],
   over_budget: ["Refused, over budget", "bad", "The most it could cost didn't fit the budget. Nothing was sent."],
@@ -508,7 +508,7 @@ function requestDetails(row) {
     ["Tokens", row.usage && `${count(row.usage.input)} in, ${count(row.usage.cache_read)} from cache, ${count(row.usage.cache_write + row.usage.cache_write_1h)} to cache, ${count(row.usage.output)} out`],
     ["Provider's status", row.provider_status], ["Provider's request ID", row.provider_request_id], ["Retry of", row.retry_of], ["Request ID", row.id],
   ].filter(([, value]) => value);
-  const correct = admin() && /estimate|unresolved/.test(row.outcome) && button("Correct the cost", () => {
+  const correct = admin() && (/estimate/.test(row.outcome) || (row.outcome === "unresolved" && Date.now() - row.started_ms > 2 * 86400000)) && button("Correct the cost", () => {
     box.close();
     form("Correct the cost", [field("What the provider charged, in dollars", "cost", { type: "number", min: 0, step: "any", required: true, value: dollars(row.cost_micros) })],
       "Save cost", async (fields) => {
@@ -661,7 +661,8 @@ function userForm(user) {
   ], user ? "Save changes" : "Add user", async (fields) => {
     const name = user?.name || fields.name.value.trim().toLowerCase();
     await api(`users/${path(name)}`, "PUT", { role: fields.role.value, limits: readLimits(fields), allowed_routes: readModels(fields, []),
-      teams: user?.teams || {}, disabled: fields.access?.value === "off" });
+      teams: user?.teams || {}, disabled: fields.access?.value === "off",
+      ...(user && { was: { role: user.role, limits: user.limits || {}, allowed_routes: user.allowed_routes || [], teams: user.teams || {}, disabled: !!user.disabled } }) });
     say(`Saved ${name}`);
     return user ? null : () => linkFor(name);
   });
@@ -789,7 +790,7 @@ async function settingsPage() {
         [text("span", sink.name, "name"), sink.serves ? small(`Read from ${sink.serves}`) : sink.alerts ? small("Alerts") : small("Requests")],
         sink.sent === undefined ? "–" : count(sink.sent), sink.waiting === undefined ? "–" : count(sink.waiting),
         sink.lost === undefined ? "–" : text("span", count(sink.lost), sink.lost ? "bad" : "")]),
-      "Nothing is sent anywhere. Set logging in the config file for Prometheus, OpenTelemetry, Langfuse, Datadog, webhooks or Slack."),
+      "Nothing is sent anywhere. Set logging in the config file for Prometheus, OpenTelemetry, Langfuse, webhooks, Datadog (beta) or Slack (beta)."),
       text("p", settings.prompts_logged ? "Prompts and answers go to the services that can hold them." : "Prompts and answers are never logged.", "hint")),
     el("section", { className: "panel" }, text("h2", "This gateway"), facts([
       ["Version", data.version], ["Records", settings.database],

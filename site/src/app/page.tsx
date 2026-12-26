@@ -38,7 +38,7 @@ const team: [title: string, text: string, href: string][] = [
   ["Single sign-on and audit log", "Any OpenID Connect provider. Free for any number of people.", "/docs/teams#sso"],
   ["Several gateways", "Share one PostgreSQL database and the same exact budgets. No Redis.", "/docs/scale"],
   ["Fallbacks and load balancing", "When a provider fails, the next one answers.", "/docs/configuration#routing"],
-  ["Logging and alerts", "OpenTelemetry, Prometheus, Langfuse, Datadog, webhooks and Slack. Prompts only if you turn them on.", "/docs/logging"],
+  ["Logging and alerts", "OpenTelemetry, Prometheus, Langfuse and webhooks. Datadog and Slack in beta. Prompts only if you turn them on.", "/docs/logging"],
   ["More than chat", "Images, speech, transcription, reranking, embeddings and batches, under the same budgets.", "/docs/clients"],
 ];
 

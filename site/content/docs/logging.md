@@ -1,6 +1,6 @@
 ---
 title: Logging, metrics and alerts
-description: Send usage and costs to Prometheus, OpenTelemetry, Langfuse, Datadog, webhooks and Slack. Prompts are never logged unless you turn that on.
+description: Send usage and costs to Prometheus, OpenTelemetry, Langfuse, webhooks, Datadog (beta) and Slack (beta). Prompts are never logged unless you turn that on.
 ---
 Add what you use to `relayorb.json`, or set it up with the dashboard's hints. Secrets are read from environment variables or from `relayorb.env` next to the file.
 
@@ -22,7 +22,9 @@ Add what you use to `relayorb.json`, or set it up with the dashboard's hints. Se
 }
 ```
 
-Then send a sample to each and see what happened:
+Datadog and Slack are in beta. They follow those services' documentation and pass our tests with stand-ins, but we have not run them with a real account yet.
+
+Send a sample to each destination and see what happened:
 
 ```sh
 relayorb gateway logging test --config relayorb.json

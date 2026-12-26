@@ -8,7 +8,7 @@ use super::{
     config::{digest, App},
     db::{args, Db},
     ledger::Ledger,
-    people::{check_owner, record},
+    people::{check_owner, record, Actor},
 };
 use crate::store::now_ms;
 
@@ -58,7 +58,7 @@ impl Ledger {
     /// transaction.
     pub fn create_key(
         &self,
-        actor: &str,
+        actor: &Actor,
         name: &str,
         app: &App,
         expires_ms: Option<i64>,
@@ -70,42 +70,39 @@ impl Ledger {
         );
         let key = generate();
         let digest = digest(&key);
-        let (actor, name, app) = (actor.to_owned(), name.to_owned(), app.clone());
-        self.write(move |db| {
+        let (name, app) = (name.to_owned(), app.clone());
+        self.write_as(actor, move |db, actor| {
             check(db)?;
             check_owner(db, &name, &app)?;
             let added = db.execute(
-                "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms)
-                 VALUES (?1,?2,?3,?4,?5) ON CONFLICT (name) DO NOTHING",
+                "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms, by_member)
+                 VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT (name) DO NOTHING",
                 args![
                     &name,
                     &digest,
                     serde_json::to_string(&app)?,
                     now_ms(),
-                    expires_ms
+                    expires_ms,
+                    by_member(actor)
                 ],
             )?;
             // Names stay taken after revocation, so a new key can't inherit old spending.
             ensure!(added == 1, "the key name {name} was already used");
             let detail = serde_json::json!({"after":app,"expires_ms":expires_ms});
-            record(db, &actor, "key.add", &name, &detail)
+            record(db, actor.name(), "key.add", &name, &detail)
         })?;
         Ok(key)
-    }
-
-    pub fn key(&self, name: &str) -> Result<Option<KeyRecord>> {
-        Ok(self.keys()?.into_iter().find(|key| key.name == name))
     }
 
     /// Changes a key's settings. `change` gets the current ones.
     pub fn update_key(
         &self,
-        actor: &str,
+        actor: &Actor,
         name: &str,
         change: impl FnOnce(&mut Db, App) -> Result<App> + Send + 'static,
     ) -> Result<()> {
-        let (actor, name) = (actor.to_owned(), name.to_owned());
-        self.write(move |db| {
+        let name = name.to_owned();
+        self.write_as(actor, move |db, actor| {
             let before = active(db, &name)?;
             let after = change(db, before.clone())?;
             check_owner(db, &name, &after)?;
@@ -113,42 +110,77 @@ impl Ledger {
                 "UPDATE gateway_keys SET settings=?2 WHERE name=?1",
                 args![&name, serde_json::to_string(&after)?],
             )?;
+            if before.limits().budgets() != after.limits().budgets() {
+                db.execute(
+                    "UPDATE gateway_keys SET by_member=?2 WHERE name=?1",
+                    args![&name, by_member(actor)],
+                )?;
+            }
             let detail = serde_json::json!({"before":before,"after":after});
-            record(db, &actor, "key.change", &name, &detail)
+            record(db, actor.name(), "key.change", &name, &detail)
         })
     }
 
     /// Replaces a key's secret. Its settings and spending stay.
-    pub fn rotate_key(&self, actor: &str, name: &str) -> Result<String> {
+    pub fn rotate_key(&self, actor: &Actor, name: &str) -> Result<String> {
         let key = generate();
         let digest = digest(&key);
-        let (actor, name) = (actor.to_owned(), name.to_owned());
-        self.write(move |db| {
-            active(db, &name)?;
+        let name = name.to_owned();
+        self.write_as(actor, move |db, actor| {
+            let key = managed(db, actor, &name)?;
+            // Whoever rotates a key gets to use it.
+            ensure!(
+                actor.is_admin() || key.user.as_ref().is_none_or(|user| actor.is(user)),
+                "only an admin or its user can rotate this key; you can revoke it"
+            );
             db.execute(
                 "UPDATE gateway_keys SET digest=?2 WHERE name=?1",
                 args![&name, &digest],
             )?;
-            record(db, &actor, "key.rotate", &name, &serde_json::json!({}))
+            record(
+                db,
+                actor.name(),
+                "key.rotate",
+                &name,
+                &serde_json::json!({}),
+            )
         })?;
         Ok(key)
     }
 
-    pub fn revoke_key(&self, actor: &str, name: &str) -> Result<()> {
-        let (actor, name) = (actor.to_owned(), name.to_owned());
-        self.write(move |db| {
-            active(db, &name)?;
+    pub fn revoke_key(&self, actor: &Actor, name: &str) -> Result<()> {
+        let name = name.to_owned();
+        self.write_as(actor, move |db, actor| {
+            managed(db, actor, &name)?;
             db.execute(
                 "UPDATE gateway_keys SET revoked_ms=?2 WHERE name=?1",
                 args![&name, now_ms()],
             )?;
-            record(db, &actor, "key.revoke", &name, &serde_json::json!({}))
+            record(
+                db,
+                actor.name(),
+                "key.revoke",
+                &name,
+                &serde_json::json!({}),
+            )
         })
     }
 
     pub fn keys(&self) -> Result<Vec<KeyRecord>> {
         self.read(list)
     }
+}
+
+/// What to remember about whoever sets a key's own budget.
+fn by_member(actor: &Actor) -> Option<i64> {
+    (!actor.is_admin()).then_some(1)
+}
+
+/// Refuses a key that the actor doesn't manage as if it didn't exist.
+fn managed(db: &mut Db, actor: &Actor, name: &str) -> Result<App> {
+    let key = active(db, name)?;
+    ensure!(actor.manages_key(&key), "no active key is named {name}");
+    Ok(key)
 }
 
 /// The settings of a key that hasn't been revoked.

@@ -174,6 +174,27 @@ pub fn postgres_url(path: &Path) -> Option<&str> {
         .filter(|path| path.starts_with("postgres://") || path.starts_with("postgresql://"))
 }
 
+/// Whether PostgreSQL refused a value itself, so that trying again can't help.
+pub fn refuses_the_data(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Failure>()
+        .is_some_and(|failure| failure.bad_data)
+}
+
+/// What went wrong in PostgreSQL.
+#[derive(Debug)]
+struct Failure {
+    message: String,
+    bad_data: bool,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PostgreSQL: {}", self.message)
+    }
+}
+
+impl std::error::Error for Failure {}
+
 /// Any number that no other program on the same database is likely to lock.
 const LOCK: i64 = 0x5265_6c61_794f_7262;
 
@@ -228,7 +249,9 @@ impl Db {
         match self {
             Self::Sqlite(_) => self.batch("BEGIN IMMEDIATE")?,
             Self::Postgres(_) => {
-                self.batch("BEGIN")?;
+                // Each statement has to see what was committed before the lock was granted, whatever
+                // the database's default is.
+                self.batch("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE")?;
                 return self.end(|db| {
                     db.batch(&format!("SELECT pg_advisory_xact_lock({LOCK})"))?;
                     work(db)
@@ -432,9 +455,13 @@ impl Postgres {
                 .await
                 .inspect_err(|_| self.abandoned.set(true))
                 .context("PostgreSQL didn't answer")?
-                .map_err(|err| match err.as_db_error() {
-                    Some(reason) => anyhow::anyhow!("PostgreSQL: {}", reason.message()),
-                    None => anyhow::anyhow!("PostgreSQL: {err}"),
+                .map_err(|err| {
+                    let reason = err.as_db_error();
+                    anyhow::Error::new(Failure {
+                        message: reason.map_or(err.to_string(), |reason| reason.message().into()),
+                        // Class 22 is about the data, not the statement or the connection.
+                        bad_data: err.code().is_some_and(|code| code.code().starts_with("22")),
+                    })
                 })
         })
     }

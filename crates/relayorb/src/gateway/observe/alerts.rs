@@ -250,7 +250,7 @@ pub fn budgets(
         all.truncate(MOST_BUDGETS);
         let day = today();
         let scopes: Vec<Scope> = all.iter().map(|(scope, _)| scope.clone()).collect();
-        let totals = totals(db, &scopes)?;
+        let totals = totals(db, &scopes, now_ms())?;
         ensure!(day == today(), "a new day began while reading the budgets");
         let mut budgets = Vec::new();
         for ((scope, limits), totals) in all.into_iter().zip(totals) {

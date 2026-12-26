@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     config::{common, App, Limits, RouteSettings, Usage},
-    db::{args, postgres_url, Args, Db, Row},
+    db::{args, postgres_url, refuses_the_data, Args, Db, Row},
     media::MediaUnits,
     people::{self, Actor, Team, User},
     prices::PriceState,
@@ -84,6 +84,19 @@ pub struct Caller {
     pub app: App,
     /// Whether the ledger holds the key's settings. Otherwise the config file does.
     pub stored: bool,
+}
+
+/// Gives a reservation back when whoever asked for it is gone before the answer, such as a client
+/// that hung up.
+struct Unclaimed<'a>(Option<(&'a Ledger, String)>);
+
+impl Drop for Unclaimed<'_> {
+    fn drop(&mut self) {
+        if let Some((ledger, id)) = self.0.take() {
+            // This comes after the reservation in the queue.
+            let _ = ledger.send(Job::Forget(id));
+        }
+    }
 }
 
 struct Ask {
@@ -533,14 +546,14 @@ const POSTGRES_TRIGGERS: &str =
     CREATE OR REPLACE TRIGGER gateway_spend_update AFTER UPDATE OF cost_micros ON gateway_requests
         FOR EACH ROW EXECUTE FUNCTION gateway_spend_update();";
 
-fn has_column(db: &mut Db, column: &str) -> Result<bool> {
+fn has_column(db: &mut Db, table: &str, column: &str) -> Result<bool> {
     let sql = if db.is_postgres() {
         "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
-         AND table_name='gateway_requests' AND column_name=?1)"
+         AND table_name=?1 AND column_name=?2)"
     } else {
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('gateway_requests') WHERE name=?1)"
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)"
     };
-    db.query_one(sql, args![column])?.get(0)
+    db.query_one(sql, args![table, column])?.get(0)
 }
 
 fn has_trigger(db: &mut Db, name: &str) -> Result<bool> {
@@ -551,11 +564,64 @@ fn has_trigger(db: &mut Db, name: &str) -> Result<bool> {
     .get(0)
 }
 
+/// Remembers which keys got their own budget from someone who isn't an admin. Such a budget only
+/// narrows what an admin granted.
+fn add_grants(db: &mut Db) -> Result<()> {
+    if has_column(db, "gateway_keys", "by_member")? {
+        return Ok(());
+    }
+    let kind = if db.is_postgres() {
+        "BIGINT"
+    } else {
+        "INTEGER"
+    };
+    db.batch(&format!(
+        "ALTER TABLE gateway_keys ADD COLUMN by_member {kind};
+         UPDATE gateway_keys SET by_member=1 WHERE EXISTS (
+            SELECT 1 FROM gateway_audit AS audit
+            JOIN gateway_groups AS people ON people.kind='user' AND people.name=audit.actor
+            WHERE audit.id=(SELECT MAX(id) FROM gateway_audit
+                WHERE target=gateway_keys.name AND action IN ('key.add','key.change'))
+            AND people.settings NOT LIKE '%\"role\":\"admin\"%')"
+    ))
+}
+
+/// A mark on a PostgreSQL ledger that has everything this version needs.
+fn schema_mark() -> String {
+    let parts = [
+        SCHEMA,
+        SCHEMA_V1,
+        people::SCHEMA,
+        POSTGRES_TRIGGERS,
+        "by_member",
+    ];
+    let columns = ADDED_COLUMNS.map(|(column, kind)| format!("{column} {kind}"));
+    let all = format!("{}{}", parts.concat(), columns.concat());
+    let digest = super::config::digest(&all);
+    let short: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("relayorb {short}")
+}
+
 /// Creates the tables, or brings those of an earlier version up to date.
 fn upgrade(db: &mut Db) -> Result<()> {
     // The gateway and its commands may open an older ledger at the same time.
     db.transaction(|db| {
         if db.is_postgres() {
+            // Even a change that changes nothing waits for whoever reads the table, such as a
+            // backup, and every gateway would wait with it.
+            let mark = schema_mark();
+            let found: Option<String> = db
+                .query_one(
+                    "SELECT obj_description(to_regclass('gateway_requests'), 'pg_class')",
+                    args![],
+                )?
+                .get(0)?;
+            if found.as_deref() == Some(mark.as_str()) {
+                return Ok(());
+            }
             let postgres = |sql: &str| sql.replace("INTEGER", "BIGINT").replace("BLOB", "BYTEA");
             // The order of arrival, which SQLite has without asking.
             db.batch(&postgres(SCHEMA).replacen(
@@ -564,17 +630,21 @@ fn upgrade(db: &mut Db) -> Result<()> {
                 1,
             ))?;
             for (column, kind) in ADDED_COLUMNS {
-                db.batch(&postgres(&format!(
-                    "ALTER TABLE gateway_requests ADD COLUMN IF NOT EXISTS {column} {kind}"
-                )))?;
+                if !has_column(db, "gateway_requests", column)? {
+                    db.batch(&postgres(&format!(
+                        "ALTER TABLE gateway_requests ADD COLUMN {column} {kind}"
+                    )))?;
+                }
             }
             db.batch(&postgres(SCHEMA_V1))?;
             db.batch(&postgres(people::SCHEMA))?;
-            return db.batch(POSTGRES_TRIGGERS);
+            add_grants(db)?;
+            db.batch(POSTGRES_TRIGGERS)?;
+            return db.batch(&format!("COMMENT ON TABLE gateway_requests IS '{mark}'"));
         }
         db.batch(SCHEMA)?;
         for (column, kind) in ADDED_COLUMNS {
-            if !has_column(db, column)? {
+            if !has_column(db, "gateway_requests", column)? {
                 db.batch(&format!(
                     "ALTER TABLE gateway_requests ADD COLUMN {column} {kind}"
                 ))?;
@@ -582,6 +652,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
         }
         db.batch(SCHEMA_V1)?;
         db.batch(people::SCHEMA)?;
+        add_grants(db)?;
         // Sums start from the rows that are there when their trigger is first added.
         if !has_trigger(db, "gateway_spend_update")? {
             db.batch(
@@ -690,6 +761,19 @@ impl Ledger {
         result
     }
 
+    /// Makes a change for someone, unless their access has changed since their request came in.
+    pub(super) fn write_as<T: Send + 'static>(
+        &self,
+        actor: &Actor,
+        work: impl FnOnce(&mut Db, &Actor) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let actor = actor.clone();
+        self.write(move |db| {
+            actor.check_unchanged(db)?;
+            work(db, &actor)
+        })
+    }
+
     /// Reads one consistent view that includes every change made so far.
     pub(super) fn read<T: Send + 'static>(
         &self,
@@ -733,22 +817,33 @@ impl Ledger {
         })
     }
 
+    #[cfg(test)]
+    pub fn save_prices(&self, list: &str, published: &str, was: Option<&str>) -> Result<bool> {
+        self.replace_prices(list, published, was, None)
+    }
+
     /// Saves a price list that was checked against `replacing`, the saved one at that time. Does
-    /// nothing and returns false if another process has saved a different one since.
-    pub fn save_prices(
+    /// nothing and returns false if another process has saved a different one since. `change`
+    /// says who changed what, for the record.
+    pub fn replace_prices(
         &self,
         list: &str,
         published: &str,
         replacing: Option<&str>,
+        change: Option<(&'static str, serde_json::Value)>,
     ) -> Result<bool> {
+        let version = published.to_owned();
         let args = args![list, published, now_ms(), replacing];
-        self.write(|db| {
+        self.write(move |db| {
             let saved = db.execute(
                 "UPDATE gateway_prices
                  SET list=?1, published=?2, fetched_ms=?3, tried_ms=?3, error=NULL
                  WHERE id=1 AND list IS NOT DISTINCT FROM ?4",
                 args,
             )?;
+            if let Some((actor, detail)) = change.filter(|_| saved == 1) {
+                people::record(db, actor, "prices.change", &version, &detail)?;
+            }
             Ok(saved == 1)
         })
     }
@@ -776,7 +871,11 @@ impl Ledger {
             id: id.clone(),
             caller: caller.clone(),
             outcome,
-            selection: selection.map(|(name, route)| (name.to_owned(), route.cloned())),
+            selection: selection.map(|(name, route)| {
+                // The client chose this name, and PostgreSQL can't keep every character.
+                let name = name.chars().filter(|letter| !letter.is_control());
+                (name.take(200).collect(), route.cloned())
+            }),
         })))?;
         Ok(id)
     }
@@ -792,8 +891,11 @@ impl Ledger {
             caller: caller.clone(),
             claim,
         };
+        let mut unclaimed = Unclaimed(Some((self, ask.id.clone())));
         self.send(Job::Admit(Box::new(ask), send))?;
-        receive.await.context("the ledger isn't available")?
+        let answer = receive.await;
+        unclaimed.0 = None;
+        answer.context("the ledger isn't available")?
     }
 
     /// Records what the provider said when it began to answer.
@@ -811,12 +913,24 @@ impl Ledger {
         self.send(Job::Finish(Box::new(finish)))
     }
 
-    pub fn reconcile(&self, actor: &str, id: &str, cost: i64) -> Result<()> {
+    pub fn reconcile(&self, actor: &Actor, id: &str, cost: i64) -> Result<()> {
         ensure!(cost >= 0, "cost must be nonnegative");
-        let (actor, id) = (actor.to_owned(), id.to_owned());
-        self.write(move |db| {
+        let id = id.to_owned();
+        self.write_as(actor, move |db, actor| {
+            let running = db.query(
+                "SELECT 1 FROM gateway_requests WHERE id=?1 AND outcome='unresolved'
+                 AND instance=?2 AND started_ms > ?3",
+                args![&id, BATCH_ROW, now_ms() - 2 * DAY_MS],
+            )?;
+            ensure!(
+                running.is_empty(),
+                "request {id} pays for a batch that is still running; its cost is recorded when \
+                 the batch ends"
+            );
+            // A batch that ends after all still replaces this with the real cost.
             let changed = db.execute(
-                "UPDATE gateway_requests SET outcome='reconciled', cost_micros=?2, instance=NULL
+                "UPDATE gateway_requests SET outcome='reconciled', cost_micros=?2,
+                    instance=CASE WHEN instance='batch' THEN instance END
                  WHERE id=?1
                  AND outcome IN ('unresolved','interrupted_estimate','completed_estimate')",
                 args![&id, cost],
@@ -826,7 +940,7 @@ impl Ledger {
                 "no unresolved or estimated request with ID {id}"
             );
             let detail = serde_json::json!({"cost_micros":cost});
-            people::record(db, &actor, "request.reconcile", &id, &detail)
+            people::record(db, actor.name(), "request.reconcile", &id, &detail)
         })
     }
 
@@ -894,7 +1008,7 @@ impl Ledger {
     }
 
     pub fn all_totals(&self, scopes: Vec<Scope>) -> Result<Vec<Totals>> {
-        self.read(move |db| totals(db, &scopes))
+        self.read(move |db| totals(db, &scopes, now_ms()))
     }
 
     /// Requests that `actor` may see, newest first.
@@ -1194,6 +1308,15 @@ impl Writer {
 
     /// Saves changes with one commit, and answers whoever waits for them after it.
     fn save(&mut self, jobs: Vec<Job>) {
+        let (count, late) = (jobs.len(), self.late.len());
+        self.apply(jobs);
+        // What is late is unsaved again.
+        self.unsaved
+            .fetch_add((self.late.len() - late) as u64, Ordering::SeqCst);
+        self.done(count);
+    }
+
+    fn apply(&mut self, jobs: Vec<Job>) {
         if jobs.is_empty() {
             return;
         }
@@ -1207,11 +1330,11 @@ impl Writer {
                         args![now / 1000 - 120],
                     )?;
                 }
-                decide(db, &jobs, &instance, now)
+                // The wait for the ledger can cross midnight, so only now is the time to use.
+                decide(db, &jobs, &instance, now_ms())
             }),
             None => Err(anyhow!("the ledger isn't available")),
         };
-        self.done(jobs.len());
         match result {
             Ok(decisions) => {
                 if sweep_minutes {
@@ -1225,10 +1348,18 @@ impl Writer {
                     let _ = answer.send(decision);
                 }
             }
+            // One value that can't be saved must not hold up the rest.
+            Err(err) if jobs.len() > 1 && refuses_the_data(&err) => {
+                for job in jobs {
+                    self.apply(vec![job]);
+                }
+            }
             Err(err) => {
                 eprintln!("relayorb gateway: could not save to the ledger: {err:#}");
+                let hopeless = refuses_the_data(&err);
                 for job in jobs {
                     match job {
+                        Job::Reject(_) | Job::Provider(_) if hopeless => {}
                         Job::Admit(ask, answer) => {
                             let _ = answer.send(Err(anyhow!("the ledger isn't available")));
                             // The commit may have gone through before the connection failed.
@@ -1237,8 +1368,6 @@ impl Writer {
                         job => self.late.push(job),
                     }
                 }
-                self.unsaved
-                    .fetch_add(self.late.len() as u64, Ordering::SeqCst);
             }
         }
     }
@@ -1359,6 +1488,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
     // Money that was released by a settlement can be reserved again in the same batch.
     let (mut finished, mut forgotten, mut notes) = (Vec::new(), Vec::new(), Vec::new());
     let (mut asks, mut rejected) = (Vec::new(), Vec::new());
+    let mut unclaimed = BTreeSet::new();
     let mut tokens: BTreeMap<String, u64> = BTreeMap::new();
     for job in jobs {
         match job {
@@ -1369,7 +1499,10 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                     *used = used.saturating_add(finish.tokens);
                 }
             }
-            Job::Forget(id) => forgotten.push(args![id]),
+            Job::Forget(id) => {
+                forgotten.push(args![id]);
+                unclaimed.insert(id);
+            }
             Job::Provider(note) => {
                 notes.push(args![&note.id, note.status, note.request_id.clone()]);
             }
@@ -1399,18 +1532,20 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
     let scopes: BTreeSet<Scope> = callers
         .values()
         .flatten()
-        .flat_map(|(_, app)| app)
+        .flat_map(|caller| &caller.scopes)
         .cloned()
         .collect();
-    let mut balances = balances(db, scopes, &mut callers, second)?;
+    let mut balances = balances(db, scopes, &mut callers, now)?;
 
     let (mut answers, mut rows, mut receipts) = (Vec::new(), Vec::new(), Vec::new());
     for ask in asks {
         let Ask { id, caller, claim } = ask;
-        let Some((_, scopes)) = callers.get(&caller.name).and_then(Option::as_ref) else {
+        let current = callers.get(&caller.name).and_then(Option::as_ref);
+        let Some(current) = current.filter(|_| !unclaimed.contains(id)) else {
             answers.push(Ok(Admission::Revoked));
             continue;
         };
+        let scopes = &current.scopes;
         let mine: Vec<(&Scope, &Balance)> = scopes
             .iter()
             .filter_map(|scope| Some((scope, balances.get(scope)?)))
@@ -1435,6 +1570,10 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         let tightest = budgets
             .iter()
             .min_by_key(|(_, totals, _, budget, spent)| totals.remaining(*budget, *spent));
+        // A budget that a member gave their own key can't stand in for one from an admin.
+        let covered = budgets
+            .iter()
+            .any(|(scope, ..)| !(current.by_member && matches!(scope, Scope::Key(_))));
         let exhausted = tightest
             .filter(|(_, totals, _, budget, spent)| !totals.fits(*budget, *spent, claim.reserve));
         let (answer, outcome) = if let Some((scope, limit)) = &limited {
@@ -1464,11 +1603,16 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                 continue;
             }
             (answer, "over_budget")
-        } else if budgets.is_empty() && claim.reserve > 0 {
+        } else if !covered && claim.reserve > 0 {
             // The team's or user's budget that the key relied on was removed.
-            let message = "This key has no budget, and neither does its team, its user or the \
-                           gateway. Give one of them a budget."
-                .to_owned();
+            let message = if budgets.is_empty() {
+                "This key has no budget, and neither does its team, its user or the gateway. Give \
+                 one of them a budget."
+            } else {
+                "This key's team or user no longer has a budget, and the key's own was not set by \
+                 an admin. Ask an admin for a budget."
+            }
+            .to_owned();
             (
                 Admission::OverBudget(id.clone(), message, None),
                 "over_budget",
@@ -1488,13 +1632,15 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         rows.push(row(
             id,
             now,
-            caller,
+            scopes,
             outcome,
             Some((&claim.alias, Some(&claim.route))),
             accepted.then_some((claim.reserve, instance)),
             claim.retry_of.as_deref(),
         ));
-        if let Some((scope, totals, period, budget, spent)) = tightest.filter(|_| !accepted) {
+        if let Some((scope, totals, period, budget, spent)) =
+            tightest.filter(|_| !accepted && (covered || limited.is_some()))
+        {
             // A rate limit can belong to someone else than the tightest budget.
             let rate_scope = limited.as_ref().map_or(*scope, |(scope, _)| *scope);
             let calls = balances.get(rate_scope);
@@ -1550,7 +1696,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         rows.push(row(
             &rejection.id,
             now,
-            &rejection.caller,
+            &self::scopes(&rejection.caller.name, &rejection.caller.app),
             rejection.outcome,
             rejection
                 .selection
@@ -1618,18 +1764,28 @@ impl Balance {
 fn row(
     id: &str,
     now: i64,
-    caller: &Caller,
+    // The key, and the team and user whose budgets were checked, which are the ones that pay.
+    scopes: &[Scope],
     outcome: &str,
     selection: Option<(&String, Option<&RouteSettings>)>,
     held: Option<(i64, &str)>,
     retry_of: Option<&str>,
 ) -> Args {
+    let (mut key, mut team, mut user) = (None, None, None);
+    for scope in scopes {
+        match scope {
+            Scope::Key(name) => key = Some(name.clone()),
+            Scope::Team(name) => team = Some(name.clone()),
+            Scope::User(name) => user = Some(name.clone()),
+            Scope::Everything => {}
+        }
+    }
     args![
         id,
         now,
-        &caller.name,
-        caller.app.team.clone(),
-        caller.app.user.clone(),
+        key,
+        team,
+        user,
         outcome,
         selection.map(|(alias, _)| alias),
         selection.and_then(|(_, route)| Some(route?.provider.name())),
@@ -1649,8 +1805,17 @@ struct GroupLimits {
     disabled: bool,
 }
 
-/// Each key with its limits and every scope its requests must fit. None if it stopped working.
-type Callers = BTreeMap<String, Option<(Limits, Vec<Scope>)>>;
+/// A key's settings as they are now.
+struct Current {
+    limits: Limits,
+    /// Every scope that its requests must fit.
+    scopes: Vec<Scope>,
+    /// Whether someone who isn't an admin set the key's own budget.
+    by_member: bool,
+}
+
+/// Each key as it is now. None if it stopped working.
+type Callers = BTreeMap<String, Option<Current>>;
 
 fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
     let mut callers = Callers::new();
@@ -1661,22 +1826,30 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
         }
         callers.insert(
             caller.name.clone(),
-            Some((caller.app.limits(), scopes(&caller.name, &caller.app))),
+            Some(Current {
+                limits: caller.app.limits(),
+                scopes: scopes(&caller.name, &caller.app),
+                by_member: false,
+            }),
         );
         if caller.stored {
             stored.push(caller.name.clone());
         }
     }
     let found = db.query_many(
-        "SELECT settings FROM gateway_keys WHERE name=?1 AND revoked_ms IS NULL
+        "SELECT settings, by_member FROM gateway_keys WHERE name=?1 AND revoked_ms IS NULL
          AND (expires_ms IS NULL OR expires_ms > ?2)",
         stored.iter().map(|name| args![name, now]).collect(),
     )?;
     for (name, rows) in stored.into_iter().zip(found) {
-        let app = rows
-            .first()
-            .and_then(|row| serde_json::from_str::<App>(&row.get::<String>(0).ok()?).ok());
-        let current = app.map(|app| (app.limits(), scopes(&name, &app)));
+        let current = rows.first().and_then(|row| {
+            let app: App = serde_json::from_str(&row.get::<String>(0).ok()?).ok()?;
+            Some(Current {
+                limits: app.limits(),
+                scopes: scopes(&name, &app),
+                by_member: row.get::<Option<i64>>(1).ok()? == Some(1),
+            })
+        });
         callers.insert(name, current);
     }
     Ok(callers)
@@ -1694,8 +1867,9 @@ fn balances(
     db: &mut Db,
     scopes: BTreeSet<Scope>,
     callers: &mut Callers,
-    second: i64,
+    now: i64,
 ) -> Result<BTreeMap<Scope, Balance>> {
+    let second = now / 1000;
     let groups: Vec<&Scope> = scopes
         .iter()
         .filter(|scope| scope.group().is_some())
@@ -1730,14 +1904,14 @@ fn balances(
     for caller in callers.values_mut() {
         if caller
             .as_ref()
-            .is_some_and(|(_, scopes)| scopes.iter().any(|scope| stopped.contains(scope)))
+            .is_some_and(|caller| caller.scopes.iter().any(|scope| stopped.contains(scope)))
         {
             *caller = None;
         }
     }
     for (name, caller) in callers.iter() {
-        if let Some((own, _)) = caller {
-            limits.insert(Scope::Key(name.clone()), own.clone());
+        if let Some(caller) = caller {
+            limits.insert(Scope::Key(name.clone()), caller.limits.clone());
         }
     }
     // Balances matter only where something limits them.
@@ -1745,7 +1919,7 @@ fn balances(
         .into_iter()
         .filter(|scope| limits.get(scope).is_some_and(Limits::any))
         .collect();
-    let totals = totals(db, &wanted)?;
+    let totals = totals(db, &wanted, now)?;
     let windows = db.query_many(
         "SELECT CAST(COALESCE(SUM(calls),0) AS BIGINT), CAST(COALESCE(SUM(tokens),0) AS BIGINT)
          FROM gateway_minutes WHERE scope=?1 AND second > ?2",
@@ -1788,9 +1962,9 @@ pub fn week_start(day: i64) -> i64 {
     day - (day + 3).rem_euclid(7)
 }
 
-/// What each scope has spent and reserved.
-pub fn totals(db: &mut Db, scopes: &[Scope]) -> Result<Vec<Totals>> {
-    let today = now_ms() / DAY_MS;
+/// What each scope has spent and reserved, in the periods that `now` is in.
+pub fn totals(db: &mut Db, scopes: &[Scope], now: i64) -> Result<Vec<Totals>> {
+    let today = now / DAY_MS;
     let mut found = vec![Totals::default(); scopes.len()];
     for (kind, table, column, owner) in [
         ("key", "gateway_spend", "app", "app=?1 AND"),
@@ -1877,7 +2051,7 @@ fn rows(
     // Diagnosis opens the ledger read-only, so it may still have the v0.4.0 columns.
     let mut added = Vec::new();
     for (column, kind) in ADDED_COLUMNS {
-        added.push(if has_column(db, column)? {
+        added.push(if has_column(db, "gateway_requests", column)? {
             column.to_owned()
         } else {
             format!("CAST(NULL AS {kind})")

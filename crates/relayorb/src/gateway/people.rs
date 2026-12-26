@@ -103,7 +103,7 @@ pub trait Group:
     fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()>;
 }
 
-fn check_routes(routes: &[String], known: &[String], config: &Config) -> Result<()> {
+pub(super) fn check_routes(routes: &[String], known: &[String], config: &Config) -> Result<()> {
     let added: Vec<String> = routes
         .iter()
         .filter(|route| !known.contains(route))
@@ -150,6 +150,15 @@ impl Group for User {
             "a user needs an email address or a name of up to 128 letters, digits and . _ - + @"
         );
         check_limits(&self.limits)?;
+        // The next sign-in would make them an admin again.
+        let demoted = before.is_some_and(|before| before.role == Role::Admin)
+            && self.role != Role::Admin
+            && config.sso.as_ref().is_some_and(|sso| sso.makes_admin(name));
+        ensure!(
+            !demoted,
+            "{name} is an admin because sso.admins in the config file lists them; take them out \
+             there first"
+        );
         let known = before.map_or(&[][..], |before| &before.allowed_routes);
         check_routes(&self.allowed_routes, known, config)
     }
@@ -312,17 +321,74 @@ pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) 
     Ok(())
 }
 
+/// Adds or changes a user, and stops their keys in teams that they left.
+fn change_user(
+    db: &mut Db,
+    actor: &str,
+    config: &Config,
+    name: &str,
+    change: impl FnOnce(Option<User>) -> Result<User>,
+) -> Result<()> {
+    let before: Option<User> = group(db, name)?;
+    let is_new = before.is_none();
+    let after = change(before.clone())?;
+    after.check(name, before.as_ref(), config)?;
+    for team in after.teams.keys() {
+        ensure!(
+            group::<Team>(db, team)?.is_some(),
+            "no team is named {team}"
+        );
+    }
+    if before.as_ref() == Some(&after) {
+        return Ok(());
+    }
+    put(db, name, &after)?;
+    let revoked = revoke(db, |app| {
+        app.user.as_deref() == Some(name)
+            && app
+                .team
+                .as_ref()
+                .is_some_and(|team| !after.teams.contains_key(team))
+    })?;
+    if after.disabled {
+        end_sessions(db, name)?;
+    }
+    record(
+        db,
+        actor,
+        if is_new { "user.add" } else { "user.change" },
+        name,
+        &serde_json::json!({"before":before,"after":after,"revoked_keys":revoked}),
+    )
+}
+
+/// Starts a dashboard session for a user who may have one.
+fn start_session(db: &mut Db, digest: &[u8; 32], member: &str, how: &str) -> Result<()> {
+    let user: Option<User> = group(db, member)?;
+    ensure!(
+        user.is_some_and(|user| !user.disabled),
+        "{member}'s access was turned off."
+    );
+    db.execute(
+        "DELETE FROM gateway_sessions WHERE expires_ms < ?1",
+        args![now_ms()],
+    )?;
+    session(db, digest, "session", member, SESSION_MS)?;
+    let detail = serde_json::json!({"with":how});
+    record(db, member, "session.start", member, &detail)
+}
+
 impl Ledger {
     /// Adds a group, or replaces its settings. `change` gets the current ones.
     pub fn save_group<G: Group>(
         &self,
-        actor: &str,
+        actor: &Actor,
         config: &Config,
         name: &str,
         change: impl FnOnce(Option<G>) -> Result<G> + Send + 'static,
     ) -> Result<()> {
-        let (actor, name, config) = (actor.to_owned(), name.to_owned(), config.clone());
-        self.write(move |db| {
+        let (name, config) = (name.to_owned(), config.clone());
+        self.write_as(actor, move |db, actor| {
             let before: Option<G> = group(db, &name)?;
             let is_new = before.is_none();
             let after = change(before.clone())?;
@@ -338,7 +404,7 @@ impl Ledger {
             };
             record(
                 db,
-                &actor,
+                actor.name(),
                 &action,
                 &name,
                 &serde_json::json!({"before":before,"after":after}),
@@ -349,45 +415,42 @@ impl Ledger {
     /// Adds or changes a user. Keys in teams that the user has left stop working.
     pub fn save_user(
         &self,
-        actor: &str,
+        actor: &Actor,
         config: &Config,
         name: &str,
         change: impl FnOnce(Option<User>) -> Result<User> + Send + 'static,
     ) -> Result<()> {
-        let (actor, name, config) = (actor.to_owned(), name.to_owned(), config.clone());
-        self.write(move |db| {
-            let before: Option<User> = group(db, &name)?;
-            let is_new = before.is_none();
-            let after = change(before.clone())?;
-            after.check(&name, before.as_ref(), &config)?;
-            for team in after.teams.keys() {
-                ensure!(
-                    group::<Team>(db, team)?.is_some(),
-                    "no team is named {team}"
-                );
-            }
-            if before.as_ref() == Some(&after) {
-                return Ok(());
-            }
-            put(db, &name, &after)?;
-            let revoked = revoke(db, |app| {
-                app.user.as_ref() == Some(&name)
-                    && app
-                        .team
-                        .as_ref()
-                        .is_some_and(|team| !after.teams.contains_key(team))
-            })?;
-            if after.disabled {
-                end_sessions(db, &name)?;
-            }
-            record(
-                db,
-                &actor,
-                if is_new { "user.add" } else { "user.change" },
-                &name,
-                &serde_json::json!({"before":before,"after":after,"revoked_keys":revoked}),
-            )
+        let (name, config) = (name.to_owned(), config.clone());
+        self.write_as(actor, move |db, actor| {
+            change_user(db, actor.name(), &config, &name, change)
         })
+    }
+
+    /// Lets in someone whom the sign-in provider vouched for, and returns the session's secret.
+    /// `change` gets their current settings, if they have any.
+    pub fn sign_in_with_sso(
+        &self,
+        config: &Config,
+        name: &str,
+        change: impl FnOnce(Option<User>) -> Result<User> + Send + 'static,
+    ) -> Result<String> {
+        const HOW: &str = "single sign-on";
+        let secret = generate();
+        let (digest, name, config) = (digest(&secret), name.to_owned(), config.clone());
+        self.write(move |db| {
+            let removed = db.query(
+                "SELECT 1 FROM gateway_groups
+                 WHERE kind=?1 AND name=?2 AND removed_ms IS NOT NULL",
+                args![User::KIND, &name],
+            )?;
+            ensure!(
+                removed.is_empty(),
+                "An admin removed {name}. Ask an admin to add you again."
+            );
+            change_user(db, HOW, &config, &name, change)?;
+            start_session(db, &digest, &name, HOW)
+        })?;
+        Ok(secret)
     }
 
     pub fn has_group<G: Group>(&self, name: &str) -> Result<bool> {
@@ -396,9 +459,9 @@ impl Ledger {
     }
 
     /// Removes a team or user and revokes its keys. What it spent stays in the ledger.
-    pub fn remove_group<G: Group>(&self, actor: &str, name: &str) -> Result<()> {
-        let (actor, name) = (actor.to_owned(), name.to_owned());
-        self.write(move |db| {
+    pub fn remove_group<G: Group>(&self, actor: &Actor, name: &str) -> Result<()> {
+        let name = name.to_owned();
+        self.write_as(actor, move |db, actor| {
             let changed = db.execute(
                 "UPDATE gateway_groups SET removed_ms=?3
                  WHERE kind=?1 AND name=?2 AND removed_ms IS NULL",
@@ -421,7 +484,7 @@ impl Ledger {
             }
             record(
                 db,
-                &actor,
+                actor.name(),
                 &format!("{}.remove", G::KIND),
                 &name,
                 &serde_json::json!({"revoked_keys":revoked}),
@@ -433,7 +496,7 @@ impl Ledger {
         self.read(|db| {
             let found = groups::<G>(db)?;
             let scopes: Vec<_> = found.iter().map(|(name, ..)| G::scope(name)).collect();
-            let totals = ledger::totals(db, &scopes)?;
+            let totals = ledger::totals(db, &scopes, now_ms())?;
             Ok(found
                 .into_iter()
                 .zip(totals)
@@ -453,7 +516,7 @@ impl Ledger {
             let whole = group(db, "")?.unwrap_or_default();
             Ok((
                 whole,
-                ledger::totals(db, &[Scope::Everything])?.swap_remove(0),
+                ledger::totals(db, &[Scope::Everything], now_ms())?.swap_remove(0),
             ))
         })
     }
@@ -481,39 +544,18 @@ impl Ledger {
         })
     }
 
-    /// Starts a dashboard session for a user and returns its secret.
-    pub fn start_session(&self, member: &str, how: &'static str) -> Result<String> {
+    /// Makes a secret that signs a user in once.
+    pub fn sign_in_link(&self, actor: &Actor, member: &str) -> Result<String> {
         let secret = generate();
         let (digest, member) = (digest(&secret), member.to_owned());
-        self.write(move |db| {
-            db.execute(
-                "DELETE FROM gateway_sessions WHERE expires_ms < ?1",
-                args![now_ms()],
-            )?;
-            session(db, &digest, "session", &member, SESSION_MS)?;
-            record(
-                db,
-                &member,
-                "session.start",
-                &member,
-                &serde_json::json!({"with":how}),
-            )
-        })?;
-        Ok(secret)
-    }
-
-    /// Makes a secret that signs a user in once.
-    pub fn sign_in_link(&self, actor: &str, member: &str) -> Result<String> {
-        let secret = generate();
-        let (digest, actor, member) = (digest(&secret), actor.to_owned(), member.to_owned());
-        self.write(move |db| {
+        self.write_as(actor, move |db, actor| {
             let user: User =
                 group(db, &member)?.with_context(|| format!("no user is named {member}"))?;
             ensure!(!user.disabled, "user {member} is disabled");
             session(db, &digest, "link", &member, LINK_MS)?;
             record(
                 db,
-                &actor,
+                actor.name(),
                 "user.link",
                 &member,
                 &serde_json::json!({"valid_hours":LINK_MS / 3_600_000}),
@@ -522,19 +564,24 @@ impl Ledger {
         Ok(secret)
     }
 
-    /// Uses up a sign-in link. Returns whose it was.
-    pub fn use_link(&self, secret: &str) -> Result<Option<String>> {
-        let args = args![&digest(secret), now_ms()];
-        self.write(|db| {
-            db.query(
+    /// Uses up a sign-in link and returns the secret of the session it starts. None if the link
+    /// doesn't work any more.
+    pub fn sign_in_with_link(&self, link: &str) -> Result<Option<String>> {
+        let (link, secret) = (digest(link), generate());
+        let digest = digest(&secret);
+        let started = self.write(move |db| {
+            let used = db.query(
                 "DELETE FROM gateway_sessions WHERE digest=?1 AND kind='link' AND expires_ms > ?2
                  RETURNING member",
-                args,
-            )?
-            .first()
-            .map(|row| row.get(0))
-            .transpose()
-        })
+                args![&link, now_ms()],
+            )?;
+            let Some(member) = used.first().map(|row| row.get::<String>(0)).transpose()? else {
+                return Ok(false);
+            };
+            start_session(db, &digest, &member, "link")?;
+            Ok(true)
+        })?;
+        Ok(started.then_some(secret))
     }
 
     /// The user that a session belongs to, with their current role and teams.
@@ -610,6 +657,20 @@ impl Actor {
             Self::Operator(name) => name,
             Self::User(name, _) => name,
         }
+    }
+
+    /// Refuses a change by someone whose role, teams or access changed after they were identified.
+    pub(super) fn check_unchanged(&self, db: &mut Db) -> Result<()> {
+        if let Self::User(name, before) = self {
+            let now: Option<User> = group(db, name)?;
+            ensure!(
+                now.is_some_and(|now| !now.disabled
+                    && now.role == before.role
+                    && now.teams == before.teams),
+                "your access has changed; reload the page and try again"
+            );
+        }
+        Ok(())
     }
 
     pub fn is_admin(&self) -> bool {
