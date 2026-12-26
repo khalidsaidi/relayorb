@@ -353,7 +353,10 @@ impl List {
             list.format
         );
         ensure!(
-            is_moment(&list.published) && is_moment(&list.revised),
+            // A later revision date would make every following list look old.
+            is_moment(&list.published)
+                && is_moment(&list.revised)
+                && list.revised <= list.published,
             "the price list has an invalid date"
         );
         for (name, provider) in &list.providers {
@@ -943,14 +946,17 @@ pub async fn refresh(config: &Config, ledger: &Ledger, accept: bool) -> Result<R
 /// stays in use and the ledger keeps the reason.
 async fn fetch(config: &Config, ledger: &Ledger, by: By) -> Result<Refreshed> {
     let url = config.price_list_url.as_deref().unwrap_or(LIST_URL);
-    let result = match download(url).await {
-        Ok(text) => adopt(&text, config, ledger, by),
-        Err(err) => Err(err),
-    };
-    if let Err(err) = &result {
-        ledger.note_price_failure(&format!("{err:#}"))?;
-    }
-    result
+    let text = download(url).await;
+    // Another process can hold the ledger for seconds, which must not hold up requests.
+    let (config, ledger) = (config.clone(), ledger.clone());
+    tokio::task::spawn_blocking(move || {
+        let result = text.and_then(|text| adopt(&text, &config, &ledger, by));
+        if let Err(err) = &result {
+            ledger.note_price_failure(&format!("{err:#}"))?;
+        }
+        result
+    })
+    .await?
 }
 
 fn adopt(text: &str, config: &Config, ledger: &Ledger, by: By) -> Result<Refreshed> {

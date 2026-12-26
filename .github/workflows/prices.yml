@@ -49,6 +49,14 @@ jobs:
             # Its changes from a source that can't be read today stay in the pull request.
             list=crates/relayorb/src/gateway/prices.json
             git fetch origin "$BRANCH"
+            # A person's correction in the pull request must not be overwritten.
+            if git log --format=%ae HEAD..FETCH_HEAD | grep -qv '^41898282+github-actions'; then
+              echo "::notice::Left #$open as it was, because a person changed it. Merge or close it."
+              echo "Left #$open as it was, because a person changed it." >> "$GITHUB_STEP_SUMMARY"
+              echo "edited=true" >> "$GITHUB_OUTPUT"
+              echo "failed=0" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             git show "FETCH_HEAD:$list" > "$RUNNER_TEMP/pending.json"
             git show "$(git merge-base HEAD FETCH_HEAD):$list" > "$RUNNER_TEMP/base.json"
             pending=(--pending "$RUNNER_TEMP/pending.json" "$RUNNER_TEMP/base.json")
@@ -60,6 +68,7 @@ jobs:
           cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update the pull request
+        if: steps.compare.outputs.edited != 'true'
         env:
           open: ${{ steps.compare.outputs.open }}
         run: |

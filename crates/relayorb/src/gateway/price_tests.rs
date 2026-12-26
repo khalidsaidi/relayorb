@@ -435,6 +435,11 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         ),
         (
             StatusCode::OK,
+            edited(|list| list["revised"] = json!("2099-01-01T00:00:00Z")),
+            "invalid date",
+        ),
+        (
+            StatusCode::OK,
             edited(|list| list["providers"] = json!({})),
             "is empty",
         ),

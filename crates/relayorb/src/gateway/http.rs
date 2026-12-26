@@ -162,7 +162,9 @@ impl Gateway {
     /// Keeps prices current for as long as the gateway runs.
     pub async fn keep_prices_current(self: Arc<Self>) {
         loop {
-            if prices::due(&self.config, &self.ledger).unwrap_or(false) {
+            let state = self.clone();
+            let due = database(move || prices::due(&state.config, &state.ledger)).await;
+            if due.unwrap_or(false) {
                 match prices::refresh_unattended(&self.config, &self.ledger).await {
                     Ok(refreshed) => {
                         eprintln!("Checked prices against the list of {}", refreshed.published);
