@@ -84,9 +84,13 @@ The site is statically exported to `out/` and deployed from the repository root:
 
 ```bash
 pnpm --dir site install --frozen-lockfile
+python3 scripts/prices.py stamp site/public/prices/v1.json
 pnpm --dir site build
 firebase deploy --only hosting --project relayorb-prod
 ```
+
+The `stamp` step dates the price list. Without it, gateways refuse the list as older than the
+one they have.
 
 GitHub Actions uses Workload Identity Federation for Firebase Hosting deploys.
 Set `NEXT_PUBLIC_GA_MEASUREMENT_ID` as a repository secret to enable analytics.

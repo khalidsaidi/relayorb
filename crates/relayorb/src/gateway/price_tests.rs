@@ -993,6 +993,14 @@ async fn a_running_route_that_no_longer_works_still_gets_new_prices() {
             "cache_prompt":true});
     });
     let gateway = gateway(config, &ledger, String::new());
+    // A price that would turn off the route waits, and the higher one counts.
+    prices::refresh(&gateway.config, &ledger, false)
+        .await
+        .unwrap();
+    let priced = prices::Priced::load(&gateway.config, &ledger).unwrap();
+    let route = priced.route("luna").unwrap();
+    assert!(route.warning.is_some());
+    assert_eq!(route.prices.input_micros_per_million, was * 2);
     prices::refresh(&gateway.config, &ledger, true)
         .await
         .unwrap();
@@ -1120,6 +1128,7 @@ async fn a_refresh_cannot_turn_off_a_route() {
         entry(list)["context_tokens"] = json!(limit / 2);
         let output = entry(list)["max_output_tokens"].as_u64().unwrap();
         entry(list)["max_output_tokens"] = json!(output / 2);
+        scale(list, "input_micros_per_million", 2.0);
     }))
     .await;
     let config = config(dir.path(), &server.url, |config| {
@@ -1127,17 +1136,22 @@ async fn a_refresh_cannot_turn_off_a_route() {
             route["max_output_tokens"] = json!(limit / 2 + 1);
         }
     });
-    let refused = prices::refresh(&config, &ledger, false).await.unwrap_err();
-    assert!(
-        format!("{refused:#}").contains("turn off route"),
-        "{refused:#}"
-    );
+    // Its limits wait, and every price is still updated.
+    for _ in 0..2 {
+        let refreshed = prices::refresh(&config, &ledger, false).await.unwrap();
+        assert_eq!(refreshed.large.len(), 1);
+        let priced = prices::Priced::load(&config, &ledger).unwrap();
+        let route = priced.route("luna").unwrap();
+        assert!(route.warning.is_some());
+        assert_eq!(u64::from(route.context_tokens), limit);
+        assert_eq!(route.prices.input_micros_per_million, shipped_input() * 2);
+    }
+    prices::refresh(&config, &ledger, true).await.unwrap();
     assert!(prices::Priced::load(&config, &ledger)
         .unwrap()
         .unpriced()
         .next()
-        .is_none());
-    prices::refresh(&config, &ledger, true).await.unwrap();
+        .is_some());
 }
 
 #[test]

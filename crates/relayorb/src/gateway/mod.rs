@@ -528,10 +528,11 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                     eprintln!(
                         "{}\n  {}",
                         if accept {
-                            "Accepted these large changes:"
+                            "Accepted these changes:"
                         } else {
-                            "These changes are more than 3-fold, so the higher prices and safer \
-                             limits count until you check them and run this again with --accept:"
+                            "These changes are more than 3-fold or would turn off a route, so the \
+                             higher prices and safer limits count until you check them and run \
+                             this again with --accept:"
                         },
                         refreshed.large.join("\n  ")
                     );

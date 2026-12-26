@@ -854,10 +854,10 @@ def stamp(out):
     data = json.loads(LIST.read_text())
     last = live()
     published = last.get("providers", {})
-    if published:
-        # Gateways keep the list that was revised last. Undoing a change is a revision too.
-        same = content(published) == content(data["providers"])
-        data["revised"] = last["revised"] if same else moment
+    # Gateways keep the list that was revised last. Undoing a change is a revision too, and so is
+    # any list when the last one is unknown, because an earlier date would make them ignore it.
+    same = content(published) == content(data["providers"])
+    data["revised"] = last["revised"] if same else moment
     found, _ = collect(today)
     for provider, entry in data["providers"].items():
         models, _ = found.get(provider, ({}, []))

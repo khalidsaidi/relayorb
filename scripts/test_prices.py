@@ -85,7 +85,7 @@ class PriceScript(unittest.TestCase):
 
     def test_a_list_that_differs_from_the_published_one_is_a_revision(self):
         self.stamp()
-        self.assertEqual(self.revised, self.committed["revised"])
+        self.assertEqual(self.revised[:10], self.today)
         self.published = copy.deepcopy(self.committed["providers"])
         self.published["groq"]["checked"] = "2026-02-02"
         self.stamp()

@@ -317,7 +317,7 @@ impl Moves {
     }
 }
 
-/// A model that a new list moves further than providers usually do.
+/// A model that a new list moves further than providers usually do, or that would turn off a route.
 struct FarMove {
     provider: String,
     id: String,
@@ -443,6 +443,48 @@ impl List {
         self
     }
 
+    /// The routes that work with this list and not with `new`, today or once every announced
+    /// change has started.
+    fn turned_off<'a>(&self, new: &Self, config: &'a Config) -> Vec<&'a RouteSettings> {
+        let works =
+            |list: &Self, settings: &RouteSettings, day| list.resolve(settings, day).is_ok();
+        let days = [today(), today() + 36_500];
+        config
+            .routes
+            .values()
+            .filter(|route| {
+                days.iter()
+                    .any(|day| works(self, route, *day) && !works(new, route, *day))
+            })
+            .collect()
+    }
+
+    /// Adds the model of a route to the ones whose limits, and maybe prices, wait for approval.
+    fn hold(&self, new: &Self, route: &RouteSettings, price: bool, moves: &mut Vec<FarMove>) {
+        let Ok((provider, id)) = route.listed_as() else {
+            return;
+        };
+        let waiting = moves
+            .iter_mut()
+            .find(|moved| moved.provider == provider && moved.id == id);
+        if let Some(moved) = waiting {
+            moved.limits = true;
+            moved.price |= price;
+            return;
+        }
+        let model = |list: &Self| Some(list.providers.get(provider)?.models.get(&id)?.clone());
+        if let (Some(old), Some(new)) = (model(self), model(new)) {
+            let name = format!("{provider} {id}");
+            moves.push(FarMove {
+                provider: provider.to_owned(),
+                shown: old.accepted().describe_move(&name, &new.values(), today()),
+                id,
+                price,
+                limits: true,
+            });
+        }
+    }
+
     /// Takes every published value, also of models that have left the list since.
     fn accepting(mut self) -> Self {
         for provider in self.providers.values_mut() {
@@ -527,7 +569,7 @@ impl List {
                     && earlier.max_output_tokens != published.max_output_tokens;
             (price || limits).then(|| {
                 format!(
-                    "{}. Until you accept this large change, {}. Check {} and run `relayorb \
+                    "{}. Until you accept this change, {}. Check {} and run `relayorb \
                      gateway prices update --accept`",
                     earlier.describe_move(entry, published, day),
                     if price {
@@ -881,7 +923,7 @@ fn merge(
     );
     // Prices older than the ones in use don't replace them, so nothing moves.
     let behind = new.revised < current.revised;
-    let moves = if behind {
+    let mut moves = if behind {
         Vec::new()
     } else {
         let moves = current.far_moves(&new, today());
@@ -904,23 +946,16 @@ fn merge(
     let new = if accept {
         new.accepting()
     } else {
-        new.holding(&current, &moves)
-    };
-    if !accept {
-        // Today and once every announced change has started.
-        for day in [today(), today() + 36_500] {
-            for (name, settings) in &config.routes {
-                if let (Ok(_), Err(err)) =
-                    (current.resolve(settings, day), new.resolve(settings, day))
-                {
-                    bail!(
-                        "the new list would turn off route {name}: {err:#}. Fix the route, or run \
-                         `relayorb gateway prices update --accept`"
-                    );
-                }
+        // A model whose new values would turn off a route waits too. Usually only its limits have
+        // to. The rest of the list is adopted.
+        for price in [false, true] {
+            let held = new.clone().holding(&current, &moves);
+            for settings in current.turned_off(&held, config) {
+                current.hold(&new, settings, price, &mut moves);
             }
         }
-    }
+        new.holding(&current, &moves)
+    };
     let refreshed = Refreshed {
         published: new.published.clone(),
         large: moves.into_iter().map(|moved| moved.shown).collect(),
