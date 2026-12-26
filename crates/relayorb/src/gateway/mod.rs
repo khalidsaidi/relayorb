@@ -11,6 +11,7 @@ mod keys;
 mod ledger;
 mod litellm;
 mod manage;
+mod observe;
 mod people;
 mod prices;
 mod provider;
@@ -140,6 +141,13 @@ enum Action {
         #[command(subcommand)]
         from: ImportFrom,
     },
+    /// Check the destinations in the config's logging field
+    Logging {
+        #[command(subcommand)]
+        action: LoggingAction,
+        #[arg(long, default_value = "relayorb.json", global = true)]
+        config: PathBuf,
+    },
     /// Correct an estimated or unresolved request to the provider's charge in USD micros
     Reconcile {
         request_id: String,
@@ -162,6 +170,12 @@ enum PricesAction {
         #[arg(long)]
         accept: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum LoggingAction {
+    /// Send a sample event and a sample alert to each destination, and say what happened
+    Test,
 }
 
 #[derive(Args)]
@@ -355,10 +369,13 @@ async fn serve(
     tokio::spawn(server.clone().keep_prices_current());
     let signing_in = server.clone();
     tokio::spawn(async move { sso::check(&signing_in).await });
-    axum::serve(listener, http::Gateway::shared_router(server))
+    tokio::spawn(observe::run(server.clone()));
+    axum::serve(listener, http::Gateway::shared_router(server.clone()))
         .with_graceful_shutdown(stop_signal())
         .await?;
-    ledger.flush(std::time::Duration::from_secs(20))
+    let saved = ledger.flush(std::time::Duration::from_secs(20));
+    observe::finish(&server).await;
+    saved
 }
 
 fn first_key(config: &Config, ledger: &Ledger, daily: i64, address: SocketAddr) -> Result<()> {
@@ -541,6 +558,13 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
         Action::Import {
             from: ImportFrom::Litellm(import),
         } => litellm::run(import, &db)?,
+        Action::Logging {
+            action: LoggingAction::Test,
+            config,
+        } => {
+            let config = Config::read(&config)?;
+            observe::test_destinations(&config, &config::variable).await?;
+        }
         Action::Reconcile {
             request_id,
             cost_micros,

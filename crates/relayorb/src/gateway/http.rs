@@ -24,6 +24,7 @@ use super::{
     cache::{self, Cache},
     config::{self, Api, Config, Provider, RouteSettings},
     ledger::{Admission, Caller, Claim, Finish, Ledger},
+    observe::{self, Observer, Watch},
     prices::{self, Priced},
     provider,
     upstream::{self, CacheSlot, Charge, Credentials},
@@ -42,6 +43,7 @@ pub struct Gateway {
     pub(super) patient_client: reqwest::Client,
     pub(super) cooldowns: Cooldowns,
     pub(super) cache: Cache,
+    pub(super) observer: Option<Arc<Observer>>,
     #[cfg(test)]
     pub endpoints: Option<BTreeMap<&'static str, String>>,
 }
@@ -85,6 +87,8 @@ impl Gateway {
                 Ok(digest)
             })
             .transpose()?;
+        let env = |name: &str| std::env::var(name).ok();
+        let observer = Observer::start(&config, admin_key.is_some(), &env)?;
         let client = |silence| {
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -106,6 +110,7 @@ impl Gateway {
             patient_client,
             cooldowns: Cooldowns::default(),
             cache: Cache::default(),
+            observer,
             config,
             #[cfg(test)]
             endpoints: None,
@@ -125,8 +130,11 @@ impl Gateway {
         app_keys: BTreeMap<String, [u8; 32]>,
         provider_keys: BTreeMap<String, HeaderValue>,
     ) -> Self {
+        // Each variable that isn't standard holds its own name.
+        let env = |name: &str| (!name.starts_with("OTEL_")).then(|| name.to_owned());
         Self {
             priced: RwLock::new(Arc::new(Priced::load(&config, &ledger).unwrap())),
+            observer: Observer::start(&config, true, &env).unwrap(),
             config,
             keys: app_keys,
             admin_key: None,
@@ -199,6 +207,15 @@ impl Gateway {
             .route("/health", get(|| async { "ok" }))
             .merge(api.clone())
             .nest("/v1", api);
+        let router = if state
+            .observer
+            .as_ref()
+            .is_some_and(|it| it.serves_metrics())
+        {
+            router.route("/metrics", get(observe::metrics_page))
+        } else {
+            router
+        };
         let router = if admin {
             router.merge(admin::router(state.clone()))
         } else {
@@ -301,7 +318,13 @@ async fn serve(state: Arc<Gateway>, headers: HeaderMap, body: Bytes, api: Api) -
     // Once admission starts, let it settle even if the client disconnects. Dropping `_connected`
     // tells the task to stop starting further attempts.
     let (client, _connected) = oneshot::channel();
-    tokio::spawn(run_request(state, headers, body, api, client))
+    let watch = Watch::open(state.observer.as_ref(), api, &headers);
+    let request = async move {
+        let response = run_request(state, headers, body, api, client, &watch).await;
+        watch.answered(response.status());
+        response
+    };
+    tokio::spawn(request)
         .await
         .unwrap_or_else(|_| internal(api))
 }
@@ -372,50 +395,59 @@ async fn run_request(
     body: Bytes,
     api: Api,
     mut client: oneshot::Sender<()>,
+    watch: &Watch,
 ) -> Response {
     let caller = match state.app(&headers).await {
         Ok(Some(caller)) => caller,
-        Ok(None) => return unauthorized(api),
+        Ok(None) => {
+            watch.refused("invalid_api_key", "", None);
+            return unauthorized(api);
+        }
         Err(_) => return internal(api),
     };
+    watch.caller(&caller);
     let Ok(value) = serde_json::from_slice::<Value>(&body) else {
         return reject(
             &state.ledger,
+            watch,
             api,
             &caller,
             None,
             StatusCode::BAD_REQUEST,
-            "invalid_json",
-            "Expected a JSON request body.",
+            ("invalid_json", "Expected a JSON request body."),
         );
     };
+    watch.request(&value);
     let Some(model) = value["model"].as_str().filter(|name| !name.is_empty()) else {
         return reject(
             &state.ledger,
+            watch,
             api,
             &caller,
             None,
             StatusCode::BAD_REQUEST,
-            "missing_model",
-            "Choose a model or route in the model field.",
+            (
+                "missing_model",
+                "Choose a model or route in the model field.",
+            ),
         );
     };
     let Some(target) = state.config.target(&caller.app, model) else {
         return reject(
             &state.ledger,
+            watch,
             api,
             &caller,
             None,
             StatusCode::FORBIDDEN,
-            "route_denied",
-            "This app cannot use that model or route.",
+            ("route_denied", "This app cannot use that model or route."),
         );
     };
 
     let cache_slot = cache_slot(&caller, api, &headers, &value);
     if let Some(slot) = &cache_slot {
         if let Some(entry) = state.cache.get(&slot.key) {
-            return serve_cached(&state, api, &caller, entry).await;
+            return serve_cached(&state, watch, api, &caller, entry).await;
         }
     }
 
@@ -499,7 +531,7 @@ async fn run_request(
                     }
                     break;
                 }
-                Ok(limited) => return denial(api, limited),
+                Ok(limited) => return denial(watch, api, alias, limited),
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
             let id = grant.id.clone();
@@ -510,6 +542,7 @@ async fn run_request(
                 route.clone(),
                 reserve,
                 prepared.demand,
+                watch.attempt(&id, alias, reserve),
             );
             let slot = cache_slot.clone().map(|slot| slot.for_route(alias));
             let attempted = upstream::attempt(&state, &headers, api, &prepared, charge, slot).await;
@@ -540,12 +573,12 @@ async fn run_request(
         (Some(failed), _) => failed,
         (None, Some((alias, route, code, message))) => reject(
             &state.ledger,
+            watch,
             api,
             &caller,
             Some((alias, route)),
             StatusCode::BAD_REQUEST,
-            code,
-            &message,
+            (code, &message),
         ),
         (None, None) => internal(api),
     }
@@ -557,7 +590,13 @@ async fn admit(ledger: &Ledger, caller: &Caller, claim: Claim) -> Result<Admissi
     })
 }
 
-fn denial(api: Api, admission: Admission) -> Response {
+fn denial(watch: &Watch, api: Api, alias: &str, admission: Admission) -> Response {
+    let (code, id) = match &admission {
+        Admission::Revoked | Admission::Accepted(_) => ("invalid_api_key", ""),
+        Admission::OverBudget(id, _) => ("over_budget", id.as_str()),
+        Admission::RateLimited(id, _) => ("rate_limited", id.as_str()),
+    };
+    watch.refused(code, id, Some(alias));
     match admission {
         Admission::Revoked | Admission::Accepted(_) => unauthorized(api),
         Admission::OverBudget(id, whose) => with_request_id(
@@ -608,7 +647,13 @@ fn cache_slot(
 }
 
 /// Answers from memory. The request still counts toward the rate limit, and costs nothing.
-async fn serve_cached(state: &Gateway, api: Api, caller: &Caller, entry: cache::Entry) -> Response {
+async fn serve_cached(
+    state: &Gateway,
+    watch: &Watch,
+    api: Api,
+    caller: &Caller,
+    entry: cache::Entry,
+) -> Response {
     let Some(route) = state.config.routes.get(&entry.route) else {
         return internal(api);
     };
@@ -621,7 +666,7 @@ async fn serve_cached(state: &Gateway, api: Api, caller: &Caller, entry: cache::
     };
     let id = match admit(&state.ledger, caller, claim).await {
         Ok(Admission::Accepted(grant)) => grant.id,
-        Ok(denied) => return denial(api, denied),
+        Ok(denied) => return denial(watch, api, &entry.route, denied),
         Err(_) => return internal(api),
     };
     let finish = Finish {
@@ -635,6 +680,9 @@ async fn serve_cached(state: &Gateway, api: Api, caller: &Caller, entry: cache::
     if state.ledger.finish(finish).is_err() {
         return internal(api);
     }
+    let observed = watch.attempt(&id, &entry.route, 0);
+    observed.answered(|answer| answer.read_cached(&entry.body));
+    observed.settled("cached", None, 0);
     let mut response = Response::new(Body::from(entry.body));
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, entry.content_type);
@@ -691,16 +739,17 @@ pub(super) fn internal(api: Api) -> Response {
 
 fn reject(
     ledger: &Ledger,
+    watch: &Watch,
     api: Api,
     caller: &Caller,
     selection: Option<(&str, &RouteSettings)>,
     status: StatusCode,
-    code: &'static str,
-    message: &str,
+    (code, message): (&'static str, &str),
 ) -> Response {
-    if ledger.reject(caller, code, selection).is_err() {
+    let Ok(id) = ledger.reject(caller, code, selection) else {
         return internal(api);
-    }
+    };
+    watch.refused(code, &id, selection.map(|(alias, _)| alias));
     error(api, status, code, message)
 }
 
