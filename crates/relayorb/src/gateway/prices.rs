@@ -656,11 +656,14 @@ impl RouteSettings {
                 // A global inference profile costs less than a region or a group of regions. An
                 // application inference profile doesn't say which it is, so the dearer one applies
                 // unless price_as ends in :global.
-                match named.unwrap_or(&self.model).split_once("anthropic.") {
+                // An ARN ends with the profile's name.
+                let name = |model: &str| model.rsplit('/').next().unwrap_or(model).to_owned();
+                let own = name(&self.model);
+                match name(named.unwrap_or(&self.model)).split_once("anthropic.") {
                     Some(("global.", model)) => format!("anthropic.{model}"),
                     Some((_, model)) => match model.strip_suffix(":global") {
                         Some(model) => format!("anthropic.{model}"),
-                        None if self.model.starts_with("global.") => format!("anthropic.{model}"),
+                        None if own.starts_with("global.") => format!("anthropic.{model}"),
                         None => regional(&format!("anthropic.{model}")),
                     },
                     None => bail!(

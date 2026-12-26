@@ -104,7 +104,10 @@ for name, route in config.get("routes", {}).items():
     if "base_url" not in route:
         continue
     found = prices["routes"].get(name, {})
-    if "error" in found:
+    if "prices" not in found:
+        # The gateway says what is wrong when it starts.
+        if "prices" in route:
+            route["base_url"] = "http://127.0.0.1:9/v1"
         continue
     if "://openrouter.ai/" in route["base_url"] + "/":
         # Some rules depend on this address. Prices that a 1-micro budget can't cover keep
@@ -115,7 +118,7 @@ for name, route in config.get("routes", {}).items():
             continue
         if found["prices"]["input_micros_per_million"] < 1_000:
             print(f"NOTE  {name}: this model is free, so the rules on files and nonstandard fields weren't checked")
-    if route.get("provider") != "azure" and "prices" in found:
+    if route.get("provider") != "azure":
         # The list knows this server by its address. A 1-micro budget keeps requests from it,
         # except to a model that is nearly free.
         if found.get("listing") and found["prices"]["input_micros_per_million"] >= 1_000:

@@ -137,6 +137,19 @@ class VerifyGatewayTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("web search is off for this route", result.stdout)
 
+    def test_the_gateways_own_error_is_shown(self):
+        self.config["routes"]["router"] = {
+            "provider": "openai",
+            "base_url": "https://openrouter.ai/api/v1",
+            "model": "openai/gpt-6-luna",
+            "key_env": "OPENROUTER_API_KEY",
+        }
+        self.config["apps"]["my-app"]["requests_per_minute"] = 0
+        support.write_json(self.path, self.config)
+        result = self.verify(self.path, "RELAYORB_APP_KEY")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("invalid limits", result.stdout)
+
     def test_openrouter_rules_apply_to_prices_set_by_hand(self):
         self.config["apps"]["my-app"]["allowed_routes"].append("router")
         self.config["routes"]["router"] = {
