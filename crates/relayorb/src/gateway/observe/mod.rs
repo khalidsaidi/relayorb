@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use super::{
     config::{self, Api, Config, RouteSettings, Usage},
     http::Gateway,
-    ledger::Caller,
+    ledger::{Caller, Scope},
 };
 use content::{Content, Transcript};
 use deliver::Queue;
@@ -153,9 +153,12 @@ impl Attempt {
         }
     }
 
-    /// Whether the provider, or the way it's set up, is to blame rather than the request.
+    /// Whether the provider, or the way it's set up, is to blame rather than the request or the
+    /// client that cancelled it.
     fn provider_failed(&self) -> bool {
-        self.error().is_some() && !matches!(self.status, Some(400 | 409 | 413 | 415 | 422))
+        self.error().is_some()
+            && self.outcome != "batch_cancelled"
+            && !matches!(self.status, Some(400 | 409 | 413 | 415 | 422))
     }
 }
 
@@ -174,6 +177,8 @@ pub struct Event {
     pub outcome: &'static str,
     /// Whether RelayOrb refused the request itself.
     pub refused: bool,
+    /// The budget that didn't cover it, with its period.
+    budget: Option<(Scope, &'static str)>,
     /// What the client got.
     pub status: u16,
     pub streamed: bool,
@@ -310,6 +315,7 @@ impl Event {
             api: Api::Chat,
             outcome: "completed",
             refused: false,
+            budget: None,
             status: 200,
             streamed: true,
             started: now_nanos() - 1_500_000_000,
@@ -379,9 +385,9 @@ pub struct Observer {
     queues: Vec<Queue<Event>>,
     alerts: Vec<alerts::Channel>,
     exporters: Vec<deliver::Exporter>,
-    /// Who spent or was refused for lack of budget since the last look at budgets, with whether
-    /// they were refused.
-    spenders: Mutex<HashMap<Spender, bool>>,
+    /// Who spent or was refused since the last look at budgets, with the budgets that didn't cover
+    /// a request.
+    spenders: Mutex<HashMap<Spender, HashSet<(Scope, &'static str)>>>,
     metrics_token: Option<[u8; 32]>,
     client: reqwest::Client,
 }
@@ -439,6 +445,10 @@ impl Observer {
             .iter()
             .map(|(alias, route)| (alias.clone(), Arc::new(RouteInfo::new(alias, route))))
             .collect();
+        // What a route did with other settings says nothing about it now.
+        lock(&self.metrics)
+            .health
+            .retain(|route, _| routes.get(&route.alias) == Some(route));
     }
 
     fn route(&self, name: &str) -> Option<Arc<RouteInfo>> {
@@ -454,8 +464,10 @@ impl Observer {
                 team: event.team.clone(),
                 user: event.user.clone(),
             };
-            let refused = event.outcome == "over_budget";
-            *lock(&self.spenders).entry(spender).or_default() |= refused;
+            lock(&self.spenders)
+                .entry(spender)
+                .or_default()
+                .extend(event.budget.clone());
         }
         let event = Arc::new(event);
         for queue in &self.queues {
@@ -606,6 +618,7 @@ struct Refusal {
     code: &'static str,
     id: String,
     route: Option<Arc<RouteInfo>>,
+    budget: Option<(Scope, &'static str)>,
 }
 
 impl Watch {
@@ -670,7 +683,17 @@ impl Watch {
                 code,
                 id: id.to_owned(),
                 route: route.and_then(|route| open.observer.route(route)),
+                budget: None,
             });
+        });
+    }
+
+    /// Notes which budget didn't cover the request that was just refused.
+    pub fn over_budget(&self, budget: Option<(Scope, &'static str)>) {
+        self.change(|_, state| {
+            if let Some(refusal) = &mut state.refusal {
+                refusal.budget = budget;
+            }
         });
     }
 
@@ -679,17 +702,14 @@ impl Watch {
         self.change(|_, state| state.status = status.as_u16());
     }
 
-    /// Follows one attempt at a provider.
-    pub fn attempt(&self, id: &str, route: &str, reserved: i64) -> Try {
+    /// Follows one attempt at a provider. The route may be gone from the config by now.
+    pub fn attempt(&self, id: &str, alias: &str, route: &RouteSettings, reserved: i64) -> Try {
         let mut index = 0;
-        self.change(|open, state| {
-            let Some(route) = open.observer.route(route) else {
-                return;
-            };
+        self.change(|_, state| {
             index = state.attempts.len();
             state.attempts.push(Attempt {
                 id: id.to_owned(),
-                route: route.clone(),
+                route: Arc::new(RouteInfo::new(alias, route)),
                 outcome: "unresolved",
                 status: None,
                 usage: None,
@@ -821,16 +841,26 @@ impl Drop for Open {
         };
         let last = state.attempts.last();
         // A failed attempt decides the request, also when a budget then stopped the next one.
-        let (id, route, outcome, refused) = match (last, state.refusal) {
+        let (id, route, outcome, refused, budget) = match (last, state.refusal) {
             (Some(last), _) => (
                 last.id.clone(),
                 Some(last.route.clone()),
                 last.outcome,
                 false,
+                None,
             ),
-            (None, Some(refusal)) => (refusal.id, refusal.route, refusal.code, true),
+            (None, Some(refusal)) => (
+                refusal.id,
+                refusal.route,
+                refusal.code,
+                true,
+                refusal.budget,
+            ),
             // The ledger couldn't answer.
-            (None, None) => (uuid::Uuid::now_v7().to_string(), None, "ledger_error", true),
+            (None, None) => {
+                let id = uuid::Uuid::now_v7().to_string();
+                (id, None, "ledger_error", true, None)
+            }
         };
         self.observer.record(Event {
             id,
@@ -841,6 +871,7 @@ impl Drop for Open {
             api: self.api,
             outcome,
             refused,
+            budget,
             status: state.status,
             streamed: state.streamed,
             started: self.started,

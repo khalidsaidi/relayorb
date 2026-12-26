@@ -88,7 +88,7 @@ pub struct Registry {
     pub requests: HashMap<Kind, Requests>,
     spend: HashMap<Purse, i64>,
     refusals: HashMap<&'static str, u64>,
-    provider_errors: HashMap<(Arc<RouteInfo>, String), u64>,
+    provider_errors: HashMap<(Arc<RouteInfo>, String), i64>,
     pub health: HashMap<Arc<RouteInfo>, Health>,
 }
 
@@ -209,6 +209,16 @@ fn route_labels(route: &RouteInfo) -> Labels {
     ]
 }
 
+/// Labels leave out some of what is counted apart, such as a route's address, and no two points may
+/// have the same ones. Whole numbers add up the same in any order, so a total never shrinks.
+fn add_up(points: impl Iterator<Item = (Labels, i64)>) -> impl Iterator<Item = (Labels, i64)> {
+    let mut totals: HashMap<Labels, i64> = HashMap::new();
+    for (labels, more) in points {
+        *totals.entry(labels).or_default() += more;
+    }
+    totals.into_iter()
+}
+
 /// Every metric as it is now, and what the ones about requests were made from.
 pub struct Snapshot {
     pub families: Vec<Family>,
@@ -318,7 +328,7 @@ pub async fn snapshot(gateway: &Arc<Gateway>, observer: &Observer) -> Snapshot {
 }
 
 impl Registry {
-    fn families(&self) -> Vec<Family> {
+    pub fn families(&self) -> Vec<Family> {
         let labels = |kind: &Kind| {
             let mut labels = route_labels(&kind.route);
             labels.extend([
@@ -387,17 +397,16 @@ impl Registry {
                 help: "Cost of settled requests, as the ledger counts it.",
                 unit: Unit::Dollars,
                 points: Points::Counter(
-                    self.spend
-                        .iter()
-                        .map(|(purse, micros)| {
-                            let labels = vec![
-                                ("key", purse.key.clone()),
-                                ("team", purse.team.clone().unwrap_or_default()),
-                                ("route", purse.route.alias.clone()),
-                            ];
-                            (labels, dollars(*micros))
-                        })
-                        .collect(),
+                    add_up(self.spend.iter().map(|(purse, micros)| {
+                        let labels = vec![
+                            ("key", purse.key.clone()),
+                            ("team", purse.team.clone().unwrap_or_default()),
+                            ("route", purse.route.alias.clone()),
+                        ];
+                        (labels, *micros)
+                    }))
+                    .map(|(labels, micros)| (labels, dollars(micros)))
+                    .collect(),
                 ),
             },
             Family {
@@ -418,14 +427,13 @@ impl Registry {
                 help: "Attempts that failed at a provider, by status code or kind of failure.",
                 unit: Unit::None,
                 points: Points::Counter(
-                    self.provider_errors
-                        .iter()
-                        .map(|((route, error), count)| {
-                            let mut labels = route_labels(route);
-                            labels.push(("error", error.clone()));
-                            (labels, *count as f64)
-                        })
-                        .collect(),
+                    add_up(self.provider_errors.iter().map(|((route, error), count)| {
+                        let mut labels = route_labels(route);
+                        labels.push(("error", error.clone()));
+                        (labels, *count)
+                    }))
+                    .map(|(labels, count)| (labels, count as f64))
+                    .collect(),
                 ),
             },
         ]
@@ -571,6 +579,33 @@ mod tests {
         assert_eq!(histogram.counts[0], 1);
         assert_eq!(histogram.counts[1], 1);
         assert_eq!(histogram.counts[BUCKETS.len()], 1);
+    }
+
+    #[test]
+    fn a_route_that_changes_keeps_one_point_per_set_of_labels() {
+        let mut registry = Registry::default();
+        for port in [1, 2] {
+            let mut event = Event::sample(false);
+            let route = Arc::new(RouteInfo {
+                alias: "main".to_owned(),
+                provider: "openai",
+                model: "m".to_owned(),
+                server: Some(("localhost".to_owned(), port)),
+            });
+            event.attempts[0].route = route.clone();
+            let mut failed = event.attempts[0].clone();
+            failed.status = Some(503);
+            event.attempts.push(failed);
+            event.route = Some(route);
+            registry.record(&event);
+        }
+        let page = prometheus(&registry.families());
+        for line in [
+            r#"relayorb_spend_usd_total{key="relayorb-test",team="",route="main"} 0.00008"#,
+            r#"relayorb_provider_errors_total{route="main",provider="openai",model="m",error="503"} 2"#,
+        ] {
+            assert!(page.contains(line), "{page}");
+        }
     }
 
     #[test]

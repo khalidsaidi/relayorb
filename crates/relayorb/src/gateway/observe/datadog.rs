@@ -54,6 +54,7 @@ pub fn datadog(settings: &Datadog, env: Env) -> Result<(Sink<Event>, Exporter)> 
         headers: headers.clone(),
         body: body.into(),
         timeout: TIMEOUT,
+        sign: None,
     };
     let (ml_app, span_headers) = (settings.ml_app.to_lowercase(), headers.clone());
     let sink = Sink {
@@ -73,15 +74,15 @@ pub fn datadog(settings: &Datadog, env: Env) -> Result<(Sink<Event>, Exporter)> 
         name: "datadog",
         interval: INTERVAL,
         render: Box::new(move |snapshot, previous| {
-            let (series, now) = series(snapshot, previous);
-            let calls = series
+            series(snapshot, previous)
                 .chunks(SERIES)
                 .map(|part| {
+                    let (part, counters): (Vec<_>, Vec<_>) = part.iter().cloned().unzip();
                     let body = serde_json::to_vec(&json!({"series":part}))?;
-                    Ok(call(&series_url, &headers, body))
+                    let call = call(&series_url, &headers, body);
+                    Ok((call, counters.into_iter().flatten().collect()))
                 })
-                .collect::<Result<_>>()?;
-            Ok((calls, now))
+                .collect()
         }),
         previous: Mutex::default(),
         failing: AtomicBool::new(false),
@@ -201,14 +202,14 @@ fn messages_of(messages: &[content::Message]) -> Value {
     messages
 }
 
-/// Counters as what they grew by since `previous`, and gauges as they are.
+/// Counters as what they grew by since `previous`, each with its name and value now, and gauges as
+/// they are.
 fn series(
     snapshot: &Snapshot,
     previous: &HashMap<String, f64>,
-) -> (Vec<Value>, HashMap<String, f64>) {
+) -> Vec<(Value, Option<(String, f64)>)> {
     let timestamp = now_ms() / 1_000;
     let mut series = Vec::new();
-    let mut now = HashMap::new();
     for family in &snapshot.families {
         let (points, counts) = match &family.points {
             Points::Counter(points) => (points, true),
@@ -228,18 +229,19 @@ fn series(
                 "points": [{"timestamp":timestamp,"value":value}],
                 "tags": tags,
             });
+            let mut counter = None;
             if counts {
                 let id = format!("{} {}", family.name, tags.join(","));
                 let more = value - previous.get(&id).copied().unwrap_or(0.0);
-                now.insert(id, *value);
                 if more <= 0.0 {
                     continue;
                 }
                 point["points"][0]["value"] = json!(more);
                 point["interval"] = json!(INTERVAL.as_secs());
+                counter = Some((id, *value));
             }
-            series.push(point);
+            series.push((point, counter));
         }
     }
-    (series, now)
+    series
 }

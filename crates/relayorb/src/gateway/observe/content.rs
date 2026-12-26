@@ -72,10 +72,14 @@ impl Message {
             + self
                 .parts
                 .iter()
-                .map(|part| 32 + texts(part))
+                .map(|part| OVERHEAD + texts(part))
                 .sum::<usize>()
     }
 }
+
+/// What each message and each part takes of the size limit besides its text, so that empty ones
+/// can't add up to more than the limit.
+const OVERHEAD: usize = 32;
 
 /// What is left of the size limit.
 struct Room {
@@ -89,6 +93,30 @@ impl Room {
             left: limit,
             truncated: false,
         }
+    }
+
+    /// Makes room for one more message or part, if there is any.
+    fn open(&mut self) -> bool {
+        self.truncated |= self.left == 0;
+        let fits = self.left > 0;
+        self.left = self.left.saturating_sub(OVERHEAD);
+        fits
+    }
+
+    /// Reads messages or parts until the room is full.
+    fn each<'a, T>(
+        &mut self,
+        items: impl IntoIterator<Item = &'a Value>,
+        read: impl Fn(&Value, &mut Self) -> T,
+    ) -> Vec<T> {
+        let mut all = Vec::new();
+        for item in items {
+            if !self.open() {
+                break;
+            }
+            all.push(read(item, self));
+        }
+        all
     }
 
     /// As much of a text as still fits.
@@ -128,26 +156,19 @@ impl Content {
     /// Keeps a prompt. If it's too long, the instructions and the newest messages stay.
     pub fn set_input(&mut self, body: &Value, limit: usize) {
         let mut room = Room::new(limit);
-        let mut messages = Vec::new();
-        for field in ["system", "instructions"] {
-            if !body[field].is_null() {
-                messages.push(message("system", &body[field], &mut room));
-            }
-        }
-        let first = messages.len();
-        let mut single = |value: &Value| messages.push(message("user", value, &mut room));
+        let system = [&body["system"], &body["instructions"]];
+        let system = system.into_iter().filter(|text| !text.is_null());
+        let mut messages = room.each(system, |text, room| message("system", text, room));
+        let mut single = |value: &Value| {
+            messages.extend(room.each([value], |value, room| message("user", value, room)));
+        };
         match (&body["messages"], &body["input"], &body["commands"]) {
             (Value::Array(items), _, _) | (_, Value::Array(items), _)
                 if items.iter().any(Value::is_object) =>
             {
-                for item in items.iter().rev() {
-                    if room.left == 0 {
-                        room.truncated = true;
-                        break;
-                    }
-                    messages.push(item_message(item, &mut room));
-                }
-                messages[first..].reverse();
+                let mut newest = room.each(items.iter().rev(), item_message);
+                newest.reverse();
+                messages.extend(newest);
             }
             (_, input @ (Value::String(_) | Value::Array(_)), _) => single(input),
             (_, _, Value::Null) => {}
@@ -181,16 +202,15 @@ fn item_message(item: &Value, room: &mut Room) -> Message {
     if role == "tool" {
         return Message {
             role: role.to_owned(),
-            parts: vec![Part::ToolResult {
+            parts: room.each([item], |item, room| Part::ToolResult {
                 id: room.value(&item["tool_call_id"]),
                 result: room.value(&item["content"]),
-            }],
+            }),
         };
     }
     let mut message = message(role, &item["content"], room);
-    for call in item["tool_calls"].as_array().into_iter().flatten() {
-        message.parts.push(chat_tool_call(call, room));
-    }
+    let calls = item["tool_calls"].as_array().into_iter().flatten();
+    message.parts.extend(room.each(calls, chat_tool_call));
     message
 }
 
@@ -203,15 +223,17 @@ fn chat_tool_call(call: &Value, room: &mut Room) -> Part {
 }
 
 fn message(role: &str, content: &Value, room: &mut Room) -> Message {
+    let role = room.take(role);
     let parts = match content {
-        Value::Array(parts) => parts.iter().map(|item| part(item, room)).collect(),
+        // Embeddings take text as the numbers of its tokens, which nobody can read.
+        Value::Array(parts) if parts.iter().any(|part| part.is_number() || part.is_array()) => {
+            vec![Part::Other("tokens".to_owned())]
+        }
+        Value::Array(parts) => room.each(parts, part),
         Value::Null => Vec::new(),
-        content => vec![Part::Text(room.value(content))],
+        content => room.each([content], |text, room| Part::Text(room.value(text))),
     };
-    Message {
-        role: role.to_owned(),
-        parts,
-    }
+    Message { role, parts }
 }
 
 fn part(item: &Value, room: &mut Room) -> Part {
@@ -251,13 +273,12 @@ fn part(item: &Value, room: &mut Room) -> Part {
 /// The text in a tool's result, without images and files.
 fn texts(value: &Value, room: &mut Room) -> String {
     match value {
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match part(item, room) {
+        Value::Array(items) => room
+            .each(items, |item, room| match part(item, room) {
                 Part::Text(text) => text,
+                Part::Other(kind) => format!("[{kind}]"),
                 _ => format!("[{}]", item["type"].as_str().unwrap_or("other")),
             })
-            .collect::<Vec<_>>()
             .join("\n"),
         value => room.value(value),
     }
@@ -265,6 +286,7 @@ fn texts(value: &Value, room: &mut Room) -> String {
 
 /// An answer as it comes in, whole or in pieces.
 pub struct Transcript {
+    limit: usize,
     room: Room,
     whole: Vec<Message>,
     /// Pieces by the choice and the block they belong to.
@@ -274,6 +296,7 @@ pub struct Transcript {
 impl Transcript {
     pub fn new(limit: usize) -> Self {
         Self {
+            limit,
             room: Room::new(limit),
             whole: Vec::new(),
             pieces: BTreeMap::new(),
@@ -284,16 +307,17 @@ impl Transcript {
     pub fn read(&mut self, reply: &Value) {
         let room = &mut self.room;
         if let Some(choices) = reply["choices"].as_array() {
-            let messages = choices.iter().map(|choice| {
+            self.whole = room.each(choices, |choice, room| {
                 let mut message = item_message(&choice["message"], room);
                 message.role = "assistant".to_owned();
                 message
             });
-            self.whole = messages.collect();
         } else if let Some(items) = reply["output"].as_array() {
-            self.whole = items.iter().map(|item| item_message(item, room)).collect();
+            self.whole = room.each(items, item_message);
         } else if reply["content"].is_array() {
-            self.whole = vec![message("assistant", &reply["content"], room)];
+            self.whole = room.each([&reply["content"]], |content, room| {
+                message("assistant", content, room)
+            });
         }
     }
 
@@ -334,6 +358,9 @@ impl Transcript {
         let block = (0, event["index"].as_u64().unwrap_or(0));
         match event["type"].as_str() {
             Some("content_block_start") => {
+                if !self.room.open() {
+                    return;
+                }
                 let mut start = part(&event["content_block"], &mut self.room);
                 if let Part::ToolCall { arguments, .. } = &mut start {
                     // It starts as `{}`, and the real arguments follow.
@@ -357,14 +384,7 @@ impl Transcript {
                     .as_array()
                     .is_some_and(|items| !items.is_empty())
                 {
-                    let seen: usize = self
-                        .pieces
-                        .values_mut()
-                        .flat_map(Part::texts)
-                        .map(|text| text.len())
-                        .sum();
-                    self.room.left += seen;
-                    self.room.truncated = false;
+                    self.room = Room::new(self.limit);
                     self.pieces.clear();
                     self.read(&event["response"]);
                 }
@@ -377,6 +397,9 @@ impl Transcript {
         let Some(more) = more.as_str() else {
             return;
         };
+        if !self.pieces.contains_key(&place) && !self.room.open() {
+            return;
+        }
         let more = self.room.take(more);
         let text = self
             .pieces
@@ -492,9 +515,9 @@ mod tests {
                 "content":[{"type":"input_text","text":"Hi"}]}]}),
             json!({"instructions":"Be brief","input":"Hi"}),
         ] {
-            assert_eq!(input(body, 100), (wanted.clone(), false));
+            assert_eq!(input(body, 1_000), (wanted.clone(), false));
         }
-        let embedded = input(json!({"input":["a","b"]}), 100).0;
+        let embedded = input(json!({"input":["a","b"]}), 1_000).0;
         assert_eq!(embedded, json!([{"role":"user","content":"a\nb"}]));
     }
 
@@ -504,7 +527,9 @@ mod tests {
             {"role":"user","content":"oldest"},
             {"role":"assistant","content":"ééé"},
             {"role":"user","content":"newest"}]});
-        let (kept, truncated) = input(body, 14);
+        // Room for all but the oldest message and most of the second one: 32 for each message and
+        // each part, and 32 more bytes of text.
+        let (kept, truncated) = input(body, 6 * OVERHEAD + 32);
         assert!(truncated);
         assert_eq!(
             kept,
@@ -593,8 +618,36 @@ mod tests {
     }
 
     #[test]
+    fn empty_parts_roles_and_numbers_cannot_get_around_the_limit() {
+        let bytes = |body: Value| {
+            let mut content = Content::default();
+            content.set_input(&body, 1_000);
+            assert!(content.bytes() < 1_200, "{}", content.bytes());
+            (content.input.len(), content.truncated)
+        };
+        let part = json!({"type":"text","text":""});
+        let many = |item: Value| Value::from(vec![item; 5_000]);
+        let empty = json!({"role":"user","content":""});
+        let result = json!({"type":"tool_result","tool_use_id":"t","content":many(part.clone())});
+        for body in [
+            json!({"messages":[{"role":"user","content":many(part)}]}),
+            json!({"messages":many(empty)}),
+            json!({"messages":[{"role":"r".repeat(5_000),"content":"hi"}]}),
+            json!({"messages":[{"role":"user","content":[result]}]}),
+            json!({"messages":[{"role":"assistant","content":null,"tool_calls":many(json!({}))}]}),
+        ] {
+            assert!(bytes(body).1);
+        }
+        for tokens in [many(json!(1)), many(json!([1, 2]))] {
+            let body = json!({"input":tokens});
+            assert_eq!(bytes(body.clone()), (1, false));
+            assert_eq!(input(body, 1_000).0[0]["content"], "[tokens]");
+        }
+    }
+
+    #[test]
     fn answers_stay_within_the_limit() {
-        let mut transcript = Transcript::new(4);
+        let mut transcript = Transcript::new(OVERHEAD + 4);
         for _ in 0..3 {
             transcript.read_event(r#"{"choices":[{"index":0,"delta":{"content":"abc"}}]}"#);
         }

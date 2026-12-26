@@ -18,12 +18,15 @@ use serde_json::{json, Value};
 use super::{
     content,
     deliver::{batch, Call, Exporter, Sink, TIMEOUT},
-    metrics::{Histogram, Labels, Points, Snapshot, Unit, BUCKETS},
+    metrics::{Family, Histogram, Kind, Labels, Points, Registry, Snapshot, Unit, BUCKETS},
     now_nanos, secret,
     settings::{address, Langfuse, OpenTelemetry},
     timestamp, Env, Event, RouteInfo,
 };
 use crate::gateway::config::{digest, Api};
+
+/// RelayOrb's own metrics that the conventions have names for, as far as chats go.
+const USAGE: [&str; 2] = ["relayorb.tokens", "relayorb.request.duration"];
 
 /// Where one signal goes.
 #[derive(Clone)]
@@ -99,6 +102,7 @@ impl Target {
             headers: self.headers.clone(),
             body: body.into(),
             timeout: self.timeout,
+            sign: None,
         }
     }
 }
@@ -161,7 +165,10 @@ impl Sampler {
         }
         // The last 56 bits of a trace ID are random. Every service that looks at them decides
         // the same way.
-        let random = u64::from_str_radix(&trace_id(event)[18..], 16).unwrap_or(0);
+        let random = trace_id(event)
+            .get(18..)
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+            .unwrap_or(0);
         random as f64 >= (1.0 - self.share) * (1_u64 << 56) as f64
     }
 }
@@ -213,10 +220,8 @@ pub fn opentelemetry(
             interval: Duration::from_millis(interval),
             render: Box::new(move |snapshot, _| {
                 let body = metrics(&resource, snapshot, began);
-                Ok((
-                    vec![target.call(serde_json::to_vec(&body)?)],
-                    Default::default(),
-                ))
+                let call = target.call(serde_json::to_vec(&body)?);
+                Ok(vec![(call, Default::default())])
             }),
             previous: Mutex::default(),
             failing: AtomicBool::new(false),
@@ -686,33 +691,44 @@ fn sum(points: Vec<Value>) -> Value {
     json!({"dataPoints":points,"aggregationTemporality":2,"isMonotonic":true})
 }
 
+fn histograms(points: Vec<Value>) -> Value {
+    json!({"dataPoints":points,"aggregationTemporality":2})
+}
+
 fn metrics(resource: &[Value], snapshot: &Snapshot, began: u64) -> Value {
     let written = Written {
         began: began.to_string(),
         now: now_nanos().to_string(),
     };
     let mut metrics = genai_metrics(&written, snapshot);
-    for family in &snapshot.families {
-        // The conventions have their own names for durations and tokens.
-        if family.name == "relayorb.tokens" {
-            continue;
-        }
+    let others = other_usage(&snapshot.registry);
+    let families = snapshot.families.iter().filter(|family| {
+        // The conventions have their own names for what chats use.
+        !USAGE.contains(&family.name) && family.name != "relayorb.time_to_first_token"
+    });
+    for family in families.chain(&others) {
+        let named = |labels: &Labels| -> Vec<_> {
+            labels
+                .iter()
+                .map(|(name, value)| (*name, json!(value)))
+                .collect()
+        };
         let points = |points: &[(Labels, f64)]| -> Vec<Value> {
             points
                 .iter()
-                .map(|(labels, value)| {
-                    let labels: Vec<_> = labels
-                        .iter()
-                        .map(|(name, value)| (*name, json!(value)))
-                        .collect();
-                    written.number(&labels, *value)
-                })
+                .map(|(labels, value)| written.number(&named(labels), *value))
                 .collect()
         };
         let (kind, data) = match &family.points {
             Points::Counter(found) if !found.is_empty() => ("sum", sum(points(found))),
             Points::Gauge(found) if !found.is_empty() => {
                 ("gauge", json!({"dataPoints":points(found)}))
+            }
+            Points::Histogram(found) if !found.is_empty() => {
+                let points = found
+                    .iter()
+                    .map(|(labels, value)| written.histogram(&named(labels), value));
+                ("histogram", histograms(points.collect()))
             }
             _ => continue,
         };
@@ -729,15 +745,35 @@ fn metrics(resource: &[Value], snapshot: &Snapshot, began: u64) -> Value {
     }]})
 }
 
+fn is_chat(kind: &Kind) -> bool {
+    [Api::Chat, Api::Responses, Api::Messages]
+        .iter()
+        .any(|api| api.name() == kind.api)
+}
+
+/// Tokens and durations that the conventions have no name for: those of everything but chats,
+/// except for the duration of embeddings.
+fn other_usage(registry: &Registry) -> Vec<Family> {
+    let mut others = Registry::default();
+    for (kind, requests) in registry.requests.iter().filter(|(kind, _)| !is_chat(kind)) {
+        let mut requests = requests.clone();
+        if kind.api == Api::Embeddings.name() {
+            requests.duration = Histogram::default();
+        }
+        others.requests.insert(kind.clone(), requests);
+    }
+    let mut families = others.families();
+    families.retain(|family| USAGE.contains(&family.name));
+    families
+}
+
 fn genai_metrics(written: &Written, snapshot: &Snapshot) -> Vec<Value> {
     let (mut durations, mut embeddings, mut first) = (Vec::new(), Vec::new(), Vec::new());
     let mut tokens: [Vec<Value>; 4] = Default::default();
     for (kind, requests) in &snapshot.registry.requests {
         let route = &kind.route;
         let server = route.server.as_ref();
-        let chat = [Api::Chat, Api::Responses, Api::Messages]
-            .iter()
-            .any(|api| api.name() == kind.api);
+        let chat = is_chat(kind);
         let operation = if chat { "chat" } else { kind.api };
         let mut labels = vec![
             ("gen_ai.operation.name", json!(operation)),
@@ -748,11 +784,11 @@ fn genai_metrics(written: &Written, snapshot: &Snapshot) -> Vec<Value> {
             ("relayorb.route", json!(route.alias)),
             ("relayorb.api", json!(kind.api)),
             ("relayorb.outcome", json!(kind.outcome)),
+            ("error.type", json!(kind.error)),
         ];
         if requests.first_token.count() > 0 {
             first.push(written.histogram(&labels, &requests.first_token));
         }
-        labels.push(("error.type", json!(kind.error)));
         let mut duration = labels.clone();
         if kind.outcome == "cached" {
             duration.push(("gen_ai.response.cached", json!(true)));
@@ -776,7 +812,6 @@ fn genai_metrics(written: &Written, snapshot: &Snapshot) -> Vec<Value> {
             }
         }
     }
-    let histogram = |points: Vec<Value>| json!({"dataPoints":points,"aggregationTemporality":2});
     let [input, read, write, output] = tokens;
     let mut all = Vec::new();
     for (name, unit, kind, points) in [
@@ -827,7 +862,7 @@ fn genai_metrics(written: &Written, snapshot: &Snapshot) -> Vec<Value> {
             let data = if kind == "sum" {
                 sum(points)
             } else {
-                histogram(points)
+                histograms(points)
             };
             all.push(json!({"name":name,"unit":unit,kind:data}));
         }
@@ -893,6 +928,61 @@ mod tests {
     }
 
     #[test]
+    fn metrics_cover_every_api_without_repeating_a_point() {
+        let mut registry = Registry::default();
+        let mut record = |api, status| {
+            let mut event = Event::sample(false);
+            event.api = api;
+            event.attempts[0].status = Some(status);
+            if api != Api::Chat {
+                event.first_token = None;
+            }
+            registry.record(&event);
+        };
+        record(Api::Chat, 200);
+        record(Api::Chat, 503);
+        record(Api::Embeddings, 200);
+        record(Api::Rerank, 200);
+        let snapshot = Snapshot {
+            families: registry.families(),
+            registry,
+        };
+        let body = metrics(&[], &snapshot, 0);
+        let all = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+            .as_array()
+            .unwrap();
+        let points = |name: &str| -> Vec<String> {
+            let mut found = all.iter().filter(|metric| metric["name"] == name);
+            let metric = found.next().unwrap_or_else(|| panic!("no {name}"));
+            assert!(found.next().is_none(), "{name}");
+            let data = ["sum", "gauge", "histogram"]
+                .iter()
+                .find_map(|kind| metric[kind]["dataPoints"].as_array());
+            let labels = data.unwrap().iter().map(|point| &point["attributes"]);
+            labels.map(Value::to_string).collect()
+        };
+        for metric in all {
+            let name = metric["name"].as_str().unwrap();
+            let mut labels = points(name);
+            let count = labels.len();
+            labels.sort();
+            labels.dedup();
+            assert_eq!(labels.len(), count, "{name}");
+        }
+        assert_eq!(
+            points("gen_ai.client.inference.time_to_first_chunk").len(),
+            2
+        );
+        // Input and output, of embeddings and reranking together.
+        assert_eq!(points("relayorb.tokens").len(), 2);
+        let durations = points("relayorb.request.duration");
+        assert!(
+            durations.len() == 1 && durations[0].contains("rerank"),
+            "{durations:?}"
+        );
+    }
+
+    #[test]
     fn sampling_follows_the_caller_or_the_chosen_share() {
         let read = |name: &'static str, share: &'static str| {
             Sampler::read(&move |variable: &str| match variable {
@@ -914,6 +1004,8 @@ mod tests {
             })
             .count();
         assert!((850..1_150).contains(&kept), "{kept}");
+        event.id.clear();
+        assert!(!quarter.wants(&event));
         event.parent = Some(crate::gateway::observe::TraceParent {
             trace: "0".repeat(31) + "1",
             span: "0".repeat(15) + "1",

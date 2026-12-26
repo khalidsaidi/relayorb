@@ -96,8 +96,7 @@ impl Gateway {
                 Ok(digest)
             })
             .transpose()?;
-        let env = |name: &str| std::env::var(name).ok();
-        let observer = Observer::start(&config, admin_key.is_some(), &env)?;
+        let observer = Observer::start(&config, admin_key.is_some(), &config::variable)?;
         let client = |silence| {
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -730,7 +729,7 @@ async fn run_request(
                 route.clone(),
                 reserve,
                 prepared.demand,
-                watch.attempt(&id, alias, reserve),
+                watch.attempt(&id, alias, route, reserve),
             );
             let slot = cache_slot.clone().map(|slot| slot.for_route(alias));
             let attempted =
@@ -788,15 +787,21 @@ pub(super) async fn admit(ledger: &Ledger, caller: &Caller, claim: Claim) -> Res
 }
 
 pub(super) fn denial(watch: &Watch, api: Api, alias: &str, admission: Admission) -> Response {
-    let (code, id) = match &admission {
-        Admission::Revoked | Admission::Accepted(_) => ("invalid_api_key", ""),
-        Admission::OverBudget(id, _) => ("over_budget", id.as_str()),
-        Admission::RateLimited(id, _) => ("rate_limited", id.as_str()),
-    };
-    watch.refused(code, id, Some(alias));
+    match &admission {
+        Admission::Revoked | Admission::Accepted(_) => {
+            // The ledger has no row for this, so nothing gave it an ID.
+            let id = uuid::Uuid::now_v7().to_string();
+            watch.refused("invalid_api_key", &id, Some(alias));
+        }
+        Admission::OverBudget(id, _, budget) => {
+            watch.refused("over_budget", id, Some(alias));
+            watch.over_budget(budget.clone());
+        }
+        Admission::RateLimited(id, _) => watch.refused("rate_limited", id, Some(alias)),
+    }
     match admission {
         Admission::Revoked | Admission::Accepted(_) => unauthorized(api),
-        Admission::OverBudget(id, message) => with_request_id(
+        Admission::OverBudget(id, message, _) => with_request_id(
             error(api, StatusCode::PAYMENT_REQUIRED, "over_budget", &message),
             &id,
         ),
@@ -896,7 +901,7 @@ async fn serve_cached(
     if state.ledger.finish(finish).is_err() {
         return internal(api);
     }
-    let observed = watch.attempt(&id, &entry.route, 0);
+    let observed = watch.attempt(&id, &entry.route, route, 0);
     observed.answered(|answer| answer.read_cached(&entry.body));
     observed.settled("cached", None, 0);
     let mut response = Response::new(Body::from(entry.body));

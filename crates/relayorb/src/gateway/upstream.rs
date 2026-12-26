@@ -662,6 +662,7 @@ pub async fn attempt(
         })
     {
         status = StatusCode::UNAUTHORIZED;
+        charge.observed.status(status.as_u16());
     }
     let failed = failed.or_else(|| {
         let too_long = status.is_client_error() && json.as_ref().is_some_and(prompt_too_long);

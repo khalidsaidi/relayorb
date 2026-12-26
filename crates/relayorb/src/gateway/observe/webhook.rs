@@ -30,24 +30,27 @@ fn webhook_advice(status: StatusCode) -> &'static str {
     }
 }
 
-/// Signs `body`. A repeated delivery has the same ID.
-fn signed(url: &reqwest::Url, key: &hmac::Key, id: &str, body: Vec<u8>) -> Result<Call> {
-    let time = (now_ms() / 1_000).to_string();
-    let mut content = format!("{id}.{time}.").into_bytes();
-    content.extend_from_slice(&body);
-    let signature = STANDARD.encode(hmac::sign(key, &content));
+/// A call that is signed each time it's sent, because receivers refuse old timestamps. A repeated
+/// delivery has the same ID.
+fn signed(url: &reqwest::Url, key: &hmac::Key, id: String, body: Vec<u8>) -> Result<Call> {
     let mut headers = json_headers();
-    headers.insert("webhook-id", HeaderValue::try_from(id)?);
-    headers.insert("webhook-timestamp", HeaderValue::try_from(time)?);
-    headers.insert(
-        "webhook-signature",
-        HeaderValue::try_from(format!("v1,{signature}"))?,
-    );
+    headers.insert("webhook-id", HeaderValue::try_from(&id)?);
+    let key = key.clone();
     Ok(Call {
         url: url.clone(),
         headers,
         body: body.into(),
         timeout: TIMEOUT,
+        sign: Some(Arc::new(move |body, headers| {
+            let time = now_ms() / 1_000;
+            let mut context = hmac::Context::with_key(&key);
+            context.update(format!("{id}.{time}.").as_bytes());
+            context.update(body);
+            let signature = format!("v1,{}", STANDARD.encode(context.sign()));
+            headers.insert("webhook-timestamp", HeaderValue::from(time));
+            headers.insert("webhook-signature", HeaderValue::try_from(signature)?);
+            Ok(())
+        })),
     })
 }
 
@@ -83,7 +86,7 @@ pub fn webhook(
                 let time = super::timestamp(super::now_nanos());
                 let before = format!(r#"{{"type":"requests","timestamp":"{time}","data":["#);
                 let body = batch(&before, events.iter().map(|event| event.json()), "]}")?;
-                signed(&url, &key, &id, body)
+                signed(&url, &key, id, body)
             }),
             wants: Arc::new(|_| true),
             advice: webhook_advice,
@@ -96,7 +99,7 @@ pub fn webhook(
             let id = format!("alert_{}", hex::encode(&digest(&alert.id)[..12]));
             let time = super::timestamp(super::now_nanos());
             let body = json!({"type":"alert","timestamp":time,"data":alert.json()});
-            signed(&url, &key, &id, serde_json::to_vec(&body)?)
+            signed(&url, &key, id, serde_json::to_vec(&body)?)
         }),
         advice: webhook_advice,
     });
@@ -119,6 +122,7 @@ pub fn slack(settings: &Slack, env: Env) -> Result<Channel> {
                 headers: json_headers(),
                 body: serde_json::to_vec(&json!({"text":text}))?.into(),
                 timeout: TIMEOUT,
+                sign: None,
             })
         }),
         advice: |status| match status.as_u16() {

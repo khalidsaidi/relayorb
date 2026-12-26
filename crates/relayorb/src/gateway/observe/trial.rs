@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::Url;
 use serde::Serialize;
 
@@ -67,8 +68,7 @@ pub async fn try_all(config: &Config, env: Env<'_>) -> Result<Vec<Trial>> {
     }
     let snapshot = metrics::sample(&sample);
     for exporter in &destinations.metrics {
-        let (calls, _) = (exporter.render)(&snapshot, &Default::default())?;
-        for call in calls {
+        for (call, _) in (exporter.render)(&snapshot, &Default::default())? {
             let result = ask(&client, call, exporter.advice).await;
             report(exporter.name, "sample metrics", result);
         }
@@ -87,6 +87,7 @@ pub async fn try_all(config: &Config, env: Env<'_>) -> Result<Vec<Trial>> {
 
 async fn ask(client: &reqwest::Client, call: Call, advice: Advice) -> Result<String, String> {
     let host = call.url.host_str().unwrap_or_default().to_owned();
+    let secrets = secrets(&call);
     match deliver::send(client, call).await {
         Reply::Accepted(0) => Ok(format!("{host} accepted it")),
         Reply::Accepted(_) => Err(format!("{host} answered, but left it out")),
@@ -95,6 +96,9 @@ async fn ask(client: &reqwest::Client, call: Call, advice: Advice) -> Result<Str
             None => format!("{why}. Check the address, and that this machine can reach it"),
         }),
         Reply::Refused { why, status, said } => {
+            let said = secrets
+                .iter()
+                .fold(said, |said, secret| said.replace(secret, "***"));
             let said: String = said
                 .chars()
                 .map(|letter| if letter.is_control() { ' ' } else { letter })
@@ -111,6 +115,32 @@ async fn ask(client: &reqwest::Client, call: Call, advice: Advice) -> Result<Str
             Err(text)
         }
     }
+}
+
+/// What a destination could repeat from a call that isn't for everyone's eyes, longest first. The
+/// address of a webhook can be a secret, and so can any longer part of it.
+fn secrets(call: &Call) -> Vec<String> {
+    let url = &call.url;
+    let mut secrets = vec![url.path().to_owned()];
+    secrets.extend(url.query().map(str::to_owned));
+    let pieces = url.path().split('/').map(str::to_owned);
+    let values = url.query_pairs().map(|(_, value)| value.into_owned());
+    secrets.extend(pieces.chain(values).filter(|piece| piece.len() >= 8));
+    for value in call.headers.values().filter(|value| value.is_sensitive()) {
+        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        if let Some((scheme, token)) = value.split_once(' ') {
+            secrets.push(token.to_owned());
+            let login = STANDARD.decode(token).ok();
+            let login = login.filter(|_| scheme.eq_ignore_ascii_case("basic"));
+            if let Some(login) = login.and_then(|login| String::from_utf8(login).ok()) {
+                secrets.extend(login.split_once(':').map(|(_, key)| key.to_owned()));
+            }
+        }
+        secrets.push(value);
+    }
+    secrets.retain(|secret| secret.len() > 1);
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    secrets
 }
 
 /// Reads /metrics from the running gateway, the way Prometheus would.

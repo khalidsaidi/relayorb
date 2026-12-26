@@ -121,8 +121,8 @@ pub enum Admission {
     Accepted(Grant),
     /// Names the limit that was reached.
     RateLimited(String, String),
-    /// Says whose budget ran out, and by how much.
-    OverBudget(String, String),
+    /// Says whose budget ran out, and by how much. Then the budget itself, unless there is none.
+    OverBudget(String, String, Option<(Scope, &'static str)>),
     /// The key stopped working after the request arrived.
     Revoked,
 }
@@ -1457,17 +1457,22 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                     short_usd(*budget)
                 );
             }
+            let budget = Some(((*scope).clone(), *period));
+            let answer = Admission::OverBudget(id.clone(), message, budget);
             if !claim.record_shortfall {
-                answers.push(Ok(Admission::OverBudget(id.clone(), message)));
+                answers.push(Ok(answer));
                 continue;
             }
-            (Admission::OverBudget(id.clone(), message), "over_budget")
+            (answer, "over_budget")
         } else if budgets.is_empty() && claim.reserve > 0 {
             // The team's or user's budget that the key relied on was removed.
             let message = "This key has no budget, and neither does its team, its user or the \
                            gateway. Give one of them a budget."
                 .to_owned();
-            (Admission::OverBudget(id.clone(), message), "over_budget")
+            (
+                Admission::OverBudget(id.clone(), message, None),
+                "over_budget",
+            )
         } else {
             let grant = Grant {
                 id: id.clone(),
