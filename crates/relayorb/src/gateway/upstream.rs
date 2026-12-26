@@ -591,7 +591,11 @@ pub async fn attempt(
                     charge.settle(
                         "interrupted",
                         None,
-                        Estimate::hidden(&charge.route, started, prepared.demand),
+                        if same_route {
+                            Estimate::hidden(&charge.route, started, prepared.demand)
+                        } else {
+                            Estimate::all(prepared.demand)
+                        },
                     ),
                     if same_route {
                         "RelayOrb lost the connection to the model provider."

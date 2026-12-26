@@ -164,7 +164,7 @@ impl Scope {
 
     fn owner(&self) -> String {
         match self {
-            Self::Key(_) => "This app".to_owned(),
+            Self::Key(_) => "This key".to_owned(),
             Self::User(name) => format!("User {name}"),
             Self::Team(name) => format!("Team {name}"),
             Self::Everything => "This gateway".to_owned(),
@@ -1464,7 +1464,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
             (Admission::OverBudget(id.clone(), message), "over_budget")
         } else if budgets.is_empty() && claim.reserve > 0 {
             // The team's or user's budget that the key relied on was removed.
-            let message = "This app has no budget, and neither does its team, its user or the \
+            let message = "This key has no budget, and neither does its team, its user or the \
                            gateway. Give one of them a budget."
                 .to_owned();
             (Admission::OverBudget(id.clone(), message), "over_budget")

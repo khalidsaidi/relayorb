@@ -39,7 +39,7 @@ async fn routes_and_pools_work_as_soon_as_they_are_added() {
     let message = denied["error"]["message"].as_str().unwrap();
     assert_eq!(
         message,
-        "This app cannot use the model or route added. It can use: down, main."
+        "This key cannot use the model or route added. It can use: down, main."
     );
 
     let settings = route(&gateway, json!({}));

@@ -54,7 +54,14 @@ fn wav(file: &[u8]) -> Result<f64> {
                 "this wav file's encoding isn't supported; {CONVERT}"
             );
             let (channels, rate, bits) = (le(&format[2..4]), le(&format[4..8]), le(&format[14..]));
-            let per_second = rate * channels * bits.div_ceil(8);
+            let bytes = match kind {
+                // Always one byte, whatever the header says.
+                6 | 7 => 1,
+                1 if [8, 16, 24, 32].contains(&bits) => bits / 8,
+                3 if [32, 64].contains(&bits) => bits / 8,
+                _ => bail!("damaged wav file"),
+            };
+            let per_second = rate * channels * bytes;
             ensure!(per_second > 0, "damaged wav file");
             // Streamed files don't know their size, so all of the bytes count as sound.
             return Ok(file.len() as f64 / per_second as f64);
@@ -482,7 +489,7 @@ fn boxes(data: &[u8], tracks: &mut Vec<Mp4Track>, fragment: &mut u64, depth: usi
                         b"mdhd" => track.time_scale = word(if long { 20 } else { 12 }, 4)?,
                         b"hdlr" => track.sound |= word(8, 4)? == be(b"soun"),
                         b"stsd" if track.sound => track.rate = aac_rate(content),
-                        b"stsz" => track.packets = track.packets.max(word(8, 4)?),
+                        b"stsz" | b"stz2" => track.packets = track.packets.max(word(8, 4)?),
                         b"stts" => {
                             let entries = content.get(8..).context(DAMAGED)?.chunks_exact(8);
                             for entry in entries {
@@ -589,6 +596,20 @@ mod tests {
         let times = mp4.windows(4).position(|name| name == b"stts").unwrap();
         mp4[times + 16..times + 20].copy_from_slice(&[0; 4]);
         assert_eq!(seconds(&mp4).unwrap(), 3);
+        // The same with the other box that lists its packets.
+        let sizes = mp4.windows(4).position(|name| name == b"stsz").unwrap();
+        mp4[sizes..sizes + 4].copy_from_slice(b"stz2");
+        assert_eq!(seconds(&mp4).unwrap(), 3);
+        // Mu-law has one byte per sample, and no sample has 255 bits.
+        let mut wide = file!("pcm.wav").1.to_vec();
+        let as_law = |bits: u8| {
+            wide[20] = 7;
+            wide[34] = bits;
+            seconds(&wide).unwrap()
+        };
+        assert_eq!([8, 64, 255].map(as_law), [5; 3]);
+        wide[20] = 1;
+        assert!(seconds(&wide).is_err());
     }
 
     #[test]

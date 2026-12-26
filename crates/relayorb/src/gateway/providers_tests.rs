@@ -129,6 +129,17 @@ fn reasoning_outside_the_output_limit_reserves_the_whole_context() {
     assert_eq!(output(&grok, limited.clone()), grok.context_tokens);
     let without = json!({"max_tokens":50,"reasoning_effort":"none"});
     assert_eq!(output(&grok, without), 50);
+    // The same models through an address instead of a name.
+    let prices = json!({"input_micros_per_million":1,"output_micros_per_million":1});
+    for (url, model) in [
+        ("https://openrouter.ai/api/v1", "x-ai/grok-4.20"),
+        ("https://api.x.ai/v1", "some-model"),
+        ("https://my-resource.openai.azure.com/openai/v1", "grok-4"),
+    ] {
+        let by_address = route(json!({"provider":"openai","model":model,"base_url":url,
+            "key_env":"K","context_tokens":10_000,"max_output_tokens":100,"prices":prices}));
+        assert_eq!(output(&by_address, limited.clone()), 10_000, "{url}");
+    }
     let plain = route(json!({"provider":"xai","model":"grok-4.20-0309-non-reasoning"}));
     assert_eq!(output(&plain, limited.clone()), 50);
     let resold = route(json!({"provider":"perplexity","model":"xai/grok-4.5"}));
@@ -234,6 +245,42 @@ fn mistakes_say_what_to_write_instead() {
 }
 
 #[test]
+fn a_hosted_provider_is_never_free() {
+    for host in [
+        "api.openai.com",
+        "api.anthropic.com",
+        "x.openai.azure.com",
+        "eu.openrouter.ai",
+        "api.groq.com",
+    ] {
+        let url = format!("https://{host}/v1");
+        let local = json!({"provider":"vllm","base_url":url,"key_env":"K","model":"m"});
+        assert!(config(&local).is_err(), "{host}");
+    }
+    for host in ["notopenai.com", "vllm.example.com", "10.0.0.5"] {
+        let url = format!("https://{host}/v1");
+        config(&json!({"provider":"vllm","base_url":url,"model":"m"})).unwrap();
+    }
+}
+
+#[test]
+fn a_route_without_an_output_price_writes_nothing() {
+    let input_only = route(
+        json!({"provider":"openai","base_url":"https://my-server/v1",
+        "key_env":"K","model":"m","context_tokens":128_000,
+        "prices":{"input_micros_per_million":1_000_000}}),
+    );
+    for (api, body) in [
+        (Api::Chat, chat(json!({}))),
+        (Api::Chat, chat(json!({"max_tokens":50}))),
+        (Api::Responses, json!({"input":"hi"})),
+    ] {
+        assert!(prepare_for(api, body, &input_only).is_err());
+    }
+    prepare_for(Api::Embeddings, json!({"input":"hi"}), &input_only).unwrap();
+}
+
+#[test]
 fn named_providers_refuse_what_they_would_bill_unseen() {
     let route = route(json!({"provider":"perplexity","model":"anthropic/claude-sonnet-5-6"}));
     let cached = |ttl: Value| {
@@ -255,6 +302,7 @@ fn named_providers_refuse_what_they_would_bill_unseen() {
     let image = json!({"type":"image_url","image_url":"https://example.com/a.png"});
     assert!(embed(json!([image])).is_err() && embed(json!([[image]])).is_err());
     assert!(embed(image).is_err());
+    assert!(prepare_for(Api::Embeddings, json!({}), &mistral).is_err());
     let responses = prepare_for(Api::Responses, json!({"input":"hi"}), &mistral);
     assert!(responses.is_err());
     assert!(matches!(mistral.provider, Provider::Named(_)));

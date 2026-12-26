@@ -7439,22 +7439,6 @@
       }
      }
     },
-    "x-ai/grok-4.20-multi-agent": {
-     "context_tokens": 2000000,
-     "max_output_tokens": 1800000,
-     "prices": {
-      "input_micros_per_million": 1250000,
-      "output_micros_per_million": 2500000,
-      "cache_read_micros_per_million": 200000,
-      "web_search_micros_per_call": 5000,
-      "long_context": {
-       "above_input_tokens": 199999,
-       "input_micros_per_million": 2500000,
-       "output_micros_per_million": 5000000,
-       "cache_read_micros_per_million": 400000
-      }
-     }
-    },
     "x-ai/grok-4.3": {
      "context_tokens": 1000000,
      "max_output_tokens": 900000,
@@ -17904,36 +17888,6 @@
       "input_micros_per_million": 1900000,
       "output_micros_per_million": 6000000,
       "cache_read_micros_per_million": 300000
-     }
-    },
-    "spacexai/grok-4.20-multi-agent": {
-     "context_tokens": 2000000,
-     "max_output_tokens": 2000000,
-     "prices": {
-      "input_micros_per_million": 1250000,
-      "output_micros_per_million": 2500000,
-      "cache_read_micros_per_million": 200000,
-      "long_context": {
-       "above_input_tokens": 200000,
-       "input_micros_per_million": 2500000,
-       "output_micros_per_million": 5000000,
-       "cache_read_micros_per_million": 400000
-      }
-     }
-    },
-    "spacexai/grok-4.20-multi-agent-beta": {
-     "context_tokens": 2000000,
-     "max_output_tokens": 2000000,
-     "prices": {
-      "input_micros_per_million": 1250000,
-      "output_micros_per_million": 2500000,
-      "cache_read_micros_per_million": 200000,
-      "long_context": {
-       "above_input_tokens": 200000,
-       "input_micros_per_million": 2500000,
-       "output_micros_per_million": 5000000,
-       "cache_read_micros_per_million": 400000
-      }
      }
     },
     "spacexai/grok-4.20-non-reasoning-beta": {

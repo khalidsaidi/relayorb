@@ -448,7 +448,13 @@ async fn a_route_that_takes_too_long_is_charged_and_left() {
     let response = gateway.chat("main").await;
     assert_eq!(header(&response, "x-relayorb-route"), "backup");
     assert_eq!(gateway.servers(), ["stuck", "good"]);
-    // The provider may still have run it.
+    // The provider may still run it to the end, so everything held for it counts.
+    let rows = gateway.ledger.report(None, 10).unwrap();
+    let left = rows
+        .iter()
+        .find(|row| row.route.as_deref() == Some("main"))
+        .unwrap();
+    assert_eq!(left.cost_micros, left.reserved_micros);
     assert_eq!(gateway.outcomes(), ["interrupted_estimate", "completed"]);
 }
 
@@ -1544,7 +1550,7 @@ fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
         panic!("over the daily budget")
     };
     assert!(
-        whose.starts_with("This app's remaining daily budget"),
+        whose.starts_with("This key's remaining daily budget"),
         "{whose}"
     );
     assert!(

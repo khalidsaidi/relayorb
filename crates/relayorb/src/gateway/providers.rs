@@ -335,6 +335,33 @@ impl Named {
     }
 }
 
+/// The name of any hosted provider, native ones too, that has this host or the one above it.
+pub fn hosted_at(host: &str) -> Option<&'static str> {
+    const NATIVE_HOSTS: [(&str, &str); 7] = [
+        ("openai.com", "openai"),
+        ("anthropic.com", "anthropic"),
+        ("claude.com", "anthropic"),
+        ("azure.com", "azure"),
+        ("azure.us", "azure"),
+        ("amazonaws.com", "bedrock"),
+        ("googleapis.com", "vertex"),
+    ];
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let above = |domain: &str| {
+        host.strip_suffix(domain)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    };
+    let named = host
+        .match_indices('.')
+        .map(|(at, _)| &host[at + 1..])
+        .chain([host.as_str()])
+        .find_map(at_host);
+    named.map(|named| named.name).or_else(|| {
+        let native = NATIVE_HOSTS.iter().find(|(domain, _)| above(domain));
+        native.map(|(_, name)| *name)
+    })
+}
+
 /// The hosted provider that has this host.
 pub fn at_host(host: &str) -> Option<&'static Named> {
     NAMED

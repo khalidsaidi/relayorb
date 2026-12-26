@@ -26,7 +26,7 @@ use super::{
         admit, database, denial, error, internal, refuse, unauthorized, unlimited, with_request_id,
         Gateway,
     },
-    ledger::{self, Admission, Caller, Claim, Finish},
+    ledger::{self, Admission, Caller, Claim, Finish, Ledger},
     media::MediaUnits,
     media_requests,
     observe::Watch,
@@ -560,7 +560,11 @@ async fn reserve_and_send(
         Ok(object) if object["id"].is_string() => object,
         answered => {
             let (outcome, cost) = match status {
-                Some(status) if status.is_client_error() => ("provider_rejected", 0),
+                Some(status)
+                    if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT =>
+                {
+                    ("provider_rejected", 0)
+                }
                 None if not_sent => ("upstream_error", 0),
                 // The provider may have started the batch.
                 _ => ("interrupted_estimate", new.reserve),
@@ -894,6 +898,17 @@ async fn due(state: &Gateway, now: i64) -> Result<Vec<Batch>> {
         ledger.write(find)
     })
     .await
+}
+
+/// How the batches that still run reach their providers. Their routes may be gone.
+pub fn unsettled(ledger: &Ledger) -> Result<Vec<RouteSettings>> {
+    ledger.read(|db: &mut Db| {
+        let sql = "SELECT DISTINCT settings FROM gateway_batches WHERE settled_ms IS NULL";
+        let rows = db.query(sql, args![])?;
+        rows.iter()
+            .map(|row| Ok(serde_json::from_str(&row.get::<String>(0)?)?))
+            .collect()
+    })
 }
 
 /// Finds a key's batch and brings it up to date.

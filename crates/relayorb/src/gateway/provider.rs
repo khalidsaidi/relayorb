@@ -152,14 +152,20 @@ fn default_output(body: &Value, route: &Route) -> u32 {
 /// those.
 fn output_ceiling(route: &Route, effort: &Value, limit: u32) -> u32 {
     let model = route.model.to_ascii_lowercase();
-    let unbounded = match route.named().map(|named| named.name) {
-        // Alibaba Cloud bounds the reasoning of newer models only, and the list has just those.
-        Some("dashscope") => route.listing.is_none(),
-        Some("xai") => true,
-        // Others resell the same models.
-        Some(_) => model.contains("grok"),
-        None => false,
+    let sold_as = route.price_as.as_deref().unwrap_or_default();
+    // A route can also reach these through a base_url.
+    let host = route.custom_host();
+    let host = host.as_deref().and_then(super::providers::at_host);
+    let is_at = |name| {
+        let named = [route.named(), host];
+        named.into_iter().flatten().any(|named| named.name == name)
     };
+    // Alibaba Cloud bounds the reasoning of newer models only, and the list has just those.
+    let unbounded = is_at("dashscope") && route.listing.is_none()
+        || is_at("xai")
+        // Others resell the same models.
+        || model.contains("grok")
+        || sold_as.to_ascii_lowercase().contains("grok");
     if unbounded && effort != "none" && !model.contains("non-reasoning") && !route.is_local() {
         route.context_tokens
     } else {
@@ -286,6 +292,12 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
         route.context_tokens > 0 || api == Api::Search,
         "this route has no context_tokens, so it takes no text requests"
     );
+    if matches!(api, Api::Chat | Api::Messages | Api::Responses) {
+        ensure!(
+            route.max_output_tokens > 0 && route.prices.has_output(),
+            "this route has no max_output_tokens or no output price, so it can't write text"
+        );
+    }
     if route.listing.is_some() {
         ensure!(
             !has_unlisted_media(&body, Files::Unmarked),
@@ -577,8 +589,9 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
     };
     ensure!(
         route.named().is_none()
-            || data["input"]
-                .as_array()
+            || data
+                .get("input")
+                .and_then(Value::as_array)
                 .is_none_or(|items| items.iter().all(is_text)),
         "only text can be embedded on this route"
     );
@@ -1327,6 +1340,15 @@ pub struct Estimate {
 }
 
 impl Estimate {
+    /// Everything that was held, for a request that may still be running at the provider.
+    pub fn all(demand: Demand) -> Self {
+        Self {
+            input: None,
+            output_tokens: demand.output_tokens.into(),
+            web_searches: demand.web_searches,
+        }
+    }
+
     /// For a request that produced nothing readable since it was sent. Any searches it was
     /// allowed may have run.
     pub fn hidden(route: &Route, started: Instant, demand: Demand) -> Self {

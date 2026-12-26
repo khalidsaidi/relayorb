@@ -135,6 +135,19 @@ fn demand(input: u64, output: u64, media: MediaUnits) -> Result<Demand> {
 /// Refuses fields that could cost something this gateway can't see. A server with prices set by
 /// hand can take any field.
 fn known_fields(data: &Map<String, Value>, allowed: &[&str], route: &Route) -> Result<()> {
+    // The checks here look for plain names, and a server may read `n[]` as `n`.
+    const LISTS: [&str; 4] = [
+        "include[]",
+        "keywords[]",
+        "languages[]",
+        "timestamp_granularities[]",
+    ];
+    for name in data.keys().filter(|name| name.contains('[')) {
+        ensure!(
+            LISTS.contains(&name.as_str()) || name.starts_with("chunking_strategy["),
+            "write the form field {name} without brackets"
+        );
+    }
     if !route.first_party() && route.provider != Provider::Azure && route.listing.is_none() {
         return Ok(());
     }
@@ -228,6 +241,11 @@ fn images(
         ensure!((1..=17).contains(&sources), "send from 1 to 16 images");
     }
     let stream = flag(data, "stream")?;
+    // Each image has an event of its own at the end.
+    ensure!(
+        !stream || count == 1,
+        "ask for one image at a time when streaming"
+    );
     let whole_images = prices.image_output_micros_per_million.is_none();
     if whole_images {
         let media = MediaUnits {
@@ -271,7 +289,7 @@ fn speech(data: &mut Map<String, Value>, prices: &MediaPrices, route: &Route) ->
     let instructions = choice(data, "instructions")?.unwrap_or_default().len();
     let media = MediaUnits {
         // No page publishes a limit. The most in tests was 9 tokens for each byte of a longer
-        // text and 50 for a single letter.
+        // text and 50 for a single letter, also when asked to speak slowly with long pauses.
         audio_output_tokens: 500 + 20 * input.len() as u64,
         ..MediaUnits::default()
     };
@@ -387,7 +405,7 @@ pub fn usage(api: Api, route: &Route, demand: &Demand, reply: &Value) -> Option<
         Api::Images | Api::ImageEdits => {
             let images = match &reply["data"] {
                 Value::Array(images) => images.len() as u64,
-                _ => 1,
+                _ => demand.media.images.max(1),
             };
             if prices.image_output_micros_per_million.is_none() {
                 return known(MediaUnits {

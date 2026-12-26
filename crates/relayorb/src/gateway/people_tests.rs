@@ -375,7 +375,7 @@ async fn tokens_per_minute_and_parallel_requests_are_limited() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         body["error"]["message"],
-        "This app has reached its tokens-per-minute limit."
+        "This key has reached its tokens-per-minute limit."
     );
 }
 

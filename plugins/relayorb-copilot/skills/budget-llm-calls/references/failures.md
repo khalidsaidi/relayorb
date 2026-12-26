@@ -30,14 +30,14 @@ None of these reach a provider.
 | 401 `invalid_api_key` | "Supply a valid RelayOrb app key in the Authorization or x-api-key header." | The client sends no key, the provider key, a revoked or expired key, or a key the gateway was not started with | The client reads the app's `key_env` variable, and it holds the same value in both environments |
 | 400 `invalid_json` | "Expected a JSON request body." | The body is not JSON | Fix the caller |
 | 400 `missing_model` | "Choose a model or route in the model field." | No `model` | Send the route alias |
-| 403 `route_denied` | "This app cannot use that model or route." | The model is not one of the app's aliases or their model IDs | Use the alias, or add the route to `allowed_routes` if the developer wants this app to have it |
+| 403 `route_denied` | "This key cannot use that model or route." | The model is not one of the app's aliases or their model IDs | Use the alias, or add the route to `allowed_routes` if the developer wants this app to have it |
 | 400 `unsupported_request` | "unsupported request field for priced chat completions" | A top-level field outside the allowed set | Remove the field at the call site. The [fit check](fit-check.md) lists the allowed set. If the application needs the field, that call site does not fit |
 | 400 `unsupported_request` | "output limit is outside the configured route range" | The requested cap is 0 or above the route's `max_output_tokens` | Lower the cap in code, or raise the route's cap and size the budget again |
 | 400 `unsupported_request` | Any other message | A rule in the [fit check](fit-check.md), which lists each message | As listed there |
 | 400 `unpriced_request` | "no known price for …" or another message about the price list | The route leaves out its prices and the list doesn't cover its model, deployment or server | Run `relayorb gateway prices update --config relayorb.json`. If it still isn't listed, set `context_tokens`, `max_output_tokens` and `prices` from the provider's pages. On `azure`, set `price_as` |
 | 400 `unpriced_request` | "Cannot reserve a reliable upper cost for this request." | The hold does not fit the ledger's number range | Check the route's prices and token limits |
-| 429 `rate_limited` | "This app has reached its requests-per-minute limit." | `requests_per_minute` requests were admitted for this app in the last 60 seconds. The response has `Retry-After: 60` | Raise `requests_per_minute` to the real peak and restart the gateway, or slow the caller |
-| 402 `over_budget` | "This app's remaining daily budget cannot cover the request and its outstanding reservations." | Spent plus held plus this request's hold is above the lifetime, daily or monthly budget the message names | See below |
+| 429 `rate_limited` | "This key has reached its requests-per-minute limit." | `requests_per_minute` requests were admitted for this app in the last 60 seconds. The response has `Retry-After: 60` | Raise `requests_per_minute` to the real peak and restart the gateway, or slow the caller |
+| 402 `over_budget` | "This key's remaining daily budget cannot cover the request and its outstanding reservations." | Spent plus held plus this request's hold is above the lifetime, daily or monthly budget the message names | See below |
 | 500 `ledger_error` | "RelayOrb could not complete a local accounting operation." | The ledger file could not be written | Check disk space and permissions on the ledger's directory |
 
 ## Working through 402 over_budget

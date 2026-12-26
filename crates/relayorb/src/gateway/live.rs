@@ -10,6 +10,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Serialize};
 
 use super::{
+    batches,
     config::{self, Config, Pool, Provider, RouteSettings},
     db::{args, Db},
     ledger::Ledger,
@@ -94,7 +95,14 @@ impl Live {
         // The file's own variables must be there. A route from the dashboard can wait for its key.
         let mut credentials = match previous.map(|live| &*live.credentials).or(credentials) {
             Some(known) => known.clone(),
-            None => Credentials::load(file, client)?,
+            None => {
+                let mut fresh = Credentials::load(file, client)?;
+                for settings in batches::unsettled(ledger)? {
+                    // Without its key, the batch keeps what it holds, and the log says why.
+                    let _ = fresh.add(&settings, client);
+                }
+                fresh
+            }
         };
         let mut without_key = BTreeMap::new();
         for (name, route) in &managed.routes {

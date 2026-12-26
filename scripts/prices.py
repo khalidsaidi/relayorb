@@ -990,7 +990,7 @@ def openrouter():
 
         if (
             item["architecture"]["output_modalities"] != ["text"]
-            or item["id"].endswith(":batch") or item["id"].startswith(("~", "perplexity/"))
+            or item["id"].endswith(":batch") or "multi-agent" in item["id"] or item["id"].startswith(("~", "perplexity/"))
             or len(tiers) > 1 or any("min_prompt_tokens" not in tier for tier in tiers)
             or any(unclear({**table, **tier}) for tier in [{}, *tiers])
         ):
@@ -1138,6 +1138,8 @@ def vercel():
         if (
             table.get("varies_by_provider") or not VERCEL_RATES >= table.keys()
             or item["id"].startswith("perplexity/") or item["id"].endswith("-batch")
+            # Several models read the prompt and answer, which no limit on one reply bounds.
+            or "multi-agent" in item["id"]
         ):
             continue
         if item["type"] == "embedding":

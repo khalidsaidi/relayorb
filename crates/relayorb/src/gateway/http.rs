@@ -526,7 +526,7 @@ async fn count_tokens(
             api,
             StatusCode::FORBIDDEN,
             "route_denied",
-            "This app cannot use that model or route.",
+            "This key cannot use that model or route.",
         );
     };
     let route = target
@@ -828,7 +828,7 @@ fn cannot_use(config: &Config, app: &App, model: &str) -> String {
         .granted(&app.allowed_routes)
         .map(String::as_str)
         .collect();
-    let mut text = format!("This app cannot use the model or route {model}.");
+    let mut text = format!("This key cannot use the model or route {model}.");
     let near = providers::nearest(model, names.iter().copied());
     if names.is_empty() {
         text += " No model is set up for it.";

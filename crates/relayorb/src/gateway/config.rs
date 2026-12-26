@@ -562,11 +562,9 @@ impl RouteSettings {
                 );
                 if named.is_local() {
                     // It would be billed as free.
-                    let hosted = self
-                        .custom_host()
-                        .and_then(|host| providers::at_host(&host));
-                    if let Some(hosted) = hosted {
-                        bail!("that base_url belongs to the provider {}", hosted.name);
+                    let host = self.custom_host();
+                    if let Some(name) = host.as_deref().and_then(providers::hosted_at) {
+                        bail!("that base_url belongs to the provider {name}");
                     }
                 } else {
                     ensure!(
@@ -1200,6 +1198,10 @@ impl Prices {
 
     pub fn need_output_limit(&self) -> bool {
         self.media.is_none() && self.output_rate().is_some()
+    }
+
+    pub fn has_output(&self) -> bool {
+        self.output_rate().is_some()
     }
 
     fn input_rate(&self) -> Option<i64> {

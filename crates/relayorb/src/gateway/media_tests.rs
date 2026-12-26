@@ -413,6 +413,11 @@ async fn requests_without_a_bound_are_refused_before_the_provider_sees_them() {
         image("quality", json!("ultra")),
         image("size", json!("100000x100000")),
         image("n", json!(11)),
+        image("n[]", json!(2)),
+        (
+            "/v1/images/generations",
+            json!({"model":"image","prompt":"x","n":2,"stream":true}),
+        ),
         (
             "/v1/images/edits",
             json!({"model":"image","prompt":"x","images":[{"file_id":"file-1"}]}),
@@ -448,6 +453,13 @@ async fn requests_without_a_bound_are_refused_before_the_provider_sees_them() {
     let (status, body) = gateway.form("/v1/audio/transcriptions", form).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(String::from_utf8_lossy(&body).contains("audio format"));
+    let form = Form::new()
+        .text("model", "image")
+        .text("prompt", "x")
+        .text("images[0][file_id]", "file-1")
+        .part("image", Part::bytes(vec![1; 40]).file_name("a.png"));
+    let (status, _) = gateway.form("/v1/images/edits", form).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(gateway.calls().is_empty());
 }
 
@@ -611,6 +623,9 @@ async fn a_batch_is_held_in_full_and_settles_after_a_restart() {
 
     // Starting again charges requests that were cut off, and not a running batch.
     gateway.ledger.recover().unwrap();
+    // It needs its key, also when its route is gone.
+    let running = batches::unsettled(&gateway.ledger).unwrap();
+    assert_eq!(running[0].key_variable(), Some("PROVIDER"));
     let (url, again) = serve(&gateway.config, &gateway.ledger).await;
     let again = Harness {
         url,
@@ -658,6 +673,7 @@ async fn a_batch_is_held_in_full_and_settles_after_a_restart() {
     let usage = again.settled(520).usage.unwrap();
     assert_eq!((usage.input, usage.output), (1_000, 10));
     assert_eq!(again.ledger.totals("app").unwrap().held_micros, 0);
+    assert!(batches::unsettled(&again.ledger).unwrap().is_empty());
 
     // Its results belong to the same key.
     let (_, batch) = again.get("/v1/batches/batch_1", "app-key").await;
