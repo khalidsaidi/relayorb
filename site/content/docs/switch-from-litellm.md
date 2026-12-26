@@ -9,7 +9,8 @@ One command reads your `config.yaml`, and LiteLLM's database if you have one. Li
 Run this where your LiteLLM variables, such as `OPENAI_API_KEY`, are set:
 
 ```sh
-npx @khalidsaidi/relayorb gateway import litellm config.yaml --database "$DATABASE_URL" --dry-run
+npx @khalidsaidi/relayorb gateway import litellm config.yaml \
+  --database "$DATABASE_URL" --dry-run
 ```
 
 Without a database, leave out `--database`. It is only read, and it brings keys, teams, users, budgets and what they have spent.

@@ -46,7 +46,7 @@ pub fn to_chat(body: &Value, route: &Route) -> Result<(Value, Translation)> {
         .is_some_and(|tools| tools.iter().any(searches))
     {
         // Anthropic would run the search. Without it, the model gets all the tools at once.
-        for tool in std::mem::take(&mut request.deferred) {
+        for tool in request.deferred.clone() {
             request.offer(tool);
         }
     }

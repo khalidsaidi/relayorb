@@ -361,7 +361,17 @@ pub fn hosted_at(host: &str) -> Option<&'static str> {
     named.map(|named| named.name).or_else(|| {
         let native = NATIVE_HOSTS.iter().find(|(domain, _)| above(domain));
         // Any server of a customer's own can be under this domain too.
-        let is_bedrock = above("amazonaws.com") && host.starts_with("bedrock");
+        let is_bedrock = above("amazonaws.com")
+            && !above("elb.amazonaws.com")
+            && host.split('.').any(|label| {
+                [
+                    "bedrock",
+                    "bedrock-mantle",
+                    "bedrock-runtime",
+                    "bedrock-runtime-fips",
+                ]
+                .contains(&label)
+            });
         native
             .map(|(_, name)| *name)
             .or(is_bedrock.then_some("bedrock"))

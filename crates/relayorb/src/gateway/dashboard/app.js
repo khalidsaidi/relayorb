@@ -306,7 +306,7 @@ function chart(rows, days) {
   const draw = () => {
     const width = Math.max(holder.clientWidth, 280), height = 230, bottom = 26, top = 12;
     const power = 10 ** Math.floor(Math.log10(most));
-    const limit = [1, 2, 5, 10].map((step) => step * power).find((step) => step >= most);
+    const limit = [1, 1.2, 1.6, 2, 3, 4, 5, 6, 8, 10].map((step) => step * power).find((step) => step >= most);
     const left = 14 + usd(limit).length * 7;
     const y = (value) => top + (height - top - bottom) * (1 - value / limit);
     const slotWidth = (width - left) / days, barWidth = Math.max(1, Math.min(26, slotWidth - 2));

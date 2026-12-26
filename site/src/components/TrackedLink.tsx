@@ -19,7 +19,7 @@ const variantClass: Record<NonNullable<Props["variant"]>, string> = {
     "rounded-xl border border-indigo-300/40 bg-indigo-400/20 px-4 py-2 text-sm font-medium text-indigo-100 transition hover:bg-indigo-300/35",
   ghost:
     "rounded-xl border border-slate-500/60 bg-slate-900/70 px-4 py-2 text-sm text-slate-100 transition hover:border-slate-300",
-  link: "text-cyan-300 hover:text-cyan-200",
+  link: "text-cyan-200 hover:text-white",
 };
 
 export function TrackedLink({

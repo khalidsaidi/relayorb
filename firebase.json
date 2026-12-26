@@ -37,7 +37,7 @@
         ]
       },
       {
-        "source": "/prices/v1.json",
+        "source": "/prices/*.json",
         "headers": [
           { "key": "Access-Control-Allow-Origin", "value": "*" },
           {

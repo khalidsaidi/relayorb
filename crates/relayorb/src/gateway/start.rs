@@ -84,6 +84,10 @@ fn home() -> PathBuf {
     home.map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
+fn claude_folder() -> PathBuf {
+    env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home().join(".claude"), PathBuf::from)
+}
+
 /// Files that often hold provider keys, with the variables in each.
 fn key_files() -> Vec<(PathBuf, BTreeMap<String, String>)> {
     let mut files = Vec::new();
@@ -105,7 +109,7 @@ fn key_files() -> Vec<(PathBuf, BTreeMap<String, String>)> {
             .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
             .collect()
     };
-    let claude = home().join(".claude").join("settings.json");
+    let claude = claude_folder().join("settings.json");
     if let Some(settings) = read(&claude) {
         files.push((claude, strings(&settings["env"])));
     }
@@ -123,7 +127,7 @@ pub fn claude_setting(name: &str) -> Option<String> {
     let files = [
         project.join("settings.local.json"),
         project.join("settings.json"),
-        home().join(".claude").join("settings.json"),
+        claude_folder().join("settings.json"),
     ];
     files.iter().find_map(|path| {
         let settings: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
@@ -161,26 +165,33 @@ fn find_keys() -> Vec<Found> {
             }
             host.is_none()
         };
+        // Programs read these files on top of each other and of the environment.
+        let is_env = |path: &Path| {
+            let name = path.file_name().unwrap_or_default();
+            name.to_string_lossy().starts_with(".env")
+        };
+        let around = |name: &str| {
+            let mut near = files.iter().filter(|(path, _)| is_env(path));
+            near.find_map(|(_, variables)| variables.get(name).cloned())
+                .filter(|value| !value.is_empty())
+                .or_else(|| config::variable(name))
+        };
         let set = config::variable(variable)
             .filter(usable)
-            .filter(|_| ours(elsewhere(provider, config::variable), "in the environment"))
+            .filter(|_| ours(elsewhere(provider, around), "in the environment"))
             .map(|key| (key, None));
         let found = set.or_else(|| {
             files.iter().find_map(|(path, variables)| {
                 let key = variables.get(variable).filter(|key| usable(key))?;
-                // Tools read these files on top of each other and of the environment.
-                let is_env = |path: &Path| {
-                    let name = path.file_name().unwrap_or_default();
-                    name.to_string_lossy().starts_with(".env")
-                };
                 let host = elsewhere(provider, |name| {
                     let own = variables.get(name).cloned();
-                    let beside = || {
-                        let mut others = files.iter().filter(|(other, _)| is_env(other));
-                        others.find_map(|(_, variables)| variables.get(name).cloned())
-                    };
-                    own.or_else(|| is_env(path).then(beside)?)
-                        .or_else(|| config::variable(name))
+                    own.or_else(|| {
+                        if is_env(path) {
+                            around(name)
+                        } else {
+                            config::variable(name)
+                        }
+                    })
                 });
                 if !ours(host, &format!("in {}", path.display())) {
                     return None;
@@ -785,6 +796,13 @@ mod tests {
             Some("llm.corp.example")
         );
         assert_eq!(at("https://eu.api.openai.com/v1"), None);
+        let blank = config::parse_variables("OPENAI_BASE_URL= # optional\nA=b#c # d\nE=\"f # g\"");
+        let blank = blank.unwrap();
+        assert_eq!(
+            (blank["OPENAI_BASE_URL"].as_str(), blank["A"].as_str()),
+            ("", "b#c")
+        );
+        assert_eq!(blank["E"], "f # g");
         // Without a scheme it isn't a whole address, but it still isn't OpenAI's.
         assert!(at("localhost:4000").is_some() && at("proxy").is_some());
         assert_eq!(

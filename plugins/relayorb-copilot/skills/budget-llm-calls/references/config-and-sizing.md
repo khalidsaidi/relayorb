@@ -4,7 +4,7 @@
 
 `relayorb.json` is read by `relayorb gateway serve --config relayorb.json`. The bundled
 [example](../assets/relayorb.example.json) is a copy of
-`site/public/gateway.example.json` from RelayOrb 0.6.0. Unknown fields are refused
+`site/public/gateway.example.json` from RelayOrb 1.0.0. Unknown fields are refused
 ("invalid gateway config at line L, column C"), and JSON has no comments, so the file
 cannot carry notes.
 

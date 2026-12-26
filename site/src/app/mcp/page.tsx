@@ -9,7 +9,6 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { CodeBlock } from "@/components/CodeBlock";
 import { JsonLd } from "@/components/JsonLd";
-import { Reveal } from "@/components/Reveal";
 import { TrackedLink } from "@/components/TrackedLink";
 import {
   ciWorkflowExample,
@@ -21,21 +20,21 @@ import {
   audiences,
 } from "@/lib/site";
 import { guides } from "@/lib/guides";
-import { faqPage, softwareApplication, website } from "@/lib/seo";
+import { faqPage } from "@/lib/seo";
 
 export const metadata: Metadata = {
-  title: "MCP recorder",
+  title: "Record and replay MCP tool calls",
   description: "Record, inspect, replay, and compare real MCP tool calls.",
   alternates: { canonical: "/mcp" },
   openGraph: {
     url: "/mcp",
-    title: "MCP recorder | RelayOrb",
+    title: "Record and replay MCP tool calls | RelayOrb",
     description: "Record, inspect, replay, and compare real MCP tool calls.",
     images: ["/og-image.png"],
   },
   twitter: {
     card: "summary_large_image",
-    title: "MCP recorder | RelayOrb",
+    title: "Record and replay MCP tool calls | RelayOrb",
     description: "Record, inspect, replay, and compare real MCP tool calls.",
     images: ["/og-image.png"],
   },
@@ -78,22 +77,22 @@ function FlowArrow({ label }: { label: string }) {
   return (
     <div className="flex flex-col items-center justify-center gap-1 py-1 text-slate-400 lg:pt-10 lg:pb-0">
       <ArrowRight className="h-5 w-5 rotate-90 text-cyan-300 lg:rotate-0" aria-hidden />
-      <span className="text-[11px] tracking-[0.12em] uppercase">{label}</span>
+      <span className="text-xs">{label}</span>
     </div>
   );
 }
 
 function FlowDiagram() {
   return (
-    <figure className="rounded-2xl border border-slate-700/70 bg-slate-950/70 p-4 sm:p-6">
+    <figure className="rounded-lg border border-slate-700 bg-slate-950/70 p-4 sm:p-6">
       <figcaption className="sr-only">
         An AI agent talks to relayorb over stdio, relayorb forwards each message
         to the MCP server, and every request and response is recorded to a local
         SQLite file.
       </figcaption>
       <div className="grid grid-cols-1 items-start gap-2 lg:grid-cols-[1fr_auto_1fr_auto_1fr] lg:gap-4">
-        <div className="rounded-xl border border-slate-700/70 bg-slate-900/60 p-4">
-          <p className="text-xs tracking-[0.14em] text-slate-400 uppercase">Agent</p>
+        <div className="rounded-lg border border-slate-700 bg-slate-900/60 p-4">
+          <p className="text-xs text-slate-400">Agent</p>
           <p className="mt-1 font-medium text-slate-100">Your MCP client</p>
           <p className="mt-1 text-sm text-slate-400">
             Claude Desktop, Claude Code, Cursor, or any MCP client
@@ -103,8 +102,8 @@ function FlowDiagram() {
         <FlowArrow label="stdio" />
 
         <div className="flex flex-col items-stretch">
-          <div className="rounded-xl border border-cyan-300/50 bg-cyan-400/10 p-4 shadow-[0_0_40px_-12px_rgba(88,198,255,0.6)]">
-            <p className="text-xs tracking-[0.14em] text-cyan-300 uppercase">Recorder</p>
+          <div className="rounded-xl border border-cyan-300/50 bg-cyan-400/10 p-4">
+            <p className="text-xs text-cyan-300">Recorder</p>
             <p className="mt-1 font-mono font-medium text-cyan-100">relayorb record</p>
             <p className="mt-1 text-sm text-slate-300">
               Relays every JSON-RPC message unchanged and keeps a copy
@@ -124,8 +123,8 @@ function FlowDiagram() {
 
         <FlowArrow label="stdio" />
 
-        <div className="rounded-xl border border-slate-700/70 bg-slate-900/60 p-4">
-          <p className="text-xs tracking-[0.14em] text-slate-400 uppercase">Tools</p>
+        <div className="rounded-lg border border-slate-700 bg-slate-900/60 p-4">
+          <p className="text-xs text-slate-400">Tools</p>
           <p className="mt-1 font-medium text-slate-100">MCP server</p>
           <p className="mt-1 text-sm text-slate-400">
             Any MCP server that runs over stdio, unmodified
@@ -139,20 +138,12 @@ function FlowDiagram() {
 export default function HomePage() {
   return (
     <div className="relative min-h-screen text-slate-100">
-      <JsonLd data={softwareApplication} />
-      <JsonLd data={website} />
       <JsonLd data={faqPage(homeFaq)} />
       <main className="mx-auto w-full max-w-6xl px-4 pb-16 sm:px-8">
         <section className="pt-16 pb-10 sm:pt-24" data-analytics-section="home_hero">
           <div>
-            <p className="mb-4 text-xs tracking-[0.22em] text-cyan-300 uppercase">
-              Free · Open source · Runs on your machine
-            </p>
-            <h1 className="max-w-3xl text-4xl leading-tight font-semibold sm:text-6xl">
-              RelayOrb
-              <span className="mt-3 block text-2xl font-normal text-slate-100 sm:text-3xl">
-                Turn real AI agent sessions into tests for MCP servers.
-              </span>
+            <h1 className="max-w-3xl text-4xl leading-tight font-semibold text-balance text-white sm:text-5xl">
+              Turn real agent sessions into tests for MCP servers
             </h1>
             <p className="mt-6 max-w-3xl text-base text-slate-300 sm:text-lg">
               RelayOrb records the messages between an AI agent (Claude Code,
@@ -180,6 +171,7 @@ export default function HomePage() {
                   <TrackedLink
                     href={links.releases}
                     variant="link"
+                    className="underline underline-offset-4"
                     eventName="outbound_click"
                     eventParams={{ destination: "github.com/khalidsaidi/relayorb/releases", location: "hero" }}
                   >
@@ -213,10 +205,11 @@ export default function HomePage() {
               </TrackedLink>
             </div>
             <p className="mt-4 text-sm text-slate-400">
-              Tested on Linux, macOS, and Windows against 7 real MCP servers and 10 stress tests.{" "}
+              <Link className="text-cyan-200 underline underline-offset-4" href="/docs/mcp">Read the docs</Link>. Tested on Linux, macOS, and Windows against 7 real MCP servers and 10 stress tests.{" "}
               <TrackedLink
                 href="/testing"
                 variant="link"
+                className="underline underline-offset-4"
                 eventName="cta_click"
                 eventParams={{ cta: "test_results", location: "hero" }}
               >
@@ -227,15 +220,15 @@ export default function HomePage() {
         </section>
 
         <section id="who" className="scroll-mt-20 py-8" data-analytics-section="home_audiences">
-          <Reveal>
+          <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">Who it&apos;s for</h2>
-          </Reveal>
+          </div>
           <div className="mt-6 grid gap-4 lg:grid-cols-3">
             {audiences.map(({ who, problem, answer, command }, index) => {
               const Icon = audienceIcons[index] ?? Bug;
               return (
-                <Reveal key={who}>
-                  <article className="flex h-full flex-col rounded-2xl border border-slate-700/70 bg-slate-950/70 p-5">
+                <div key={who}>
+                  <article className="flex h-full flex-col rounded-lg border border-slate-700 bg-slate-950/70 p-5">
                     <Icon className="mb-3 h-5 w-5 text-cyan-300" aria-hidden />
                     <h3 className="text-lg font-medium">{who}</h3>
                     <p className="mt-3 text-sm text-slate-400">
@@ -250,12 +243,12 @@ export default function HomePage() {
                       {command}
                     </code>
                   </article>
-                </Reveal>
+                </div>
               );
             })}
           </div>
-          <Reveal>
-            <div className="mt-6 rounded-2xl border border-slate-700/70 bg-slate-900/40 p-5 text-sm text-slate-300">
+          <div>
+            <div className="mt-6 rounded-lg border border-slate-700 bg-slate-900/40 p-5 text-sm text-slate-300">
               <p className="font-medium text-slate-100">When you don&apos;t need it</p>
               <ul className="mt-2 list-disc space-y-1.5 pl-5">
                 <li>
@@ -268,11 +261,11 @@ export default function HomePage() {
                 </li>
               </ul>
             </div>
-          </Reveal>
+          </div>
         </section>
 
         <section className="py-8" data-analytics-section="home_how">
-          <Reveal>
+          <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">How it works</h2>
             <ol className="mt-4 max-w-3xl list-decimal space-y-1.5 pl-6 text-slate-300">
               <li><span className="text-slate-100">Record:</span> put <code className="text-cyan-200">relayorb record --</code> in front of the server command in your agent&apos;s config, and use the agent normally.</li>
@@ -285,18 +278,18 @@ export default function HomePage() {
               traffic both ways, and records each request and response with
               its timing.
             </p>
-          </Reveal>
+          </div>
           <div className="mt-6">
-            <Reveal>
+            <div>
               <FlowDiagram />
-            </Reveal>
+            </div>
           </div>
         </section>
 
 
 
         <section id="quickstart" className="scroll-mt-20 py-8" data-analytics-section="home_quickstart">
-          <Reveal>
+          <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">Record your agent</h2>
             <p className="mt-3 max-w-3xl text-slate-300">
               Wrap any stdio MCP server by putting{" "}
@@ -304,31 +297,31 @@ export default function HomePage() {
               its command. This works in Claude Desktop, Claude Code, Cursor, and
               any other MCP client config.
             </p>
-          </Reveal>
+          </div>
           <div className="mt-5 min-w-0">
-            <Reveal>
+            <div>
               <CodeBlock
                 title="MCP client config (e.g. claude_desktop_config.json)"
                 code={mcpConfigExample}
                 snippetId="copy_mcp_config"
               />
-            </Reveal>
+            </div>
           </div>
-          <Reveal>
+          <div>
             <p className="mt-3 text-sm text-slate-400">
               Then use the agent as usual and run{" "}
               <code className="text-slate-200">relayorb list</code> and{" "}
               <code className="text-slate-200">relayorb show fs</code> to see what
               happened.
             </p>
-          </Reveal>
+          </div>
         </section>
 
         <section id="commands" className="scroll-mt-20 py-8" data-analytics-section="home_commands">
-          <Reveal>
+          <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">Commands</h2>
-          </Reveal>
-          <div className="mt-6 overflow-hidden rounded-2xl border border-slate-700/70 bg-slate-950/70">
+          </div>
+          <div className="mt-6 overflow-hidden rounded-lg border border-slate-700 bg-slate-950/70">
             <ul className="divide-y divide-slate-800">
               {commands.map(command => (
                 <li key={command.usage} className="grid gap-2 p-4 sm:p-5 lg:grid-cols-[minmax(0,26rem)_1fr] lg:gap-6">
@@ -340,16 +333,16 @@ export default function HomePage() {
               ))}
             </ul>
           </div>
-          <Reveal>
+          <div>
             <p className="mt-3 text-sm text-slate-400">
               Recordings live in <code className="text-slate-200">~/.relayorb/recordings.db</code>.
               Set <code className="text-slate-200">RELAYORB_DB</code> to use a different file.
             </p>
-          </Reveal>
+          </div>
         </section>
 
         <section id="ci" className="scroll-mt-20 py-8" data-analytics-section="home_ci">
-          <Reveal>
+          <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">Regression-test MCP servers in CI</h2>
             <p className="mt-3 max-w-3xl text-slate-300">
               Export a known-good session as a fixture and commit it. In CI,{" "}
@@ -357,33 +350,33 @@ export default function HomePage() {
               recorded tool calls to the live server, diffs the answers, and
               exits non-zero on a mismatch.
             </p>
-          </Reveal>
-          <div className="mt-5 min-w-0">
-            <Reveal>
-              <CodeBlock title="CI step" code={ciWorkflowExample} snippetId="copy_ci_example" />
-            </Reveal>
           </div>
-          <Reveal>
+          <div className="mt-5 min-w-0">
+            <div>
+              <CodeBlock title="CI step" code={ciWorkflowExample} snippetId="copy_ci_example" />
+            </div>
+          </div>
+          <div>
             <p className="mt-3 max-w-3xl text-sm text-slate-400">
               Need the opposite? <code className="text-slate-200">relayorb replay fixtures/fs-session.json</code>{" "}
               stands in for the real server so agent tests run offline with the
               same answers every time.
             </p>
-          </Reveal>
+          </div>
         </section>
         <section id="guides" className="scroll-mt-20 py-8" data-analytics-section="home_guides">
-          <Reveal>
+          <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">Guides</h2>
             <p className="mt-3 max-w-3xl text-slate-300">
               Set up MCP servers in your agent and see exactly what they do.
             </p>
-          </Reveal>
+          </div>
           <ul className="mt-6 grid gap-3 sm:grid-cols-2">
             {guides.filter(guide => guide.topic !== "gateway").map(guide => (
               <li key={guide.slug}>
                 <Link
                   href={`/guides/${guide.slug}`}
-                  className="block h-full rounded-xl border border-slate-700/70 bg-slate-950/70 p-4 transition hover:border-cyan-300/60"
+                  className="block h-full rounded-lg border border-slate-700 bg-slate-950/70 p-4 transition hover:border-cyan-300/60"
                 >
                   <span className="font-medium text-slate-100">{guide.h1}</span>
                 </Link>
@@ -393,12 +386,12 @@ export default function HomePage() {
         </section>
 
         <section id="faq" className="scroll-mt-20 py-8" data-analytics-section="home_faq">
-          <Reveal>
+          <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">FAQ</h2>
-          </Reveal>
+          </div>
           <dl className="mt-6 grid gap-5 sm:grid-cols-2">
             {homeFaq.map(({ q, a }) => (
-              <div key={q} className="rounded-2xl border border-slate-700/70 bg-slate-950/70 p-5">
+              <div key={q} className="rounded-lg border border-slate-700 bg-slate-950/70 p-5">
                 <dt className="font-medium text-slate-100">{q}</dt>
                 <dd className="mt-2 text-sm text-slate-300">{a}</dd>
               </div>

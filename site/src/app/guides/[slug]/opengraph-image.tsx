@@ -21,12 +21,12 @@ export default async function Image({ params }: { params: Promise<{ slug: string
           flexDirection: "column",
           justifyContent: "space-between",
           padding: 72,
-          background: "radial-gradient(circle at 80% 20%, #12324a 0%, #070b14 60%)",
+          background: "#050812",
           color: "#e2e8f0",
           fontFamily: "sans-serif",
         }}
       >
-        <div style={{ fontSize: 28, letterSpacing: 6, color: "#67e8f9", textTransform: "uppercase" }}>
+        <div style={{ fontSize: 28, color: "#67e8f9" }}>
           RelayOrb guide
         </div>
         <div style={{ fontSize: 64, fontWeight: 700, lineHeight: 1.15, maxWidth: 1000 }}>

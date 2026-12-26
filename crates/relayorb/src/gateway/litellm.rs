@@ -1726,14 +1726,14 @@ fn carry(
 }
 
 /// Fits an import into a ledger that is already in use. Without `replace`, nothing that is there
-/// changes.
+/// changes, and it returns the teams and users that are there with other settings.
 fn fit(
     ledger: &Ledger,
     people: &mut People,
     limits: &mut Option<Limits>,
     replace: bool,
     notes: &mut Notes,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     /// A key that the ledger has.
     struct Existing {
         name: String,
@@ -1813,7 +1813,7 @@ fn fit(
         notes.add("keys that LiteLLM stopped", &key.name, note);
     }
     if replace {
-        return Ok(());
+        return Ok(Vec::new());
     }
     people.stopped.clear();
     let here: BTreeMap<(String, String), String> = ledger.read(|db: &mut Db| {
@@ -1837,12 +1837,6 @@ fn fit(
             clashes.push(format!("user {name}"));
         }
     }
-    ensure!(
-        clashes.is_empty(),
-        "this ledger already has {}. Nothing was changed. --replace gives them LiteLLM's settings, \
-         and --db names another ledger",
-        clashes.join(", ")
-    );
     if here.contains_key(&("all".to_owned(), String::new())) {
         *limits = None;
         notes.add(
@@ -1851,6 +1845,16 @@ fn fit(
             "stay as they were here; --replace changes them",
         );
     }
+    Ok(clashes)
+}
+
+fn refuse_clashes(clashes: &[String]) -> Result<()> {
+    ensure!(
+        clashes.is_empty(),
+        "this ledger already has {}. Nothing was changed. --replace gives them LiteLLM's settings, \
+         and --db names another ledger",
+        clashes.join(", ")
+    );
     Ok(())
 }
 
@@ -2005,13 +2009,14 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         }
         let ledger = Ledger::open(db)?;
         let mut limits = Some(converted.limits.clone());
-        fit(
+        let clashes = fit(
             &ledger,
             &mut people,
             &mut limits,
             import.replace,
             &mut notes,
         )?;
+        refuse_clashes(&clashes)?;
         save(&ledger, people, limits)?;
         let text = serde_json::to_string_pretty(&config)? + "\n";
         write_file(&import.out, &text, import.replace, false)?;
@@ -2026,13 +2031,19 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
     } else if db.exists() {
         let mut limits = Some(converted.limits.clone());
         let ledger = Ledger::open(db)?;
-        fit(
+        for clash in fit(
             &ledger,
             &mut people,
             &mut limits,
             import.replace,
             &mut notes,
-        )?;
+        )? {
+            notes.add(
+                "teams and users that are here already with other settings",
+                &clash,
+                "stop the import; --replace gives them LiteLLM's",
+            );
+        }
     }
     let count = |number, thing| format!("{number} {thing}{}", if number == 1 { "" } else { "s" });
     let verb = if import.dry_run {
@@ -2271,7 +2282,8 @@ mod tests {
             }
             .run(tables);
             let mut limits = Some(converted.limits.clone());
-            fit(ledger, &mut people, &mut limits, replace, &mut notes)?;
+            let clashes = fit(ledger, &mut people, &mut limits, replace, &mut notes)?;
+            refuse_clashes(&clashes)?;
             save(ledger, people, limits)?;
             anyhow::Ok(notes)
         };

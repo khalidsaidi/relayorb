@@ -28,7 +28,7 @@ export default function GuidesIndex() {
             <li key={guide.slug}>
               <Link
                 href={`/guides/${guide.slug}`}
-                className="block h-full rounded-2xl border border-slate-700/70 bg-slate-950/70 p-5 transition hover:border-cyan-300/60"
+                className="block h-full rounded-lg border border-slate-700 bg-slate-950/70 p-5 transition hover:border-cyan-300/60"
               >
                 <h2 className="text-lg font-medium text-slate-100">{guide.h1}</h2>
                 <p className="mt-2 text-sm text-slate-400">{guide.description}</p>

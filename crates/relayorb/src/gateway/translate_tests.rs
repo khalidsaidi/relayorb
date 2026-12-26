@@ -748,6 +748,7 @@ fn reasoning_effort_is_what_each_model_takes() {
         ("openai", "gpt-5-pro", None, None),
         ("openai", "gpt-5-pro", Some("max"), Some("high")),
         ("openai", "gpt-5-chat-latest", Some("high"), None),
+        ("openai", "gpt-5-prod", Some("medium"), Some("medium")),
         ("groq", "openai/gpt-oss-120b", Some("xhigh"), Some("high")),
         ("groq", "qwen/qwen3.8-27b", Some("high"), None),
         ("gemini", "gemini-3.5-flash-lite", Some("max"), Some("high")),
@@ -840,6 +841,10 @@ fn only_openais_models_on_azure_use_the_responses_api() {
             "base_url":"https://x.openai.azure.com"}));
         translate::is_openai(&route)
     };
-    assert!(azure("chat-prod") && azure("gpt-6-luna"));
-    assert!(!azure("Mistral-Large-3") && !azure("Llama-4-Maverick"));
+    for model in ["chat-prod", "gpt-6-luna", "voice-command"] {
+        assert!(azure(model), "{model}");
+    }
+    for model in ["Mistral-Large-3", "our-llama4", "Codestral-2501", "Phi-4"] {
+        assert!(!azure(model), "{model}");
+    }
 }

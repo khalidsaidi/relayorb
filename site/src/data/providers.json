@@ -1,0 +1,467 @@
+[
+ {
+  "name": "openai",
+  "title": "OpenAI",
+  "key": "OPENAI_API_KEY",
+  "docs": "https://platform.openai.com/docs/api-reference",
+  "responses": true,
+  "embeddings": true,
+  "example": "gpt-6-luna",
+  "live": "2026-12-26",
+  "notes": []
+ },
+ {
+  "name": "anthropic",
+  "title": "Anthropic",
+  "key": "ANTHROPIC_API_KEY",
+  "docs": "https://platform.claude.com/docs/en/api/overview",
+  "responses": false,
+  "embeddings": false,
+  "example": "claude-haiku-5-5",
+  "live": "2026-12-26",
+  "notes": []
+ },
+ {
+  "name": "azure",
+  "title": "Azure OpenAI",
+  "key": null,
+  "docs": "https://learn.microsoft.com/azure/ai-foundry/openai/",
+  "responses": true,
+  "embeddings": true,
+  "example": "YOUR-DEPLOYMENT",
+  "live": "2026-12-25",
+  "notes": [
+   "`base_url` is your resource's address and `model` is the name of your deployment. `price_as` says which model it runs, so RelayOrb knows the price.",
+   "For a data zone deployment, add `:data-zone-us` or `:data-zone-eu` to `price_as`. Regional deployments cost more than the listed global price, so set their `prices` by hand."
+  ]
+ },
+ {
+  "name": "bedrock",
+  "title": "Amazon Bedrock",
+  "key": "AWS_ACCESS_KEY_ID",
+  "docs": "https://docs.aws.amazon.com/bedrock/",
+  "responses": false,
+  "embeddings": false,
+  "example": "global.anthropic.claude-sonnet-5-6",
+  "not_live": "no working AWS account was available. Signing is checked against AWS’s own test vector",
+  "notes": [
+   "Claude models are covered. Set `region` and give AWS access keys in the environment, or name a variable with a Bedrock API key in `key_env`.",
+   "Plain names are for global inference profiles. Other regions and profiles cost more and have their own prices. For an application inference profile, name its model in `price_as`."
+  ]
+ },
+ {
+  "name": "vertex",
+  "title": "Google Cloud Vertex AI",
+  "key": "GOOGLE_APPLICATION_CREDENTIALS",
+  "docs": "https://cloud.google.com/vertex-ai/generative-ai/docs",
+  "responses": false,
+  "embeddings": false,
+  "example": "gemini-3.5-flash",
+  "live": "2026-12-25",
+  "live_note": "Gemini models only. Claude on Vertex isn’t live tested, because the test project had no quota for it",
+  "notes": [
+   "Set `project`, and `region` unless you use the global endpoint. RelayOrb uses Google's application default credentials: run `gcloud auth application-default login`, or point `GOOGLE_APPLICATION_CREDENTIALS` at a service account file."
+  ]
+ },
+ {
+  "name": "dashscope",
+  "title": "Alibaba Cloud Model Studio",
+  "key": "DASHSCOPE_API_KEY",
+  "docs": "https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions",
+  "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "qwen3.8-flash",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "This is the international address. For another region, set `base_url`."
+  ]
+ },
+ {
+  "name": "baseten",
+  "title": "Baseten",
+  "key": "BASETEN_API_KEY",
+  "docs": "https://docs.baseten.co/development/model-apis/overview",
+  "base_url": "https://inference.baseten.co/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "zai-org/GLM-5.3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "cerebras",
+  "title": "Cerebras",
+  "key": "CEREBRAS_API_KEY",
+  "docs": "https://inference-docs.cerebras.ai/api-reference/chat-completions",
+  "base_url": "https://api.cerebras.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "gpt-oss-120b",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "cloudflare",
+  "title": "Cloudflare Workers AI",
+  "key": "CLOUDFLARE_API_TOKEN",
+  "docs": "https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/",
+  "base_url": "",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "Every account has its own address, so set `base_url` with your account ID."
+  ]
+ },
+ {
+  "name": "cohere",
+  "title": "Cohere",
+  "key": "COHERE_API_KEY",
+  "docs": "https://docs.cohere.com/docs/compatibility-api",
+  "base_url": "https://api.cohere.ai/compatibility/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "command-r-plus-08-2024",
+  "live": "2026-12-26",
+  "notes": []
+ },
+ {
+  "name": "deepinfra",
+  "title": "DeepInfra",
+  "key": "DEEPINFRA_API_KEY",
+  "docs": "https://deepinfra.com/docs/openai_api",
+  "base_url": "https://api.deepinfra.com/v1/openai",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "zai-org/GLM-5.3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "deepseek",
+  "title": "DeepSeek",
+  "key": "DEEPSEEK_API_KEY",
+  "docs": "https://api-docs.deepseek.com",
+  "base_url": "https://api.deepseek.com/v1",
+  "responses": true,
+  "embeddings": false,
+  "local": false,
+  "example": "deepseek-flash",
+  "live": "2026-12-26",
+  "notes": [
+   "DeepSeek charges less at some hours. The listed price is the higher one, so costs can be shown too high but never too low."
+  ]
+ },
+ {
+  "name": "fireworks",
+  "title": "Fireworks AI",
+  "key": "FIREWORKS_API_KEY",
+  "docs": "https://docs.fireworks.ai/tools-sdks/openai-compatibility",
+  "base_url": "https://api.fireworks.ai/inference/v1",
+  "responses": true,
+  "embeddings": true,
+  "local": false,
+  "example": "accounts/fireworks/models/glm-5p3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "friendli",
+  "title": "Friendli",
+  "key": "FRIENDLIAI_API_KEY",
+  "docs": "https://friendli.ai/docs/guides/serverless_endpoints/openai-compatibility",
+  "base_url": "https://api.friendli.ai/serverless/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "zai-org/GLM-5.3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "gemini",
+  "title": "Google Gemini API",
+  "key": "GEMINI_API_KEY",
+  "docs": "https://ai.google.dev/gemini-api/docs/openai",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "gemini-3.5-flash-lite",
+  "live": "2026-12-26",
+  "notes": [
+   "Embeddings are charged at the estimate, because Google doesn't report their tokens here."
+  ]
+ },
+ {
+  "name": "groq",
+  "title": "Groq",
+  "key": "GROQ_API_KEY",
+  "docs": "https://console.groq.com/docs/openai",
+  "base_url": "https://api.groq.com/openai/v1",
+  "responses": true,
+  "embeddings": true,
+  "local": false,
+  "example": "openai/gpt-oss-120b",
+  "live": "2026-12-26",
+  "notes": [
+   "The free plan allows 8,000 tokens a minute, which isn't enough for Claude Code or Codex."
+  ]
+ },
+ {
+  "name": "huggingface",
+  "title": "Hugging Face Inference Providers",
+  "key": "HF_TOKEN",
+  "docs": "https://huggingface.co/docs/inference-providers",
+  "base_url": "https://router.huggingface.co/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "moonshotai/Kimi-K3:baseten",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "The part after the colon is the company that runs the model. Prices differ between them, so a name without it is refused."
+  ]
+ },
+ {
+  "name": "inception",
+  "title": "Inception",
+  "key": "INCEPTION_API_KEY",
+  "docs": "https://docs.inceptionlabs.ai",
+  "base_url": "https://api.inceptionlabs.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "mercury-3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "llama_cpp",
+  "title": "llama.cpp",
+  "key": null,
+  "docs": "https://github.com/ggml-org/llama.cpp/tree/master/tools/server",
+  "base_url": "http://localhost:8080/v1",
+  "responses": true,
+  "embeddings": true,
+  "local": true,
+  "example": "any",
+  "not_live": "no server with a model was running. Automated tests use a stand-in",
+  "notes": []
+ },
+ {
+  "name": "lm_studio",
+  "title": "LM Studio",
+  "key": null,
+  "docs": "https://lmstudio.ai/docs/developer/openai-compat",
+  "base_url": "http://localhost:1234/v1",
+  "responses": true,
+  "embeddings": true,
+  "local": true,
+  "example": "qwen3-8b",
+  "not_live": "no server with a model was running. Automated tests use a stand-in",
+  "notes": []
+ },
+ {
+  "name": "minimax",
+  "title": "MiniMax",
+  "key": "MINIMAX_API_KEY",
+  "docs": "https://platform.minimax.io/docs/api-reference/text-openai-api",
+  "base_url": "https://api.minimax.io/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "MiniMax-M4",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "The listed price is the one for peak hours."
+  ]
+ },
+ {
+  "name": "mistral",
+  "title": "Mistral",
+  "key": "MISTRAL_API_KEY",
+  "docs": "https://docs.mistral.ai/api",
+  "base_url": "https://api.mistral.ai/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "mistral-medium-latest",
+  "not_live": "the account needs a paid plan",
+  "notes": []
+ },
+ {
+  "name": "moonshot",
+  "title": "Moonshot AI (Kimi)",
+  "key": "MOONSHOT_API_KEY",
+  "docs": "https://platform.kimi.ai/docs/api/chat",
+  "base_url": "https://api.moonshot.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "kimi-k3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "novita",
+  "title": "Novita AI",
+  "key": "NOVITA_API_KEY",
+  "docs": "https://novita.ai/docs/api-reference/model-apis-llm-create-chat-completion",
+  "base_url": "https://api.novita.ai/openai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "moonshotai/kimi-k3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "ollama",
+  "title": "Ollama",
+  "key": null,
+  "docs": "https://docs.ollama.com/api/openai-compatibility",
+  "base_url": "http://localhost:11434/v1",
+  "responses": true,
+  "embeddings": true,
+  "local": true,
+  "example": "llama3.3:70b",
+  "not_live": "no server with a model was running. Automated tests use a stand-in",
+  "notes": [
+   "Costs nothing. Models have to be pulled first. A server on another machine needs `base_url`."
+  ]
+ },
+ {
+  "name": "openrouter",
+  "title": "OpenRouter",
+  "key": "OPENROUTER_API_KEY",
+  "docs": "https://openrouter.ai/docs/api-reference/overview",
+  "base_url": "https://openrouter.ai/api/v1",
+  "responses": true,
+  "embeddings": true,
+  "local": false,
+  "example": "z-ai/glm-5.3",
+  "not_live": "no account was available",
+  "notes": [
+   "RelayOrb tells OpenRouter to skip hosts that charge more than the listed price. Send images as data URLs, not links. PDFs are refused, because reading them can cost extra."
+  ]
+ },
+ {
+  "name": "perplexity",
+  "title": "Perplexity",
+  "key": "PERPLEXITY_API_KEY",
+  "docs": "https://docs.perplexity.ai/docs/orchestrator/models",
+  "base_url": "https://api.perplexity.ai/orchestrator/v1",
+  "responses": true,
+  "embeddings": false,
+  "local": false,
+  "example": "anthropic/claude-haiku-5-5",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "This is Perplexity's API for models of many makers. Its Sonar models have prices that depend on the search, so they are refused."
+  ]
+ },
+ {
+  "name": "sambanova",
+  "title": "SambaNova",
+  "key": "SAMBANOVA_API_KEY",
+  "docs": "https://docs.sambanova.ai",
+  "base_url": "https://api.sambanova.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "GLM-5.3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "stepfun",
+  "title": "StepFun",
+  "key": "STEP_API_KEY",
+  "docs": "https://platform.stepfun.ai/docs/en/api-reference/chat/chat-completion-create",
+  "base_url": "https://api.stepfun.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "step-5",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "The listed price is the one for peak hours."
+  ]
+ },
+ {
+  "name": "together",
+  "title": "Together AI",
+  "key": "TOGETHER_API_KEY",
+  "docs": "https://docs.together.ai/docs/openai-api-compatibility",
+  "base_url": "https://api.together.ai/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "moonshotai/Kimi-K3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "vercel",
+  "title": "Vercel AI Gateway",
+  "key": "AI_GATEWAY_API_KEY",
+  "docs": "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions",
+  "base_url": "https://ai-gateway.vercel.sh/v1",
+  "responses": true,
+  "embeddings": true,
+  "local": false,
+  "example": "zai/glm-5.3-flashx",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "vllm",
+  "title": "vLLM",
+  "key": null,
+  "docs": "https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html",
+  "base_url": "http://localhost:8000/v1",
+  "responses": true,
+  "embeddings": true,
+  "local": true,
+  "example": "Qwen/Qwen3.5-9B",
+  "not_live": "no server with a model was running. Automated tests use a stand-in",
+  "notes": []
+ },
+ {
+  "name": "xai",
+  "title": "xAI",
+  "key": "XAI_API_KEY",
+  "docs": "https://docs.x.ai/developers/models",
+  "base_url": "https://api.x.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "grok-4.7",
+  "live": "2026-12-26",
+  "notes": [
+   "A reservation covers the model's whole context, because reasoning isn't held to the output limit. Small budgets fit fewer requests at once."
+  ]
+ },
+ {
+  "name": "zai",
+  "title": "Z.ai",
+  "key": "ZAI_API_KEY",
+  "docs": "https://docs.z.ai/api-reference/llm/chat-completion",
+  "base_url": "https://api.z.ai/api/paas/v4",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "glm-5.3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ }
+]

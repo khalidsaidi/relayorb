@@ -3,7 +3,7 @@ import { links } from "@/lib/site";
 
 export const siteUrl = "https://relayorb.com";
 export const siteName = "RelayOrb";
-export const latestVersion = "0.6.0";
+export const latestVersion = "1.0.0";
 
 export const softwareApplication = {
   "@context": "https://schema.org",
@@ -11,7 +11,7 @@ export const softwareApplication = {
   name: siteName,
   url: siteUrl,
   description:
-    "Open-source, self-hosted LLM gateway with hard spending limits, per-user keys and a dashboard, plus MCP recording and replay.",
+    "Free, self-hosted LLM gateway for Claude Code, Codex and apps, with budgets for keys, users and teams, 34 providers and a dashboard.",
   applicationCategory: "DeveloperApplication",
   applicationSubCategory: "LLM gateway and MCP debugging",
   operatingSystem: "macOS, Linux, Windows",

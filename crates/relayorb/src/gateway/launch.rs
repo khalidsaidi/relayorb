@@ -149,12 +149,13 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
 }
 
 /// Waits for the tool. This process outlives a Ctrl-C or a closed terminal, so that it can clean
-/// up. The tool gets those signals too.
+/// up. The terminal sends those to the tool as well, but not a request to stop this process.
 async fn wait(command: Command) -> std::io::Result<std::process::ExitStatus> {
     let mut child = tokio::process::Command::from(command).spawn()?;
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
+        // After the start, so that the tool still ignores what this process was told to ignore.
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut terminate = signal(SignalKind::terminate())?;
         let mut hang_up = signal(SignalKind::hangup())?;
@@ -162,16 +163,12 @@ async fn wait(command: Command) -> std::io::Result<std::process::ExitStatus> {
             tokio::select! {
                 status = child.wait() => return status,
                 _ = interrupt.recv() => {}
-                _ = terminate.recv() => break,
-                _ = hang_up.recv() => break,
+                _ = hang_up.recv() => {}
+                _ = terminate.recv() => if let Some(id) = child.id() {
+                    send_signal("-TERM", id);
+                },
             }
         }
-        let time = std::time::Duration::from_secs(3);
-        if let Ok(status) = tokio::time::timeout(time, child.wait()).await {
-            return status;
-        }
-        child.start_kill()?;
-        child.wait().await
     }
     #[cfg(not(unix))]
     loop {
@@ -180,6 +177,15 @@ async fn wait(command: Command) -> std::io::Result<std::process::ExitStatus> {
             _ = tokio::signal::ctrl_c() => {}
         }
     }
+}
+
+/// Whether the process exists and got the signal. `-0` only asks.
+#[cfg(unix)]
+fn send_signal(signal: &str, process: u32) -> bool {
+    let mut kill = Command::new("kill");
+    kill.args([signal, &process.to_string()])
+        .stderr(std::process::Stdio::null());
+    kill.status().is_ok_and(|status| status.success())
 }
 
 /// The tool's key: the one it had, or a new one.
@@ -258,9 +264,19 @@ impl Settings {
         std::fs::create_dir_all(folder)?;
         for old in std::fs::read_dir(folder)?.flatten() {
             // Left by a process that was killed.
-            let changed = old.metadata().and_then(|data| data.modified());
-            let age = changed.ok().and_then(|time| time.elapsed().ok());
-            if age.is_some_and(|age| age.as_secs() > 7 * 86_400) {
+            let name = old.file_name().to_string_lossy().into_owned();
+            let process = name.strip_prefix("claude-");
+            let process = process.and_then(|name| name.strip_suffix(".json")?.parse().ok());
+            #[cfg(unix)]
+            let is_left = process.is_some_and(|process| !send_signal("-0", process));
+            #[cfg(not(unix))]
+            let is_left = {
+                let _: Option<u32> = process;
+                let changed = old.metadata().and_then(|data| data.modified());
+                let age = changed.ok().and_then(|time| time.elapsed().ok());
+                age.is_some_and(|age| age.as_secs() > 90 * 86_400)
+            };
+            if is_left {
                 let _ = std::fs::remove_file(old.path());
             }
         }
@@ -300,6 +316,9 @@ fn claude_variables(address: SocketAddr, key: &str, models: &Models) -> BTreeMap
     for name in OTHER_WAYS.iter().chain(&["ANTHROPIC_API_KEY"]) {
         set(name, String::new());
     }
+    for name in &models.unknown {
+        set(name, String::new());
+    }
     if let Some(lineup) = &models.lineup {
         if !models.chosen {
             set("ANTHROPIC_MODEL", lineup.opus.clone());
@@ -308,9 +327,6 @@ fn claude_variables(address: SocketAddr, key: &str, models: &Models) -> BTreeMap
         set("ANTHROPIC_DEFAULT_OPUS_MODEL", lineup.opus.clone());
         set("ANTHROPIC_DEFAULT_SONNET_MODEL", lineup.sonnet.clone());
         set("ANTHROPIC_DEFAULT_HAIKU_MODEL", lineup.haiku.clone());
-    }
-    for name in &models.unknown {
-        set(name, String::new());
     }
     // Claude Code assumes a million tokens for a model it doesn't know, and asks for answers of
     // 32,000.
@@ -473,7 +489,7 @@ impl Models {
                 !model.is_empty() && !is_alias && config.target(&everything, model).is_none()
             })
         };
-        let unknown = if tool == Tool::Claude && lineup.is_none() {
+        let unknown = if tool == Tool::Claude {
             MODEL_SETTINGS.into_iter().filter(is_missing).collect()
         } else {
             Vec::new()

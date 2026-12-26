@@ -104,14 +104,14 @@ export default function PrivacyPage() {
         <p>
           You can revoke by clearing site data/local storage for this domain.
           Consent is stored locally using key
-          <code className="ml-1">relayorb_analytics_consent</code>.
+          <code className="ml-1 underline underline-offset-4">relayorb_analytics_consent</code>.
         </p>
         <p>
           Product security posture documentation is available in
           <TrackedLink
             href={links.securityDoc}
             variant="link"
-            className="ml-1"
+            className="ml-1 underline underline-offset-4"
             eventName="cta_click"
             eventParams={{ cta: "open_security_doc", location: "privacy_page" }}
           >
@@ -122,7 +122,7 @@ export default function PrivacyPage() {
       </section>
 
       <section
-        className="mt-8 rounded-2xl border border-slate-700/70 bg-slate-950/70 p-6 text-slate-300"
+        className="mt-8 rounded-lg border border-slate-700 bg-slate-950/70 p-6 text-slate-300"
         data-analytics-section="privacy_events"
       >
         <h2 className="text-xl font-medium text-slate-100">Analytics events in use</h2>

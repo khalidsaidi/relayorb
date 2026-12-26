@@ -315,11 +315,52 @@ fn only_model_apis_belong_to_a_cloud() {
         ("my-resource.openai.azure.com", Some("azure")),
         ("my-hub.services.ai.azure.com", Some("azure")),
         ("bedrock-runtime.us-east-1.amazonaws.com", Some("bedrock")),
+        (
+            "vpce-0abc.bedrock-runtime.us-east-1.vpce.amazonaws.com",
+            Some("bedrock"),
+        ),
+        ("bedrock-proxy-1.us-east-1.elb.amazonaws.com", None),
         ("us-central1-aiplatform.googleapis.com", Some("vertex")),
         ("generativelanguage.googleapis.com", Some("gemini")),
         ("internal-llm-1.us-east-1.elb.amazonaws.com", None),
         ("vm.westeurope.cloudapp.azure.com", None),
     ] {
         assert_eq!(hosted_at(host), provider, "{host}");
+    }
+}
+
+#[test]
+fn the_website_describes_these_providers() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../site/src/data/providers.json"
+    );
+    // The published crate doesn't have the website.
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let pages: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    let named = |page: &serde_json::Value| page["name"].as_str().unwrap().to_owned();
+    let mut listed: Vec<String> = pages.iter().map(named).collect();
+    let mut known: Vec<String> = super::providers::all()
+        .map(|provider| serde_json::to_value(provider).unwrap())
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect();
+    listed.sort();
+    known.sort();
+    assert_eq!(listed, known);
+    for named in super::providers::NAMED {
+        let page = pages.iter().find(|page| page["name"] == named.name);
+        let page = page.unwrap();
+        let name = named.name;
+        assert_eq!(page["title"], named.title, "{name}");
+        assert_eq!(page["key"].as_str(), named.key, "{name}");
+        assert_eq!(page["responses"], named.responses, "{name}");
+        assert_eq!(page["embeddings"], named.embeddings, "{name}");
+        assert_eq!(page["local"].as_bool(), Some(named.is_local()), "{name}");
+        let address = page["base_url"].as_str().unwrap_or_default();
+        if !named.base_url.is_empty() {
+            assert_eq!(address, named.base_url, "{name}");
+        }
     }
 }

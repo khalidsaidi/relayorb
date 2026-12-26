@@ -426,6 +426,7 @@ impl RouteSettings {
             Api::Chat => true,
             Api::Messages => self.wire() == Wire::Anthropic,
             Api::Search => self.provider == Provider::Openai && self.first_party(),
+            Api::Responses if self.provider == Provider::Azure => super::translate::is_openai(self),
             Api::Responses | Api::Embeddings => match self.provider {
                 Provider::Openai | Provider::Azure => true,
                 Provider::Named(named) if api == Api::Responses => named.responses,
@@ -1743,7 +1744,10 @@ pub fn parse_variables(text: &str) -> Result<BTreeMap<String, String>> {
         let (name, value) = line
             .split_once('=')
             .with_context(|| format!("line {} isn't NAME=value", index + 1))?;
-        let value = value.trim();
+        // A comment can follow after a space.
+        let quoted = value.trim_start().starts_with(['"', '\'']);
+        let end = value.find(" #").filter(|_| !quoted);
+        let value = value[..end.unwrap_or(value.len())].trim();
         let unquoted = ['"', '\'']
             .iter()
             .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote));

@@ -36,7 +36,13 @@ pub fn is_openai(route: &RouteSettings) -> bool {
             // Azure also hosts others' models, and not all of them have the Responses API.
             let model = route.price_as.as_deref().unwrap_or(&route.model);
             let model = model.to_ascii_lowercase();
-            !OTHERS_ON_AZURE.iter().any(|name| model.contains(name))
+            let is_other = ["command", "glm", "mai", "phi"]
+                .iter()
+                .any(|name| model.split('-').next() == Some(name))
+                || model
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|part| OTHERS_ON_AZURE.iter().any(|name| part.starts_with(name)));
+            !is_other
         }
         _ => false,
     }
@@ -44,17 +50,17 @@ pub fn is_openai(route: &RouteSettings) -> bool {
 
 const OTHERS_ON_AZURE: [&str; 13] = [
     "claude",
+    "codestral",
     "cohere",
-    "command",
     "deepseek",
     "gemma",
-    "glm",
     "grok",
+    "jamba",
     "kimi",
     "llama",
     "ministral",
     "mistral",
-    "phi-",
+    "mixtral",
     "qwen",
 ];
 
@@ -836,10 +842,11 @@ fn effort(route: &Route, wanted: Option<&str>) -> Option<&'static str> {
     }
     if let Some(version) = openai_version(route) {
         // Chat models decide for themselves, and pro models know only the highest levels.
-        if model.contains("chat") {
+        let has = |part| model.split('-').any(|other| other == part);
+        if has("chat") {
             return None;
         }
-        if model.contains("-pro") {
+        if has("pro") {
             let high = low_to_high.filter(|level| *level == "high");
             return if is_high && version >= (5, 2) {
                 Some("xhigh")

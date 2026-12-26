@@ -17,6 +17,8 @@ const csp = [
 
 const nextConfig: NextConfig = {
   output: "export",
+  // A static export can't resize pictures, so they are saved at the size they are shown.
+  images: { unoptimized: true },
   turbopack: {
     root: process.cwd(),
   },

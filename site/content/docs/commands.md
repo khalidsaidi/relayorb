@@ -1,0 +1,35 @@
+---
+title: Commands
+description: Every relayorb command for the gateway, with what it does.
+---
+Add `--help` to any command for all of its options.
+
+| Command | What it does |
+|---|---|
+| `relayorb start [--background] [--listen ADDRESS] [--daily-usd 20]` | Set up a gateway from the keys on this machine, and run it |
+| `relayorb stop` | Stop the gateway on this machine |
+| `relayorb claude [ARGUMENTS]` | Run Claude Code through the gateway, with a budget of its own |
+| `relayorb codex [ARGUMENTS]` | Run Codex through the gateway, with a budget of its own |
+
+These manage a gateway while it runs. They use `relayorb.json` in this folder, or else the one in `~/.relayorb`. Name another with `--config`, and another database with `--db`.
+
+| Command | What it does |
+|---|---|
+| `relayorb gateway serve --config FILE [--listen ADDRESS] [--allow-remote]` | Run a gateway from a configuration file |
+| `relayorb gateway key create NAME` | Make a key. `update`, `rotate`, `revoke` and `list` go with it |
+| `relayorb gateway team set NAME` | Add or change a team. Also `remove` and `list` |
+| `relayorb gateway user set EMAIL` | Add or change a user. Also `link`, `remove` and `list` |
+| `relayorb gateway limits` | Show or change the limits on everything together |
+| `relayorb gateway usage [--app NAME] [--json]` | Spending, what is left, and recent requests |
+| `relayorb gateway diagnose` | Explain the last request |
+| `relayorb gateway audit` | Who changed what |
+| `relayorb gateway prices [update [--accept]]` | What each route costs and where the price is from |
+| `relayorb gateway providers` | The providers by name, and which keys are set |
+| `relayorb gateway import litellm config.yaml` | [Switch from LiteLLM](/docs/switch-from-litellm) |
+| `relayorb gateway logging test` | Send a sample to each [logging](/docs/logging) destination |
+| `relayorb gateway reconcile ID --cost-micros AMOUNT` | Correct an estimated cost |
+| `relayorb gateway export-denial [--app NAME]` | Save why a request was refused, without its prompt |
+
+## A refused request, replayed {#denials}
+
+`export-denial` writes the limits, amounts and counts of one refusal as JSON. The RelayOrb MCP server at `https://mcp.relayorb.com` can check whether another budget or rate limit would have let it through. It makes no model calls.

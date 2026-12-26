@@ -4,22 +4,26 @@ RelayOrb **0.6.0**, tested 2026-12-26 on Linux x64, Linux arm64, macOS arm64, ma
 
 ## LLM gateway
 
-Tested by hand with paid requests on 2026-12-25, on Linux x64. The automated tests, which use mock providers,
-run on Linux, macOS and Windows for every change.
+RelayOrb **1.0.0**, tested with real providers on 2026-12-26, on Linux x64. The automated tests, which use
+stand-ins for the providers, run on Linux, macOS and Windows for every change. The comparison with LiteLLM is at
+[relayorb.com/litellm](https://relayorb.com/litellm), and its source in [`tests/vs-litellm/`](tests/vs-litellm/).
 
 | Test | What was checked | Result |
 |---|---|---|
-| OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex | streamed and not streamed, with cache, long-context and web search rates; recorded cost compared with the usage the provider reported, at its published prices | pass |
-| Claude Code 2.1.358, default model | on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request | pass |
-| Codex 0.179.0, default model | on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request | pass |
-| Prices refreshed while 50 workers spent a $0.10 budget | 1,036 paid requests, 3 refreshes; spent plus reserved peaked at $0.099998, and each request settled at the price it was reserved at | pass |
-| Killed with 29 requests in flight | the restarted gateway counted all of them against the budget | pass |
-| Pool with one broken route | 12 of 12 requests answered by the working routes | pass |
-| Docker image | started from quickstart and listed its prices; CI also creates and revokes a key | pass |
-| Upgrade from v0.5.0 | opened a v0.5.0 config and ledger, kept its totals and hand-set prices, and served from them | pass |
-| Bedrock | no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server | not live tested |
-| Claude on Vertex | the test project had no quota for Claude; checked against a mock server | not live tested |
-| OpenRouter | no account was available; it uses the same code as Groq | not live tested |
+| OpenAI, Anthropic, Azure OpenAI, Google Cloud Vertex AI, Cohere, DeepSeek, Google Gemini API, Groq, xAI | chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage | pass |
+| Images, speech, transcription, reranking, embeddings and batches | with OpenAI, Gemini, Groq and Cohere, each where it has the API | pass |
+| Claude Code | tool calls, streaming and web search on Claude, and on models from OpenAI, Gemini and DeepSeek | pass |
+| Codex | tool calls, streaming and web search on OpenAI models, and tool calls on Claude | pass |
+| Official OpenAI and Anthropic SDKs | 10 checks on each of three imported LiteLLM configurations, with the clients' old keys | pass |
+| Killed with requests in flight | the restarted gateway counted all of them against the budget | pass |
+| Upgrade from v0.5 and v0.6 | opened their configurations and ledgers, and the old versions could open them again | pass |
+| Claude on Vertex | the test project had no quota for it | not live tested |
+| Azure files and batches, Groq speech | the Azure test resource had no deployment for them, and Groq asks the account owner to accept terms first | not live tested |
+| Amazon Bedrock | no working AWS account was available. Signing is checked against AWS’s own test vector | not live tested |
+| Alibaba Cloud Model Studio, Baseten, Cerebras, Cloudflare Workers AI, DeepInfra, Fireworks AI, Friendli, Hugging Face Inference Providers, Inception, MiniMax, Moonshot AI (Kimi), Novita AI, Perplexity, SambaNova, StepFun, Together AI, Vercel AI Gateway, Z.ai | no account was available. Its server was reached and refused a wrong key, as expected | not live tested |
+| llama.cpp, LM Studio, Ollama, vLLM | no server with a model was running. Automated tests use a stand-in | not live tested |
+| Mistral | the account needs a paid plan | not live tested |
+| OpenRouter | no account was available | not live tested |
 
 ## MCP recorder
 

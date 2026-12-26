@@ -73,5 +73,6 @@ chmod +x "$INSTALL_DIR/relayorb"
 say "installed $("$INSTALL_DIR/relayorb" --version) to $INSTALL_DIR/relayorb"
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
-  *) say "add $INSTALL_DIR to your PATH, e.g.: export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
+  *) say "this terminal doesn't find it yet. Run: export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
 esac
+say "start a gateway with: relayorb start"
