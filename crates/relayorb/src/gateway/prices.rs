@@ -412,14 +412,6 @@ impl List {
             .flat_map(|listed| listed.models.keys().map(String::as_str))
     }
 
-    /// The provider that lists this model, by the model's own name.
-    pub fn provider_of(&self, model: &str) -> Option<&str> {
-        self.providers
-            .iter()
-            .find(|(_, listed)| listed.models.contains_key(model))
-            .map(|(provider, _)| provider.as_str())
-    }
-
     pub fn shipped() -> Self {
         Self::parse(SHIPPED).expect("the shipped price list is valid")
     }

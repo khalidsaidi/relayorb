@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 
 use super::{
-    config::{Api, App, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire},
+    config::{micros, Api, App, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire},
     db::{args, Db},
     files::{self, batch_api, each_line, pass_on, StoredFile},
     http::{
@@ -70,7 +70,8 @@ pub struct Checker {
     priced: Arc<Priced>,
     /// The model that the client named, and the route that serves it.
     chosen: Option<(String, String, Route)>,
-    reserve: i64,
+    /// In millionths of a micro.
+    reserve: i128,
 }
 
 impl Checker {
@@ -105,11 +106,7 @@ impl Checker {
         if let Some(fields) = prepared.body.as_object_mut() {
             fields.shift_remove("stream");
         }
-        let most = route.prices.in_batch().reserve(prepared.demand)?;
-        self.reserve = self
-            .reserve
-            .checked_add(most)
-            .context("the batch is too large")?;
+        self.reserve += route.prices.in_batch().exact_reserve(prepared.demand)?;
         Ok(prepared.body)
     }
 
@@ -136,7 +133,7 @@ impl Checker {
     /// The route, its settings with the prices of a batch, and the most the batch can cost.
     pub fn finish(self) -> Result<(String, RouteSettings, i64)> {
         let (_, alias, route) = self.chosen.context("the batch has no requests")?;
-        Ok((alias, batch_settings(&route), self.reserve))
+        Ok((alias, batch_settings(&route), micros(self.reserve)?))
     }
 }
 
@@ -639,7 +636,8 @@ fn record(db: &mut Db, batch: &Batch, input_file: Option<String>) -> Result<()> 
 #[derive(Default)]
 struct Tally {
     usage: Usage,
-    cost: i64,
+    /// In millionths of a micro.
+    cost: i128,
     succeeded: u64,
     /// Set when something ran whose usage can't be known.
     unclear: bool,
@@ -677,10 +675,7 @@ impl Tally {
         self.succeeded += u64::from(succeeded);
         match usage {
             Some(usage) => {
-                self.cost = self
-                    .cost
-                    .checked_add(route.prices.cost(usage)?)
-                    .context("the batch is too large")?;
+                self.cost += route.prices.exact_cost(usage)?;
                 self.usage = self.usage.plus(usage);
             }
             // A request that failed costs nothing.
@@ -713,7 +708,7 @@ async fn tally(state: &Gateway, batch: &Batch, object: &Value) -> Result<Tally> 
     for (file, url) in urls {
         let none = HeaderMap::new();
         let sent = upstream::call(state, &batch.settings, Method::GET, &url, &none, |get| get);
-        let response = sent.await.map_err(|_| anyhow::anyhow!("no connection"))?;
+        let response = sent.await.map_err(|err| anyhow::anyhow!(err.reason()))?;
         if response.status() == StatusCode::NOT_FOUND {
             // Deleted before the gateway could read it.
             tally.unclear = true;
@@ -760,7 +755,7 @@ async fn refresh(state: &Gateway, batch: &mut Batch) -> Result<()> {
     let none = HeaderMap::new();
     let url = batch.url();
     let sent = upstream::call(state, &batch.settings, Method::GET, &url, &none, |get| get);
-    let response = sent.await.map_err(|_| anyhow::anyhow!("no connection"))?;
+    let response = sent.await.map_err(|err| anyhow::anyhow!(err.reason()))?;
     let gone = response.status() == StatusCode::NOT_FOUND && now_ms() - batch.created_ms > HOUR_MS;
     ensure!(
         gone || response.status().is_success(),
@@ -785,25 +780,25 @@ async fn refresh(state: &Gateway, batch: &mut Batch) -> Result<()> {
     } else {
         tally(state, batch, &batch.object).await?
     };
+    let cost = micros(tally.cost)?;
     let outcome = match batch.object["status"].as_str() {
         _ if tally.unclear => "completed_estimate",
-        _ if tally.cost > batch.reserve => "over_reservation",
+        _ if cost > batch.reserve => "over_reservation",
         Some("failed") => "batch_failed",
         Some("cancelled") => "batch_cancelled",
         Some("expired") => "batch_expired",
         _ => "completed",
-    };
-    let cost = if tally.unclear {
-        batch.reserve.max(tally.cost)
-    } else {
-        tally.cost
     };
     let finish = Finish {
         id: batch.request_id.clone(),
         outcome,
         usage: Some(tally.usage),
         tokens: 0,
-        cost,
+        cost: if tally.unclear {
+            batch.reserve.max(cost)
+        } else {
+            cost
+        },
         counts_for: Vec::new(),
     };
     let files = tally.files.into_iter().map(|(id, bytes)| StoredFile {

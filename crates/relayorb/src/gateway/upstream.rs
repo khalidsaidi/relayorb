@@ -277,6 +277,8 @@ pub struct Attempt {
 pub struct Retry {
     pub after: Option<Duration>,
     pub same_route: bool,
+    /// Whether the route itself is in trouble, and not only this request.
+    pub cool_down: bool,
 }
 
 impl From<Response> for Attempt {
@@ -306,7 +308,23 @@ fn retryable(status: StatusCode, headers: &HeaderMap) -> Option<Retry> {
             .and_then(|value| value.parse().ok())
             .map(Duration::from_secs),
         same_route: header("x-should-retry") != Some("false"),
+        cool_down: true,
     })
+}
+
+/// Whether another model, with a larger context, could take the request that this one refused.
+fn prompt_too_long(reply: &Value) -> bool {
+    let text = provider::error_message(reply).unwrap_or_default();
+    reply["error"]["code"] == "context_length_exceeded"
+        || [
+            "maximum context length",
+            "prompt is too long",
+            "input is too long",
+            "exceeds the maximum number of tokens",
+            "context window",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase))
 }
 
 fn endpoint(state: &Gateway, route: &RouteSettings, api: Api, stream: bool) -> String {
@@ -338,6 +356,15 @@ impl From<reqwest::Error> for SendError {
             Self::Lost {
                 timed_out: err.is_timeout(),
             }
+        }
+    }
+}
+
+impl SendError {
+    pub(super) fn reason(&self) -> &'static str {
+        match self {
+            Self::NotSent(reason) => reason,
+            Self::Lost { .. } => "The connection to the model provider was lost.",
         }
     }
 }
@@ -441,9 +468,11 @@ pub async fn call(
         anthropic_headers(client, &mut headers);
     }
     let url = reqwest::Url::parse(url).map_err(|_| NOT_SENT)?;
-    let authorized = state.live().credentials.clone();
-    let authorized = authorized.authorize(route, &url, &[], &mut headers);
-    authorized.await.map_err(|_| NOT_SENT)?;
+    let credentials = state.live().credentials.clone();
+    credentials
+        .authorize(route, &url, &[], &mut headers)
+        .await
+        .map_err(|_| SendError::NotSent("RelayOrb has no working key for this provider."))?;
     let request = state.patient_client.request(method, url).headers(headers);
     body(request).send().await.map_err(SendError::from)
 }
@@ -531,11 +560,12 @@ pub async fn attempt(
         Some(Retry {
             after: None,
             same_route,
+            cool_down: true,
         })
     };
     let url = endpoint(state, &charge.route, api, prepared.stream);
     let body = prepared.body.clone();
-    let sent = send(
+    let sending = send(
         state,
         &charge.route,
         url,
@@ -543,8 +573,13 @@ pub async fn attempt(
         files,
         client,
         !prepared.stream,
-    )
-    .await;
+    );
+    let sent = match charge.route.timeout_seconds {
+        Some(limit) => tokio::time::timeout(Duration::from_secs(limit.into()), sending)
+            .await
+            .unwrap_or(Err(SendError::Lost { timed_out: true })),
+        None => sending.await,
+    };
     let response = match sent {
         Ok(response) => response,
         Err(failure) => {
@@ -558,7 +593,11 @@ pub async fn attempt(
                         None,
                         Estimate::hidden(&charge.route, started, prepared.demand),
                     ),
-                    "RelayOrb lost the connection to the model provider.",
+                    if same_route {
+                        "RelayOrb lost the connection to the model provider."
+                    } else {
+                        "The model provider took too long to answer."
+                    },
                 ),
             };
             if settled.is_err() {
@@ -634,6 +673,14 @@ pub async fn attempt(
     {
         status = StatusCode::UNAUTHORIZED;
     }
+    let failed = failed.or_else(|| {
+        let too_long = status.is_client_error() && json.as_ref().is_some_and(prompt_too_long);
+        too_long.then_some(Retry {
+            after: None,
+            same_route: false,
+            cool_down: false,
+        })
+    });
     let answered = json.as_ref().is_some_and(|value| {
         value["error"].is_null()
             && (value["status"].is_null() || value["status"] == "completed")

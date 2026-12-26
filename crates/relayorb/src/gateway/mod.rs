@@ -251,10 +251,12 @@ fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
             continue;
         }
         println!("  {}", route.prices.describe());
-        println!(
-            "  Limits  {} context  {} output",
-            route.context_tokens, route.max_output_tokens
-        );
+        if route.context_tokens > 0 {
+            println!(
+                "  Limits  {} context  {} output",
+                route.context_tokens, route.max_output_tokens
+            );
+        }
         match &route.listing {
             None => println!("  Set by hand in the config"),
             Some(listing) => {

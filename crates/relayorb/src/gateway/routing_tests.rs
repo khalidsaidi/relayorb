@@ -115,6 +115,15 @@ async fn upstream(
             Json(json!({"error":{"message":"later"}})),
         )
             .into_response(),
+        "stuck" => {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Json(chat).into_response()
+        }
+        "short" => {
+            let text = "This model's maximum context length is 10 tokens.";
+            let error = json!({"error":{"code":"context_length_exceeded","message":text}});
+            (StatusCode::BAD_REQUEST, Json(error)).into_response()
+        }
         "crash" => (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response(),
         "denied" => (
             StatusCode::UNAUTHORIZED,
@@ -396,6 +405,51 @@ async fn retries_the_same_route_before_leaving_it() {
     let response = gateway.chat("main").await;
     assert_eq!(header(&response, "x-relayorb-route"), "main");
     assert_eq!(gateway.servers(), ["flaky", "flaky"]);
+}
+
+#[tokio::test]
+async fn a_prompt_that_is_too_long_moves_on_without_blaming_the_route() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":10}),
+        &[
+            ("main", "openai", "short", json!({"fallbacks":["large"]})),
+            ("large", "openai", "good", json!({})),
+            ("alone", "openai", "short", json!({})),
+        ],
+    )
+    .await;
+    for _ in 0..2 {
+        let response = gateway.chat("main").await;
+        assert_eq!(header(&response, "x-relayorb-route"), "large");
+    }
+    // The route is fine for other requests, so it's still tried first, and only once.
+    assert_eq!(gateway.servers(), ["short", "good", "short", "good"]);
+    let response = gateway.chat("alone").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "context_length_exceeded");
+}
+
+#[tokio::test]
+async fn a_route_that_takes_too_long_is_charged_and_left() {
+    let gateway = Harness::start(
+        json!({}),
+        &[
+            (
+                "main",
+                "openai",
+                "stuck",
+                json!({"timeout_seconds":1,"fallbacks":["backup"]}),
+            ),
+            ("backup", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let response = gateway.chat("main").await;
+    assert_eq!(header(&response, "x-relayorb-route"), "backup");
+    assert_eq!(gateway.servers(), ["stuck", "good"]);
+    // The provider may still have run it.
+    assert_eq!(gateway.outcomes(), ["interrupted_estimate", "completed"]);
 }
 
 #[tokio::test]

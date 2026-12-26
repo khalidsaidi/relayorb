@@ -214,7 +214,10 @@ pub struct RouteSettings {
     /// How long a failing route is tried last instead of first.
     #[serde(default = "default_cooldown")]
     pub cooldown_seconds: u32,
-    /// Routes to try, in order, once this one is exhausted.
+    /// How long to wait for an answer to begin before giving up on this route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u32>,
+    /// Routes to try, in order, once this one is exhausted or if the prompt is too long for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<String>,
     /// The entry in the price list to use, when `model` isn't its name there. Azure needs this.
@@ -1286,6 +1289,11 @@ impl Prices {
 
     /// The highest cost of a request.
     pub fn reserve(&self, demand: Demand) -> Result<i64> {
+        micros(self.exact_reserve(demand)?)
+    }
+
+    /// In millionths of a micro, so that a batch can be added up before it's rounded.
+    pub fn exact_reserve(&self, demand: Demand) -> Result<i128> {
         let input = demand.total_input();
         self.covers(input, demand.output_tokens.into())?;
         let media = self.media_cost(demand.media)?;
@@ -1294,10 +1302,8 @@ impl Prices {
                 + i128::from(demand.output_tokens) * rates.output
         };
         let tokens = price(self.standard()).max(self.long(input).map_or(0, price));
-        micros(
-            tokens + media,
-            i128::from(demand.web_searches) * i128::from(self.search_fee()),
-        )
+        let searches = i128::from(demand.web_searches) * i128::from(self.search_fee());
+        Ok(tokens + media + searches * 1_000_000)
     }
 
     /// Refuses text that has no price here.
@@ -1323,26 +1329,30 @@ impl Prices {
     }
 
     pub fn cost(&self, usage: Usage) -> Result<i64> {
+        micros(self.exact_cost(usage)?)
+    }
+
+    /// In millionths of a micro.
+    pub fn exact_cost(&self, usage: Usage) -> Result<i128> {
         self.covers(usage.total_input(), usage.output)?;
         let media = self.media_cost(usage.media)?;
         let rates = self
             .long(usage.total_input())
             .unwrap_or_else(|| self.standard());
-        micros(
-            i128::from(usage.input) * rates.input
-                + i128::from(usage.output) * rates.output
-                + i128::from(usage.cache_read) * rates.cache_read
-                + i128::from(usage.cache_write) * rates.cache_write
-                + i128::from(usage.cache_write_1h) * rates.cache_write_1h
-                + media,
-            i128::from(usage.web_searches) * i128::from(self.search_fee()),
-        )
+        let searches = i128::from(usage.web_searches) * i128::from(self.search_fee());
+        Ok(i128::from(usage.input) * rates.input
+            + i128::from(usage.output) * rates.output
+            + i128::from(usage.cache_read) * rates.cache_read
+            + i128::from(usage.cache_write) * rates.cache_write
+            + i128::from(usage.cache_write_1h) * rates.cache_write_1h
+            + media
+            + searches * 1_000_000)
     }
 }
 
-fn micros(token_total: i128, fees: i128) -> Result<i64> {
-    i64::try_from((token_total + 999_999) / 1_000_000 + fees)
-        .context("token prices exceed the ledger range")
+/// Rounds millionths of a micro up to what the ledger holds.
+pub fn micros(exact: i128) -> Result<i64> {
+    i64::try_from((exact + 999_999) / 1_000_000).context("token prices exceed the ledger range")
 }
 
 /// Whether a list of names, some of which may end in `*`, includes this one.
@@ -1466,6 +1476,12 @@ impl Config {
                 .validate_connection()
                 .with_context(|| format!("route {name}"))?;
             ensure!(route.retries <= 5, "route {name} allows at most 5 retries");
+            ensure!(
+                route
+                    .timeout_seconds
+                    .is_none_or(|limit| (1..=3_600).contains(&limit)),
+                "route {name} needs a timeout_seconds from 1 to 3600"
+            );
             ensure!(
                 route.max_web_searches <= 50,
                 "route {name} allows at most 50 web searches"

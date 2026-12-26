@@ -733,9 +733,11 @@ async fn run_request(
                 .after
                 .unwrap_or(Duration::from_millis(500 * (1 << attempt)));
             if attempt == route.retries || !retry.same_route || wait > MAX_RETRY_WAIT {
-                let cooldown = Duration::from_secs(route.cooldown_seconds.into());
-                let wanted = retry.after.unwrap_or_default().min(MAX_COOLDOWN);
-                state.cooldowns.start(alias, cooldown.max(wanted));
+                if retry.cool_down {
+                    let cooldown = Duration::from_secs(route.cooldown_seconds.into());
+                    let wanted = retry.after.unwrap_or_default().min(MAX_COOLDOWN);
+                    state.cooldowns.start(alias, cooldown.max(wanted));
+                }
                 break;
             }
             tokio::select! {

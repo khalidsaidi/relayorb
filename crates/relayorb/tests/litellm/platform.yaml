@@ -2,7 +2,7 @@
 model_list:
   - model_name: claude
     litellm_params:
-      model: bedrock/us.anthropic.claude-sonnet-5-6-v1:0
+      model: bedrock/us.anthropic.claude-sonnet-5-6
       aws_region_name: us-east-1
       weight: 3
   - model_name: claude

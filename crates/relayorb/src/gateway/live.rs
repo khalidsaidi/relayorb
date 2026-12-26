@@ -175,7 +175,7 @@ fn join(file: &Config, managed: &Managed, warnings: &mut Vec<String>) -> Config 
 }
 
 /// Puts every model that a pattern stands for in its place. A route with its own entry wins.
-fn expand(mut config: Config, list: &List) -> (Config, BTreeMap<String, Vec<String>>) {
+pub fn expand(mut config: Config, list: &List) -> (Config, BTreeMap<String, Vec<String>>) {
     let mut patterns = BTreeMap::new();
     let names: Vec<String> = config
         .routes

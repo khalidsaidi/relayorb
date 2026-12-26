@@ -16,11 +16,12 @@ use super::{
     config::{includes, App, Config, Limits},
     db::{args, Db},
     ledger::Ledger,
+    live,
     manage::TERMINAL,
     parse_usd,
     people::{record, Role, Team, TeamRole, User, Whole},
     prices::List,
-    usd,
+    short_usd,
 };
 use crate::store::now_ms;
 
@@ -85,13 +86,117 @@ const NOT_NEEDED: &[&str] = &[
     "use_redis_transaction_buffer",
 ];
 
-/// How a provider is called there and here, with the variable LiteLLM reads its key from.
-const PROVIDERS: &[(&str, &str, &str)] = &[
-    ("openai", "openai", "OPENAI_API_KEY"),
-    ("anthropic", "anthropic", "ANTHROPIC_API_KEY"),
-    ("azure", "azure", "AZURE_API_KEY"),
-    ("bedrock", "bedrock", ""),
-    ("vertex_ai", "vertex", ""),
+/// How a provider is called there and here, with the variables LiteLLM reads its key from.
+const PROVIDERS: &[(&str, &str, &[&str])] = &[
+    ("openai", "openai", &["OPENAI_API_KEY"]),
+    ("anthropic", "anthropic", &["ANTHROPIC_API_KEY"]),
+    ("azure", "azure", &["AZURE_API_KEY"]),
+    ("azure_ai", "azure", &["AZURE_AI_API_KEY"]),
+    ("bedrock", "bedrock", &[]),
+    ("vertex_ai", "vertex", &[]),
+    ("baseten", "baseten", &["BASETEN_API_KEY"]),
+    ("cerebras", "cerebras", &["CEREBRAS_API_KEY"]),
+    ("cloudflare", "cloudflare", &["CLOUDFLARE_API_KEY"]),
+    ("cohere", "cohere", &["COHERE_API_KEY", "CO_API_KEY"]),
+    ("cohere_chat", "cohere", &["COHERE_API_KEY", "CO_API_KEY"]),
+    ("dashscope", "dashscope", &["DASHSCOPE_API_KEY"]),
+    ("deepinfra", "deepinfra", &["DEEPINFRA_API_KEY"]),
+    ("deepseek", "deepseek", &["DEEPSEEK_API_KEY"]),
+    (
+        "fireworks_ai",
+        "fireworks",
+        &[
+            "FIREWORKS_API_KEY",
+            "FIREWORKS_AI_API_KEY",
+            "FIREWORKSAI_API_KEY",
+            "FIREWORKS_AI_TOKEN",
+        ],
+    ),
+    (
+        "friendliai",
+        "friendli",
+        &["FRIENDLIAI_API_KEY", "FRIENDLI_TOKEN"],
+    ),
+    ("gemini", "gemini", &["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
+    ("groq", "groq", &["GROQ_API_KEY"]),
+    (
+        "huggingface",
+        "huggingface",
+        &["HUGGINGFACE_API_KEY", "HF_TOKEN"],
+    ),
+    ("inception", "inception", &["INCEPTION_API_KEY"]),
+    ("minimax", "minimax", &["MINIMAX_API_KEY"]),
+    ("mistral", "mistral", &["MISTRAL_API_KEY"]),
+    ("moonshot", "moonshot", &["MOONSHOT_API_KEY"]),
+    ("novita", "novita", &["NOVITA_API_KEY"]),
+    ("openrouter", "openrouter", &["OPENROUTER_API_KEY"]),
+    (
+        "perplexity",
+        "perplexity",
+        &["PERPLEXITY_API_KEY", "PERPLEXITYAI_API_KEY"],
+    ),
+    ("sambanova", "sambanova", &["SAMBANOVA_API_KEY"]),
+    (
+        "together_ai",
+        "together",
+        &[
+            "TOGETHER_API_KEY",
+            "TOGETHER_AI_API_KEY",
+            "TOGETHERAI_API_KEY",
+        ],
+    ),
+    (
+        "vercel_ai_gateway",
+        "vercel",
+        &["VERCEL_AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
+    ),
+    ("xai", "xai", &["XAI_API_KEY"]),
+    ("zai", "zai", &["ZAI_API_KEY"]),
+];
+
+/// Providers without a name here that speak OpenAI's format, with the address LiteLLM uses.
+const COMPATIBLE: &[(&str, &str, &str)] = &[
+    (
+        "codestral",
+        "https://codestral.mistral.ai/v1",
+        "CODESTRAL_API_KEY",
+    ),
+    (
+        "featherless_ai",
+        "https://api.featherless.ai/v1",
+        "FEATHERLESS_AI_API_KEY",
+    ),
+    (
+        "github",
+        "https://models.inference.ai.azure.com",
+        "GITHUB_API_KEY",
+    ),
+    (
+        "hyperbolic",
+        "https://api.hyperbolic.ai/inference/v1",
+        "HYPERBOLIC_API_KEY",
+    ),
+    ("lambda_ai", "https://api.lambda.ai/v1", "LAMBDA_API_KEY"),
+    (
+        "nebius",
+        "https://api.studio.nebius.ai/v1",
+        "NEBIUS_API_KEY",
+    ),
+    (
+        "nvidia_nim",
+        "https://integrate.api.nvidia.com/v1",
+        "NVIDIA_NIM_API_KEY",
+    ),
+    (
+        "volcengine",
+        "https://ark.cn-beijing.volces.com/api/v3",
+        "ARK_API_KEY",
+    ),
+    (
+        "xiaomi_mimo",
+        "https://api.xiaomimimo.com/v1",
+        "XIAOMI_MIMO_API_KEY",
+    ),
 ];
 
 /// Servers that people run themselves, whose tokens cost nothing.
@@ -181,6 +286,8 @@ struct Converted {
     access: BTreeMap<String, Vec<String>>,
     names: BTreeSet<String>,
     has_database: bool,
+    /// How long keys keep answers, if LiteLLM's response cache was on.
+    cache_seconds: u32,
 }
 
 fn section(fields: &mut Fields, name: &str) -> Fields {
@@ -211,6 +318,11 @@ fn whole(fields: &mut Fields, name: &str) -> Option<u64> {
     number(fields, name)
         .filter(|number| *number > 0.0)
         .map(|number| number.ceil() as u64)
+}
+
+/// Seconds that a route accepts as its timeout.
+fn seconds(limit: f64) -> u64 {
+    limit.ceil().clamp(1.0, 3_600.0) as u64
 }
 
 fn micros(dollars: f64) -> i64 {
@@ -297,12 +409,18 @@ impl<'a> Converter<'a> {
         }
     }
 
+    /// A variable that is set here or in the config's `environment_variables`.
+    fn value(&self, name: &str) -> Option<String> {
+        let found = self.secrets.get(name).cloned();
+        found.or_else(|| env::var(name).ok().filter(|value| !value.is_empty()))
+    }
+
     /// Follows `os.environ/NAME`, which most settings allow.
     fn resolve(&mut self, value: String) -> Option<String> {
         let Some(variable) = value.strip_prefix("os.environ/") else {
             return Some(value);
         };
-        let found = env::var(variable).ok().filter(|value| !value.is_empty());
+        let found = self.value(variable);
         if found.is_none() {
             self.unset.insert(variable.to_owned());
         }
@@ -329,7 +447,7 @@ impl<'a> Converter<'a> {
         name
     }
 
-    /// Splits `provider/model`. A bare model belongs to whoever lists it.
+    /// Splits `provider/model`. A bare model belongs to whoever makes it.
     fn provider(&self, model: &str, named: Option<String>) -> (String, String) {
         if let Some(provider) = named {
             let model = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
@@ -338,14 +456,14 @@ impl<'a> Converter<'a> {
         if let Some((provider, rest)) = model.split_once('/') {
             return (provider.to_owned(), rest.to_owned());
         }
-        let provider = self
-            .list
-            .provider_of(model)
-            .unwrap_or(if model.starts_with("claude") {
-                "anthropic"
-            } else {
-                "openai"
-            });
+        let provider = [
+            ("claude", "anthropic"),
+            ("gemini", "vertex_ai"),
+            ("command", "cohere_chat"),
+        ]
+        .into_iter()
+        .find(|(start, _)| model.starts_with(start))
+        .map_or("openai", |(_, provider)| provider);
         (provider.to_owned(), model.to_owned())
     }
 
@@ -360,8 +478,13 @@ impl<'a> Converter<'a> {
         let (from, mut model) = self.provider(&model, named);
         let own_server = OWN_SERVERS.contains(&from.as_str());
         let known = PROVIDERS.iter().find(|(there, ..)| *there == from);
+        let compatible = COMPATIBLE.iter().find(|(there, ..)| *there == from);
         let (provider, usual_key) = match known {
-            Some((_, here, key)) => (*here, *key),
+            Some((_, here, keys)) => {
+                let set = keys.iter().find(|name| self.value(name).is_some());
+                (*here, *set.or(keys.first()).unwrap_or(&""))
+            }
+            None if compatible.is_some() => ("openai", compatible.map_or("", |(.., key)| key)),
             None if own_server || params.contains_key("api_base") => ("openai", ""),
             None => {
                 self.notes.add(
@@ -376,7 +499,7 @@ impl<'a> Converter<'a> {
 
         let key = text(&mut params, "api_key").filter(|key| {
             // Servers without a key still need a value there, and these are the usual ones.
-            !(own_server || known.is_none())
+            !(own_server || known.is_none() && compatible.is_none())
                 || !matches!(
                     key.as_str(),
                     "none" | "None" | "fake-key" | "dummy" | "EMPTY"
@@ -385,8 +508,26 @@ impl<'a> Converter<'a> {
         let base = text(&mut params, "api_base").or_else(|| text(&mut params, "base_url"));
         let base = match base {
             Some(base) => Some(self.resolve(base)?),
-            None if from.starts_with("ollama") => Some("http://localhost:11434".to_owned()),
-            None => None,
+            None if from.starts_with("ollama") => Some(
+                self.value("OLLAMA_API_BASE")
+                    .unwrap_or_else(|| "http://localhost:11434".to_owned()),
+            ),
+            None if from == "hosted_vllm" => {
+                self.resolve("os.environ/HOSTED_VLLM_API_BASE".to_owned())
+            }
+            None if from == "azure_ai" => self.resolve("os.environ/AZURE_AI_API_BASE".to_owned()),
+            None if from == "cloudflare" => {
+                let account = self.resolve("os.environ/CLOUDFLARE_ACCOUNT_ID".to_owned())?;
+                Some(format!(
+                    "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1"
+                ))
+            }
+            // A key works only in its own region, and LiteLLM calls the one in China.
+            None if from == "dashscope" => Some(
+                self.value("DASHSCOPE_API_BASE")
+                    .unwrap_or_else(|| "https://dashscope.aliyuncs.com/compatible-mode/v1".into()),
+            ),
+            None => compatible.map(|(_, base, _)| (*base).to_owned()),
         };
         if matches!(provider, "bedrock" | "vertex") {
             for field in [
@@ -406,7 +547,7 @@ impl<'a> Converter<'a> {
                     }
                 }
             }
-        } else if key.is_some() || (!own_server && known.is_some()) {
+        } else if key.is_some() || known.is_some() || compatible.is_some() {
             let usual = if usual_key.is_empty() {
                 format!("{}_API_KEY", from.to_uppercase().replace('-', "_"))
             } else {
@@ -417,7 +558,10 @@ impl<'a> Converter<'a> {
         if let Some(base) = base {
             let base = base.trim_end_matches('/');
             route["base_url"] = json!(match provider {
-                "azure" => base.split("/openai").next().unwrap_or(base).to_owned(),
+                "azure" => {
+                    let base = base.split("/openai").next().unwrap_or(base);
+                    base.trim_end_matches("/models").to_owned()
+                }
                 "openai" if from.starts_with("ollama") && !base.ends_with("/v1") =>
                     format!("{base}/v1"),
                 _ => base.to_owned(),
@@ -437,6 +581,9 @@ impl<'a> Converter<'a> {
                 if let Some(listed) = listed {
                     let listed = listed.rsplit('/').next().unwrap_or(&listed).to_owned();
                     route["price_as"] = json!(listed);
+                } else if self.list.models("azure").any(|listed| listed == model) {
+                    // LiteLLM too takes a deployment with a model's name for that model.
+                    route["price_as"] = json!(model);
                 }
             }
             "bedrock" => {
@@ -457,6 +604,12 @@ impl<'a> Converter<'a> {
                 }
             }
             _ => {}
+        }
+        // `huggingface/PROVIDER/OWNER/MODEL` names the provider that Hugging Face should use.
+        if provider == "huggingface" && model.matches('/').count() == 2 {
+            if let Some((through, name)) = model.split_once('/') {
+                model = format!("{name}:{through}");
+            }
         }
         route["model"] = json!(model);
 
@@ -495,7 +648,9 @@ impl<'a> Converter<'a> {
                 "count as free; set `prices` on their routes if they aren't",
             );
         }
-        if (own_server || known.is_none()) && route["context_tokens"].is_null() {
+        if (own_server || known.is_none() && compatible.is_none())
+            && route["context_tokens"].is_null()
+        {
             route["context_tokens"] = json!(131_072);
             if route["max_output_tokens"].is_null() {
                 route["max_output_tokens"] = json!(16_384);
@@ -518,8 +673,11 @@ impl<'a> Converter<'a> {
                 );
             }
         }
-        for name in ["weight", "order", "tags", "timeout", "stream_timeout"] {
-            if name != "weight" && params.shift_remove(name).is_some() {
+        if let Some(limit) = number(&mut params, "timeout") {
+            route["timeout_seconds"] = json!(seconds(limit));
+        }
+        for name in ["order", "tags", "stream_timeout"] {
+            if params.shift_remove(name).is_some() {
                 self.notes.add(
                     &format!("litellm_params.{name}"),
                     route["model"].as_str().unwrap_or_default(),
@@ -706,6 +864,196 @@ impl<'a> Converter<'a> {
         }
     }
 
+    /// Reads the response cache's settings. Here each key has its own cache, in memory.
+    fn cache(&mut self, settings: &mut Fields) -> u32 {
+        let on = settings.shift_remove("cache") == Some(Value::Bool(true));
+        let mut params = section(settings, "cache_params");
+        if !on {
+            return 0;
+        }
+        let kind = text(&mut params, "type").unwrap_or_else(|| "local".to_owned());
+        if kind.contains("semantic") {
+            self.notes.add(
+                "litellm_settings.cache_params",
+                &kind,
+                "matches similar prompts, and the cache here only identical ones, so it's off",
+            );
+            return 0;
+        }
+        if text(&mut params, "mode").as_deref() == Some("default_off") {
+            self.notes.add(
+                "litellm_settings.cache_params.mode",
+                "default_off",
+                "was left off; turn it on for a key with `cache_ttl_seconds`",
+            );
+            return 0;
+        }
+        // LiteLLM's own defaults.
+        let usual = if kind == "local" { 600.0 } else { 60.0 };
+        let keep = number(&mut params, "ttl")
+            .or(number(&mut params, "default_in_redis_ttl"))
+            .or(number(&mut params, "default_in_memory_ttl"))
+            .unwrap_or(usual);
+        self.notes.add(
+            "litellm_settings.cache",
+            "",
+            "became `cache_ttl_seconds` on these keys; each keeps its own answers, in memory",
+        );
+        keep.clamp(1.0, 86_400.0) as u32
+    }
+
+    fn logging(&mut self, settings: &mut Fields, general: &mut Fields) -> Fields {
+        let mut names = BTreeSet::new();
+        for field in ["callbacks", "success_callback", "failure_callback"] {
+            match settings.shift_remove(field) {
+                Some(Value::Array(list)) => {
+                    names.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+                }
+                Some(Value::String(name)) => {
+                    names.insert(name);
+                }
+                _ => {}
+            }
+        }
+        if let Some(Value::Array(list)) = general.shift_remove("alerting") {
+            names.extend(
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(|name| format!("{name} alerts")),
+            );
+        }
+        let mut logging = Fields::new();
+        for name in names {
+            let (field, value, missing) = match name.as_str() {
+                "langfuse" | "langfuse_otel" => {
+                    let host = self
+                        .value("LANGFUSE_HOST")
+                        .or_else(|| self.value("LANGFUSE_BASE_URL"))
+                        .unwrap_or_else(|| "https://cloud.langfuse.com".to_owned());
+                    let project = self.value("LANGFUSE_PUBLIC_KEY");
+                    let value = json!({"url":host,"project":project,
+                        "secret_key_env":"LANGFUSE_SECRET_KEY"});
+                    let ready = project.and(self.value("LANGFUSE_SECRET_KEY")).is_some();
+                    let missing = "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY";
+                    ("langfuse", value, (!ready).then_some(missing))
+                }
+                "datadog" | "datadog_llm_observability" => {
+                    let site = self.value("DD_SITE");
+                    let value = json!({"site":site.as_deref().unwrap_or("datadoghq.com"),
+                        "api_key_env":"DD_API_KEY"});
+                    let missing = self.value("DD_API_KEY").is_none().then_some("DD_API_KEY");
+                    ("datadog", value, missing)
+                }
+                "otel" => {
+                    let endpoint = self
+                        .value("OTEL_EXPORTER_OTLP_ENDPOINT")
+                        .or_else(|| self.value("OTEL_ENDPOINT"))
+                        .map(|url| url.trim_end_matches('/').replace("/v1/traces", ""))
+                        .filter(|url| url.starts_with("http"));
+                    let missing = "OTEL_EXPORTER_OTLP_ENDPOINT, for OTLP over HTTP";
+                    let missing = endpoint.is_none().then_some(missing);
+                    ("opentelemetry", json!({"endpoint":endpoint}), missing)
+                }
+                "prometheus" => {
+                    self.notes.add(
+                        "prometheus",
+                        "",
+                        "needs the admin key, or a token named in `logging.prometheus.token_env`, \
+                         to read /metrics. The metrics have other names",
+                    );
+                    ("prometheus", json!({}), None)
+                }
+                "slack alerts" => {
+                    let missing = self.value("SLACK_WEBHOOK_URL").is_none();
+                    let missing = missing.then_some("SLACK_WEBHOOK_URL");
+                    ("slack", json!({"webhook_env":"SLACK_WEBHOOK_URL"}), missing)
+                }
+                _ => {
+                    self.notes.add(
+                        "logging and callbacks",
+                        &name,
+                        "aren't here. Webhooks and OpenTelemetry can feed most other tools",
+                    );
+                    continue;
+                }
+            };
+            if let Some(missing) = missing {
+                self.notes.add(
+                    &name,
+                    "",
+                    format!("was left out, because it needs {missing}. Set it and import again"),
+                );
+                continue;
+            }
+            logging.insert(field.to_owned(), value);
+        }
+        if logging.contains_key("langfuse") || logging.contains_key("datadog") {
+            self.notes.add(
+                "prompts and answers",
+                "",
+                "aren't sent to logging tools unless you set `logging.content` to true",
+            );
+        }
+        logging
+    }
+
+    /// Sign-in for the dashboard, which LiteLLM sets up with variables.
+    fn sign_in(&mut self, general: &mut Fields) -> Option<Value> {
+        let ways = [
+            ("GOOGLE", "Google"),
+            ("MICROSOFT", "Microsoft"),
+            ("GENERIC", "Single sign-on"),
+        ];
+        let (prefix, title) = ways
+            .into_iter()
+            .find(|(prefix, _)| self.value(&format!("{prefix}_CLIENT_ID")).is_some())?;
+        let issuer = match prefix {
+            "GOOGLE" => Some("https://accounts.google.com".to_owned()),
+            "MICROSOFT" => self
+                .value("MICROSOFT_TENANT")
+                .map(|tenant| format!("https://login.microsoftonline.com/{tenant}/v2.0")),
+            _ => None,
+        };
+        let address = self.value("PROXY_BASE_URL");
+        let secret = format!("{prefix}_CLIENT_SECRET");
+        let ready = self.value(&secret).is_some();
+        let (Some(issuer), Some(address), true) = (issuer, address, ready) else {
+            self.notes.add(
+                "single sign-on",
+                title,
+                "wasn't converted; set `sso` in the config with your provider's issuer address",
+            );
+            return None;
+        };
+        let mut sso = json!({"name":title,"issuer":issuer,
+            "client_id":self.value(&format!("{prefix}_CLIENT_ID")),
+            "client_secret_env":secret,"public_url":address.trim_end_matches('/')});
+        let domains = self.value("ALLOWED_EMAIL_DOMAINS").unwrap_or_default();
+        let mut domains: Vec<String> = domains
+            .split(',')
+            .map(|domain| domain.trim().to_owned())
+            .filter(|domain| !domain.is_empty())
+            .collect();
+        if let Some(Value::Array(more)) = general.shift_remove("allowed_email_domains") {
+            domains.extend(more.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+        if domains.is_empty() {
+            self.notes.add(
+                "single sign-on",
+                title,
+                "lets in only the users you add, until you set `sso.allowed_domains`",
+            );
+        } else {
+            sso["allowed_domains"] = json!(domains);
+        }
+        self.notes.add(
+            "single sign-on address",
+            title,
+            "is /admin/callback here; add it to the redirect addresses at your provider",
+        );
+        Some(sso)
+    }
+
     fn convert(mut self, mut file: Fields, monthly: i64) -> Result<(Converted, Notes)> {
         for (name, value) in section(&mut file, "environment_variables") {
             let value = match value {
@@ -726,7 +1074,7 @@ impl<'a> Converter<'a> {
         let mut general = section(&mut file, "general_settings");
         ensure!(
             self.unset.is_empty(),
-            "the config reads {}. Set them as LiteLLM has them, and run this again",
+            "the config reads {}. Set what LiteLLM has there, and run this again",
             self.unset.iter().cloned().collect::<Vec<_>>().join(", ")
         );
         ensure!(!self.routes.is_empty(), "no model could be converted");
@@ -739,9 +1087,13 @@ impl<'a> Converter<'a> {
         }
         let retries = number(&mut router, "num_retries").or(number(&mut settings, "num_retries"));
         let cooldown = number(&mut router, "cooldown_time");
+        let timeout = number(&mut router, "timeout").or(number(&mut settings, "request_timeout"));
         for route in self.routes.values_mut() {
             if let (Some(retries), true) = (retries, route["retries"].is_null()) {
                 route["retries"] = json!((retries.max(0.0) as u64).min(5));
+            }
+            if let (Some(timeout), true) = (timeout, route["timeout_seconds"].is_null()) {
+                route["timeout_seconds"] = json!(seconds(timeout));
             }
             if let Some(cooldown) = cooldown {
                 route["cooldown_seconds"] = json!(cooldown.max(0.0).ceil() as u64);
@@ -752,6 +1104,20 @@ impl<'a> Converter<'a> {
         for section in [&mut router, &mut settings] {
             lists.extend(section.shift_remove("fallbacks"));
             defaults = defaults.or(section.shift_remove("default_fallbacks"));
+        }
+        for section in [&mut router, &mut settings] {
+            let Some(list) = section.shift_remove("context_window_fallbacks") else {
+                continue;
+            };
+            if list.as_array().is_some_and(|list| !list.is_empty()) {
+                self.notes.add(
+                    "context_window_fallbacks",
+                    "",
+                    "joined the other fallbacks, which serve both when a model fails and when a \
+                     prompt is too long for it",
+                );
+            }
+            lists.push(list);
         }
         self.fallbacks(lists, defaults);
         if let Some(Value::Object(aliases)) = router.shift_remove("model_group_alias") {
@@ -795,11 +1161,20 @@ impl<'a> Converter<'a> {
         limits.parallel_requests =
             whole(&mut general, "global_max_parallel_requests").map(|most| most as u32);
         let mut config = json!({"listen":"127.0.0.1:4000"});
+        let cache_seconds = self.cache(&mut settings);
+        let logging = self.logging(&mut settings, &mut general);
+        if !logging.is_empty() {
+            config["logging"] = Value::Object(logging);
+        }
+        if let Some(sso) = self.sign_in(&mut general) {
+            config["sso"] = sso;
+        }
         if let Some(key) = text(&mut general, "master_key") {
             let variable = self.key_variable(Some(key), "LITELLM_MASTER_KEY");
             let mut app = App {
                 key_env: Some(variable),
                 allowed_routes: vec!["*".to_owned()],
+                cache_ttl_seconds: cache_seconds,
                 ..App::default()
             };
             app.set_limits(&limits);
@@ -830,6 +1205,7 @@ impl<'a> Converter<'a> {
                 access: self.access,
                 names: self.groups.into_keys().collect(),
                 has_database,
+                cache_seconds,
             },
             self.notes,
         ))
@@ -1122,6 +1498,7 @@ impl PeopleConverter<'_> {
                 allowed_routes: self.routes(&mut row, &place),
                 team: team.and_then(|team| teams.get(&team).cloned()),
                 user: text(&mut row, "user_id").and_then(|user| users.get(&user).cloned()),
+                cache_ttl_seconds: self.converted.cache_seconds,
                 ..App::default()
             };
             if app.allowed_routes.is_empty() {
@@ -1291,13 +1668,9 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
     let (converted, mut notes) = converter.convert(file, import.monthly_usd)?;
     let config: Config = serde_json::from_value(converted.config.clone())?;
     config.validate()?;
-    for (name, settings) in &config.routes {
+    for (name, settings) in &live::expand(config.clone(), &list).0.routes {
         if let Err(err) = list.resolve(settings, super::prices::today()) {
-            notes.add(
-                "routes without a price",
-                name,
-                format!("refuse requests until you set `prices` or `price_as`: {err:#}"),
-            );
+            notes.add(&format!("{name} refuses requests"), "", format!("{err:#}"));
         }
     }
     let people = match import.database {
@@ -1327,21 +1700,22 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         write_file(&secrets_path, &secrets, import.replace, true)?;
         save(&ledger, people, converted.limits.clone())?;
     }
+    let count = |number, thing| format!("{number} {thing}{}", if number == 1 { "" } else { "s" });
     let verb = if import.dry_run {
         "Would write"
     } else {
         "Wrote"
     };
     eprintln!(
-        "{verb} {} with {} routes and {} pools",
+        "{verb} {} with {} and {}",
         import.out.display(),
-        config.routes.len(),
-        config.pools.len()
+        count(config.routes.len(), "route"),
+        count(config.pools.len(), "pool")
     );
     eprintln!(
-        "{verb} {} with {} keys and settings. Keep it private",
+        "{verb} {} with {}. Keep it private",
         secrets_path.display(),
-        converted.secrets.len()
+        count(converted.secrets.len(), "secret")
     );
     if counts != (0, 0, 0) {
         let verb = if import.dry_run {
@@ -1349,8 +1723,6 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         } else {
             "Brought"
         };
-        let count =
-            |number, thing| format!("{number} {thing}{}", if number == 1 { "" } else { "s" });
         eprintln!(
             "{verb} {}, {} and {} with their spending. Clients keep their keys",
             count(counts.0, "key"),
@@ -1361,7 +1733,7 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         eprintln!("To bring keys, teams, users and spending too, add --database \"$DATABASE_URL\"");
     }
     if let Some(monthly) = converted.limits.monthly_budget_micros {
-        eprintln!("Everything together may spend {} a month. Change it with `relayorb gateway limits --monthly-usd`", usd(monthly));
+        eprintln!("Everything together may spend {} a month. Change it with `relayorb gateway limits --monthly-usd 500`", short_usd(monthly));
     }
     notes.show();
     if !import.dry_run {
@@ -1402,7 +1774,7 @@ mod tests {
         let master = config.apps["master"].key_env.as_ref().unwrap();
         assert_eq!(converted.secrets[master], "sk-1234");
         assert_eq!(converted.limits.monthly_budget_micros, Some(100_000_000));
-        assert!(notes.open.contains_key("litellm_settings.request_timeout"));
+        assert_eq!(local.timeout_seconds, Some(600));
         assert!(notes.not_needed.contains("drop_params"));
     }
 
@@ -1419,12 +1791,12 @@ mod tests {
         assert_eq!(azure.price_as.as_deref(), Some("gpt-6-luna"));
         assert_eq!((azure.retries, azure.cooldown_seconds), (2, 45));
         // The merge key brought the model along.
-        assert_eq!(config.routes["cheap"].model, "gpt-6-luna");
+        assert_eq!(config.routes["cheap-1"].model, "gpt-6-luna");
         assert_eq!(converted.limits.monthly_budget_micros, Some(500_000_000));
         assert_eq!(converted.access["everyone"], ["cheap"]);
         assert!(converted.has_database);
         for setting in [
-            "litellm_settings.context_window_fallbacks",
+            "context_window_fallbacks",
             "litellm_params.temperature",
             "router_settings.routing_strategy",
         ] {
@@ -1449,7 +1821,49 @@ mod tests {
         assert_eq!(prices.output_micros_per_million, 600_000);
         assert!(notes.open["provider petals"].1.contains("mystery"));
         assert!(notes.open.contains_key("guardrails"));
-        assert!(notes.open.contains_key("litellm_settings.callbacks"));
+        assert!(notes.open.contains_key("logging and callbacks"));
+    }
+
+    #[test]
+    fn named_providers_logging_the_cache_and_sign_in_convert() {
+        let (converted, notes, config) = convert(include_str!("../../tests/litellm/startup.yaml"));
+        let route = |name: &str| {
+            let route = &config.routes[name];
+            (route.provider.name(), route.model.as_str())
+        };
+        assert_eq!(route("fast-1"), ("groq", "openai/gpt-oss-120b"));
+        assert_eq!(route("gemini"), ("gemini", "gemini-3.8-flash"));
+        assert_eq!(
+            route("together"),
+            ("together", "deepseek-ai/DeepSeek-V4.1-Flash")
+        );
+        assert_eq!(route("hf"), ("huggingface", "openai/gpt-oss-120b:cerebras"));
+        assert_eq!(route("nim"), ("openai", "meta/llama-4-maverick"));
+        assert_eq!(
+            config.routes["nim"].key_env.as_deref(),
+            Some("NVIDIA_NIM_API_KEY")
+        );
+        assert_eq!(
+            config.routes["edge"].base_url.as_deref(),
+            Some("https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1")
+        );
+        assert_eq!(config.routes["foundry"].provider.name(), "azure");
+        assert_eq!(config.pools["fast"].fallbacks, ["gemini"]);
+        assert_eq!(config.apps["master"].cache_ttl_seconds, 300);
+        let logging = config.logging.as_ref().unwrap();
+        assert!(!logging.content);
+        assert_eq!(logging.langfuse.as_ref().unwrap().project, "pk-lf-example");
+        assert!(logging.prometheus.is_some() && logging.slack.is_some());
+        assert!(logging.datadog.is_none());
+        assert!(notes.open["datadog"].0.contains("DD_API_KEY"));
+        let sso = config.sso.as_ref().unwrap();
+        assert_eq!(sso.issuer, "https://accounts.google.com");
+        assert!(sso.allowed_domains.contains("example.com"));
+        assert_eq!(
+            converted.secrets["GOOGLE_CLIENT_SECRET"],
+            "secret-for-google"
+        );
+        assert!(!converted.config.to_string().contains("secret-for-google"));
     }
 
     fn rows(value: Value) -> Vec<Fields> {

@@ -246,6 +246,27 @@ def openai_limits(name):
     return number(context[1]), number(output[1]), bool(re.search(r"^\*\*Latest\*\*", page, re.M))
 
 
+def openai_snapshot(name):
+    """The dated name that `name` stands for today."""
+    dated = re.search(r"^- Default snapshot: `(\S+)`", fetch_optional(f"{OPENAI}models/{name}.md"), re.M)
+    return dated[1] if dated else name
+
+
+def openai_embeddings(page):
+    """{model: (the longest input, price)}. A request can carry many inputs of that length."""
+    lengths = {}
+    for cells in markdown_rows(fetch(OPENAI + "guides/embeddings.md")):
+        if cells[0].startswith("text-embedding-") and cells[-1].isdigit():
+            lengths[cells[0]] = int(cells[-1])
+    found = {}
+    for name, price in re.findall(r"^\| Embedding \| (\S+) \| (\$[0-9.]+) \|", page, re.M):
+        need(name in lengths, f"no limits for {name}")
+        # The dearest counts, should another table list a cheaper one.
+        found[name] = (lengths[name], max(micros(price), found.get(name, (0, 0))[1]))
+    need("text-embedding-3-small" in found, "OpenAI's embedding prices moved")
+    return found
+
+
 def openai_rates(table):
     """{model: (prices, long-context prices or None)}"""
     rates = {}
@@ -362,6 +383,18 @@ def openai():
     limits = dict(zip(rows, ThreadPoolExecutor(8).map(openai_limits, rows)))
     models = {name: model(*limits[name][:2], rows[name]) for name in rows if limits[name]}
     latest = [name for name in models if limits[name][2]]
+    for name in list(models):
+        models.setdefault(openai_snapshot(name), models[name])
+    for name, (longest, price) in openai_embeddings(page).items():
+        embedding(models, name, longest, price)
+    # One table holds the models outside the main line.
+    for name, *cells in re.findall(
+        r"^\| (?:ChatGPT|Codex) \| (\S+) \| (\$[0-9.]+) \| (\$[0-9.]+) \| (\$[0-9.]+) \| - \| - \|", page, re.M
+    ):
+        about = openai_limits(name)
+        if about and name not in models:
+            rates = dict(zip(["input", "output", "cache_read"], map(micros, cells)))
+            models[name] = model(*about[:2], prices(rates, None, None, fee))
     need(latest, "OpenAI's model pages no longer mark the latest models")
     return {**models, **openai_images(page), **openai_audio(page)}, latest
 
@@ -579,7 +612,33 @@ def azure(today):
             if timeline and timeline[0][0] == today:
                 changes = [{"from": first, "prices": table} for first, table in timeline[1:]]
                 models[name + suffix] = model(*limits[name][:2], timeline[0][1], changes)
+    longest = openai_embeddings(fetch(OPENAI + "pricing.md"))
+    for region, suffix, kinds in [
+        ("eastus2", "", {"glbl"}),
+        ("eastus2", ":data-zone-us", {"dz", "datazone"}),
+        ("swedencentral", ":data-zone-eu", {"dz", "datazone"}),
+    ]:
+        for name, value in azure_embeddings(region, kinds).items():
+            embedding(models, name + suffix, longest[name][0], value)
+    need("text-embedding-3-small" in models, "Azure's embedding prices moved")
     return models, []
+
+
+def azure_embeddings(region, kinds):
+    query = f"serviceName eq 'Foundry Models' and armRegionName eq '{region}' and contains(meterName,'embedding')"
+    page = json.loads(fetch(AZURE + "?" + urllib.parse.urlencode({"$filter": query})))
+    need(not page["NextPageLink"], "Azure lists more embedding prices than one page")
+    found = {}
+    for item in page["Items"]:
+        words = item["meterName"].lower().replace("-", " ")
+        parts = re.fullmatch(r"(?:text )?embedding (ada|3 small|3 large) (\w+)(?: new)? tokens", words)
+        if not parts or parts[2] not in kinds or item["type"] != "Consumption" or item["currencyCode"] != "USD":
+            continue
+        unit = {"1K": 1_000, "1M": 1_000_000}[item["unitOfMeasure"]]
+        value = round(Decimal(str(item["retailPrice"])) * 1_000_000 * 1_000_000 / unit)
+        name = "text-embedding-" + {"ada": "ada-002"}.get(parts[1], parts[1].replace(" ", "-"))
+        found[name] = max(value, found.get(name, 0))
+    return found
 
 
 # Amazon Bedrock

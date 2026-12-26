@@ -1,13 +1,38 @@
 {
  "format": 2,
- "published": "2026-12-26T05:34:42Z",
- "revised": "2026-12-26T05:34:42Z",
+ "published": "2026-12-26T06:05:13Z",
+ "revised": "2026-12-26T06:05:13Z",
  "providers": {
   "openai": {
    "source": "https://developers.openai.com/api/docs/pricing",
    "checked": "2026-12-26",
    "models": {
+    "chat-latest": {
+     "context_tokens": 400000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 5000000,
+      "output_micros_per_million": 30000000,
+      "cache_read_micros_per_million": 500000,
+      "web_search_micros_per_call": 10000
+     }
+    },
     "gpt-4.1": {
+     "context_tokens": 1047576,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 2000000,
+      "output_micros_per_million": 8000000,
+      "cache_read_micros_per_million": 500000,
+      "web_search_micros_per_call": 10000,
+      "batch": {
+       "input_micros_per_million": 1000000,
+       "output_micros_per_million": 4000000,
+       "web_search_micros_per_call": 10000
+      }
+     }
+    },
+    "gpt-4.1-2025-04-14": {
      "context_tokens": 1047576,
      "max_output_tokens": 32768,
      "prices": {
@@ -37,6 +62,21 @@
       }
      }
     },
+    "gpt-4.1-mini-2025-04-14": {
+     "context_tokens": 1047576,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 400000,
+      "output_micros_per_million": 1600000,
+      "cache_read_micros_per_million": 100000,
+      "web_search_micros_per_call": 10000,
+      "batch": {
+       "input_micros_per_million": 200000,
+       "output_micros_per_million": 800000,
+       "web_search_micros_per_call": 10000
+      }
+     }
+    },
     "gpt-4o": {
      "context_tokens": 128000,
      "max_output_tokens": 16384,
@@ -52,7 +92,37 @@
       }
      }
     },
+    "gpt-4o-2024-08-06": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 10000000,
+      "cache_read_micros_per_million": 1250000,
+      "web_search_micros_per_call": 10000,
+      "batch": {
+       "input_micros_per_million": 1250000,
+       "output_micros_per_million": 5000000,
+       "web_search_micros_per_call": 10000
+      }
+     }
+    },
     "gpt-4o-mini": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 150000,
+      "output_micros_per_million": 600000,
+      "cache_read_micros_per_million": 75000,
+      "web_search_micros_per_call": 10000,
+      "batch": {
+       "input_micros_per_million": 75000,
+       "output_micros_per_million": 300000,
+       "web_search_micros_per_call": 10000
+      }
+     }
+    },
+    "gpt-4o-mini-2024-07-18": {
      "context_tokens": 128000,
      "max_output_tokens": 16384,
      "prices": {
@@ -124,7 +194,39 @@
       }
      }
     },
+    "gpt-5.1-2025-11-13": {
+     "context_tokens": 400000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 1250000,
+      "output_micros_per_million": 10000000,
+      "cache_read_micros_per_million": 125000,
+      "web_search_micros_per_call": 10000,
+      "batch": {
+       "input_micros_per_million": 625000,
+       "output_micros_per_million": 5000000,
+       "cache_read_micros_per_million": 62500,
+       "web_search_micros_per_call": 10000
+      }
+     }
+    },
     "gpt-5.2": {
+     "context_tokens": 400000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 1750000,
+      "output_micros_per_million": 14000000,
+      "cache_read_micros_per_million": 175000,
+      "web_search_micros_per_call": 10000,
+      "batch": {
+       "input_micros_per_million": 875000,
+       "output_micros_per_million": 7000000,
+       "cache_read_micros_per_million": 87500,
+       "web_search_micros_per_call": 10000
+      }
+     }
+    },
+    "gpt-5.2-2025-12-11": {
      "context_tokens": 400000,
      "max_output_tokens": 128000,
      "prices": {
@@ -154,7 +256,59 @@
       }
      }
     },
+    "gpt-5.2-pro-2025-12-11": {
+     "context_tokens": 400000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 21000000,
+      "output_micros_per_million": 168000000,
+      "web_search_micros_per_call": 10000,
+      "batch": {
+       "input_micros_per_million": 10500000,
+       "output_micros_per_million": 84000000,
+       "web_search_micros_per_call": 10000
+      }
+     }
+    },
+    "gpt-5.3-codex": {
+     "context_tokens": 400000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 1750000,
+      "output_micros_per_million": 14000000,
+      "cache_read_micros_per_million": 175000,
+      "web_search_micros_per_call": 10000
+     }
+    },
     "gpt-5.4": {
+     "context_tokens": 1050000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 15000000,
+      "cache_read_micros_per_million": 250000,
+      "web_search_micros_per_call": 10000,
+      "long_context": {
+       "above_input_tokens": 272000,
+       "input_micros_per_million": 5000000,
+       "output_micros_per_million": 22500000,
+       "cache_read_micros_per_million": 500000
+      },
+      "batch": {
+       "input_micros_per_million": 1250000,
+       "output_micros_per_million": 7500000,
+       "cache_read_micros_per_million": 130000,
+       "web_search_micros_per_call": 10000,
+       "long_context": {
+        "above_input_tokens": 272000,
+        "input_micros_per_million": 2500000,
+        "output_micros_per_million": 11250000,
+        "cache_read_micros_per_million": 250000
+       }
+      }
+     }
+    },
+    "gpt-5.4-2026-03-05": {
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
@@ -198,6 +352,22 @@
       }
      }
     },
+    "gpt-5.4-mini-2026-03-17": {
+     "context_tokens": 400000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 750000,
+      "output_micros_per_million": 4500000,
+      "cache_read_micros_per_million": 75000,
+      "web_search_micros_per_call": 10000,
+      "batch": {
+       "input_micros_per_million": 375000,
+       "output_micros_per_million": 2250000,
+       "cache_read_micros_per_million": 37500,
+       "web_search_micros_per_call": 10000
+      }
+     }
+    },
     "gpt-5.4-nano": {
      "context_tokens": 400000,
      "max_output_tokens": 128000,
@@ -214,7 +384,47 @@
       }
      }
     },
+    "gpt-5.4-nano-2026-03-17": {
+     "context_tokens": 400000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 200000,
+      "output_micros_per_million": 1250000,
+      "cache_read_micros_per_million": 20000,
+      "web_search_micros_per_call": 10000,
+      "batch": {
+       "input_micros_per_million": 100000,
+       "output_micros_per_million": 625000,
+       "cache_read_micros_per_million": 10000,
+       "web_search_micros_per_call": 10000
+      }
+     }
+    },
     "gpt-5.4-pro": {
+     "context_tokens": 1050000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 30000000,
+      "output_micros_per_million": 180000000,
+      "web_search_micros_per_call": 10000,
+      "long_context": {
+       "above_input_tokens": 272000,
+       "input_micros_per_million": 60000000,
+       "output_micros_per_million": 270000000
+      },
+      "batch": {
+       "input_micros_per_million": 15000000,
+       "output_micros_per_million": 90000000,
+       "web_search_micros_per_call": 10000,
+       "long_context": {
+        "above_input_tokens": 272000,
+        "input_micros_per_million": 30000000,
+        "output_micros_per_million": 135000000
+       }
+      }
+     }
+    },
+    "gpt-5.4-pro-2026-03-05": {
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
@@ -266,7 +476,59 @@
       }
      }
     },
+    "gpt-5.5-2026-04-23": {
+     "context_tokens": 1050000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 5000000,
+      "output_micros_per_million": 30000000,
+      "cache_read_micros_per_million": 500000,
+      "web_search_micros_per_call": 10000,
+      "long_context": {
+       "above_input_tokens": 272000,
+       "input_micros_per_million": 10000000,
+       "output_micros_per_million": 45000000,
+       "cache_read_micros_per_million": 1000000
+      },
+      "batch": {
+       "input_micros_per_million": 2500000,
+       "output_micros_per_million": 15000000,
+       "cache_read_micros_per_million": 250000,
+       "web_search_micros_per_call": 10000,
+       "long_context": {
+        "above_input_tokens": 272000,
+        "input_micros_per_million": 5000000,
+        "output_micros_per_million": 22500000,
+        "cache_read_micros_per_million": 500000
+       }
+      }
+     }
+    },
     "gpt-5.5-pro": {
+     "context_tokens": 1050000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 30000000,
+      "output_micros_per_million": 180000000,
+      "web_search_micros_per_call": 10000,
+      "long_context": {
+       "above_input_tokens": 272000,
+       "input_micros_per_million": 60000000,
+       "output_micros_per_million": 270000000
+      },
+      "batch": {
+       "input_micros_per_million": 15000000,
+       "output_micros_per_million": 90000000,
+       "web_search_micros_per_call": 10000,
+       "long_context": {
+        "above_input_tokens": 272000,
+        "input_micros_per_million": 60000000,
+        "output_micros_per_million": 270000000
+       }
+      }
+     }
+    },
+    "gpt-5.5-pro-2026-04-23": {
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
@@ -837,6 +1099,30 @@
       "media": {
        "audio_micros_per_hour": 270000
       }
+     }
+    },
+    "text-embedding-3-large": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 130000,
+      "output_micros_per_million": 130000
+     }
+    },
+    "text-embedding-3-small": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "text-embedding-ada-002": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 100000
      }
     },
     "tts-1": {
@@ -2615,6 +2901,78 @@
        "cache_read_micros_per_million": 880000,
        "cache_write_micros_per_million": 22000000
       }
+     }
+    },
+    "text-embedding-3-large": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 130000,
+      "output_micros_per_million": 130000
+     }
+    },
+    "text-embedding-3-large:data-zone-eu": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 143000,
+      "output_micros_per_million": 143000
+     }
+    },
+    "text-embedding-3-large:data-zone-us": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 143000,
+      "output_micros_per_million": 143000
+     }
+    },
+    "text-embedding-3-small": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "text-embedding-3-small:data-zone-eu": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 22000,
+      "output_micros_per_million": 22000
+     }
+    },
+    "text-embedding-3-small:data-zone-us": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 22000,
+      "output_micros_per_million": 22000
+     }
+    },
+    "text-embedding-ada-002": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 100000
+     }
+    },
+    "text-embedding-ada-002:data-zone-eu": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 110000,
+      "output_micros_per_million": 110000
+     }
+    },
+    "text-embedding-ada-002:data-zone-us": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 110000,
+      "output_micros_per_million": 110000
      }
     }
    }
@@ -4546,9 +4904,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 50000,
-      "output_micros_per_million": 240000,
-      "cache_read_micros_per_million": 18000
+      "input_micros_per_million": 130000,
+      "output_micros_per_million": 590000,
+      "cache_read_micros_per_million": 2000
      }
     },
     "deepseek/deepseek-v4.1-flash-1017": {
@@ -9592,10 +9950,10 @@
     },
     "Qwen/Qwen3-14B:deepinfra": {
      "context_tokens": 40960,
-     "max_output_tokens": 16384,
+     "max_output_tokens": 36864,
      "prices": {
-      "input_micros_per_million": 120000,
-      "output_micros_per_million": 240000
+      "input_micros_per_million": 180000,
+      "output_micros_per_million": 360000
      }
     },
     "Qwen/Qwen3-14B:nextbit": {
@@ -10149,15 +10507,6 @@
       "output_micros_per_million": 50000
      }
     },
-    "XiaomiMiMo/MiMo-V2.6-Flash-MOPD:featherless-ai": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 500000,
-      "output_micros_per_million": 1000000,
-      "cache_read_micros_per_million": 50000
-     }
-    },
     "XiaomiMiMo/MiMo-V2.6-Flash-RL:deepinfra": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
@@ -10409,6 +10758,15 @@
       "cache_read_micros_per_million": 18000
      }
     },
+    "deepseek-ai/DeepSeek-V4-Flash:ornn": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 75000,
+      "output_micros_per_million": 150000,
+      "cache_read_micros_per_million": 15000
+     }
+    },
     "deepseek-ai/DeepSeek-V4-Flash:parasail": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
@@ -10463,6 +10821,15 @@
       "cache_read_micros_per_million": 44000
      }
     },
+    "deepseek-ai/DeepSeek-V4-Pro-0813:ornn": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 800000,
+      "output_micros_per_million": 2400000,
+      "cache_read_micros_per_million": 45000
+     }
+    },
     "deepseek-ai/DeepSeek-V4-Pro-0813:parasail": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
@@ -10508,6 +10875,15 @@
       "cache_read_micros_per_million": 100000
      }
     },
+    "deepseek-ai/DeepSeek-V4-Pro:ornn": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 900000,
+      "output_micros_per_million": 1700000,
+      "cache_read_micros_per_million": 90000
+     }
+    },
     "deepseek-ai/DeepSeek-V4-Pro:relace": {
      "context_tokens": 1048576,
      "max_output_tokens": 393216,
@@ -10515,6 +10891,15 @@
       "input_micros_per_million": 890000,
       "output_micros_per_million": 1506900,
       "cache_read_micros_per_million": 200000
+     }
+    },
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017:anyscale": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 144000,
+      "output_micros_per_million": 576000,
+      "cache_read_micros_per_million": 2880
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:baseten": {
@@ -11119,6 +11504,15 @@
       "cache_read_micros_per_million": 600
      }
     },
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214:tenstorrent": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 393211,
+     "prices": {
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 30000
+     }
+    },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:together": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
@@ -11225,6 +11619,15 @@
       "input_micros_per_million": 300000,
       "output_micros_per_million": 1200000,
       "cache_read_micros_per_million": 30000
+     }
+    },
+    "deepseek-ai/DeepSeek-V4.1-Flash:ornn": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 420000,
+      "cache_read_micros_per_million": 5000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash:parasail": {
@@ -11827,6 +12230,14 @@
       "cache_read_micros_per_million": 150000
      }
     },
+    "microsoft/phi-4:deepinfra": {
+     "context_tokens": 16384,
+     "max_output_tokens": 14745,
+     "prices": {
+      "input_micros_per_million": 70000,
+      "output_micros_per_million": 140000
+     }
+    },
     "mistralai/Mistral-Large-4-1T-A52B:mistral": {
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
@@ -12285,6 +12696,15 @@
       "input_micros_per_million": 3000000,
       "output_micros_per_million": 15000000,
       "cache_read_micros_per_million": 300000
+     }
+    },
+    "moonshotai/Kimi-K3:sail-research": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 345000,
+      "output_micros_per_million": 16580000,
+      "cache_read_micros_per_million": 172500
      }
     },
     "moonshotai/Kimi-K3:together": {
@@ -13552,18 +13972,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 1350000,
-      "output_micros_per_million": 4200000,
-      "cache_read_micros_per_million": 210000
+      "input_micros_per_million": 1150000,
+      "output_micros_per_million": 4100000,
+      "cache_read_micros_per_million": 185000
      }
     },
     "zai-org/GLM-5.4:inworld": {
      "context_tokens": 1048576,
      "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 1400000,
-      "output_micros_per_million": 4400000,
-      "cache_read_micros_per_million": 260000
+      "input_micros_per_million": 1200000,
+      "output_micros_per_million": 4000000,
+      "cache_read_micros_per_million": 220000
      }
     },
     "zai-org/GLM-5.4:mistral": {
