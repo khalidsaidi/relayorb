@@ -97,8 +97,9 @@ impl Live {
             Some(known) => known.clone(),
             None => {
                 let mut fresh = Credentials::load(file, client)?;
-                for settings in batches::unsettled(ledger)? {
-                    // Without its key, the batch keeps what it holds, and the log says why.
+                for settings in batches::still_needed(ledger)? {
+                    // Their routes may be gone. Without its key, a batch keeps what it holds, and the
+                    // log says why.
                     let _ = fresh.add(&settings, client);
                 }
                 fresh

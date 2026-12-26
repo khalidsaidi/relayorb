@@ -627,7 +627,7 @@ async fn a_batch_is_held_in_full_and_settles_after_a_restart() {
     // Starting again charges requests that were cut off, and not a running batch.
     gateway.ledger.recover().unwrap();
     // It needs its key, also when its route is gone.
-    let running = batches::unsettled(&gateway.ledger).unwrap();
+    let running = batches::still_needed(&gateway.ledger).unwrap();
     assert_eq!(running[0].key_variable(), Some("PROVIDER"));
     let (url, again) = serve(&gateway.config, &gateway.ledger).await;
     let again = Harness {
@@ -676,7 +676,8 @@ async fn a_batch_is_held_in_full_and_settles_after_a_restart() {
     let usage = again.settled(520).usage.unwrap();
     assert_eq!((usage.input, usage.output), (1_000, 10));
     assert_eq!(again.ledger.totals("app").unwrap().held_micros, 0);
-    assert!(batches::unsettled(&again.ledger).unwrap().is_empty());
+    // Its files are still at the provider, which needs the same key.
+    assert_eq!(batches::still_needed(&again.ledger).unwrap().len(), 1);
 
     // Its results belong to the same key.
     let (_, batch) = again.get("/v1/batches/batch_1", "app-key").await;

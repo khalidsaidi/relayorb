@@ -629,8 +629,10 @@ async fn run_request(
 
     let cache_slot = cache_slot(&caller, api, &headers, &value);
     if let Some(slot) = &cache_slot {
-        if let Some(entry) = state.cache.get(&slot.key) {
-            return serve_cached(&state, watch, api, &caller, entry).await;
+        // An answer from a route that was removed since then isn't used.
+        let kept = state.cache.get(&slot.key);
+        if let Some(entry) = kept.filter(|entry| config.routes.contains_key(&entry.route)) {
+            return serve_cached(&state, config, watch, api, &caller, entry).await;
         }
     }
 
@@ -893,12 +895,12 @@ fn cannot_use(config: &Config, app: &App, model: &str) -> String {
 /// Answers from memory. The request still counts toward the rate limit, and costs nothing.
 async fn serve_cached(
     state: &Gateway,
+    config: &Config,
     watch: &Watch,
     api: Api,
     caller: &Caller,
     entry: cache::Entry,
 ) -> Response {
-    let config = state.config();
     let Some(route) = config.routes.get(&entry.route) else {
         return internal(api);
     };

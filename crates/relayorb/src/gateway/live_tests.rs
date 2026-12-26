@@ -80,6 +80,26 @@ async fn routes_and_pools_work_as_soon_as_they_are_added() {
 }
 
 #[tokio::test]
+async fn answers_of_a_removed_route_are_not_kept() {
+    let app = json!({"allowed_routes":["*"],"requests_per_minute":1000,"cache_ttl_seconds":60});
+    let routes = [("main", "openai", "good", json!({}))];
+    let gateway = Harness::start_with(json!({}), app, &routes).await;
+    let added = route(&gateway, json!({}));
+    gateway.admin("PUT", "routes/added", added).await;
+    let pool = |name: &str| json!({"routes":{name:1}});
+    gateway.admin("PUT", "pools/team", pool("added")).await;
+    gateway.chat("team").await;
+    let cached = |answer: &reqwest::Response| answer.headers().contains_key("x-relayorb-cache");
+    assert!(cached(&gateway.chat("team").await));
+
+    gateway.admin("PUT", "pools/team", pool("main")).await;
+    let removed = gateway.admin("DELETE", "routes/added", json!({})).await;
+    assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
+    let answer = gateway.chat("team").await;
+    assert!(answer.status() == StatusCode::OK && !cached(&answer));
+}
+
+#[tokio::test]
 async fn the_dashboard_cannot_send_other_secrets_away_or_change_the_file() {
     let gateway = start(json!({})).await;
     let elsewhere = |variable: &str| {

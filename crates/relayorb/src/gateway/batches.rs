@@ -904,10 +904,12 @@ async fn due(state: &Gateway, now: i64) -> Result<Vec<Batch>> {
     .await
 }
 
-/// How the batches that still run reach their providers. Their routes may be gone.
-pub fn unsettled(ledger: &Ledger) -> Result<Vec<RouteSettings>> {
+/// How the batches that still run, and the files that are still there, reach their providers. Their
+/// routes may be gone.
+pub fn still_needed(ledger: &Ledger) -> Result<Vec<RouteSettings>> {
     ledger.read(|db: &mut Db| {
-        let sql = "SELECT DISTINCT settings FROM gateway_batches WHERE settled_ms IS NULL";
+        let sql = "SELECT settings FROM gateway_batches WHERE settled_ms IS NULL
+                   UNION SELECT settings FROM gateway_files";
         let rows = db.query(sql, args![])?;
         rows.iter()
             .map(|row| Ok(serde_json::from_str(&row.get::<String>(0)?)?))
