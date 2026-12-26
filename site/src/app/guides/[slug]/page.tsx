@@ -76,7 +76,7 @@ export default async function GuidePage({ params }: Props) {
 
         <article>
           <h1 className="mt-4 text-3xl leading-tight font-semibold sm:text-5xl">{guide.h1}</h1>
-          <p className="mt-2 text-sm text-slate-500">
+          <p className="mt-2 text-sm text-slate-400">
             Updated <time dateTime={guide.updated}>{guide.updated}</time>
           </p>
           <p className="mt-6 text-lg text-slate-300">{guide.intro}</p>
@@ -120,6 +120,7 @@ export default async function GuidePage({ params }: Props) {
               <TrackedLink
                 href={links.releases}
                 variant="link"
+                className="underline underline-offset-4"
                 eventName="outbound_click"
                 eventParams={{ destination: "github_releases", location: `guide_${guide.slug}` }}
               >

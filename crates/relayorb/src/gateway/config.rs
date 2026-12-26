@@ -1,20 +1,32 @@
-use std::{collections::BTreeMap, env, fs, net::SocketAddr, path::Path};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    net::SocketAddr,
+    path::Path,
+    sync::{PoisonError, RwLock},
+};
 
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::prices::Listing;
+use super::{
+    media::{MediaPrices, MediaUnits},
+    observe::settings::Logging,
+    prices::Listing,
+    providers::{self, Named},
+    sso::Sso,
+};
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
     Openai,
     Anthropic,
     Azure,
     Bedrock,
     Vertex,
+    Named(&'static Named),
 }
 
 impl Provider {
@@ -25,6 +37,7 @@ impl Provider {
             Self::Azure => "azure",
             Self::Bedrock => "bedrock",
             Self::Vertex => "vertex",
+            Self::Named(named) => named.name,
         }
     }
 }
@@ -45,6 +58,50 @@ pub enum Api {
     Messages,
     /// The search endpoint Codex calls outside a model response. OpenAI doesn't document it.
     Search,
+    Images,
+    ImageEdits,
+    Speech,
+    Transcriptions,
+    Translations,
+    /// Cohere's first version of the endpoint, which Jina and others copied.
+    Rerank,
+    RerankV2,
+}
+
+impl Api {
+    /// Whether requests are priced by `media` rather than as text.
+    pub fn is_media(self) -> bool {
+        match self {
+            Self::Chat | Self::Responses | Self::Embeddings | Self::Messages | Self::Search => {
+                false
+            }
+            Self::Images
+            | Self::ImageEdits
+            | Self::Speech
+            | Self::Transcriptions
+            | Self::Translations
+            | Self::Rerank
+            | Self::RerankV2 => true,
+        }
+    }
+}
+
+impl Api {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Responses => "responses",
+            Self::Embeddings => "embeddings",
+            Self::Messages => "messages",
+            Self::Search => "search",
+            Self::Images => "images",
+            Self::ImageEdits => "image_edits",
+            Self::Speech => "speech",
+            Self::Transcriptions => "transcriptions",
+            Self::Translations => "translations",
+            Self::Rerank | Self::RerankV2 => "rerank",
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -64,11 +121,17 @@ pub struct Config {
     /// Another place to fetch the price list from, such as an internal mirror.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_list_url: Option<String>,
-    #[serde(default)]
+    /// Lets people sign in to the dashboard with an OpenID Connect provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sso: Option<Sso>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, App>,
     pub routes: BTreeMap<String, RouteSettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pools: BTreeMap<String, Pool>,
+    /// Tells other tools what the gateway did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logging: Option<Logging>,
 }
 
 fn enabled() -> bool {
@@ -86,17 +149,33 @@ pub fn local_address() -> SocketAddr {
 pub struct App {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_env: Option<String>,
+    /// Names of routes and pools. A name may end in `*` to allow all that start the same.
     pub allowed_routes: Vec<String>,
-    pub requests_per_minute: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_per_minute: Option<u32>,
     /// Lifetime budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_micros: Option<i64>,
     /// Budget for each UTC day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_budget_micros: Option<i64>,
+    /// Budget for each week, from Monday in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly_budget_micros: Option<i64>,
     /// Budget for each UTC calendar month.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_budget_micros: Option<i64>,
+    /// Refuses requests once those that finished in the last 60 seconds used this many tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_minute: Option<u64>,
+    /// Requests that may run at the same time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_requests: Option<u32>,
+    /// The team and the user whose limits this key's requests must also fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     /// Serves repeated identical requests from memory for this long. Zero turns it off.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cache_ttl_seconds: u32,
@@ -122,7 +201,8 @@ pub struct RouteSettings {
     pub provider: Provider,
     /// The provider's model ID. For Azure this is the deployment name.
     pub model: String,
-    /// Optional only for `base_url` servers without a credential, and for cloud credentials.
+    /// The variable with the key. Without it, a provider's own servers get its usual one, and
+    /// other servers none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_env: Option<String>,
     /// Another server that speaks this provider's API. OpenAI-style URLs include `/v1`.
@@ -135,12 +215,21 @@ pub struct RouteSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// Extra attempts on this route after a temporary provider failure.
-    #[serde(default = "default_retries")]
+    #[serde(
+        default = "default_retries",
+        skip_serializing_if = "is_default_retries"
+    )]
     pub retries: u32,
     /// How long a failing route is tried last instead of first.
-    #[serde(default = "default_cooldown")]
+    #[serde(
+        default = "default_cooldown",
+        skip_serializing_if = "is_default_cooldown"
+    )]
     pub cooldown_seconds: u32,
-    /// Routes to try, in order, once this one is exhausted.
+    /// How long to wait for an answer to begin before giving up on this route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u32>,
+    /// Routes to try, in order, once this one is exhausted or if the prompt is too long for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<String>,
     /// The entry in the price list to use, when `model` isn't its name there. Azure needs this.
@@ -152,7 +241,10 @@ pub struct RouteSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
     /// The most hosted web searches one request may run.
-    #[serde(default = "default_web_searches")]
+    #[serde(
+        default = "default_web_searches",
+        skip_serializing_if = "is_default_web_searches"
+    )]
     pub max_web_searches: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prices: Option<Prices>,
@@ -199,12 +291,16 @@ impl Route {
         }
     }
 
+    /// What the config says, without anything from the price list.
+    pub fn settings(&self) -> &RouteSettings {
+        &self.settings
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.context_tokens > 0
-                && self.max_output_tokens > 0
-                && self.max_output_tokens <= self.context_tokens,
-            "invalid token limits"
+            self.prices
+                .allow_limits(self.context_tokens, self.max_output_tokens),
+            "invalid token limits, or a missing price for text input or output"
         );
         ensure!(
             !self.cache_prompt
@@ -213,15 +309,21 @@ impl Route {
                     && self.prices.cache_write_micros_per_million.is_some()),
             "cache_prompt requires Claude cache read and write prices"
         );
-        let compatible = matches!(self.provider, Provider::Openai | Provider::Anthropic)
-            && self.base_url.is_some();
+        let compatible = match self.provider {
+            Provider::Openai | Provider::Anthropic => self.base_url.is_some(),
+            // Some give a model away.
+            Provider::Named(_) => true,
+            _ => false,
+        };
         self.prices.validate(compatible)?;
-        self.prices.reserve(Demand {
+        let most = Demand {
             input_tokens: self.context_tokens,
             output_tokens: self.max_output_tokens,
             cache: CacheWrites::OneHour,
             web_searches: self.max_web_searches,
-        })?;
+            media: MediaUnits::default(),
+        };
+        self.prices.reserve(most.priced_by(&self.prices))?;
         Ok(())
     }
 
@@ -232,6 +334,18 @@ impl Route {
             && (self.first_party()
                 || (self.listing.is_none() && self.prices.web_search_micros_per_call.is_some()))
     }
+}
+
+fn is_default_retries(value: &u32) -> bool {
+    *value == default_retries()
+}
+
+fn is_default_cooldown(value: &u32) -> bool {
+    *value == default_cooldown()
+}
+
+fn is_default_web_searches(value: &u32) -> bool {
+    *value == default_web_searches()
 }
 
 fn default_retries() -> u32 {
@@ -249,19 +363,46 @@ fn default_web_searches() -> u32 {
 impl RouteSettings {
     pub fn wire(&self) -> Wire {
         match self.provider {
-            Provider::Openai | Provider::Azure => Wire::Openai,
+            Provider::Openai | Provider::Azure | Provider::Named(_) => Wire::Openai,
             Provider::Anthropic | Provider::Bedrock => Wire::Anthropic,
             Provider::Vertex if self.model.starts_with("claude") => Wire::Anthropic,
             Provider::Vertex => Wire::Openai,
         }
     }
 
+    /// The host in `base_url`.
+    pub fn custom_host(&self) -> Option<String> {
+        let url = reqwest::Url::parse(self.base_url.as_deref()?).ok()?;
+        url.host_str().map(str::to_owned)
+    }
+
+    pub fn named(&self) -> Option<&'static Named> {
+        match self.provider {
+            Provider::Named(named) => Some(named),
+            _ => None,
+        }
+    }
+
+    /// A server on the user's own hardware.
+    pub fn is_local(&self) -> bool {
+        self.named().is_some_and(Named::is_local)
+    }
+
+    /// The variable with this route's key. The usual one is only for the provider's own servers.
+    pub fn key_variable(&self) -> Option<&str> {
+        self.key_env.as_deref().or_else(|| {
+            let own = self
+                .custom_host()
+                .is_none_or(|host| self.named().is_some_and(|named| named.has_host(&host)));
+            self.provider.usual_key().filter(|_| own)
+        })
+    }
+
     pub fn on_openrouter(&self) -> bool {
-        self.base_url
-            .as_deref()
-            .and_then(|base| reqwest::Url::parse(base).ok())
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
+        self.provider.name() == "openrouter"
+            || self
+                .custom_host()
+                .is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
     }
 
     /// Whether requests go to OpenAI's or Anthropic's own API.
@@ -273,7 +414,7 @@ impl RouteSettings {
     /// listed platforms reached 250 tokens per second when measured in December 2026. Servers
     /// behind a custom URL can be much faster.
     pub fn hidden_tokens_per_second(&self) -> u64 {
-        if self.base_url.is_none() || self.provider == Provider::Azure {
+        if self.base_url.is_none() && self.named().is_none() || self.provider == Provider::Azure {
             500
         } else {
             3_000
@@ -285,10 +426,56 @@ impl RouteSettings {
             Api::Chat => true,
             Api::Messages => self.wire() == Wire::Anthropic,
             Api::Search => self.provider == Provider::Openai && self.first_party(),
-            Api::Responses | Api::Embeddings => {
-                matches!(self.provider, Provider::Openai | Provider::Azure)
-            }
+            Api::Responses if self.provider == Provider::Azure => super::translate::is_openai(self),
+            Api::Responses | Api::Embeddings => match self.provider {
+                Provider::Openai | Provider::Azure => true,
+                Provider::Named(named) if api == Api::Responses => named.responses,
+                Provider::Named(named) => named.embeddings,
+                _ => false,
+            },
+            // A provider without the endpoint answers so, for free. Only media prices open these.
+            Api::Images
+            | Api::ImageEdits
+            | Api::Speech
+            | Api::Transcriptions
+            | Api::Translations => matches!(
+                self.provider,
+                Provider::Openai | Provider::Azure | Provider::Named(_)
+            ),
+            // OpenAI and Azure OpenAI have no such endpoint.
+            Api::Rerank | Api::RerankV2 => match self.provider {
+                Provider::Openai => !self.first_party(),
+                Provider::Named(_) => true,
+                _ => false,
+            },
         }
+    }
+
+    /// Where the OpenAI-style paths of this route start.
+    pub fn openai_root(&self) -> String {
+        let base = self.base_url.as_deref().unwrap_or(match self.provider {
+            Provider::Azure => "",
+            Provider::Named(named) => named.base_url,
+            _ => "https://api.openai.com/v1",
+        });
+        let base = base.trim_end_matches('/');
+        if self.provider == Provider::Azure && !base.ends_with("/v1") {
+            format!("{base}/openai/v1")
+        } else {
+            base.to_owned()
+        }
+    }
+
+    /// Cohere has its own path for each version, next to the one for OpenAI's SDKs.
+    fn rerank_endpoint(&self, version: &str) -> String {
+        let root = self.openai_root();
+        let cohere = reqwest::Url::parse(&root).ok().and_then(|url| {
+            let host = url.host_str()?;
+            ["api.cohere.com", "api.cohere.ai"]
+                .contains(&host)
+                .then(|| format!("https://{host}/{version}/rerank"))
+        });
+        cohere.unwrap_or_else(|| format!("{root}/rerank"))
     }
 
     pub fn endpoint(&self, api: Api, stream: bool) -> String {
@@ -300,30 +487,25 @@ impl RouteSettings {
             Api::Responses => "/responses",
             Api::Embeddings => "/embeddings",
             Api::Search => "/alpha/search",
+            Api::Images => "/images/generations",
+            Api::ImageEdits => "/images/edits",
+            Api::Speech => "/audio/speech",
+            Api::Transcriptions => "/audio/transcriptions",
+            Api::Translations => "/audio/translations",
+            Api::Rerank => return self.rerank_endpoint("v1"),
+            Api::RerankV2 => return self.rerank_endpoint("v2"),
             Api::Chat | Api::Messages => "/chat/completions",
         };
         let region = self.region.as_deref().unwrap_or("global");
         match self.provider {
-            Provider::Openai => {
-                format!(
-                    "{}{openai_path}",
-                    base.unwrap_or("https://api.openai.com/v1")
-                )
+            Provider::Openai | Provider::Azure | Provider::Named(_) => {
+                format!("{}{openai_path}", self.openai_root())
             }
             Provider::Anthropic => {
                 format!(
                     "{}/v1/messages",
                     base.unwrap_or("https://api.anthropic.com")
                 )
-            }
-            Provider::Azure => {
-                let base = base.unwrap_or_default();
-                let version = if base.ends_with("/v1") {
-                    ""
-                } else {
-                    "/openai/v1"
-                };
-                format!("{base}{version}{openai_path}")
             }
             Provider::Bedrock => {
                 let host = format!("https://bedrock-runtime.{region}.amazonaws.com");
@@ -377,11 +559,28 @@ impl RouteSettings {
             })
         };
         match self.provider {
-            Provider::Openai | Provider::Anthropic => {
+            Provider::Openai | Provider::Anthropic => {}
+            Provider::Named(named) => {
                 ensure!(
-                    self.key_env.is_some() || self.base_url.is_some(),
-                    "key_env is required"
+                    self.base_url.is_some() || !named.base_url.is_empty(),
+                    "{} needs a base_url with your account ID, such as \
+                     https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1",
+                    named.name
                 );
+                if named.is_local() {
+                    // It would be billed as free.
+                    let host = self.custom_host();
+                    if let Some(name) = host.as_deref().and_then(providers::hosted_at) {
+                        bail!("that base_url belongs to the provider {name}");
+                    }
+                } else {
+                    ensure!(
+                        self.key_variable().is_some(),
+                        "set key_env, because {} is only sent to {}'s own servers",
+                        named.key.unwrap_or_default(),
+                        named.title
+                    );
+                }
             }
             Provider::Azure => ensure!(
                 self.key_env.is_some() && self.base_url.is_some(),
@@ -436,8 +635,8 @@ impl RouteSettings {
             "base_url must contain only a scheme, host, port and path"
         );
         let local = is_loopback(&url);
-        let sends_credential =
-            self.key_env.is_some() || matches!(self.provider, Provider::Bedrock | Provider::Vertex);
+        let sends_credential = self.key_variable().is_some()
+            || matches!(self.provider, Provider::Bedrock | Provider::Vertex);
         ensure!(
             url.scheme() == "https" || (url.scheme() == "http" && (local || !sends_credential)),
             "base_url must use https when it sends a key to another machine"
@@ -446,7 +645,7 @@ impl RouteSettings {
     }
 }
 
-fn is_loopback(url: &reqwest::Url) -> bool {
+pub fn is_loopback(url: &reqwest::Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     host == "localhost"
         || host
@@ -470,6 +669,8 @@ pub struct Demand {
     pub output_tokens: u32,
     pub cache: CacheWrites,
     pub web_searches: u32,
+    /// The most of everything that isn't text.
+    pub media: MediaUnits,
 }
 
 /// Input tokens to allow for the results of one hosted search.
@@ -487,12 +688,36 @@ impl Demand {
         u64::from(self.input_tokens) * (searches + 1)
             + SEARCH_RESULT_TOKENS * searches * (searches + 1) / 2
     }
+
+    /// Without the text that `prices` has no rate for, which requests are refused for.
+    pub fn priced_by(self, prices: &Prices) -> Self {
+        let kept = |tokens, rate| if rate == UNSET { 0 } else { tokens };
+        Self {
+            input_tokens: kept(self.input_tokens, prices.input_micros_per_million),
+            output_tokens: kept(self.output_tokens, prices.output_micros_per_million),
+            ..self
+        }
+    }
+}
+
+/// Stands for a text price that was left out. Nothing it would apply to is ever admitted.
+const UNSET: i64 = i64::MIN;
+
+fn unset() -> i64 {
+    UNSET
+}
+
+fn is_unset(price: &i64) -> bool {
+    *price == UNSET
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prices {
+    /// Models that take or make no text leave out the price of what they don't have.
+    #[serde(default = "unset", skip_serializing_if = "is_unset")]
     pub input_micros_per_million: i64,
+    #[serde(default = "unset", skip_serializing_if = "is_unset")]
     pub output_micros_per_million: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_micros_per_million: Option<i64>,
@@ -506,6 +731,12 @@ pub struct Prices {
     /// Rates for the whole request once its input passes a threshold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_context: Option<Box<LongContext>>,
+    /// Images, audio and reranking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<Box<MediaPrices>>,
+    /// What requests in a batch cost instead. Without it they cost the same as others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<Box<Prices>>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -531,9 +762,96 @@ pub struct Usage {
     pub cache_write_1h: u64,
     pub output: u64,
     pub web_searches: u64,
+    #[serde(skip_serializing_if = "MediaUnits::is_empty")]
+    pub media: MediaUnits,
+}
+
+/// What a key, a user, a team or the whole gateway may use. Unset means unlimited.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_micros: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_budget_micros: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weekly_budget_micros: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monthly_budget_micros: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requests_per_minute: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_per_minute: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel_requests: Option<u32>,
+}
+
+impl Limits {
+    pub fn budgets(&self) -> [Option<i64>; 4] {
+        [
+            self.budget_micros,
+            self.daily_budget_micros,
+            self.weekly_budget_micros,
+            self.monthly_budget_micros,
+        ]
+    }
+
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+
+    /// Zero would refuse everything, which is what revoking is for.
+    pub fn are_valid(&self) -> bool {
+        self.budgets().iter().flatten().all(|budget| *budget > 0)
+            && self.requests_per_minute != Some(0)
+            && self.tokens_per_minute != Some(0)
+            && self.parallel_requests != Some(0)
+    }
+}
+
+impl App {
+    pub fn set_limits(&mut self, limits: &Limits) {
+        self.budget_micros = limits.budget_micros;
+        self.daily_budget_micros = limits.daily_budget_micros;
+        self.weekly_budget_micros = limits.weekly_budget_micros;
+        self.monthly_budget_micros = limits.monthly_budget_micros;
+        self.requests_per_minute = limits.requests_per_minute;
+        self.tokens_per_minute = limits.tokens_per_minute;
+        self.parallel_requests = limits.parallel_requests;
+    }
+
+    pub fn limits(&self) -> Limits {
+        Limits {
+            budget_micros: self.budget_micros,
+            daily_budget_micros: self.daily_budget_micros,
+            weekly_budget_micros: self.weekly_budget_micros,
+            monthly_budget_micros: self.monthly_budget_micros,
+            requests_per_minute: self.requests_per_minute,
+            tokens_per_minute: self.tokens_per_minute,
+            parallel_requests: self.parallel_requests,
+        }
+    }
 }
 
 impl Usage {
+    pub fn total_tokens(self) -> u64 {
+        self.total_input()
+            .saturating_add(self.output)
+            .saturating_add(self.media.tokens())
+    }
+
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            input: self.input.saturating_add(other.input),
+            cache_read: self.cache_read.saturating_add(other.cache_read),
+            cache_write: self.cache_write.saturating_add(other.cache_write),
+            cache_write_1h: self.cache_write_1h.saturating_add(other.cache_write_1h),
+            output: self.output.saturating_add(other.output),
+            web_searches: self.web_searches.saturating_add(other.web_searches),
+            media: self.media.plus(other.media),
+        }
+    }
+
     pub fn total_input(&self) -> u64 {
         self.input
             .saturating_add(self.cache_read)
@@ -562,11 +880,11 @@ impl Rates {
         write: Option<i64>,
         write_1h: Option<i64>,
     ) -> Self {
-        let input = i128::from(input);
+        let input = i128::from(input.max(0));
         let cache_write = write.map_or((input * 5 + 3) / 4, i128::from);
         Self {
             input,
-            output: output.into(),
+            output: output.max(0).into(),
             cache_read: read.map_or(input, i128::from),
             cache_write,
             cache_write_1h: write_1h.map_or((input * 2).max(cache_write), i128::from),
@@ -593,7 +911,7 @@ impl Rates {
     }
 }
 
-fn dollars(micros: i64) -> String {
+pub fn dollars(micros: i64) -> String {
     let text = format!("{:.6}", micros as f64 / 1_000_000.0);
     let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
     format!("${whole}.{:0<2}", fraction.trim_end_matches('0'))
@@ -601,7 +919,7 @@ fn dollars(micros: i64) -> String {
 
 impl Prices {
     /// One price for input, output and every kind of caching.
-    fn flat(micros_per_million: i64) -> Self {
+    pub fn flat(micros_per_million: i64) -> Self {
         Self {
             input_micros_per_million: micros_per_million,
             output_micros_per_million: micros_per_million,
@@ -610,6 +928,8 @@ impl Prices {
             cache_write_1h_micros_per_million: Some(micros_per_million),
             web_search_micros_per_call: None,
             long_context: None,
+            media: None,
+            batch: None,
         }
     }
 
@@ -650,6 +970,11 @@ impl Prices {
                 })
                 .collect::<Vec<_>>()
         };
+        let nothing = MediaPrices::default();
+        let media = |prices: &Self| prices.media.as_deref().unwrap_or(&nothing).clone();
+        let others = media(self).moved_beyond(&media(other), factor)
+            || (self.batch.is_some() || other.batch.is_some())
+                && self.in_batch().moved_beyond(other.in_batch(), factor);
         let factor = i128::from(factor);
         let far = |was: i128, now: i128| now > was * factor;
         // A first cache price is usually far below the input price, so only a rise counts then.
@@ -668,7 +993,12 @@ impl Prices {
         });
         let (was, now) = (self.search_fee(), other.search_fee());
         let search = far(was.into(), now.into()) || far(now.into(), was.into());
-        tokens || threshold || search
+        tokens || threshold || search || others
+    }
+
+    /// What the same request costs in a batch.
+    pub fn in_batch(&self) -> &Self {
+        self.batch.as_deref().unwrap_or(self)
     }
 
     fn standard(&self) -> Rates {
@@ -726,7 +1056,7 @@ impl Prices {
             )
         };
         let highest = |tables: &[Table]| -> Table {
-            let mut most = (0, 0, [0; 3]);
+            let mut most = (UNSET, UNSET, [0; 3]);
             let mut set = [false; 3];
             for (input, output, cached) in tables {
                 let rates = Rates::new(*input, *output, cached[0], cached[1], cached[2]);
@@ -778,6 +1108,12 @@ impl Prices {
                 .or(other.web_search_micros_per_call)
                 .map(|_| self.search_fee().max(other.search_fee())),
             long_context,
+            media: match (&self.media, &other.media) {
+                (Some(one), Some(two)) => Some(Box::new(one.higher(two))),
+                (one, two) => one.clone().or_else(|| two.clone()),
+            },
+            batch: (self.batch.is_some() || other.batch.is_some())
+                .then(|| Box::new(self.in_batch().higher(other.in_batch()))),
         }
     }
 
@@ -786,8 +1122,8 @@ impl Prices {
         let rates = |prices: &Self| {
             let long = prices.long_context.as_deref();
             [
-                ("input", Some(prices.input_micros_per_million)),
-                ("output", Some(prices.output_micros_per_million)),
+                ("input", prices.input_rate()),
+                ("output", prices.output_rate()),
                 ("cache read", prices.cache_read_micros_per_million),
                 ("cache write", prices.cache_write_micros_per_million),
                 ("long cache write", prices.cache_write_1h_micros_per_million),
@@ -836,14 +1172,60 @@ impl Prices {
                 ));
             }
         }
+        let nothing = MediaPrices::default();
+        let media = |prices: &Self| prices.media.as_deref().unwrap_or(&nothing).labeled();
+        let (before, after) = (media(self), media(now));
+        for label in before
+            .keys()
+            .chain(after.keys().filter(|label| !before.contains_key(*label)))
+        {
+            let (was, now) = (before.get(label), after.get(label));
+            if was != now {
+                let shown =
+                    |value: Option<&String>| value.map_or("none", String::as_str).to_owned();
+                changed.push(format!("{label} from {} to {}", shown(was), shown(now)));
+            }
+        }
+        if self.batch.is_some() || now.batch.is_some() {
+            let batch = self.in_batch().differences(now.in_batch());
+            changed.extend(batch.into_iter().map(|change| format!("batch {change}")));
+        }
         changed
+    }
+
+    /// Whether token limits suit these prices. Only text requests need them, and only text output
+    /// needs the second.
+    pub fn allow_limits(&self, context: u32, output: u32) -> bool {
+        output <= context
+            && context > 0
+            && self.input_rate().is_some()
+            && (output > 0) == self.need_output_limit()
+            || self.media.is_some() && output <= context
+    }
+
+    pub fn need_output_limit(&self) -> bool {
+        self.media.is_none() && self.output_rate().is_some()
+    }
+
+    pub fn has_output(&self) -> bool {
+        self.output_rate().is_some()
+    }
+
+    fn input_rate(&self) -> Option<i64> {
+        Some(self.input_micros_per_million).filter(|rate| *rate != UNSET)
+    }
+
+    fn output_rate(&self) -> Option<i64> {
+        Some(self.output_micros_per_million).filter(|rate| *rate != UNSET)
     }
 
     /// The token prices in dollars per million, for people.
     pub fn describe(&self) -> String {
-        let table = |input, output, read: Option<i64>, write: Option<i64>, hour: Option<i64>| {
-            let mut text = format!("{} input  {} output", dollars(input), dollars(output));
+        let table = |input: Option<i64>, output: Option<i64>, read, write, hour| {
+            let mut text = String::new();
             for (rate, label) in [
+                (input, "input"),
+                (output, "output"),
                 (read, "cache read"),
                 (write, "cache write"),
                 (hour, "long cache write"),
@@ -852,20 +1234,24 @@ impl Prices {
                     text += &format!("  {} {label}", dollars(rate));
                 }
             }
-            text
+            text.trim_start().to_owned()
         };
+        let mut lines = Vec::new();
         let mut text = table(
-            self.input_micros_per_million,
-            self.output_micros_per_million,
+            self.input_rate(),
+            self.output_rate(),
             self.cache_read_micros_per_million,
             self.cache_write_micros_per_million,
             self.cache_write_1h_micros_per_million,
-        ) + "  per million tokens";
+        );
+        if !text.is_empty() {
+            text += "  per million tokens";
+        }
         if let Some(long) = &self.long_context {
             text += &format!("\n  Above {} input tokens  ", long.above_input_tokens);
             text += &table(
-                long.input_micros_per_million,
-                long.output_micros_per_million,
+                Some(long.input_micros_per_million),
+                Some(long.output_micros_per_million),
                 long.cache_read_micros_per_million,
                 long.cache_write_micros_per_million,
                 long.cache_write_1h_micros_per_million,
@@ -874,7 +1260,15 @@ impl Prices {
         if let Some(fee) = self.web_search_micros_per_call {
             text += &format!("\n  {} per web search", dollars(fee));
         }
-        text
+        lines.extend(Some(text).filter(|text| !text.is_empty()));
+        if let Some(media) = &self.media {
+            let labeled = media.labeled().into_iter();
+            lines.extend(labeled.map(|(label, value)| format!("{value} {label}")));
+        }
+        if let Some(batch) = &self.batch {
+            lines.push(format!("In a batch  {}", batch.describe()));
+        }
+        lines.join("\n  ")
     }
 
     /// What a search costs, also when the price isn't set.
@@ -884,8 +1278,38 @@ impl Prices {
 
     pub fn validate(&self, allow_free: bool) -> Result<()> {
         let floor = i128::from(!allow_free);
+        let set = |price: i64| price != UNSET;
+        let short = Rates {
+            input: if set(self.input_micros_per_million) {
+                self.input_micros_per_million.into()
+            } else {
+                floor
+            },
+            output: if set(self.output_micros_per_million) {
+                self.output_micros_per_million.into()
+            } else {
+                floor
+            },
+            ..self.standard()
+        };
         ensure!(
-            self.standard().valid(floor)
+            set(self.input_micros_per_million)
+                || set(self.output_micros_per_million)
+                || self.media.is_some(),
+            "set the price of at least one thing"
+        );
+        if let Some(media) = &self.media {
+            media.validate(allow_free)?;
+        }
+        if let Some(batch) = &self.batch {
+            ensure!(
+                batch.batch.is_none(),
+                "batch prices can't have batch prices"
+            );
+            batch.validate(allow_free).context("batch prices")?;
+        }
+        ensure!(
+            short.valid(floor)
                 && self.long(u64::MAX).is_none_or(|rates| rates.valid(floor))
                 && self.search_fee() >= 0,
             "token prices must be positive for input and output and nonnegative for cache"
@@ -895,36 +1319,96 @@ impl Prices {
 
     /// The highest cost of a request.
     pub fn reserve(&self, demand: Demand) -> Result<i64> {
+        micros(self.exact_reserve(demand)?)
+    }
+
+    /// In millionths of a micro, so that a batch can be added up before it's rounded.
+    pub fn exact_reserve(&self, demand: Demand) -> Result<i128> {
         let input = demand.total_input();
+        self.covers(input, demand.output_tokens.into())?;
+        let media = self.media_cost(demand.media)?;
         let price = |rates: Rates| {
             i128::from(input) * rates.input_ceiling(demand.cache)
                 + i128::from(demand.output_tokens) * rates.output
         };
         let tokens = price(self.standard()).max(self.long(input).map_or(0, price));
-        micros(
-            tokens,
-            i128::from(demand.web_searches) * i128::from(self.search_fee()),
-        )
+        let searches = i128::from(demand.web_searches) * i128::from(self.search_fee());
+        Ok(tokens + media + searches * 1_000_000)
+    }
+
+    /// Refuses text that has no price here.
+    fn covers(&self, input: u64, output: u64) -> Result<()> {
+        ensure!(
+            input == 0 || self.input_rate().is_some(),
+            "this route has no price for text input"
+        );
+        ensure!(
+            output == 0 || self.output_rate().is_some(),
+            "this route has no price for text output"
+        );
+        Ok(())
+    }
+
+    /// In millionths of a micro.
+    fn media_cost(&self, units: MediaUnits) -> Result<i128> {
+        match &self.media {
+            Some(media) => media.cost(units),
+            None if units.is_empty() => Ok(0),
+            None => MediaPrices::default().cost(units),
+        }
     }
 
     pub fn cost(&self, usage: Usage) -> Result<i64> {
+        micros(self.exact_cost(usage)?)
+    }
+
+    /// In millionths of a micro.
+    pub fn exact_cost(&self, usage: Usage) -> Result<i128> {
+        self.covers(usage.total_input(), usage.output)?;
+        let media = self.media_cost(usage.media)?;
         let rates = self
             .long(usage.total_input())
             .unwrap_or_else(|| self.standard());
-        micros(
-            i128::from(usage.input) * rates.input
-                + i128::from(usage.output) * rates.output
-                + i128::from(usage.cache_read) * rates.cache_read
-                + i128::from(usage.cache_write) * rates.cache_write
-                + i128::from(usage.cache_write_1h) * rates.cache_write_1h,
-            i128::from(usage.web_searches) * i128::from(self.search_fee()),
-        )
+        let searches = i128::from(usage.web_searches) * i128::from(self.search_fee());
+        Ok(i128::from(usage.input) * rates.input
+            + i128::from(usage.output) * rates.output
+            + i128::from(usage.cache_read) * rates.cache_read
+            + i128::from(usage.cache_write) * rates.cache_write
+            + i128::from(usage.cache_write_1h) * rates.cache_write_1h
+            + media
+            + searches * 1_000_000)
     }
 }
 
-fn micros(token_total: i128, fees: i128) -> Result<i64> {
-    i64::try_from((token_total + 999_999) / 1_000_000 + fees)
-        .context("token prices exceed the ledger range")
+/// Rounds millionths of a micro up to what the ledger holds.
+pub fn micros(exact: i128) -> Result<i64> {
+    i64::try_from((exact + 999_999) / 1_000_000).context("token prices exceed the ledger range")
+}
+
+/// Whether a list of names, some of which may end in `*`, includes this one.
+pub fn includes(allowed: &[String], name: &str) -> bool {
+    allowed.iter().any(|allowed| {
+        allowed == name
+            || allowed
+                .strip_suffix('*')
+                .is_some_and(|start| name.starts_with(start))
+    })
+}
+
+/// The part of a name that the `*` in a pattern stands for.
+pub fn matched<'a>(pattern: &str, name: &'a str) -> Option<&'a str> {
+    let (start, end) = pattern.split_once('*')?;
+    let part = name.strip_prefix(start)?.strip_suffix(end)?;
+    (!part.is_empty()).then_some(part)
+}
+
+/// The names that two such lists have in common.
+pub fn common(one: &[String], other: &[String]) -> Vec<String> {
+    let both = one.iter().filter(|name| includes(other, name));
+    let narrower = other
+        .iter()
+        .filter(|name| !one.contains(name) && includes(one, name));
+    both.chain(narrower).cloned().collect()
 }
 
 /// The routes that may serve a request, before cooldowns are considered.
@@ -948,17 +1432,28 @@ impl Config {
     fn parse(path: &Path) -> Result<Self> {
         let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
         serde_json::from_slice(&bytes).map_err(|err| {
-            anyhow!(
-                "invalid gateway config at line {}, column {}",
-                err.line(),
-                err.column()
-            )
+            // A value of the wrong type is left out, because it could be a key.
+            let (line, column, text) = (err.line(), err.column(), err.to_string());
+            let reason = if text.starts_with("invalid") && err.is_data() {
+                "a value has the wrong type"
+            } else {
+                text.split(" at line ").next().unwrap_or_default()
+            };
+            anyhow!("{} line {line}, column {column}: {reason}", path.display())
         })
     }
 
     /// Reads a config with the command line's address in place of its own.
     pub fn read_with(path: &Path, listen: Option<SocketAddr>, allow_remote: bool) -> Result<Self> {
+        // The default name, for commands that go with `relayorb start`.
+        let usual = super::start::usual_config();
+        let path = if path == Path::new("relayorb.json") && !path.exists() && usual.exists() {
+            &usual
+        } else {
+            path
+        };
         let mut config = Self::parse(path)?;
+        load_variables(path)?;
         config.listen = listen.unwrap_or(config.listen);
         config.allow_remote |= allow_remote;
         config.validate()?;
@@ -970,7 +1465,16 @@ impl Config {
             self.listen.ip().is_loopback() || self.allow_remote,
             "listen must be a local loopback address unless allow_remote is true"
         );
-        ensure!(!self.routes.is_empty(), "configure at least one route");
+        ensure!(
+            !self.routes.is_empty() || self.admin_key_env.is_some() || self.sso.is_some(),
+            "configure at least one route, or set admin_key_env to add them in the dashboard"
+        );
+        if let Some(sso) = &self.sso {
+            sso.validate()?;
+        }
+        if let Some(logging) = &self.logging {
+            logging.validate()?;
+        }
         if let Some(url) = &self.price_list_url {
             let url = reqwest::Url::parse(url).context("price_list_url is not a valid URL")?;
             ensure!(
@@ -983,52 +1487,8 @@ impl Config {
                 "price_list_url must not contain a password or a query"
             );
         }
-        for (name, route) in &self.routes {
-            ensure!(
-                !name.trim().is_empty()
-                    && !route.model.trim().is_empty()
-                    && route.key_env.as_ref().is_none_or(|name| !name.is_empty()),
-                "route {name} has a missing model or credential variable"
-            );
-            route
-                .validate_connection()
-                .with_context(|| format!("route {name}"))?;
-            ensure!(route.retries <= 5, "route {name} allows at most 5 retries");
-            ensure!(
-                route.max_web_searches <= 50,
-                "route {name} allows at most 50 web searches"
-            );
-            // Mistakes in values set by hand stop the gateway from starting. A model without a
-            // known price only turns off its own route.
-            let hand_set = Route::new(
-                route.clone(),
-                route.context_tokens.unwrap_or(u32::MAX),
-                route.max_output_tokens.unwrap_or(1),
-                route.prices.clone().unwrap_or_else(|| Prices::flat(1)),
-                None,
-            );
-            hand_set
-                .validate()
-                .with_context(|| format!("route {name}"))?;
-            self.validate_fallbacks(&format!("route {name}"), &route.fallbacks, |fallback| {
-                fallback == name
-            })?;
-        }
-        for (name, pool) in &self.pools {
-            ensure!(
-                !name.trim().is_empty() && !self.routes.contains_key(name),
-                "pool {name} needs a name that no route uses"
-            );
-            ensure!(
-                !pool.routes.is_empty()
-                    && pool.routes.iter().all(|(route, weight)| {
-                        self.routes.contains_key(route) && (1..=1_000_000).contains(weight)
-                    }),
-                "pool {name} needs known routes with weights of at least 1"
-            );
-            self.validate_fallbacks(&format!("pool {name}"), &pool.fallbacks, |fallback| {
-                pool.routes.contains_key(fallback)
-            })?;
+        for name in self.routes.keys().chain(self.pools.keys()) {
+            self.check(name)?;
         }
         for (name, app) in &self.apps {
             ensure!(
@@ -1040,6 +1500,96 @@ impl Config {
         Ok(())
     }
 
+    /// Checks the route or pool with this name.
+    pub fn check(&self, name: &String) -> Result<()> {
+        if let Some(route) = self.routes.get(name) {
+            ensure!(
+                !name.trim().is_empty()
+                    && !route.model.trim().is_empty()
+                    && route.key_env.as_ref().is_none_or(|name| !name.is_empty()),
+                "route {name} has a missing model or credential variable"
+            );
+            route
+                .validate_connection()
+                .with_context(|| format!("route {name}"))?;
+            ensure!(route.retries <= 5, "route {name} allows at most 5 retries");
+            ensure!(
+                route
+                    .timeout_seconds
+                    .is_none_or(|limit| (1..=3_600).contains(&limit)),
+                "route {name} needs a timeout_seconds from 1 to 3600"
+            );
+            ensure!(
+                route.max_web_searches <= 50,
+                "route {name} allows at most 50 web searches"
+            );
+            // Mistakes in values set by hand stop the gateway from starting. A model without a
+            // known price only turns off its own route.
+            let prices = route.prices.clone().unwrap_or_else(|| Prices::flat(1));
+            let output = u32::from(prices.need_output_limit());
+            let hand_set = Route::new(
+                route.clone(),
+                route.context_tokens.unwrap_or(u32::MAX),
+                route.max_output_tokens.unwrap_or(output),
+                prices,
+                None,
+            );
+            hand_set
+                .validate()
+                .with_context(|| format!("route {name}"))?;
+            self.validate_fallbacks(&format!("route {name}"), &route.fallbacks, |fallback| {
+                fallback == name
+            })?;
+            if name.contains('*') || route.model.contains('*') {
+                ensure!(
+                    name.matches('*').count() == 1 && route.model.matches('*').count() == 1,
+                    "route {name} needs one * in its name and one in its model"
+                );
+                ensure!(
+                    !route.is_local()
+                        && matches!(
+                            route.provider,
+                            Provider::Openai | Provider::Anthropic | Provider::Named(_)
+                        )
+                        && route.custom_host().is_none_or(|_| route.named().is_some())
+                        && route.prices.is_none()
+                        && route.price_as.is_none(),
+                    "route {name} stands for the models in the price list, which works only with \
+                     a provider's own servers and listed prices; add a route for each model instead"
+                );
+            }
+        }
+        if let Some(pool) = self.pools.get(name) {
+            ensure!(
+                !name.trim().is_empty() && !self.routes.contains_key(name),
+                "pool {name} needs a name that no route uses"
+            );
+            ensure!(
+                !pool.routes.is_empty()
+                    && pool.routes.iter().all(|(route, weight)| {
+                        self.has_route(route) && (1..=1_000_000).contains(weight)
+                    }),
+                "pool {name} needs known routes with weights of at least 1"
+            );
+            self.validate_fallbacks(&format!("pool {name}"), &pool.fallbacks, |fallback| {
+                pool.routes.contains_key(fallback)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether a route has this name, or a pattern such as `openai/*` that covers it.
+    pub fn has_route(&self, name: &str) -> bool {
+        if name.contains('*') {
+            return false;
+        }
+        self.routes.contains_key(name)
+            || self
+                .routes
+                .keys()
+                .any(|route| route.contains('*') && matched(route, name).is_some())
+    }
+
     fn validate_fallbacks(
         &self,
         owner: &str,
@@ -1049,7 +1599,7 @@ impl Config {
         for (index, fallback) in fallbacks.iter().enumerate() {
             ensure!(
                 !own(fallback)
-                    && self.routes.contains_key(fallback)
+                    && self.has_route(fallback)
                     && !fallbacks[..index].contains(fallback),
                 "{owner} has an unknown, repeated or self-referencing fallback {fallback}"
             );
@@ -1059,35 +1609,35 @@ impl Config {
 
     /// Checks the limits and routes of an app from the config file or a key made at runtime.
     pub fn validate_app(&self, name: &str, app: &App) -> Result<()> {
-        let budgets = [
-            app.budget_micros,
-            app.daily_budget_micros,
-            app.monthly_budget_micros,
-        ];
+        let limits = app.limits();
         ensure!(
-            app.requests_per_minute > 0
-                && budgets.iter().flatten().all(|budget| *budget > 0)
+            limits.are_valid()
                 && !app.allowed_routes.is_empty()
-                && app.allowed_routes.iter().all(|route| {
-                    self.routes.contains_key(route) || self.pools.contains_key(route)
-                }),
+                && self.unknown_route(&app.allowed_routes).is_none(),
             "app {name} has invalid limits or unknown allowed routes"
         );
+        // A key made at runtime may lean on the budget of its team or user instead.
         ensure!(
-            budgets.iter().any(Option::is_some),
-            "app {name} needs a lifetime, daily or monthly budget"
+            app.key_env.is_none() || limits.budgets().iter().any(Option::is_some),
+            "app {name} needs a lifetime, daily, weekly or monthly budget"
+        );
+        ensure!(
+            app.key_env.is_none() || (app.team.is_none() && app.user.is_none()),
+            "app {name} is in the config, so it can't belong to a team or user; make a key with \
+             `relayorb gateway key create` instead"
         );
         ensure!(
             app.cache_ttl_seconds <= 86_400,
             "app {name} can cache responses for at most a day"
         );
-        for route_name in &app.allowed_routes {
+        // A key made at runtime simply doesn't use a fallback that it isn't allowed.
+        for route_name in app.allowed_routes.iter().filter(|_| app.key_env.is_some()) {
             let Some(route) = self.routes.get(route_name) else {
                 continue;
             };
             for fallback in &route.fallbacks {
                 ensure!(
-                    app.allowed_routes.contains(fallback),
+                    includes(&app.allowed_routes, fallback),
                     "app {name} allows route {route_name} but not its fallback {fallback}"
                 );
             }
@@ -1095,11 +1645,39 @@ impl Config {
         Ok(())
     }
 
+    /// The first name that no route or pool has.
+    pub fn unknown_route<'a>(&self, names: &'a [String]) -> Option<&'a String> {
+        names.iter().find(|name| {
+            !name.ends_with('*') && !self.has_route(name) && !self.pools.contains_key(*name)
+        })
+    }
+
+    /// The pools and routes that these names stand for, in order.
+    pub fn granted<'a>(&'a self, allowed: &'a [String]) -> impl Iterator<Item = &'a String> {
+        allowed.iter().flat_map(|name| {
+            let start = name.strip_suffix('*');
+            let matching = start.into_iter().flat_map(|start| {
+                self.pools
+                    .keys()
+                    .chain(self.routes.keys())
+                    .filter(move |name| name.starts_with(start))
+            });
+            start.is_none().then_some(name).into_iter().chain(matching)
+        })
+    }
+
     /// Finds an allowed pool or route by alias, or else by model name. The first listed match
     /// wins a shared model name, and a model name never stands in for a route that isn't allowed.
     pub fn target<'a>(&'a self, app: &'a App, name: &str) -> Option<Target<'a>> {
-        let by_alias = app.allowed_routes.iter().find(|alias| *alias == name);
-        if by_alias.is_none() && self.routes.contains_key(name) {
+        let (pool, route) = (
+            self.pools.get_key_value(name),
+            self.routes.get_key_value(name),
+        );
+        let by_alias = pool
+            .map(|(name, _)| name)
+            .or(route.map(|(name, _)| name))
+            .filter(|_| includes(&app.allowed_routes, name));
+        if by_alias.is_none() && route.is_some() {
             return None;
         }
         let serves = |alias: &&String| {
@@ -1114,7 +1692,7 @@ impl Config {
                     .get(*alias)
                     .is_some_and(|pool| pool.routes.keys().any(model))
         };
-        let alias = by_alias.or_else(|| app.allowed_routes.iter().find(serves))?;
+        let alias = by_alias.or_else(|| self.granted(&app.allowed_routes).find(serves))?;
         if let Some(pool) = self.pools.get(alias) {
             return Some(Target {
                 primary: pool
@@ -1134,19 +1712,68 @@ impl Config {
             fallbacks: route
                 .fallbacks
                 .iter()
-                .filter(|fallback| app.allowed_routes.contains(fallback))
+                .filter(|fallback| includes(&app.allowed_routes, fallback))
                 .map(String::as_str)
                 .collect(),
         })
     }
 }
 
-pub fn secret(variable: &str) -> Result<String> {
-    let value =
-        env::var(variable).with_context(|| format!("set the {variable} environment variable"))?;
+/// Variables from the file next to the config, such as `relayorb.env` for `relayorb.json`.
+static FROM_FILE: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
+
+pub fn load_variables(config: &Path) -> Result<()> {
+    let path = config.with_extension("env");
+    let text = match fs::read_to_string(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        text => text.with_context(|| format!("read {}", path.display()))?,
+    };
+    let variables = parse_variables(&text).with_context(|| path.display().to_string())?;
+    *FROM_FILE.write().unwrap_or_else(PoisonError::into_inner) = variables;
+    Ok(())
+}
+
+pub fn parse_variables(text: &str) -> Result<BTreeMap<String, String>> {
+    let mut variables = BTreeMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let (name, value) = line
+            .split_once('=')
+            .with_context(|| format!("line {} isn't NAME=value", index + 1))?;
+        // A comment can follow after a space.
+        let quoted = value.trim_start().starts_with(['"', '\'']);
+        let end = value.find(" #").filter(|_| !quoted);
+        let value = value[..end.unwrap_or(value.len())].trim();
+        let unquoted = ['"', '\'']
+            .iter()
+            .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote));
+        variables.insert(name.trim().to_owned(), unquoted.unwrap_or(value).to_owned());
+    }
+    Ok(variables)
+}
+
+/// A variable from the environment, or else from the file next to the config.
+pub fn variable(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .or_else(|| {
+            let file = FROM_FILE.read().unwrap_or_else(PoisonError::into_inner);
+            file.get(name).cloned()
+        })
+        .filter(|value| !value.is_empty())
+}
+
+pub fn secret(name: &str) -> Result<String> {
+    let value = variable(name).with_context(|| {
+        format!("{name} isn't set. Export it, or add {name}=… to the file next to the config that has the same name and ends in .env")
+    })?;
     ensure!(
-        !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_graphic()),
-        "{variable} must contain a nonempty ASCII key without spaces"
+        value.bytes().all(|byte| byte.is_ascii_graphic()),
+        "{name} must contain an ASCII key without spaces"
     );
     Ok(value)
 }

@@ -39,21 +39,19 @@ function Cell({ value }: { value: string }) {
     value === "pass" || /^\d+\/\d+/.test(value) && value.split(" ")[0].split("/")[0] === value.split(" ")[0].split("/")[1]
       ? "text-emerald-300"
       : value === "skipped" || value === "-" || value === "not live tested"
-        ? "text-slate-500"
+        ? "text-slate-400"
         : "text-rose-300";
   return <td className={`px-3 py-2 text-sm whitespace-nowrap ${tone}`}>{value}</td>;
 }
 
 function Table({ head, rows, keys, status = 0 }: { head: string[]; rows: Row[]; keys: string[]; status?: number }) {
   return (
-    <div className="mt-4 overflow-x-auto rounded-2xl border border-slate-700/70 bg-slate-950/70">
+    <div className="mt-4 overflow-x-auto rounded-lg border border-slate-700" tabIndex={0} role="region" aria-label={head.join(", ")}>
       <table className="w-full min-w-[36rem] text-left">
-        <thead className="border-b border-slate-800 text-xs tracking-wide text-slate-400 uppercase">
+        <thead className="border-b border-slate-800 text-sm text-white">
           <tr>
             {head.map(h => (
-              <th key={h} className="px-3 py-2 font-medium">
-                {h}
-              </th>
+              h ? <th key={h} className="px-3 py-2 font-medium">{h}</th> : <td key={h} />
             ))}
           </tr>
         </thead>
@@ -92,8 +90,9 @@ export default function TestingPage() {
         <section className="mt-10">
           <h2 className="text-2xl font-semibold">LLM gateway</h2>
           <p className="mt-3 max-w-3xl text-slate-300">
-            RelayOrb {results.gateway.version}, tested by hand with paid requests on {results.gateway.date}, on Linux
-            x64. The automated tests, which use mock providers, run on Linux, macOS and Windows for every change.
+            RelayOrb {results.gateway.version}, tested with real providers on {results.gateway.date}, on Linux x64. The
+            automated tests, which use stand-ins for the providers, run on Linux, macOS and Windows for every change. The
+            comparison with LiteLLM has <Link className="text-cyan-200 underline underline-offset-4" href="/litellm">its own page</Link>.
           </p>
           <Table
             head={["Test", "What was checked", "Result"]}
@@ -106,11 +105,11 @@ export default function TestingPage() {
         <h2 className="mt-14 text-3xl font-semibold">MCP recorder</h2>
         <p className="mt-4 max-w-3xl text-slate-300">
           RelayOrb {results.version}, tested {results.date} on {p.join(", ")}. The numbers below come from the{" "}
-          <a className="text-cyan-200" href="https://github.com/khalidsaidi/relayorb/tree/main/tests/compat">
+          <a className="text-cyan-200 underline underline-offset-4" href="https://github.com/khalidsaidi/relayorb/tree/main/tests/compat">
             compatibility suite
           </a>{" "}
           running on GitHub&apos;s machines.{" "}
-          <a className="text-cyan-200" href={results.run_url}>
+          <a className="text-cyan-200 underline underline-offset-4" href={results.run_url}>
             See the full CI logs
           </a>
           .
@@ -197,7 +196,7 @@ export default function TestingPage() {
         )}
 
         <section className="mt-12 grid gap-6 md:grid-cols-2">
-          <div className="rounded-2xl border border-slate-700/70 bg-slate-950/70 p-5">
+          <div className="rounded-lg border border-slate-700 p-5">
             <h3 className="text-xl font-semibold">Bugs this suite found</h3>
             <p className="mt-1 text-sm text-slate-400">All fixed.</p>
             <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-slate-300">
@@ -208,7 +207,7 @@ export default function TestingPage() {
               ))}
             </ul>
           </div>
-          <div className="rounded-2xl border border-slate-700/70 bg-slate-950/70 p-5">
+          <div className="rounded-lg border border-slate-700 p-5">
             <h3 className="text-xl font-semibold">Not tested yet</h3>
             <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-slate-300">
               {results.not_tested.map(x => (
@@ -222,7 +221,7 @@ export default function TestingPage() {
 
         <p className="mt-12 text-sm text-slate-400">
           Run it yourself: <code>python3 tests/compat/harness.py --relayorb target/release/relayorb</code>. Back to{" "}
-          <Link className="text-cyan-200" href="/docs">
+          <Link className="text-cyan-200 underline underline-offset-4" href="/docs">
             the docs
           </Link>
           .

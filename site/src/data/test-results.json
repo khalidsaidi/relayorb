@@ -1,68 +1,83 @@
 {
   "gateway": {
-    "version": "0.6.0",
-    "date": "2026-12-25",
+    "version": "1.0.0",
+    "date": "2026-12-26",
     "tests": [
       {
-        "test": "OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex",
-        "detail": "streamed and not streamed, with cache, long-context and web search rates; recorded cost compared with the usage the provider reported, at its published prices",
+        "test": "OpenAI, Anthropic, Azure OpenAI, Google Cloud Vertex AI, Cohere, DeepSeek, Google Gemini API, Groq, xAI",
+        "detail": "chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage",
         "result": "pass"
       },
       {
-        "test": "Claude Code 2.1.358, default model",
-        "detail": "on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request",
+        "test": "Images, speech, transcription, reranking, embeddings and batches",
+        "detail": "with OpenAI, Gemini, Groq and Cohere, each where it has the API",
         "result": "pass"
       },
       {
-        "test": "Codex 0.179.0, default model",
-        "detail": "on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request",
+        "test": "Claude Code",
+        "detail": "tool calls and streaming on models from Anthropic, OpenAI, Gemini and DeepSeek, and web search on Claude",
         "result": "pass"
       },
       {
-        "test": "Prices refreshed while 50 workers spent a $0.10 budget",
-        "detail": "1,036 paid requests, 3 refreshes; spent plus reserved peaked at $0.099998, and each request settled at the price it was reserved at",
+        "test": "Codex",
+        "detail": "tool calls, streaming and web search on OpenAI models, and tool calls on Claude",
         "result": "pass"
       },
       {
-        "test": "Killed with 29 requests in flight",
+        "test": "Official OpenAI and Anthropic SDKs",
+        "detail": "10 checks on each of three imported LiteLLM configurations, with the clients' old keys",
+        "result": "pass"
+      },
+      {
+        "test": "Killed with requests in flight",
         "detail": "the restarted gateway counted all of them against the budget",
         "result": "pass"
       },
       {
-        "test": "Pool with one broken route",
-        "detail": "12 of 12 requests answered by the working routes",
+        "test": "Upgrade from v0.5 and v0.6",
+        "detail": "opened their configurations and ledgers, and the old versions could open them again",
         "result": "pass"
-      },
-      {
-        "test": "Docker image",
-        "detail": "started from quickstart and listed its prices; CI also creates and revokes a key",
-        "result": "pass"
-      },
-      {
-        "test": "Upgrade from v0.5.0",
-        "detail": "opened a v0.5.0 config and ledger, kept its totals and hand-set prices, and served from them",
-        "result": "pass"
-      },
-      {
-        "test": "Bedrock",
-        "detail": "no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server",
-        "result": "not live tested"
       },
       {
         "test": "Claude on Vertex",
-        "detail": "the test project had no quota for Claude; checked against a mock server",
+        "detail": "the test project had no quota for it",
+        "result": "not live tested"
+      },
+      {
+        "test": "Azure files and batches, Groq speech",
+        "detail": "the Azure test resource had no deployment for them, and Groq asks the account owner to accept terms first",
+        "result": "not live tested"
+      },
+      {
+        "test": "Amazon Bedrock",
+        "detail": "no working AWS account was available. Signing is checked against AWS\u2019s own test vector",
+        "result": "not live tested"
+      },
+      {
+        "test": "Alibaba Cloud Model Studio, Baseten, Cerebras, Cloudflare Workers AI, DeepInfra, Fireworks AI, Friendli, Hugging Face Inference Providers, Inception, MiniMax, Moonshot AI (Kimi), Novita AI, Perplexity, SambaNova, StepFun, Together AI, Vercel AI Gateway, Z.ai",
+        "detail": "no account was available. Its server was reached and refused a wrong key, as expected",
+        "result": "not live tested"
+      },
+      {
+        "test": "llama.cpp, LM Studio, Ollama, vLLM",
+        "detail": "no server with a model was running. Automated tests use a stand-in",
+        "result": "not live tested"
+      },
+      {
+        "test": "Mistral",
+        "detail": "the account needs a paid plan",
         "result": "not live tested"
       },
       {
         "test": "OpenRouter",
-        "detail": "no account was available; it uses the same code as Groq",
+        "detail": "no account was available",
         "result": "not live tested"
       }
     ]
   },
-  "version": "0.6.0",
+  "version": "1.0.0",
   "date": "2026-12-26",
-  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51867200597",
+  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51924788330",
   "platforms": [
     "Linux x64",
     "Linux arm64",
@@ -85,7 +100,7 @@
       "macOS x64 (Rosetta)": "10/10",
       "Windows x64": "9/9 (1 skipped)"
     },
-    "npm package (npx, 0.5.0)": {
+    "npm package (npx, 0.6.0)": {
       "Linux x64": "2/2",
       "Linux arm64": "2/2",
       "macOS arm64": "2/2",
@@ -205,7 +220,7 @@
   "stress": [
     {
       "test": "large_payload",
-      "detail": "5 MB response relayed, recorded, and replayed intact (0.11s through the proxy)",
+      "detail": "5 MB response relayed, recorded, and replayed intact (0.12s through the proxy)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -339,258 +354,258 @@
     }
   ],
   "soak": {
-    "relayorb": "relayorb 0.5.0",
+    "relayorb": "relayorb 0.6.0",
     "os": "Linux 7.0.0-1024-azure x86_64",
-    "date": "2026-12-25",
+    "date": "2026-12-26",
     "minutes": 60.0,
-    "calls": 173372,
-    "recorded_calls": 173372,
+    "calls": 173367,
+    "recorded_calls": 173367,
     "large_responses": 3468,
     "notifications": 87600,
-    "rss_mb_after_warmup": 12.9,
-    "rss_mb_end": 12.9,
-    "rss_growth_mb": 0.0,
+    "rss_mb_after_warmup": 13.1,
+    "rss_mb_end": 13.5,
+    "rss_growth_mb": 0.4,
     "db_mb": 805.1,
     "rss_samples": [
       [
         0.0,
-        9.4
+        9.6
       ],
       [
         1.0,
-        12.9
+        13.1
       ],
       [
         2.0,
-        12.9
+        13.1
       ],
       [
         3.0,
-        12.9
+        13.1
       ],
       [
         4.0,
-        12.9
+        13.1
       ],
       [
         5.0,
-        12.9
+        13.1
       ],
       [
         6.0,
-        12.9
+        13.1
       ],
       [
         7.0,
-        12.9
+        13.1
       ],
       [
         8.0,
-        12.9
+        13.1
       ],
       [
         9.0,
-        12.9
+        13.1
       ],
       [
         10.0,
-        12.9
+        13.1
       ],
       [
         11.0,
-        12.9
+        13.1
       ],
       [
         12.0,
-        12.9
+        13.1
       ],
       [
         13.0,
-        12.9
+        13.1
       ],
       [
         14.0,
-        12.9
+        13.1
       ],
       [
         15.0,
-        12.9
+        13.1
       ],
       [
         16.0,
-        12.9
+        13.1
       ],
       [
         17.0,
-        12.9
+        13.1
       ],
       [
         18.0,
-        12.9
+        13.1
       ],
       [
         19.0,
-        12.9
+        13.1
       ],
       [
         20.0,
-        12.9
+        13.1
       ],
       [
         21.0,
-        12.9
+        13.1
       ],
       [
         22.0,
-        12.9
+        13.1
       ],
       [
         23.0,
-        12.9
+        13.1
       ],
       [
         24.0,
-        12.9
+        13.1
       ],
       [
         25.0,
-        12.9
+        13.1
       ],
       [
         26.0,
-        12.9
+        13.1
       ],
       [
         27.0,
-        12.9
+        13.1
       ],
       [
         28.0,
-        12.9
+        13.1
       ],
       [
         29.0,
-        12.9
+        13.1
       ],
       [
         30.0,
-        12.9
+        13.1
       ],
       [
         31.0,
-        12.9
+        13.1
       ],
       [
         32.0,
-        12.9
+        13.1
       ],
       [
         33.0,
-        12.9
+        13.1
       ],
       [
         34.0,
-        12.9
+        13.1
       ],
       [
         35.0,
-        12.9
+        13.1
       ],
       [
         36.0,
-        12.9
+        13.1
       ],
       [
         37.0,
-        12.9
+        13.1
       ],
       [
         38.0,
-        12.9
+        13.1
       ],
       [
         39.0,
-        12.9
+        13.1
       ],
       [
         40.0,
-        12.9
+        13.1
       ],
       [
         41.0,
-        12.9
+        13.1
       ],
       [
         42.0,
-        12.9
+        13.1
       ],
       [
         43.0,
-        12.9
+        13.1
       ],
       [
         44.0,
-        12.9
+        13.1
       ],
       [
         45.0,
-        12.9
+        13.1
       ],
       [
         46.0,
-        12.9
+        13.1
       ],
       [
         47.0,
-        12.9
+        13.5
       ],
       [
         48.0,
-        12.9
+        13.5
       ],
       [
         49.0,
-        12.9
+        13.5
       ],
       [
         50.0,
-        12.9
+        13.5
       ],
       [
         51.0,
-        12.9
+        13.5
       ],
       [
         52.0,
-        12.9
+        13.5
       ],
       [
         53.0,
-        12.9
+        13.5
       ],
       [
         54.0,
-        12.9
+        13.5
       ],
       [
         55.0,
-        12.9
+        13.5
       ],
       [
         56.0,
-        12.9
+        13.5
       ],
       [
         57.0,
-        12.9
+        13.5
       ],
       [
         58.0,
-        12.9
+        13.5
       ],
       [
         59.0,
-        12.9
+        13.5
       ]
     ],
     "passed": true

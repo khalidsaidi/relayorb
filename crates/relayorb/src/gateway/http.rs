@@ -2,17 +2,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::Duration,
 };
 
 use anyhow::{ensure, Result};
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, MethodRouter},
     Json, Router,
 };
 use serde_json::{json, Value};
@@ -21,27 +21,40 @@ use tokio::sync::oneshot;
 use super::{
     admin,
     balance::Cooldowns,
+    batches,
     cache::{self, Cache},
     config::{self, Api, App, Config, Provider, RouteSettings},
-    ledger::{Admission, Claim, Ledger},
+    files,
+    ledger::{Admission, Caller, Claim, Finish, Ledger},
+    live::Live,
+    media_requests,
+    observe::{self, Observer, Watch},
     prices::{self, Priced},
-    provider,
-    upstream::{self, CacheSlot, Charge, Credentials},
+    providers, translate,
+    uploads::{self, Held, Refusal, Room, Upload, MIB},
+    upstream::{self, CacheSlot, Charge},
 };
 
 pub struct Gateway {
-    pub(super) config: Config,
-    /// Replaced as a whole when the price list changes.
-    priced: RwLock<Arc<Priced>>,
+    /// The config file. Routes from the dashboard are only in `live`.
+    pub(super) file: Config,
+    /// Replaced as a whole when routes or prices change.
+    live: RwLock<Arc<Live>>,
+    reloading: Mutex<()>,
     keys: BTreeMap<String, [u8; 32]>,
     pub(super) admin_key: Option<[u8; 32]>,
-    pub(super) credentials: Credentials,
     pub(super) ledger: Ledger,
     pub(super) client: reqwest::Client,
     /// For replies that aren't streamed, which send nothing until they are complete.
     pub(super) patient_client: reqwest::Client,
     pub(super) cooldowns: Cooldowns,
     pub(super) cache: Cache,
+    pub(super) observer: Option<Arc<Observer>>,
+    pub(super) uploads: Room,
+    /// The models and efforts whose chat completions with tools go through the Responses API.
+    bridged: Mutex<BTreeSet<String>>,
+    /// The models and efforts that refuse a sampling setting, which is left out for them.
+    unsampled: Mutex<BTreeSet<String>>,
     #[cfg(test)]
     pub endpoints: Option<BTreeMap<&'static str, String>>,
 }
@@ -85,6 +98,7 @@ impl Gateway {
                 Ok(digest)
             })
             .transpose()?;
+        let observer = Observer::start(&config, admin_key.is_some(), &config::variable)?;
         let client = |silence| {
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -96,9 +110,12 @@ impl Gateway {
                 .build()
         };
         let (client, patient_client) = (client(300)?, client(600)?);
+        let live = Live::load(&config, &ledger, &client, None, None)?;
+        if let Some(observer) = &observer {
+            observer.know(&live.config);
+        }
         Ok(Self {
-            priced: RwLock::new(Arc::new(Priced::load(&config, &ledger)?)),
-            credentials: Credentials::load(&config, &client)?,
+            live: RwLock::new(Arc::new(live)),
             keys,
             admin_key,
             ledger,
@@ -106,7 +123,12 @@ impl Gateway {
             patient_client,
             cooldowns: Cooldowns::default(),
             cache: Cache::default(),
-            config,
+            observer,
+            uploads: Room::default(),
+            bridged: Mutex::default(),
+            unsampled: Mutex::default(),
+            reloading: Mutex::default(),
+            file: config,
             #[cfg(test)]
             endpoints: None,
         })
@@ -125,37 +147,72 @@ impl Gateway {
         app_keys: BTreeMap<String, [u8; 32]>,
         provider_keys: BTreeMap<String, HeaderValue>,
     ) -> Self {
+        // Each variable that isn't standard holds its own name.
+        let env = |name: &str| (!name.starts_with("OTEL_")).then(|| name.to_owned());
+        let known = upstream::Credentials::for_test(provider_keys);
+        let client = reqwest::Client::new();
+        let live = Live::load(&config, &ledger, &client, None, Some(&known)).unwrap();
+        let observer = Observer::start(&config, true, &env).unwrap();
+        if let Some(observer) = &observer {
+            observer.know(&live.config);
+        }
         Self {
-            priced: RwLock::new(Arc::new(Priced::load(&config, &ledger).unwrap())),
-            config,
+            live: RwLock::new(Arc::new(live)),
+            observer,
+            file: config,
             keys: app_keys,
             admin_key: None,
-            credentials: Credentials::for_test(provider_keys),
             ledger,
             client: reqwest::Client::new(),
             patient_client: reqwest::Client::new(),
             cooldowns: Cooldowns::default(),
             cache: Cache::default(),
+            uploads: Room::default(),
+            bridged: Mutex::default(),
+            unsampled: Mutex::default(),
+            reloading: Mutex::default(),
             endpoints: None,
         }
     }
 
-    /// The routes with the prices that apply now. Hold the result for a whole request.
-    pub(super) fn priced(&self) -> Arc<Priced> {
-        self.priced
+    /// The routes, prices and keys that apply now. Hold the result for a whole request.
+    pub(super) fn live(&self) -> Arc<Live> {
+        self.live
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    /// Adopts a list that was refreshed here or by the `prices update` command, and prices that
-    /// take effect on a new day.
-    pub(super) fn reload_prices(&self) -> Result<()> {
-        if self.priced().is_current(&self.ledger)? {
+    pub(super) fn config(&self) -> Arc<Config> {
+        self.live().config.clone()
+    }
+
+    pub(super) fn priced(&self) -> Arc<Priced> {
+        self.live().priced.clone()
+    }
+
+    /// Adopts what changed in the ledger: a new price list, routes that were added in the
+    /// dashboard here or on another gateway, and prices that take effect on a new day.
+    pub(super) fn reload(&self) -> Result<()> {
+        // Two at once could otherwise put back what the later one replaced.
+        let _turn = self
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let last = self.live();
+        if last.is_current(&self.ledger)? {
             return Ok(());
         }
-        let priced = Arc::new(self.priced().reload(&self.config, &self.ledger)?);
-        *self.priced.write().unwrap_or_else(PoisonError::into_inner) = priced;
+        let live = Live::load(&self.file, &self.ledger, &self.client, Some(&last), None)?;
+        for warning in &live.warnings {
+            if !last.warnings.contains(warning) {
+                eprintln!("{warning}");
+            }
+        }
+        if let Some(observer) = &self.observer {
+            observer.know(&live.config);
+        }
+        *self.live.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(live);
         Ok(())
     }
 
@@ -163,9 +220,9 @@ impl Gateway {
     pub async fn keep_prices_current(self: Arc<Self>) {
         loop {
             let state = self.clone();
-            let due = database(move || prices::due(&state.config, &state.ledger)).await;
+            let due = database(move || prices::due(&state.config(), &state.ledger)).await;
             if due.unwrap_or(false) {
-                match prices::refresh_unattended(&self.config, &self.ledger).await {
+                match prices::refresh_unattended(&self.config(), &self.ledger).await {
                     Ok(refreshed) => {
                         eprintln!("Checked prices against the list of {}", refreshed.published);
                     }
@@ -174,8 +231,8 @@ impl Gateway {
             }
             let state = self.clone();
             // A busy ledger only delays this until the next pass.
-            let _ = database(move || state.reload_prices()).await;
-            tokio::time::sleep(Duration::from_secs(20)).await;
+            let _ = database(move || state.reload()).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
 
@@ -185,16 +242,41 @@ impl Gateway {
     }
 
     pub fn shared_router(state: Arc<Self>) -> Router {
-        let admin = state.admin_key.is_some();
+        let admin = state.admin_key.is_some() || state.file.sso.is_some();
+        let api = Router::new()
+            .route("/models", get(models))
+            .route("/chat/completions", post(complete))
+            .route("/responses", post(responses))
+            .route("/embeddings", post(embeddings))
+            .route("/alpha/search", post(search))
+            .route("/messages", post(messages))
+            .route("/messages/count_tokens", post(count_tokens))
+            .route("/images/generations", post(images))
+            .route("/images/edits", unlimited(post(image_edits)))
+            .route("/audio/speech", post(speech))
+            .route("/audio/transcriptions", unlimited(post(transcriptions)))
+            .route("/audio/translations", unlimited(post(translations)))
+            .route("/rerank", post(rerank))
+            .merge(files::router())
+            .merge(batches::router());
+        // Clients of LiteLLM often leave /v1 out of their base URL.
         let router = Router::new()
-            .route("/health", get(|| async { "ok" }))
-            .route("/v1/models", get(models))
-            .route("/v1/chat/completions", post(complete))
-            .route("/v1/responses", post(responses))
-            .route("/v1/embeddings", post(embeddings))
-            .route("/v1/alpha/search", post(search))
-            .route("/v1/messages", post(messages))
-            .route("/v1/messages/count_tokens", post(count_tokens));
+            .route(
+                "/health",
+                get(|| async { ([("x-relayorb", "gateway")], "ok") }),
+            )
+            .merge(api.clone())
+            .nest("/v1", api)
+            .route("/v2/rerank", post(rerank_v2));
+        let router = if state
+            .observer
+            .as_ref()
+            .is_some_and(|it| it.serves_metrics())
+        {
+            router.route("/metrics", get(observe::metrics_page))
+        } else {
+            router
+        };
         let router = if admin {
             router.merge(admin::router(state.clone()))
         } else {
@@ -206,7 +288,7 @@ impl Gateway {
     }
 
     /// Finds the app that a request's key belongs to.
-    async fn app(&self, headers: &HeaderMap) -> Result<Option<(String, App)>> {
+    pub(super) async fn app(&self, headers: &HeaderMap) -> Result<Option<Caller>> {
         let Some(actual) = sent_key(headers) else {
             return Ok(None);
         };
@@ -215,7 +297,14 @@ impl Gateway {
             .iter()
             .find(|(_, key)| config::matches_key(key, &actual))
         {
-            return Ok(Some((name.clone(), self.config.apps[name].clone())));
+            return Ok(Some(Caller {
+                name: name.clone(),
+                app: self.file.apps[name].clone(),
+                stored: false,
+            }));
+        }
+        if let Some(caller) = self.ledger.known_key(&actual) {
+            return Ok(Some(caller));
         }
         let ledger = self.ledger.clone();
         database(move || ledger.authenticate(&actual)).await
@@ -238,19 +327,20 @@ const MAX_COOLDOWN: Duration = Duration::from_secs(600);
 
 async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
     let app = match state.app(&headers).await {
-        Ok(Some((_, app))) => app,
+        Ok(Some(caller)) => caller.app,
         Ok(None) => return unauthorized(Api::Chat),
         Err(_) => return internal(Api::Chat),
     };
+    let config = state.config();
     let mut models = BTreeMap::new();
-    for alias in &app.allowed_routes {
-        let routes: BTreeSet<&String> = match state.config.pools.get(alias) {
+    for alias in config.granted(&app.allowed_routes) {
+        let routes: BTreeSet<&String> = match config.pools.get(alias) {
             Some(pool) => pool.routes.keys().collect(),
             None => [alias].into(),
         };
         for route in routes
             .into_iter()
-            .filter_map(|name| state.config.routes.get(name))
+            .filter_map(|name| config.routes.get(name))
         {
             for id in [alias, &route.model] {
                 models.entry(id).or_insert_with(|| {
@@ -286,11 +376,130 @@ async fn messages(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: B
     serve(state, headers, body, Api::Messages).await
 }
 
-async fn serve(state: Arc<Gateway>, headers: HeaderMap, body: Bytes, api: Api) -> Response {
+async fn images(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::Images).await
+}
+
+async fn speech(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::Speech).await
+}
+
+async fn rerank(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::Rerank).await
+}
+
+async fn rerank_v2(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::RerankV2).await
+}
+
+async fn image_edits(State(state): State<Arc<Gateway>>, request: Request) -> Response {
+    serve_upload(state, request, Api::ImageEdits, 50 * MIB).await
+}
+
+async fn transcriptions(State(state): State<Arc<Gateway>>, request: Request) -> Response {
+    serve_upload(state, request, Api::Transcriptions, 25 * MIB).await
+}
+
+async fn translations(State(state): State<Arc<Gateway>>, request: Request) -> Response {
+    serve_upload(state, request, Api::Translations, 25 * MIB).await
+}
+
+/// For handlers that check the key first and then limit what they read themselves.
+pub(super) fn unlimited(handlers: MethodRouter<Arc<Gateway>>) -> MethodRouter<Arc<Gateway>> {
+    handlers.layer(DefaultBodyLimit::disable())
+}
+
+/// A request's JSON body, or the fields and files of its form.
+enum Input {
+    Json(Bytes),
+    Form(Value, Vec<Upload>, Held),
+}
+
+impl From<Bytes> for Input {
+    fn from(body: Bytes) -> Self {
+        Self::Json(body)
+    }
+}
+
+/// Serves a request whose files can each have `limit` bytes.
+async fn serve_upload(state: Arc<Gateway>, request: Request, api: Api, limit: usize) -> Response {
+    let headers = request.headers().clone();
+    let caller = match state.app(&headers).await {
+        Ok(Some(caller)) => caller,
+        Ok(None) => return unauthorized(api),
+        Err(_) => return internal(api),
+    };
+    let mut held = state.uploads.hold(&caller.name);
+    let read = async {
+        if !is_form(&headers) {
+            let body = uploads::read_body(request.into_body(), limit, &mut held).await?;
+            let value = serde_json::from_slice(&body)
+                .map_err(|_| Refusal::invalid("Expected a form or a JSON request body."))?;
+            return Ok((value, Vec::new()));
+        }
+        let form = Multipart::from_request(request, &())
+            .await
+            .map_err(|err| Refusal::invalid(err.body_text()))?;
+        let form = uploads::read_form(form, limit, &mut held).await?;
+        Ok(form.joined())
+    };
+    match read.await {
+        Ok((fields, files)) => serve(state, headers, Input::Form(fields, files, held), api).await,
+        Err(refusal) => refuse(&state, api, &caller, refusal),
+    }
+}
+
+pub(super) fn is_form(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("multipart/form-data"))
+}
+
+/// Answers and records a body that wasn't accepted.
+pub(super) fn refuse(state: &Gateway, api: Api, caller: &Caller, refusal: Refusal) -> Response {
+    let Refusal {
+        status,
+        code,
+        message,
+    } = refusal;
+    let watch = Watch::open(state.observer.as_ref(), api, &HeaderMap::new());
+    watch.caller(caller);
+    let mut response = reject(
+        &state.ledger,
+        &watch,
+        api,
+        caller,
+        None,
+        status,
+        (code, &message),
+    );
+    watch.answered(status);
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    }
+    response
+}
+
+async fn serve(
+    state: Arc<Gateway>,
+    headers: HeaderMap,
+    body: impl Into<Input>,
+    api: Api,
+) -> Response {
     // Once admission starts, let it settle even if the client disconnects. Dropping `_connected`
     // tells the task to stop starting further attempts.
     let (client, _connected) = oneshot::channel();
-    tokio::spawn(run_request(state, headers, body, api, client))
+    let body = body.into();
+    let watch = Watch::open(state.observer.as_ref(), api, &headers);
+    let request = async move {
+        let response = run_request(state, headers, body, api, client, &watch).await;
+        watch.answered(response.status());
+        response
+    };
+    tokio::spawn(request)
         .await
         .unwrap_or_else(|_| internal(api))
 }
@@ -303,7 +512,7 @@ async fn count_tokens(
 ) -> Response {
     let api = Api::Messages;
     let app = match state.app(&headers).await {
-        Ok(Some((_, app))) => app,
+        Ok(Some(caller)) => caller.app,
         Ok(None) => return unauthorized(api),
         Err(_) => return internal(api),
     };
@@ -315,29 +524,27 @@ async fn count_tokens(
             "Expected a JSON request body.",
         );
     };
+    let config = state.config();
     let Some(target) = value["model"]
         .as_str()
-        .and_then(|model| state.config.target(&app, model))
+        .and_then(|model| config.target(&app, model))
     else {
         return error(
             api,
             StatusCode::FORBIDDEN,
             "route_denied",
-            "This app cannot use that model or route.",
+            "This key cannot use that model or route.",
         );
     };
     let route = target
         .primary
         .iter()
-        .filter_map(|(name, _)| state.config.routes.get(*name))
+        .filter_map(|(name, _)| config.routes.get(*name))
         .find(|route| route.provider == Provider::Anthropic);
     let Some(route) = route else {
-        return error(
-            api,
-            StatusCode::NOT_FOUND,
-            "unsupported_request",
-            "Token counting requires a route with the anthropic provider.",
-        );
+        // Other providers have no such endpoint. Claude Code only needs to know roughly.
+        let tokens = translate::count_tokens(&value);
+        return Json(json!({"input_tokens":tokens})).into_response();
     };
     match upstream::count_tokens(&state, route, value, &headers).await {
         Some((status, bytes)) => (
@@ -358,63 +565,79 @@ async fn count_tokens(
 async fn run_request(
     state: Arc<Gateway>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Input,
     api: Api,
     mut client: oneshot::Sender<()>,
+    watch: &Watch,
 ) -> Response {
-    let (app_name, app) = match state.app(&headers).await {
-        Ok(Some(app)) => app,
-        Ok(None) => return unauthorized(api),
+    let caller = match state.app(&headers).await {
+        Ok(Some(caller)) => caller,
+        Ok(None) => {
+            watch.refused("invalid_api_key", "", None);
+            return unauthorized(api);
+        }
         Err(_) => return internal(api),
     };
-    let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+    watch.caller(&caller);
+    let (value, files, _held) = match body {
+        Input::Json(body) => (serde_json::from_slice(&body), Vec::new(), None),
+        Input::Form(fields, files, held) => (Ok(fields), files, Some(held)),
+    };
+    let Ok(value) = value else {
         return reject(
             &state.ledger,
+            watch,
             api,
-            &app_name,
+            &caller,
             None,
             StatusCode::BAD_REQUEST,
-            "invalid_json",
-            "Expected a JSON request body.",
-        )
-        .await;
+            ("invalid_json", "Expected a JSON request body."),
+        );
     };
+    let value: Value = value;
+    watch.request(&value);
     let Some(model) = value["model"].as_str().filter(|name| !name.is_empty()) else {
         return reject(
             &state.ledger,
+            watch,
             api,
-            &app_name,
+            &caller,
             None,
             StatusCode::BAD_REQUEST,
-            "missing_model",
-            "Choose a model or route in the model field.",
-        )
-        .await;
+            (
+                "missing_model",
+                "Choose a model or route in the model field.",
+            ),
+        );
     };
-    let Some(target) = state.config.target(&app, model) else {
+    // Every attempt uses the routes and prices from when the request arrived.
+    let live = state.live();
+    let (config, priced) = (&live.config, &live.priced);
+    let Some(target) = config.target(&caller.app, model) else {
+        // Clients choose this text, so the ledger keeps only so much of it.
+        let asked: String = model.chars().take(200).collect();
         return reject(
             &state.ledger,
+            watch,
             api,
-            &app_name,
-            None,
+            &caller,
+            Some((&asked, None)),
             StatusCode::FORBIDDEN,
-            "route_denied",
-            "This app cannot use that model or route.",
-        )
-        .await;
+            ("route_denied", &cannot_use(config, &caller.app, model)),
+        );
     };
 
-    let cache_slot = cache_slot(&app_name, &app, api, &headers, &value);
+    let cache_slot = cache_slot(&caller, api, &headers, &value);
     if let Some(slot) = &cache_slot {
-        if let Some(entry) = state.cache.get(&slot.key) {
-            return serve_cached(&state, api, &app_name, &app, entry).await;
+        // An answer from a route that was removed since then isn't used.
+        let kept = state.cache.get(&slot.key);
+        if let Some(entry) = kept.filter(|entry| config.routes.contains_key(&entry.route)) {
+            return serve_cached(&state, config, watch, api, &caller, entry).await;
         }
     }
 
     let mut first_id: Option<String> = None;
     let mut failure: Option<Response> = None;
-    // Every attempt uses the prices from when the request arrived.
-    let priced = state.priced();
     let mut refusal: Option<(&str, &RouteSettings, &'static str, String)> = None;
     // A short budget moves a request to a cheaper route in its pool. Fallbacks are for provider
     // failures, so they wait until one happens. A denial is recorded only once no route fits.
@@ -425,7 +648,7 @@ async fn run_request(
         .cooldowns
         .order(&target)
         .into_iter()
-        .filter_map(|name| Some((name, state.config.routes.get(name)?)))
+        .filter_map(|name| Some((name, config.routes.get(name)?)))
         .collect::<VecDeque<_>>();
     loop {
         let Some((alias, settings)) = queue.pop_front() else {
@@ -452,7 +675,30 @@ async fn run_request(
             }
             None => continue,
         };
-        let prepared = provider::prepare_for(api, value.clone(), route)
+        let bridge = (api == Api::Chat)
+            .then(|| translate::bridge_key(&value, route))
+            .flatten();
+        let bridged = || state.bridged.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_bridged = bridge.as_ref().is_some_and(|key| bridged().contains(key));
+        let unsampled = || {
+            let known = state.unsampled.lock();
+            known.unwrap_or_else(PoisonError::into_inner)
+        };
+        let mut body = value.clone();
+        if let Some(fields) = body.as_object_mut().filter(|_| api == Api::Chat) {
+            let known = unsampled();
+            for field in translate::SAMPLING {
+                if known.contains(&translate::sampling_key(&value, route, field)) {
+                    fields.remove(field);
+                }
+            }
+        }
+        let prepared = if is_bridged {
+            translate::prepare_bridged(body, route)
+        } else {
+            media_requests::prepare(api, body, &files, route)
+        };
+        let prepared = prepared
             .map_err(|err| ("unsupported_request", err.to_string()))
             .and_then(|prepared| match route.prices.reserve(prepared.demand) {
                 Ok(reserve) => Ok((prepared, reserve)),
@@ -481,9 +727,8 @@ async fn run_request(
                 reserve,
                 record_shortfall: last_chance && failure.is_none(),
             };
-            let admission = admit(&state.ledger, &app_name, &app, claim).await;
-            let id = match admission {
-                Ok(Admission::Accepted(id)) => id,
+            let grant = match admit(&state.ledger, &caller, claim).await {
+                Ok(Admission::Accepted(grant)) => grant,
                 // A cheaper fallback may still fit, so keep the provider's error and move on.
                 Ok(Admission::OverBudget(..)) if failure.is_some() => break,
                 Ok(Admission::OverBudget(..)) if !last_chance => {
@@ -492,19 +737,35 @@ async fn run_request(
                     }
                     break;
                 }
-                Ok(limited) => return denial(api, limited),
+                Ok(limited) => return denial(watch, api, alias, limited),
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
+            let id = grant.id.clone();
             first_id.get_or_insert_with(|| id.clone());
             let charge = Charge::new(
                 state.ledger.clone(),
-                id.clone(),
+                grant,
                 route.clone(),
                 reserve,
                 prepared.demand,
+                watch.attempt(&id, alias, route, reserve),
             );
             let slot = cache_slot.clone().map(|slot| slot.for_route(alias));
-            let attempted = upstream::attempt(&state, &headers, api, &prepared, charge, slot).await;
+            let attempted =
+                upstream::attempt(&state, &headers, api, &prepared, &files, charge, slot).await;
+            if let Some(key) = bridge.clone().filter(|_| attempted.needs_bridge) {
+                // The provider refused it before running anything, so the same route starts over.
+                bridged().insert(key);
+                queue.push_front((alias, settings));
+                break;
+            }
+            if let Some(field) = attempted.unwanted {
+                // Refused before it ran, too. Only a field that was still there starts it over.
+                if unsampled().insert(translate::sampling_key(&value, route, field)) {
+                    queue.push_front((alias, settings));
+                    break;
+                }
+            }
             let response = with_route(with_request_id(attempted.response, &id), alias);
             let Some(retry) = attempted.retry else {
                 if response.status().is_success() {
@@ -517,9 +778,11 @@ async fn run_request(
                 .after
                 .unwrap_or(Duration::from_millis(500 * (1 << attempt)));
             if attempt == route.retries || !retry.same_route || wait > MAX_RETRY_WAIT {
-                let cooldown = Duration::from_secs(route.cooldown_seconds.into());
-                let wanted = retry.after.unwrap_or_default().min(MAX_COOLDOWN);
-                state.cooldowns.start(alias, cooldown.max(wanted));
+                if retry.cool_down {
+                    let cooldown = Duration::from_secs(route.cooldown_seconds.into());
+                    let wanted = retry.after.unwrap_or_default().min(MAX_COOLDOWN);
+                    state.cooldowns.start(alias, cooldown.max(wanted));
+                }
                 break;
             }
             tokio::select! {
@@ -530,47 +793,46 @@ async fn run_request(
     }
     match (failure, refusal) {
         (Some(failed), _) => failed,
-        (None, Some((alias, route, code, message))) => {
-            reject(
-                &state.ledger,
-                api,
-                &app_name,
-                Some((alias, route)),
-                StatusCode::BAD_REQUEST,
-                code,
-                &message,
-            )
-            .await
-        }
+        (None, Some((alias, route, code, message))) => reject(
+            &state.ledger,
+            watch,
+            api,
+            &caller,
+            Some((alias, Some(route))),
+            StatusCode::BAD_REQUEST,
+            (code, &message),
+        ),
         (None, None) => internal(api),
     }
 }
 
-async fn admit(ledger: &Ledger, app_name: &str, app: &App, claim: Claim) -> Result<Admission> {
-    let (ledger, app_name, app) = (ledger.clone(), app_name.to_owned(), app.clone());
-    database(move || ledger.admit(&app_name, &app, &claim)).await
+pub(super) async fn admit(ledger: &Ledger, caller: &Caller, claim: Claim) -> Result<Admission> {
+    ledger.admit(caller, claim).await.inspect_err(|err| {
+        eprintln!("relayorb gateway: {err:#}");
+    })
 }
 
-fn denial(api: Api, admission: Admission) -> Response {
+pub(super) fn denial(watch: &Watch, api: Api, alias: &str, admission: Admission) -> Response {
+    match &admission {
+        Admission::Revoked | Admission::Accepted(_) => {
+            // The ledger has no row for this, so nothing gave it an ID.
+            let id = uuid::Uuid::now_v7().to_string();
+            watch.refused("invalid_api_key", &id, Some(alias));
+        }
+        Admission::OverBudget(id, _, budget) => {
+            watch.refused("over_budget", id, Some(alias));
+            watch.over_budget(budget.clone());
+        }
+        Admission::RateLimited(id, _) => watch.refused("rate_limited", id, Some(alias)),
+    }
     match admission {
-        Admission::OverBudget(id, period) => with_request_id(
-            error(
-                api,
-                StatusCode::PAYMENT_REQUIRED,
-                "over_budget",
-                &format!(
-                    "This app's remaining {period} budget cannot cover the request and its outstanding reservations."
-                ),
-            ),
+        Admission::Revoked | Admission::Accepted(_) => unauthorized(api),
+        Admission::OverBudget(id, message, _) => with_request_id(
+            error(api, StatusCode::PAYMENT_REQUIRED, "over_budget", &message),
             &id,
         ),
-        Admission::RateLimited(id) | Admission::Accepted(id) => {
-            let mut response = error(
-                api,
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "This app has reached its requests-per-minute limit.",
-            );
+        Admission::RateLimited(id, message) => {
+            let mut response = error(api, StatusCode::TOO_MANY_REQUESTS, "rate_limited", &message);
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
@@ -581,8 +843,7 @@ fn denial(api: Api, admission: Admission) -> Response {
 
 /// Decides whether a request may be answered from memory and remembered there.
 fn cache_slot(
-    app_name: &str,
-    app: &App,
+    Caller { name, app, .. }: &Caller,
     api: Api,
     headers: &HeaderMap,
     value: &Value,
@@ -592,7 +853,7 @@ fn cache_slot(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.contains("no-cache") || value.contains("no-store"));
     // A conversation changes on the provider's side with every request.
-    if app.cache_ttl_seconds == 0 || bypass || !value["conversation"].is_null() {
+    if app.cache_ttl_seconds == 0 || api.is_media() || bypass || !value["conversation"].is_null() {
         return None;
     }
     let beta = headers
@@ -602,21 +863,45 @@ fn cache_slot(
         .collect::<Vec<_>>()
         .join(",");
     Some(CacheSlot {
-        key: cache::key(app_name, api, &beta, value),
+        key: cache::key(name, api, &beta, value),
         ttl: Duration::from_secs(app.cache_ttl_seconds.into()),
         route: String::new(),
     })
 }
 
+/// Says which models an app can use instead of the one it asked for.
+fn cannot_use(config: &Config, app: &App, model: &str) -> String {
+    const MOST: usize = 10;
+    let names: BTreeSet<&str> = config
+        .granted(&app.allowed_routes)
+        .map(String::as_str)
+        .collect();
+    let mut text = format!("This key cannot use the model or route {model}.");
+    let near = providers::nearest(model, names.iter().copied());
+    if names.is_empty() {
+        text += " No model is set up for it.";
+    } else if names.len() <= MOST {
+        let names: Vec<&str> = names.into_iter().collect();
+        text += &format!(" It can use: {}.", names.join(", "));
+    } else {
+        if !near.is_empty() {
+            text += &format!(" Did you mean {}?", near.join(" or "));
+        }
+        text += " GET /v1/models lists the ones it can use.";
+    }
+    text
+}
+
 /// Answers from memory. The request still counts toward the rate limit, and costs nothing.
 async fn serve_cached(
     state: &Gateway,
+    config: &Config,
+    watch: &Watch,
     api: Api,
-    app_name: &str,
-    app: &App,
+    caller: &Caller,
     entry: cache::Entry,
 ) -> Response {
-    let Some(route) = state.config.routes.get(&entry.route) else {
+    let Some(route) = config.routes.get(&entry.route) else {
         return internal(api);
     };
     let claim = Claim {
@@ -626,18 +911,25 @@ async fn serve_cached(
         reserve: 0,
         record_shortfall: true,
     };
-    let id = match admit(&state.ledger, app_name, app, claim).await {
-        Ok(Admission::Accepted(id)) => id,
-        Ok(denied) => return denial(api, denied),
+    let id = match admit(&state.ledger, caller, claim).await {
+        Ok(Admission::Accepted(grant)) => grant.id,
+        Ok(denied) => return denial(watch, api, &entry.route, denied),
         Err(_) => return internal(api),
     };
-    let (ledger, settled) = (state.ledger.clone(), id.clone());
-    if database(move || ledger.finish(&settled, "cached", None, Some(0)))
-        .await
-        .is_err()
-    {
+    let finish = Finish {
+        id: id.clone(),
+        outcome: "cached",
+        usage: None,
+        tokens: 0,
+        cost: 0,
+        counts_for: Vec::new(),
+    };
+    if state.ledger.finish(finish).is_err() {
         return internal(api);
     }
+    let observed = watch.attempt(&id, &entry.route, route, 0);
+    observed.answered(|answer| answer.read_cached(&entry.body));
+    observed.settled("cached", None, 0);
     let mut response = Response::new(Body::from(entry.body));
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, entry.content_type);
@@ -645,7 +937,7 @@ async fn serve_cached(
     with_route(with_request_id(response, &id), &entry.route)
 }
 
-fn with_request_id(response: Response, id: &str) -> Response {
+pub(super) fn with_request_id(response: Response, id: &str) -> Response {
     with_header(response, "x-relayorb-request-id", id)
 }
 
@@ -664,13 +956,13 @@ pub(super) async fn database<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let result = tokio::task::spawn_blocking(operation).await?;
-    if result.is_err() {
-        eprintln!("relayorb gateway: ledger operation failed");
+    if let Err(err) = &result {
+        eprintln!("relayorb gateway: ledger operation failed: {err:#}");
     }
     result
 }
 
-fn unauthorized(api: Api) -> Response {
+pub(super) fn unauthorized(api: Api) -> Response {
     let mut response = error(
         api,
         StatusCode::UNAUTHORIZED,
@@ -692,40 +984,24 @@ pub(super) fn internal(api: Api) -> Response {
     )
 }
 
-async fn reject(
+pub(super) fn reject(
     ledger: &Ledger,
+    watch: &Watch,
     api: Api,
-    app: &str,
-    selection: Option<(&str, &RouteSettings)>,
+    caller: &Caller,
+    selection: Option<(&str, Option<&RouteSettings>)>,
     status: StatusCode,
-    code: &'static str,
-    message: &str,
+    (code, message): (&'static str, &str),
 ) -> Response {
-    let ledger = ledger.clone();
-    let app = app.to_owned();
-    let selection = selection.map(|(name, route)| (name.to_owned(), route.clone()));
-    if database(move || {
-        ledger.reject(
-            &app,
-            code,
-            selection
-                .as_ref()
-                .map(|(name, route)| (name.as_str(), route)),
-        )
-    })
-    .await
-    .is_err()
-    {
+    let Ok(id) = ledger.reject(caller, code, selection) else {
         return internal(api);
-    }
-    error(api, status, code, message)
+    };
+    watch.refused(code, &id, selection.map(|(alias, _)| alias));
+    with_request_id(error(api, status, code, message), &id)
 }
 
 pub(super) fn error(api: Api, status: StatusCode, code: &str, message: &str) -> Response {
     let body = match api {
-        Api::Chat | Api::Responses | Api::Embeddings | Api::Search => {
-            json!({"error":{"code":code,"type":code,"message":message}})
-        }
         Api::Messages => {
             let kind = match status.as_u16() {
                 400 => "invalid_request_error",
@@ -738,6 +1014,7 @@ pub(super) fn error(api: Api, status: StatusCode, code: &str, message: &str) -> 
             };
             json!({"type":"error","error":{"type":kind,"code":code,"message":message}})
         }
+        _ => json!({"error":{"code":code,"type":code,"message":message}}),
     };
     (status, Json(body)).into_response()
 }

@@ -1,0 +1,26 @@
+# One person's proxy: a few models, a wildcard and the master key.
+model_list:
+  - model_name: gpt-6-luna
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_API_KEY
+  - model_name: claude-sonnet-5-6
+    litellm_params:
+      model: anthropic/claude-sonnet-5-6
+      api_key: os.environ/ANTHROPIC_API_KEY
+  - model_name: local-llama
+    litellm_params:
+      model: ollama_chat/llama3.3
+      api_base: http://localhost:11434
+  - model_name: "openai/*"
+    litellm_params:
+      model: "openai/*"
+      api_key: os.environ/OPENAI_API_KEY
+
+litellm_settings:
+  drop_params: true
+  num_retries: 3
+  request_timeout: 600
+
+general_settings:
+  master_key: sk-1234

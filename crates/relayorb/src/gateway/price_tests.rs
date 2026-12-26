@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use super::{
     config::{digest, Api, Config, Prices, Route, RouteSettings, Usage},
     http::Gateway,
-    ledger::Ledger,
+    ledger::{test_path, Ledger},
     prices::{self, List},
     provider,
 };
@@ -348,7 +348,7 @@ fn announced_prices_start_on_their_day() {
 #[tokio::test]
 async fn a_refresh_replaces_prices_and_reveals_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(published(|list| {
         scale(list, "input_micros_per_million", 1.5);
         let new = entry(list).clone();
@@ -374,10 +374,10 @@ async fn a_refresh_replaces_prices_and_reveals_nothing() {
     let (before, old) = (shipped_input(), input("old"));
     assert_eq!((input("luna"), input("nova")), (Some(before), None));
 
-    prices::refresh(&gateway.config, &ledger, false)
+    prices::refresh(&gateway.config(), &ledger, false)
         .await
         .unwrap();
-    gateway.reload_prices().unwrap();
+    gateway.reload().unwrap();
     let after = Some(before * 3 / 2);
     assert_eq!((input("luna"), input("nova")), (after, after));
     // A model that left the published list keeps its last price and that price's date.
@@ -388,7 +388,7 @@ async fn a_refresh_replaces_prices_and_reveals_nothing() {
     assert!(left.warning.as_ref().unwrap().contains("no longer on"));
     let listing = left.listing.clone().unwrap();
     assert_eq!(listing.checked, shipped()["providers"]["openai"]["checked"]);
-    assert!(!prices::due(&gateway.config, &ledger).unwrap());
+    assert!(!prices::due(&gateway.config(), &ledger).unwrap());
 
     let requests = server.requests.lock().unwrap();
     let mut names: Vec<_> = requests[0].keys().map(|name| name.as_str()).collect();
@@ -399,7 +399,7 @@ async fn a_refresh_replaces_prices_and_reveals_nothing() {
 #[tokio::test]
 async fn a_bad_refresh_keeps_the_last_good_list() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let good = published(|list| scale(list, "input_micros_per_million", 1.5));
     let server = ListServer::start(good.clone()).await;
     let config = config(dir.path(), &server.url, |_| {});
@@ -430,7 +430,7 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         (StatusCode::OK, " ".repeat(9 * 1024 * 1024), "too large"),
         (
             StatusCode::OK,
-            edited(|list| list["format"] = json!(2)),
+            edited(|list| list["format"] = json!(3)),
             "can't read",
         ),
         (
@@ -462,10 +462,9 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         (
             StatusCode::OK,
             edited(|list| {
-                list["providers"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("openrouter");
+                let providers = list["providers"].as_object_mut().unwrap();
+                providers.remove("openrouter");
+                providers.remove("huggingface");
             }),
             "drops",
         ),
@@ -584,7 +583,7 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
 #[tokio::test]
 async fn a_person_can_accept_a_large_change_but_not_a_broken_list() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(published(|list| {
         scale(list, "output_micros_per_million", 10.0)
     }))
@@ -613,8 +612,9 @@ async fn a_person_can_accept_a_large_change_but_not_a_broken_list() {
     server.publish(published(|list| {
         for provider in list["providers"].as_object_mut().unwrap().values_mut() {
             for model in provider["models"].as_object_mut().unwrap().values_mut() {
-                let input = &mut model["prices"]["input_micros_per_million"];
-                *input = json!((input.as_i64().unwrap() / 100).max(1));
+                if let Some(input) = model["prices"].get_mut("input_micros_per_million") {
+                    *input = json!((input.as_i64().unwrap() / 100).max(1));
+                }
             }
         }
         scale(list, "output_micros_per_million", 10.0);
@@ -667,7 +667,7 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
         })
     };
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(priced_at(500_000)).await;
     const BUDGET: i64 = 1_000_000;
     let config = config(dir.path(), &server.url, |config| {
@@ -679,10 +679,15 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
     let url = serve(Gateway::shared_router(gateway.clone())).await;
 
     let client = reqwest::Client::new();
+    let changed = AtomicI64::new(0);
     let sending = async {
         let worker = |_| async {
             let mut statuses = Vec::new();
-            for _ in 0..3 {
+            for round in 0..3 {
+                // A slow machine could spend the budget before the first change.
+                while round > 0 && changed.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
                 let response = client
                     .post(format!("{url}/v1/chat/completions"))
                     .bearer_auth("app-key")
@@ -700,10 +705,11 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
         for round in 0..12 {
             let output = if round % 2 == 0 { 1_000_000 } else { 500_000 };
             server.publish(priced_at(output));
-            prices::refresh(&gateway.config, &ledger, false)
+            prices::refresh(&gateway.config(), &ledger, false)
                 .await
                 .unwrap();
-            gateway.reload_prices().unwrap();
+            gateway.reload().unwrap();
+            changed.store(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
     };
@@ -750,7 +756,7 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
 #[tokio::test]
 async fn an_unknown_model_is_refused_and_its_pool_goes_on() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let upstream = serve(Router::new().route(
         "/",
         any(|| async {
@@ -832,7 +838,7 @@ fn configs_and_ledgers_from_before_the_list_keep_working() {
 #[test]
 fn refreshes_can_be_turned_off() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let on = config(dir.path(), "https://example.com/v1.json", |_| {});
     assert!(prices::due(&on, &ledger).unwrap());
     let off = config(dir.path(), "https://example.com/v1.json", |config| {
@@ -846,7 +852,7 @@ fn refreshes_can_be_turned_off() {
 #[tokio::test]
 async fn models_that_leave_and_accepted_announcements_dont_block_later_refreshes() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let without = |share: usize, skip: usize| {
         published(|list| {
             let models = list["providers"]["openrouter"]["models"]
@@ -882,7 +888,7 @@ async fn models_that_leave_and_accepted_announcements_dont_block_later_refreshes
 #[tokio::test]
 async fn a_list_from_a_later_version_is_replaced() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     ledger
         .save_prices(r#"{"format":2}"#, "2098-01-01T00:00:00Z", None)
         .unwrap();
@@ -911,7 +917,7 @@ async fn a_list_from_a_later_version_is_replaced() {
 #[test]
 fn an_upgrade_brings_its_newer_prices() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     // Published after this binary's list was made, but with prices from before it.
     let old = published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
@@ -929,7 +935,7 @@ fn an_upgrade_brings_its_newer_prices() {
 #[test]
 fn an_upgrade_does_not_accept_a_large_change() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     // The saved list still has ten times the price of the list in this binary.
     let old = published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
@@ -949,7 +955,7 @@ fn an_upgrade_does_not_accept_a_large_change() {
 #[test]
 fn an_upgrade_cannot_turn_off_a_route() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let context = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
     let old = published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
@@ -972,7 +978,7 @@ fn an_upgrade_cannot_turn_off_a_route() {
 #[tokio::test]
 async fn accepting_an_upgraded_price_works_while_the_site_has_an_older_list() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let older = published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
         scale(list, "input_micros_per_million", 10.0);
@@ -1004,13 +1010,14 @@ async fn accepting_an_upgraded_price_works_while_the_site_has_an_older_list() {
 #[tokio::test]
 async fn an_older_list_online_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
         for provider in list["providers"].as_object_mut().unwrap().values_mut() {
             for model in provider["models"].as_object_mut().unwrap().values_mut() {
-                let input = &mut model["prices"]["input_micros_per_million"];
-                *input = json!(input.as_i64().unwrap() * 10);
+                if let Some(input) = model["prices"].get_mut("input_micros_per_million") {
+                    *input = json!(input.as_i64().unwrap() * 10);
+                }
             }
         }
     }))
@@ -1029,7 +1036,7 @@ async fn an_older_list_online_changes_nothing() {
 #[tokio::test]
 async fn a_running_route_that_no_longer_works_still_gets_new_prices() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let models = shipped()["providers"]["anthropic"]["models"].clone();
     let (id, model) = models.as_object().unwrap().iter().next().unwrap();
     let was = model["prices"]["input_micros_per_million"]
@@ -1053,17 +1060,17 @@ async fn a_running_route_that_no_longer_works_still_gets_new_prices() {
     });
     let gateway = gateway(config, &ledger, String::new());
     // A price that would turn off the route waits, and the higher one counts.
-    prices::refresh(&gateway.config, &ledger, false)
+    prices::refresh(&gateway.config(), &ledger, false)
         .await
         .unwrap();
-    let priced = prices::Priced::load(&gateway.config, &ledger).unwrap();
+    let priced = prices::Priced::load(&gateway.config(), &ledger).unwrap();
     let route = priced.route("luna").unwrap();
     assert!(route.warning.is_some());
     assert_eq!(route.prices.input_micros_per_million, was * 2);
-    prices::refresh(&gateway.config, &ledger, true)
+    prices::refresh(&gateway.config(), &ledger, true)
         .await
         .unwrap();
-    gateway.reload_prices().unwrap();
+    gateway.reload().unwrap();
     let priced = gateway.priced();
     let route = priced.route("luna").unwrap();
     assert!(route.warning.is_some());
@@ -1181,12 +1188,38 @@ fn fields_that_change_the_price_are_refused() {
 }
 
 #[test]
-fn accepting_changes_does_not_accept_a_truncated_list() {
+fn a_list_of_your_own_survives_providers_that_an_upgrade_adds() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let few = |date: &str| {
+        published(|list| {
+            let providers = list["providers"].as_object_mut().unwrap();
+            providers.retain(|name, _| ["openai", "anthropic", "azure"].contains(&name.as_str()));
+            for field in ["published", "revised"] {
+                list[field] = json!(format!("{date}T00:00:00Z"));
+            }
+        })
+    };
+    // From before the upgrade, so older than the list that comes with this version.
+    ledger
+        .save_prices(&few("2026-01-01"), "2026-01-01T00:00:00Z", None)
+        .unwrap();
+    let config = config(dir.path(), "https://example.com/v1.json", |_| {});
+    let mut newer = few("2026-01-01");
+    let now = published(|_| {});
+    let now: Value = serde_json::from_str(&now).unwrap();
+    newer = newer.replace("2026-01-01T00:00:00Z", now["published"].as_str().unwrap());
+    prices::adopt_for_test(&newer, &config, &ledger, false).unwrap();
+}
+
+#[test]
+fn accepting_changes_does_not_accept_a_truncated_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let short = published(|list| {
         let providers = list["providers"].as_object_mut().unwrap();
         providers.remove("openrouter");
+        providers.remove("huggingface");
     });
     let mut config = config(dir.path(), "https://example.com/v1.json", |_| {});
     assert!(prices::adopt_for_test(&short, &config, &ledger, true).is_ok());
@@ -1223,7 +1256,7 @@ fn openrouter_may_not_pick_a_dearer_host() {
 #[tokio::test]
 async fn accepting_takes_only_what_a_person_was_told_about() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(published(|list| {
         for provider in ["groq", "openai"] {
             let models = list["providers"][provider]["models"]
@@ -1272,7 +1305,7 @@ fn media_inside_a_document_is_checked_too() {
 #[tokio::test]
 async fn a_refresh_cannot_turn_off_a_route() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let limit = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
     let server = ListServer::start(published(|list| {
         entry(list)["context_tokens"] = json!(limit / 2);
@@ -1353,12 +1386,14 @@ fn a_small_context_window_leaves_room_for_the_prompt() {
 #[tokio::test]
 async fn one_large_change_on_a_short_list_does_not_stop_the_rest() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let mirror = |factor: i64| {
         published(|list| {
             let groq = list["providers"]["groq"].clone();
             list["providers"] = json!({"groq": groq});
             let models = list["providers"]["groq"]["models"].as_object_mut().unwrap();
+            // Audio models have no input price.
+            models.retain(|_, model| model["prices"].get("input_micros_per_million").is_some());
             for (index, model) in models.values_mut().enumerate() {
                 let input = &mut model["prices"]["input_micros_per_million"];
                 let times = if index == 0 { factor } else { factor.min(2) };
@@ -1407,7 +1442,7 @@ async fn large_changes_wait_without_stopping_anything() {
             for (early, leaves) in [(true, false), (false, true)] {
                 let case = format!("{up}/{down} {grow}/{shrink} {set:?} {early} {leaves}");
                 let dir = tempfile::tempdir().unwrap();
-                let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+                let ledger = Ledger::open(&test_path(dir.path())).unwrap();
                 let server = ListServer::start(published(|list| {
                     let model = &mut list["providers"]["groq"]["models"][id.as_str()];
                     model["prices"]["input_micros_per_million"] = json!(input * up / down);
@@ -1507,7 +1542,7 @@ async fn large_changes_wait_without_stopping_anything() {
 #[tokio::test]
 async fn an_update_with_another_config_cannot_turn_off_a_running_route() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let limit = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
     let server = ListServer::start(published(|list| {
         entry(list)["context_tokens"] = json!(limit / 2);
@@ -1524,7 +1559,7 @@ async fn an_update_with_another_config_cannot_turn_off_a_running_route() {
     let gateway = gateway(mine, &ledger, String::new());
     let other = config(dir.path(), &server.url, |_| {});
     prices::refresh(&other, &ledger, false).await.unwrap();
-    gateway.reload_prices().unwrap();
+    gateway.reload().unwrap();
     let priced = gateway.priced();
     assert!(priced.unpriced().next().is_none());
     let route = priced.route("luna").unwrap();

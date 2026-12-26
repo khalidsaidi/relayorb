@@ -1,32 +1,31 @@
 import type { Metadata } from "next";
 import Script from "next/script";
-import { Inter, JetBrains_Mono } from "next/font/google";
+import { Instrument_Sans, JetBrains_Mono } from "next/font/google";
 import { Suspense } from "react";
 import { AnalyticsScripts } from "@/components/AnalyticsScripts";
 import { ConsentBanner } from "@/components/ConsentBanner";
 import { EngagementAnalytics } from "@/components/EngagementAnalytics";
 import { Footer } from "@/components/Footer";
-import { OrbBackdrop } from "@/components/OrbBackdrop";
 import { RouteAnalytics } from "@/components/RouteAnalytics";
 import { TrackedLink } from "@/components/TrackedLink";
 import { links } from "@/lib/site";
 import "./globals.css";
 
-const inter = Inter({
-  variable: "--font-sans",
+const text = Instrument_Sans({
+  variable: "--font-text",
   subsets: ["latin"],
   display: "swap",
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  variable: "--font-mono",
+const code = JetBrains_Mono({
+  variable: "--font-code",
   subsets: ["latin"],
   display: "swap",
 });
 
-const defaultTitle = "RelayOrb | LLM gateway with hard spending limits";
+const defaultTitle = "RelayOrb | LLM gateway with budgets that hold";
 const defaultDescription =
-  "Self-hosted gateway for Claude Code, Codex and your own apps. Give each person or app a key, allowed models and a budget it can't exceed.";
+  "Free, self-hosted LLM gateway for Claude Code, Codex and your own apps. Give each person, app and team a budget it can't exceed, on models from 34 providers.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://relayorb.com"),
@@ -72,55 +71,65 @@ export default function RootLayout({
           {`if (location.pathname === "/auth/action" && location.search) history.replaceState(null, "", location.pathname);`}
         </Script>
       </head>
-      <body className={`${inter.variable} ${jetbrainsMono.variable} antialiased`}>
+      <body className={`${text.variable} ${code.variable} antialiased`}>
         <AnalyticsScripts />
         <Suspense fallback={null}>
           <RouteAnalytics />
           <EngagementAnalytics />
         </Suspense>
-        <OrbBackdrop />
 
-        <header className="sticky top-0 z-40 border-b border-slate-800/70 bg-slate-950/65 backdrop-blur">
+        <header className="sticky top-0 z-40 border-b border-slate-800 bg-[#050812]/95">
           <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 py-4 sm:px-8">
             <TrackedLink
               href="/"
               variant="link"
-              className="font-semibold text-slate-100"
+              className="text-base font-semibold !text-white"
               eventName="cta_click"
               eventParams={{ cta: "nav_home", location: "header" }}
             >
               RelayOrb
             </TrackedLink>
-            <nav className="flex items-center gap-3 text-sm text-slate-300 sm:gap-4">
-              <TrackedLink
-                href="/docs#reference"
-                variant="link"
-                className="hidden sm:inline"
-                eventName="cta_click"
-                eventParams={{ cta: "nav_commands", location: "header" }}
-              >
-                Commands
-              </TrackedLink>
-              <TrackedLink
-                href="/guides"
-                variant="link"
-                eventName="cta_click"
-                eventParams={{ cta: "nav_guides", location: "header" }}
-              >
-                Guides
-              </TrackedLink>
+            <nav aria-label="Main" className="flex items-center gap-4 text-sm sm:gap-6">
               <TrackedLink
                 href="/docs"
                 variant="link"
+                className="!text-slate-200 hover:!text-white"
                 eventName="cta_click"
                 eventParams={{ cta: "nav_docs", location: "header" }}
               >
                 Docs
               </TrackedLink>
               <TrackedLink
+                href="/docs/providers"
+                variant="link"
+                className="!text-slate-200 hover:!text-white hidden sm:inline"
+                eventName="cta_click"
+                eventParams={{ cta: "nav_providers", location: "header" }}
+              >
+                Providers
+              </TrackedLink>
+              <TrackedLink
+                href="/prices"
+                variant="link"
+                className="!text-slate-200 hover:!text-white"
+                eventName="cta_click"
+                eventParams={{ cta: "nav_prices", location: "header" }}
+              >
+                Prices
+              </TrackedLink>
+              <TrackedLink
+                href="/litellm"
+                variant="link"
+                className="!text-slate-200 hover:!text-white hidden sm:inline"
+                eventName="cta_click"
+                eventParams={{ cta: "nav_litellm", location: "header" }}
+              >
+                vs LiteLLM
+              </TrackedLink>
+              <TrackedLink
                 href={links.github}
-                variant="ghost"
-                className="px-3 py-1.5"
+                variant="link"
+                className="!text-slate-200 hover:!text-white"
                 eventName="cta_click"
                 eventParams={{ cta: "view_github", location: "header" }}
               >

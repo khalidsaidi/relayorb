@@ -6,7 +6,7 @@ of the command that starts the server. `relayorb` becomes the `command`; `record
 Everything else in the entry stays as it is.
 
 Without a global install, use `npx` as the command and start `args` with
-`"-y", "@khalidsaidi/relayorb@0.6.0"`.
+`"-y", "@khalidsaidi/relayorb@1.0.0"`.
 
 ## Copilot CLI
 

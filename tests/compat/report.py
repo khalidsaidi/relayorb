@@ -49,21 +49,36 @@ AGENT_TESTS = [
     ("Claude Desktop 1.44121.2 (Windows)", "`npx -y @khalidsaidi/relayorb` in `claude_desktop_config.json`, everything server: `echo` and `get-sum` recorded with their answers", "pass", "2026-10-06"),
 ]
 
-# Paid requests through the release build. Costs were compared with each provider's reported usage.
-GATEWAY_DATE = "2026-12-25"
-GATEWAY_VERSION = "0.6.0"
+# Requests to real providers, compared with the usage they reported at their published prices.
+GATEWAY_DATE = "2026-12-26"
+GATEWAY_VERSION = "1.0.0"
+PROVIDERS = json.load(open(os.path.join(os.path.dirname(__file__), "../../site/src/data/providers.json")))
+
+
+def named(providers) -> str:
+    return ", ".join(p["title"] for p in providers)
+
+
+def not_live():
+    """The providers that weren't tested live, by reason."""
+    reasons: dict[str, list] = {}
+    for provider in PROVIDERS:
+        if provider.get("not_live"):
+            reasons.setdefault(provider["not_live"], []).append(provider)
+    return [(named(providers), reason) for reason, providers in reasons.items()]
+
+
 GATEWAY_TESTS = [
-    ("OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex", "streamed and not streamed, with cache, long-context and web search rates; recorded cost compared with the usage the provider reported, at its published prices", "pass"),
-    ("Claude Code 2.1.358, default model", "on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request", "pass"),
-    ("Codex 0.179.0, default model", "on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request", "pass"),
-    ("Prices refreshed while 50 workers spent a $0.10 budget", "1,036 paid requests, 3 refreshes; spent plus reserved peaked at $0.099998, and each request settled at the price it was reserved at", "pass"),
-    ("Killed with 29 requests in flight", "the restarted gateway counted all of them against the budget", "pass"),
-    ("Pool with one broken route", "12 of 12 requests answered by the working routes", "pass"),
-    ("Docker image", "started from quickstart and listed its prices; CI also creates and revokes a key", "pass"),
-    ("Upgrade from v0.5.0", "opened a v0.5.0 config and ledger, kept its totals and hand-set prices, and served from them", "pass"),
-    ("Bedrock", "no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server", "not live tested"),
-    ("Claude on Vertex", "the test project had no quota for Claude; checked against a mock server", "not live tested"),
-    ("OpenRouter", "no account was available; it uses the same code as Groq", "not live tested"),
+    (named(p for p in PROVIDERS if p.get("live")), "chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage", "pass"),
+    ("Images, speech, transcription, reranking, embeddings and batches", "with OpenAI, Gemini, Groq and Cohere, each where it has the API", "pass"),
+    ("Claude Code", "tool calls and streaming on models from Anthropic, OpenAI, Gemini and DeepSeek, and web search on Claude", "pass"),
+    ("Codex", "tool calls, streaming and web search on OpenAI models, and tool calls on Claude", "pass"),
+    ("Official OpenAI and Anthropic SDKs", "10 checks on each of three imported LiteLLM configurations, with the clients' old keys", "pass"),
+    ("Killed with requests in flight", "the restarted gateway counted all of them against the budget", "pass"),
+    ("Upgrade from v0.5 and v0.6", "opened their configurations and ledgers, and the old versions could open them again", "pass"),
+    ("Claude on Vertex", "the test project had no quota for it", "not live tested"),
+    ("Azure files and batches, Groq speech", "the Azure test resource had no deployment for them, and Groq asks the account owner to accept terms first", "not live tested"),
+    *[(providers, reason, "not live tested") for providers, reason in not_live()],
 ]
 
 # Things the agent tests surfaced that are not RelayOrb's to fix.
@@ -101,6 +116,14 @@ def load(dirpath: str):
 
 def mark(passed: bool, skipped: bool = False) -> str:
     return "skipped" if skipped else ("pass" if passed else "FAIL")
+
+
+def gateway():
+    return {
+        "version": GATEWAY_VERSION,
+        "date": GATEWAY_DATE,
+        "tests": [{"test": t, "detail": d, "result": r} for t, d, r in GATEWAY_TESTS],
+    }
 
 
 def build(data, run_url: str):
@@ -141,11 +164,7 @@ def build(data, run_url: str):
     npm_versions = sorted({d["relayorb"].replace("relayorb ", "") for (kind, _), d in data.items() if kind == "npm"})
     npm_label = f"npm package (npx, {', '.join(npm_versions)})" if npm_versions else "npm package (npx)"
     return {
-        "gateway": {
-            "version": GATEWAY_VERSION,
-            "date": GATEWAY_DATE,
-            "tests": [{"test": t, "detail": d, "result": r} for t, d, r in GATEWAY_TESTS],
-        },
+        "gateway": gateway(),
         "version": version,
         "date": date,
         "run_url": run_url,
@@ -175,8 +194,9 @@ def markdown(r) -> str:
         "",
         "## LLM gateway",
         "",
-        f"Tested by hand with paid requests on {r['gateway']['date']}, on Linux x64. The automated tests, which use mock providers,",
-        "run on Linux, macOS and Windows for every change.",
+        f"RelayOrb **{r['gateway']['version']}**, tested with real providers on {r['gateway']['date']}, on Linux x64. The automated tests, which use",
+        "stand-ins for the providers, run on Linux, macOS and Windows for every change. The comparison with LiteLLM is at",
+        "[relayorb.com/litellm](https://relayorb.com/litellm), and its source in [`tests/vs-litellm/`](tests/vs-litellm/).",
         "",
         "| Test | What was checked | Result |",
         "|---|---|---|",
@@ -255,11 +275,9 @@ def readme_section(r) -> str:
             README_START,
             "## Tested",
             "",
-            "The gateway was tested with paid requests, and each recorded cost was compared with the usage the provider reported at its published prices.",
-            "",
-            "| Live test | Result |",
-            "|---|---|",
-            *[f"| {t['test']} | {t['result'].replace('not live tested', '**not live tested**: ' + t['detail'])} |" for t in r["gateway"]["tests"]],
+            f"The gateway passed live tests with {named(p for p in PROVIDERS if p.get('live'))}, where each recorded cost was compared with "
+            "the usage the provider reported. The other providers are only tested against stand-ins, because no working account was "
+            "available. The automated tests run on Linux, macOS and Windows for every change.",
             "",
             "### MCP recorder",
             "",
@@ -277,8 +295,47 @@ def readme_section(r) -> str:
     )
 
 
+def litellm_section() -> str:
+    """The headline numbers of tests/vs-litellm, from the results the website shows."""
+    r = json.load(open(os.path.join(os.path.dirname(__file__), "../../site/src/data/vs-litellm.json")))
+    ours, theirs = r["relayorb"], r["litellm"]
+    idle = [sum(x["start"]["idle_megabytes"].values()) for x in (ours, theirs)]
+    rows = [
+        ("Time to start", *(f"{x['start']['seconds']} s" for x in (ours, theirs))),
+        ("Memory when idle", f"{idle[0]:.1f} MB", f"{idle[1] / 1000:.1f} GB"),
+        ("Added delay, one client", *(f"{x['speed']['one client']['added_ms']['p50']:.1f} ms" for x in (ours, theirs))),
+        ("Most requests per second", *(f"{x['speed']['most requests']['requests_per_second']:,}" for x in (ours, theirs))),
+        ("Budget, 500 parallel clients", *(spent(x["budget"]["500 clients"]) for x in (ours, theirs))),
+        ("Budget, clients that hang up", *(spent(x["budget"]["50 clients that hang up"]) for x in (ours, theirs))),
+    ]
+    return "\n".join(
+        [
+            LITELLM_START,
+            f"Both on the same 4 virtual cores with the same fake provider, LiteLLM {r['litellm_image'].split(':')[-1]} with its recommended settings:",
+            "",
+            "| | RelayOrb | LiteLLM |",
+            "|---|---|---|",
+            *(f"| {name} | {a} | {b} |" for name, a, b in rows),
+            LITELLM_END,
+        ]
+    )
+
+
+def spent(b) -> str:
+    if b["billed"] <= b["budget"]:
+        return "held"
+    return f"{b['billed'] / b['budget']:.0f} times the budget" if b["over_percent"] >= 100 else f"{b['over_percent']}% over"
+
+
+LITELLM_START = "<!-- litellm:start -->"
+LITELLM_END = "<!-- litellm:end -->"
+
+
 def update_readme(path: str, r) -> None:
     text = open(path).read()
+    if LITELLM_START in text:
+        end = text.index(LITELLM_END) + len(LITELLM_END)
+        text = text[: text.index(LITELLM_START)] + litellm_section() + text[end:]
     section = readme_section(r)
     if README_START in text:
         start = text.index(README_START)
@@ -295,13 +352,16 @@ def update_readme(path: str, r) -> None:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("results_dir")
-    ap.add_argument("--run-url", required=True)
+    ap.add_argument("results_dir", nargs="?", help="leave out to only renew the gateway's part")
+    ap.add_argument("--run-url")
     ap.add_argument("--md", default="TESTING.md")
     ap.add_argument("--json", default="site/src/data/test-results.json")
     ap.add_argument("--readme", default="README.md")
     args = ap.parse_args()
-    report = build(load(args.results_dir), args.run_url)
+    if args.results_dir:
+        report = build(load(args.results_dir), args.run_url)
+    else:
+        report = {**json.load(open(args.json)), "gateway": gateway()}
     with open(args.md, "w") as f:
         f.write(markdown(report))
     os.makedirs(os.path.dirname(args.json), exist_ok=True)

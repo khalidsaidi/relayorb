@@ -1,0 +1,616 @@
+//! Requests for images, speech, transcription and reranking: the most that each can cost, and
+//! what it did cost.
+
+use std::io;
+
+use anyhow::{bail, ensure, Context, Result};
+use axum::{
+    body::{Body, Bytes},
+    http::{header, HeaderValue, StatusCode},
+    response::{sse::Event, IntoResponse, Response, Sse},
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use futures_util::StreamExt;
+use serde_json::{json, Map, Value};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+
+use super::{
+    audio,
+    config::{Api, CacheWrites, Demand, Provider, Route, Usage},
+    http::{error, internal},
+    media::{MediaPrices, MediaUnits},
+    provider::{self, Estimate, Request},
+    translate,
+    uploads::Upload,
+    upstream::{events, Charge},
+};
+
+const IMAGE_FIELDS: [&str; 16] = [
+    "background",
+    "complexity",
+    "input_fidelity",
+    "model",
+    "moderation",
+    "n",
+    "output_compression",
+    "output_format",
+    "partial_images",
+    "prompt",
+    "quality",
+    "response_format",
+    "safety_identifier",
+    "size",
+    "stream",
+    "style",
+];
+const SPEECH_FIELDS: [&str; 8] = [
+    "input",
+    "instructions",
+    "model",
+    "response_format",
+    "sample_rate",
+    "speed",
+    "stream_format",
+    "voice",
+];
+const TRANSCRIPTION_FIELDS: [&str; 11] = [
+    "chunking_strategy",
+    "include",
+    "keywords",
+    "language",
+    "languages",
+    "model",
+    "prompt",
+    "response_format",
+    "stream",
+    "temperature",
+    "timestamp_granularities",
+];
+const RERANK_FIELDS: [&str; 11] = [
+    "documents",
+    "max_chunks_per_doc",
+    "max_tokens_per_doc",
+    "model",
+    "priority",
+    "query",
+    "rank_fields",
+    "relevant_spans",
+    "return_documents",
+    "top_n",
+    "truncation",
+];
+
+/// Input tokens of one image. No page publishes a limit for the current GPT Image models, which
+/// billed at most 1,521 for images of any size in December 2026. Earlier ones could reach 7,400.
+const IMAGE_INPUT_TOKENS: u64 = 10_000;
+/// Output tokens of an image that is streamed before the final one is ready.
+const PARTIAL_IMAGE_TOKENS: u64 = 100;
+
+/// Bounds a request by the highest price that its choices allow, and refuses what has no bound.
+pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Result<Request> {
+    if translate::needed(api, route) {
+        return translate::prepare(api, &body, route);
+    }
+    if !api.is_media() {
+        return provider::prepare_for(api, body, route);
+    }
+    ensure!(
+        route.supports(api),
+        "{}",
+        match api {
+            Api::Rerank | Api::RerankV2 =>
+                "reranking requires an openai route with the base_url of a server that offers it",
+            _ => "images and audio require an openai or azure route",
+        }
+    );
+    let nothing = MediaPrices::default();
+    let prices = route.prices.media.as_deref().unwrap_or(&nothing);
+    let data = body.as_object_mut().context("expected a JSON object")?;
+    data.insert("model".into(), json!(route.model));
+    let (demand, stream, include_usage) = match api {
+        Api::Images | Api::ImageEdits => images(api, data, files, prices, route)?,
+        Api::Speech => speech(data, prices, route)?,
+        Api::Transcriptions | Api::Translations => transcription(data, files, prices, route)?,
+        Api::Rerank | Api::RerankV2 => rerank(data, prices, route)?,
+        _ => bail!("unsupported request"),
+    };
+    Ok(Request {
+        body,
+        stream,
+        include_usage,
+        demand,
+        translation: None,
+    })
+}
+
+/// The demand, whether the reply is a stream, and whether the client reads its events.
+type Bounds = (Demand, bool, bool);
+
+fn demand(input: u64, output: u64, media: MediaUnits) -> Result<Demand> {
+    Ok(Demand {
+        input_tokens: u32::try_from(input).context("the request is too large")?,
+        output_tokens: u32::try_from(output).context("the request is too large")?,
+        cache: CacheWrites::Unspecified,
+        web_searches: 0,
+        media,
+    })
+}
+
+/// Refuses fields that could cost something this gateway can't see. A server with prices set by
+/// hand can take any field.
+fn known_fields(data: &Map<String, Value>, allowed: &[&str], route: &Route) -> Result<()> {
+    // The checks here look for plain names, and a server may read `n[]` as `n`.
+    const LISTS: [&str; 4] = [
+        "include[]",
+        "keywords[]",
+        "languages[]",
+        "timestamp_granularities[]",
+    ];
+    for name in data.keys().filter(|name| name.contains('[')) {
+        ensure!(
+            LISTS.contains(&name.as_str()) || name.starts_with("chunking_strategy["),
+            "write the form field {name} without brackets"
+        );
+    }
+    if !route.first_party() && route.provider != Provider::Azure && route.listing.is_none() {
+        return Ok(());
+    }
+    for (name, value) in data {
+        // Forms write lists and objects as `name[]` and `name[field]`.
+        let name = name.split('[').next().unwrap_or_default();
+        ensure!(
+            value.is_null() || name == "user" || allowed.contains(&name),
+            "{name} is not supported by this gateway, which can't tell what it costs"
+        );
+    }
+    Ok(())
+}
+
+/// A whole number, which a form sends as text.
+fn whole(data: &Map<String, Value>, name: &str) -> Result<Option<u64>> {
+    let number = match data.get(name) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => text.parse().ok(),
+        Some(value) => value.as_u64(),
+    };
+    ensure!(number.is_some(), "{name} must be a whole number");
+    Ok(number)
+}
+
+fn flag(data: &Map<String, Value>, name: &str) -> Result<bool> {
+    match data.get(name) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(Value::String(text)) if text.eq_ignore_ascii_case("true") => Ok(true),
+        Some(Value::String(text)) if text.eq_ignore_ascii_case("false") => Ok(false),
+        _ => bail!("{name} must be true or false"),
+    }
+}
+
+/// A named option. None means the provider chooses.
+fn choice<'a>(data: &'a Map<String, Value>, name: &str) -> Result<Option<&'a str>> {
+    match data.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.as_str()).filter(|text| *text != "auto")),
+        _ => bail!("{name} must be text"),
+    }
+}
+
+fn required<'a>(data: &'a Map<String, Value>, name: &str) -> Result<&'a str> {
+    data.get(name)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .with_context(|| format!("{name} is required"))
+}
+
+fn images(
+    api: Api,
+    data: &Map<String, Value>,
+    files: &[Upload],
+    prices: &MediaPrices,
+    route: &Route,
+) -> Result<Bounds> {
+    let mut allowed = IMAGE_FIELDS.to_vec();
+    if api == Api::ImageEdits {
+        allowed.extend(["images", "mask"]);
+    }
+    known_fields(data, &allowed, route)?;
+    let count = whole(data, "n")?.unwrap_or(1);
+    ensure!((1..=10).contains(&count), "n must be from 1 to 10");
+    let format = choice(data, "output_format")?;
+    ensure!(
+        format.is_none_or(|format| ["png", "jpeg", "webp"].contains(&format)),
+        "only png, jpeg and webp images have a price that is known beforehand"
+    );
+    let (quality, size) = (choice(data, "quality")?, choice(data, "size")?);
+    let mut sources = files.len() as u64;
+    if api == Api::ImageEdits {
+        for file in files {
+            ensure!(
+                ["image", "image[]", "mask"].contains(&file.field.as_str()),
+                "unexpected file {}",
+                file.field
+            );
+        }
+        let listed = data.get("images").and_then(Value::as_array);
+        let mask = data.get("mask").filter(|mask| !mask.is_null());
+        for image in listed.into_iter().flatten().chain(mask) {
+            // A file ID could name a file of another key.
+            ensure!(
+                image["image_url"].is_string() && image["file_id"].is_null(),
+                "send images as files or with image_url"
+            );
+            sources += 1;
+        }
+        ensure!((1..=17).contains(&sources), "send from 1 to 16 images");
+    }
+    let stream = flag(data, "stream")?;
+    // Each image has an event of its own at the end.
+    ensure!(
+        !stream || count == 1,
+        "ask for one image at a time when streaming"
+    );
+    let whole_images = prices.image_output_micros_per_million.is_none();
+    if whole_images {
+        let media = MediaUnits {
+            images: count,
+            image_micros: prices.image_price(quality, size)?,
+            ..MediaUnits::default()
+        };
+        return Ok((demand(0, 0, media)?, stream, true));
+    }
+    let partial = whole(data, "partial_images")?.unwrap_or(0);
+    ensure!(partial <= 3, "partial_images must be from 0 to 3");
+    let each = prices.most_image_tokens(quality, size)? + partial * PARTIAL_IMAGE_TOKENS;
+    let prompt = required(data, "prompt")?.len() as u64;
+    let media = MediaUnits {
+        image_input_tokens: sources * IMAGE_INPUT_TOKENS * count,
+        image_output_tokens: each * count,
+        images: count,
+        ..MediaUnits::default()
+    };
+    // The provider adds a few tokens of its own to the prompt, and some for each image.
+    let text = (prompt + 512 + sources * 64) * count;
+    Ok((demand(text, 0, media)?, stream, true))
+}
+
+fn speech(data: &mut Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result<Bounds> {
+    known_fields(data, &SPEECH_FIELDS, route)?;
+    let input = required(data, "input")?;
+    let wants_events = choice(data, "stream_format")? == Some("sse");
+    if prices.characters_micros_per_million.is_some() {
+        let media = MediaUnits {
+            // At least as many as any way of counting characters gives.
+            characters: input.encode_utf16().count() as u64,
+            ..MediaUnits::default()
+        };
+        return Ok((demand(0, 0, media)?, wants_events, wants_events));
+    }
+    ensure!(
+        prices.audio_output_micros_per_million.is_some(),
+        "this route has no price for speech"
+    );
+    let instructions = choice(data, "instructions")?.unwrap_or_default().len();
+    let media = MediaUnits {
+        // No page publishes a limit. The most in tests was 9 tokens for each byte of a longer
+        // text and 50 for a single letter, also when asked to speak slowly with long pauses.
+        audio_output_tokens: 500 + 20 * input.len() as u64,
+        ..MediaUnits::default()
+    };
+    let text = (input.len() + instructions + 64) as u64;
+    // Only the stream of events reports the tokens.
+    data.insert("stream_format".into(), json!("sse"));
+    Ok((demand(text, 0, media)?, true, wants_events))
+}
+
+fn transcription(
+    data: &Map<String, Value>,
+    files: &[Upload],
+    prices: &MediaPrices,
+    route: &Route,
+) -> Result<Bounds> {
+    known_fields(data, &TRANSCRIPTION_FIELDS, route)?;
+    ensure!(
+        data.get("url").is_none_or(Value::is_null),
+        "send the audio as a file, because this gateway can't measure a link"
+    );
+    let [file] = files else {
+        bail!("send one audio file in the form field `file`");
+    };
+    ensure!(
+        file.field == "file",
+        "send the audio in the form field `file`"
+    );
+    let seconds = audio::seconds(&file.data)?;
+    let stream = flag(data, "stream")?;
+    if prices.audio_micros_per_hour.is_some() {
+        let media = MediaUnits {
+            audio_seconds: seconds,
+            ..MediaUnits::default()
+        };
+        return Ok((demand(0, 0, media)?, stream, true));
+    }
+    ensure!(
+        prices.audio_input_micros_per_million.is_some() && route.max_output_tokens > 0,
+        "this route has no price for audio, or no max_output_tokens"
+    );
+    let text: usize = data.values().map(|value| value.to_string().len()).sum();
+    // The provider can transcribe a long file in parts, each with the model's full output.
+    let parts = if data.keys().any(|name| name.starts_with("chunking")) {
+        seconds.div_ceil(30)
+    } else {
+        1
+    };
+    let media = MediaUnits {
+        // The models bill 10 tokens for a second of audio.
+        audio_input_tokens: seconds * 20 + 20,
+        ..MediaUnits::default()
+    };
+    let output = parts * u64::from(route.max_output_tokens);
+    Ok((
+        demand((text as u64 + 64) * parts, output, media)?,
+        stream,
+        true,
+    ))
+}
+
+fn rerank(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result<Bounds> {
+    /// Documents that one search covers, and the tokens in a part of a long document.
+    const DOCUMENTS: u64 = 100;
+    const PART: u64 = 500;
+    known_fields(data, &RERANK_FIELDS, route)?;
+    let query = required(data, "query")?.len() as u64;
+    let documents = data
+        .get("documents")
+        .and_then(Value::as_array)
+        .filter(|documents| !documents.is_empty())
+        .context("documents must be a nonempty array")?;
+    let mut sizes = Vec::new();
+    for document in documents {
+        let text = document.is_string()
+            || document
+                .as_object()
+                .is_some_and(|fields| !fields.is_empty() && fields.values().all(Value::is_string));
+        ensure!(
+            text && document["image"].is_null(),
+            "documents must be text, or objects with text fields"
+        );
+        sizes.push(document.to_string().len() as u64);
+    }
+    let Some(_) = prices.rerank_micros_per_search else {
+        // The query is read again with every part of a document.
+        let read = |size: u64| size + size.div_ceil(PART) * (query + 16);
+        let tokens = sizes.into_iter().map(read).sum::<u64>() + 64;
+        return Ok((demand(tokens, 0, MediaUnits::default())?, false, false));
+    };
+    // A part holds the query too. A token has at least one byte.
+    let room = PART.saturating_sub(query).max(1);
+    let parts: u64 = sizes.into_iter().map(|size| size.div_ceil(room)).sum();
+    let media = MediaUnits {
+        reranks: parts.div_ceil(DOCUMENTS),
+        ..MediaUnits::default()
+    };
+    Ok((demand(0, 0, media)?, false, false))
+}
+
+/// What a finished reply says it used, or what is known without it.
+pub fn usage(api: Api, route: &Route, demand: &Demand, reply: &Value) -> Option<Usage> {
+    let nothing = MediaPrices::default();
+    let prices = route.prices.media.as_deref().unwrap_or(&nothing);
+    let raw = &reply["usage"];
+    let amount = |value: &Value| value.as_f64().map(|amount| amount.max(0.0).ceil() as u64);
+    let known = |media| {
+        Some(Usage {
+            media,
+            ..Usage::default()
+        })
+    };
+    match api {
+        Api::Images | Api::ImageEdits => {
+            let images = match &reply["data"] {
+                Value::Array(images) => images.len() as u64,
+                _ => demand.media.images.max(1),
+            };
+            if prices.image_output_micros_per_million.is_none() {
+                return known(MediaUnits {
+                    images,
+                    ..demand.media
+                });
+            }
+            let (input, output) = (
+                amount(&raw["input_tokens"])?,
+                amount(&raw["output_tokens"])?,
+            );
+            let from_images = amount(&raw["input_tokens_details"]["image_tokens"]).unwrap_or(0);
+            let text = amount(&raw["output_tokens_details"]["text_tokens"]).unwrap_or(0);
+            Some(Usage {
+                input: input.checked_sub(from_images)?,
+                output: text,
+                media: MediaUnits {
+                    image_input_tokens: from_images,
+                    image_output_tokens: output.checked_sub(text)?,
+                    images,
+                    ..MediaUnits::default()
+                },
+                ..Usage::default()
+            })
+        }
+        Api::Speech if prices.characters_micros_per_million.is_some() => known(demand.media),
+        Api::Speech => Some(Usage {
+            input: amount(&raw["input_tokens"])?,
+            media: MediaUnits {
+                audio_output_tokens: amount(&raw["output_tokens"])?,
+                ..MediaUnits::default()
+            },
+            ..Usage::default()
+        }),
+        Api::Transcriptions | Api::Translations if prices.audio_micros_per_hour.is_some() => {
+            known(MediaUnits {
+                audio_seconds: amount(&raw["seconds"]).unwrap_or(demand.media.audio_seconds),
+                ..MediaUnits::default()
+            })
+        }
+        Api::Transcriptions | Api::Translations => {
+            let input = amount(&raw["input_tokens"])?;
+            let text = amount(&raw["input_token_details"]["text_tokens"]).unwrap_or(0);
+            Some(Usage {
+                input: text,
+                output: amount(&raw["output_tokens"])?,
+                media: MediaUnits {
+                    audio_input_tokens: input.checked_sub(text)?,
+                    ..MediaUnits::default()
+                },
+                ..Usage::default()
+            })
+        }
+        Api::Rerank | Api::RerankV2 => {
+            let billed = &reply["meta"]["billed_units"];
+            if prices.rerank_micros_per_search.is_some() {
+                return known(MediaUnits {
+                    reranks: amount(&billed["search_units"])?,
+                    ..MediaUnits::default()
+                });
+            }
+            // Jina and others report usage as OpenAI's embeddings do.
+            Some(Usage {
+                input: amount(&billed["input_tokens"])
+                    .or_else(|| amount(&raw["total_tokens"]))
+                    .or_else(|| amount(&raw["prompt_tokens"]))?,
+                ..Usage::default()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Passes on a successful reply and settles its cost.
+pub async fn respond(
+    response: reqwest::Response,
+    charge: Charge,
+    prepared: &Request,
+    api: Api,
+) -> Response {
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or(HeaderValue::from_static("application/octet-stream"));
+    let kind = content_type.to_str().unwrap_or_default().to_owned();
+    if kind.starts_with("text/event-stream") {
+        if api == Api::Speech && !prepared.include_usage {
+            return sound(response, charge, &prepared.body);
+        }
+        return stream(response, charge, api);
+    }
+    let known = usage(api, &charge.route, &charge.demand, &Value::Null);
+    let estimate = || Estimate::hidden(&charge.route, charge.started, charge.demand);
+    if api == Api::Speech {
+        // The cost is certain before the sound has arrived.
+        if charge.settle("completed", known, estimate()).is_err() {
+            return internal(api);
+        }
+        let body = Body::from_stream(response.bytes_stream());
+        return ([(header::CONTENT_TYPE, content_type)], body).into_response();
+    }
+    let Ok(bytes) = response.bytes().await else {
+        if charge.settle("interrupted", known, estimate()).is_err() {
+            return internal(api);
+        }
+        return error(
+            api,
+            StatusCode::BAD_GATEWAY,
+            "upstream_body",
+            "The model provider response was interrupted.",
+        );
+    };
+    // Subtitles and plain text say nothing about usage.
+    let reply = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let used = usage(api, &charge.route, &charge.demand, &reply);
+    if charge.settle("completed", used, estimate()).is_err() {
+        return internal(api);
+    }
+    ([(header::CONTENT_TYPE, content_type)], bytes).into_response()
+}
+
+/// Reads a stream to its end, also when the client has gone, because the provider bills the
+/// whole work and reports it last. Each event goes to `pass_on` after its usage is settled.
+async fn follow(
+    response: reqwest::Response,
+    charge: Charge,
+    api: Api,
+    mut pass_on: impl AsyncFnMut(String, &Value, String),
+) -> Result<()> {
+    let mut events = events(response, charge.route.provider);
+    let mut settled = false;
+    let estimate = || Estimate::hidden(&charge.route, charge.started, charge.demand);
+    while let Some(Ok((name, data))) = events.next().await {
+        let value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        let kind = value["type"].as_str().unwrap_or_default();
+        let last = kind.ends_with(".completed") || kind.ends_with(".done");
+        if !settled && last {
+            let used = usage(api, &charge.route, &charge.demand, &value);
+            charge.settle("completed", used, estimate())?;
+            settled = true;
+        } else if !settled && !value["error"].is_null() {
+            charge.settle("provider_error", None, estimate())?;
+            settled = true;
+        }
+        pass_on(name, &value, data).await;
+    }
+    if !settled {
+        charge.settle("interrupted", None, estimate())?;
+        bail!("the stream was interrupted");
+    }
+    Ok(())
+}
+
+fn stream(response: reqwest::Response, charge: Charge, api: Api) -> Response {
+    let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(4);
+    tokio::spawn(async move {
+        let client = send.clone();
+        let followed = follow(response, charge, api, async move |name, _, data| {
+            let event = Event::default().data(data);
+            let event = if name == "message" {
+                event
+            } else {
+                event.event(name)
+            };
+            let _ = client.send(Ok(event)).await;
+        });
+        if let Err(err) = followed.await {
+            let _ = send.send(Err(io::Error::other(err.to_string()))).await;
+        }
+    });
+    Sse::new(ReceiverStream::new(receive)).into_response()
+}
+
+/// Turns speech events back into the sound file that the client asked for.
+fn sound(response: reqwest::Response, charge: Charge, body: &Value) -> Response {
+    let content_type = match body["response_format"].as_str() {
+        Some("opus") => "audio/ogg",
+        Some("aac") => "audio/aac",
+        Some("flac") => "audio/flac",
+        Some("wav") => "audio/wav",
+        Some("pcm") => "audio/pcm",
+        _ => "audio/mpeg",
+    };
+    let (send, receive) = mpsc::channel::<Result<Bytes, io::Error>>(4);
+    tokio::spawn(async move {
+        let client = send.clone();
+        let followed = follow(response, charge, Api::Speech, async move |_, value, _| {
+            let piece = value["audio"].as_str().map(|audio| STANDARD.decode(audio));
+            let piece = match piece {
+                Some(Ok(piece)) => Ok(piece.into()),
+                None if value["error"].is_null() => return,
+                _ => Err(io::Error::other("the model provider failed")),
+            };
+            let _ = client.send(piece).await;
+        });
+        if let Err(err) = followed.await {
+            let _ = send.send(Err(io::Error::other(err.to_string()))).await;
+        }
+    });
+    let body = Body::from_stream(ReceiverStream::new(receive));
+    ([(header::CONTENT_TYPE, content_type)], body).into_response()
+}

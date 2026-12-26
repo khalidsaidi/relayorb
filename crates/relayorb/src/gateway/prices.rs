@@ -9,12 +9,15 @@ use serde::{Deserialize, Serialize};
 use super::{
     config::{CacheWrites, Config, Demand, Prices, Provider, Route, RouteSettings},
     ledger::Ledger,
+    media::MediaUnits,
+    providers::{at_host, nearest, LOCAL_CONTEXT},
 };
 use crate::store::now_ms;
 
 const SHIPPED: &str = include_str!("prices.json");
-pub const LIST_URL: &str = "https://relayorb.com/prices/v1.json";
-const FORMAT: u32 = 1;
+pub const LIST_URL: &str = "https://relayorb.com/prices/v2.json";
+/// Format 2 added media and batch prices, which versions before 0.7 refuse to read.
+const FORMAT: u32 = 2;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -50,7 +53,10 @@ pub struct ProviderList {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Model {
+    /// Left out, with the output limit, by models that take no text requests.
+    #[serde(default, skip_serializing_if = "is_zero")]
     context_tokens: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
     max_output_tokens: u32,
     prices: Prices,
     /// Announced prices, in order of the UTC day they start.
@@ -89,11 +95,17 @@ struct Waiting {
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Values {
+    #[serde(default, skip_serializing_if = "is_zero")]
     context_tokens: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
     max_output_tokens: u32,
     prices: Prices,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     changes: Vec<Change>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Where a route's listed prices came from.
@@ -121,7 +133,7 @@ impl Listing {
 }
 
 /// Days since 1970 for a `YYYY-MM-DD` date.
-fn day_number(date: &str) -> Option<i64> {
+pub fn day_number(date: &str) -> Option<i64> {
     let bytes = date.as_bytes();
     let shaped = bytes.len() == 10
         && bytes.iter().enumerate().all(|(index, byte)| match index {
@@ -264,8 +276,9 @@ impl Model {
 
     fn validate(&self, allow_free: bool) -> Result<()> {
         ensure!(
-            self.max_output_tokens > 0 && self.max_output_tokens <= self.context_tokens,
-            "invalid token limits"
+            self.prices
+                .allow_limits(self.context_tokens, self.max_output_tokens),
+            "invalid token limits, or a missing price for text input or output"
         );
         let mut last = 0;
         for change in &self.changes {
@@ -277,20 +290,16 @@ impl Model {
             std::iter::once(&self.prices).chain(self.changes.iter().map(|change| &change.prices))
         {
             prices.validate(allow_free)?;
-            prices.reserve(Demand {
+            let most = Demand {
                 input_tokens: self.context_tokens,
                 output_tokens: self.max_output_tokens,
                 cache: CacheWrites::OneHour,
                 web_searches: 0,
-            })?;
+                media: MediaUnits::default(),
+            };
+            prices.reserve(most.priced_by(prices))?;
         }
         Ok(())
-    }
-}
-
-impl ProviderList {
-    pub fn max_output_tokens(&self, model: &str) -> Option<u32> {
-        Some(self.models.get(model)?.max_output_tokens)
     }
 }
 
@@ -351,7 +360,7 @@ impl List {
             )
         })?;
         ensure!(
-            list.format == FORMAT,
+            (1..=FORMAT).contains(&list.format),
             "this version of RelayOrb can't read price list format {}",
             list.format
         );
@@ -388,6 +397,19 @@ impl List {
         }
         ensure!(!list.providers.is_empty(), "the price list is empty");
         Ok(list)
+    }
+
+    pub fn models(&self, provider: &str) -> impl Iterator<Item = &str> {
+        self.providers
+            .get(provider)
+            .into_iter()
+            .flat_map(|listed| listed.models.keys().map(String::as_str))
+    }
+
+    /// The model's own output limit, if it writes text.
+    pub fn longest_reply(&self, provider: &str, model: &str) -> Option<u32> {
+        let listed = self.providers.get(provider)?.models.get(model)?;
+        Some(listed.max_output_tokens).filter(|most| *most > 0)
     }
 
     pub fn shipped() -> Self {
@@ -593,9 +615,16 @@ impl List {
             Some((list, model))
         });
         let Some((list, model)) = found else {
+            let known = self.providers.get(provider).map(|list| list.models.keys());
+            let near = nearest(&entry, known.into_iter().flatten().map(String::as_str));
+            let hint = if near.is_empty() {
+                String::new()
+            } else {
+                format!(". The list has {}", near.join(", "))
+            };
             bail!(
-                "no known price for {provider} model {entry}. Run `relayorb gateway prices update`, \
-                 or set context_tokens, max_output_tokens and prices on the route"
+                "no known price for {provider} model {entry}{hint}. Run `relayorb gateway prices \
+                 update`, or set context_tokens, max_output_tokens and prices on the route"
             );
         };
         Ok((entry, list, model))
@@ -603,6 +632,18 @@ impl List {
 
     /// Fills in what a route left out. Values set by hand always win.
     pub fn resolve(&self, settings: &RouteSettings, day: i64) -> Result<Route> {
+        if settings.is_local() {
+            let context = settings.context_tokens.unwrap_or(LOCAL_CONTEXT);
+            let route = Route::new(
+                settings.clone(),
+                context,
+                settings.max_output_tokens.unwrap_or(context),
+                settings.prices.clone().unwrap_or_else(|| Prices::flat(0)),
+                None,
+            );
+            route.validate()?;
+            return Ok(route);
+        }
         let found = if settings.uses_list() {
             Some(self.find(settings)?)
         } else {
@@ -644,11 +685,12 @@ impl List {
         let context_tokens = settings
             .context_tokens
             .or(model.map(|model| model.context_tokens))
-            .context(known)?;
+            // Then the route takes only the requests that `media` prices.
+            .unwrap_or(0);
         let max_output_tokens = settings
             .max_output_tokens
             .or(model.map(|model| model.max_output_tokens.min(context_tokens)))
-            .context(known)?;
+            .unwrap_or(0);
         let prices = settings
             .prices
             .clone()
@@ -784,6 +826,13 @@ impl Priced {
             let (Err(reason), Some(Ok(last))) = (&*route, self.routes.get(name)) else {
                 continue;
             };
+            // Another model or server under the same name has nothing to do with the last one.
+            let same = |one: &RouteSettings, other: &RouteSettings| {
+                serde_json::to_value(one).ok() == serde_json::to_value(other).ok()
+            };
+            if !same(last.settings(), &config.routes[name]) {
+                continue;
+            }
             let mut kept = last.clone();
             kept.warning = Some(format!(
                 "The current price list would turn this route off, so its last settings stay, \
@@ -811,6 +860,15 @@ impl Priced {
             }
         }
         Ok(new)
+    }
+
+    /// When the list was published.
+    pub fn published_ms(&self) -> Option<i64> {
+        let day = day_number(self.published.get(..10)?)?;
+        let mut time = self.published.get(11..19)?.split(':');
+        let mut next = || time.next()?.parse::<i64>().ok();
+        let seconds = (next()? * 60 + next()?) * 60 + next()?;
+        Some(day * DAY_MS + seconds * 1_000)
     }
 
     pub fn is_current(&self, ledger: &Ledger) -> Result<bool> {
@@ -1010,7 +1068,12 @@ fn merge(text: &str, saved: Option<&str>, config: &Config, by: By) -> Result<(Li
     let mut moves = if behind {
         Vec::new()
     } else {
-        let moves = current.far_moves(&new, today());
+        let mut moves = current.far_moves(&new, today());
+        // A list of your own doesn't have to follow what an upgrade added to the shipped one.
+        if let Some(saved) = saved.and_then(|text| List::parse(text).ok()) {
+            let before = saved.far_moves(&new, today());
+            (moves.total, moves.missing) = (before.total, before.missing);
+        }
         moves.check(accept, config.price_list_url.is_some())?;
         moves.large
     };
@@ -1059,21 +1122,31 @@ fn regional(model: &str) -> String {
 impl RouteSettings {
     /// Whether the price list has to fill anything in.
     pub fn uses_list(&self) -> bool {
-        self.prices.is_none() || self.context_tokens.is_none() || self.max_output_tokens.is_none()
+        !self.is_local()
+            && self.prices.as_ref().is_none_or(|prices| {
+                prices.media.is_none() && self.context_tokens.is_none()
+                    || prices.need_output_limit() && self.max_output_tokens.is_none()
+            })
     }
 
     /// The provider and entry in the price list that describe this route.
     fn listed_as(&self) -> Result<(&'static str, String)> {
         let by_hand = "set context_tokens, max_output_tokens and prices on the route";
-        let host = self
-            .base_url
-            .as_deref()
-            .and_then(|base| reqwest::Url::parse(base).ok())
-            .and_then(|url| url.host_str().map(str::to_owned));
+        let host = self.custom_host();
         let provider = match (self.provider, host.as_deref()) {
             (Provider::Openai | Provider::Anthropic, Some("openrouter.ai")) => "openrouter",
             (Provider::Openai, Some("api.groq.com")) => "groq",
+            (Provider::Named(named), Some(host)) if !named.has_host(host) => {
+                bail!("the price list doesn't cover {host}; {by_hand}")
+            }
             (Provider::Openai | Provider::Anthropic, Some(host)) => {
+                if let Some(named) = at_host(host).filter(|_| self.provider == Provider::Openai) {
+                    bail!(
+                        "that server is the provider {0}, so set \"provider\":\"{0}\" to use its \
+                         listed prices, or {by_hand}",
+                        named.name
+                    );
+                }
                 bail!("the price list doesn't cover {host}; {by_hand}")
             }
             (Provider::Azure, Some(host))
@@ -1126,7 +1199,7 @@ impl RouteSettings {
                     Some(_) => regional(model),
                 }
             }
-            Provider::Azure | Provider::Openai | Provider::Anthropic => {
+            Provider::Azure | Provider::Openai | Provider::Anthropic | Provider::Named(_) => {
                 named.unwrap_or(&self.model).to_owned()
             }
         };

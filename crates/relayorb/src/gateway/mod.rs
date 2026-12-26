@@ -1,30 +1,48 @@
 //! Request broker for model routing, rate limits and token budgets.
 
 mod admin;
+mod admin_setup;
+mod audio;
 mod balance;
+mod batches;
 mod cache;
 mod cloud;
 mod config;
+mod db;
+mod files;
 mod http;
 mod keys;
+pub mod launch;
 mod ledger;
+mod litellm;
+mod live;
+mod manage;
+mod media;
+mod media_requests;
+mod observe;
+mod people;
 mod prices;
 mod provider;
-mod quickstart;
+mod providers;
+mod sso;
+pub mod start;
+mod translate;
+mod uploads;
 mod upstream;
 
 use std::{
-    env, fs,
+    fs,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use clap::{Args, Subcommand};
 
-use config::{App, Config};
+use config::Config;
 use ledger::Ledger;
+use manage::{KeyAction, LimitArgs, TeamAction, UserAction, TERMINAL};
 use prices::{List, Priced};
 
 #[derive(Args)]
@@ -45,19 +63,13 @@ enum Action {
         #[arg(long)]
         no_price_updates: bool,
     },
-    /// Set up routes and a first key from OPENAI_API_KEY and ANTHROPIC_API_KEY, then serve
+    /// The same as `relayorb start`, with the config in this folder
     Quickstart {
         /// Written if it doesn't exist
         #[arg(long, default_value = "relayorb.json")]
         config: PathBuf,
         #[command(flatten)]
-        address: Address,
-        /// Daily budget for the first key, in dollars
-        #[arg(long, default_value = "20", value_parser = parse_usd)]
-        daily_usd: i64,
-        /// Never fetch the published price list
-        #[arg(long)]
-        no_price_updates: bool,
+        options: Start,
     },
     /// Show what each route pays, where the price came from and how old it is
     Prices {
@@ -68,6 +80,8 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// List the providers a route can name, and which of their keys are set
+    Providers,
     /// Create, change, list or revoke keys while the gateway runs
     Key {
         #[command(subcommand)]
@@ -75,11 +89,40 @@ enum Action {
         #[arg(long, default_value = "relayorb.json", global = true)]
         config: PathBuf,
     },
+    /// Manage teams, whose keys share the team's limits
+    Team {
+        #[command(subcommand)]
+        action: TeamAction,
+        #[arg(long, default_value = "relayorb.json", global = true)]
+        config: PathBuf,
+    },
+    /// Manage users, their roles and their limits
+    User {
+        #[command(subcommand)]
+        action: UserAction,
+        #[arg(long, default_value = "relayorb.json", global = true)]
+        config: PathBuf,
+    },
+    /// Show or change the limits on everything that goes through the gateway
+    Limits {
+        #[command(flatten)]
+        limits: LimitArgs,
+        #[arg(long, default_value = "relayorb.json")]
+        config: PathBuf,
+    },
+    /// Show who changed what, newest first
+    Audit {
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show app budgets and recent requests
     Usage {
         #[arg(long, default_value = "relayorb.json")]
         config: PathBuf,
-        #[arg(long)]
+        /// Only this key
+        #[arg(long, visible_alias = "key")]
         app: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: u32,
@@ -89,8 +132,10 @@ enum Action {
     /// Explain the latest recorded request and show outstanding holds in the local ledger
     Diagnose {
         /// Inspect requests for this app instead of the most recent app
-        #[arg(long)]
+        #[arg(long, visible_alias = "key")]
         app: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Export one budget or rate denial as a shareable JSON receipt
     ExportDenial {
@@ -101,12 +146,30 @@ enum Action {
         #[arg(long)]
         request_id: Option<String>,
     },
+    /// Convert another gateway's setup
+    Import {
+        #[command(subcommand)]
+        from: ImportFrom,
+    },
+    /// Check the destinations in the config's logging field
+    Logging {
+        #[command(subcommand)]
+        action: LoggingAction,
+        #[arg(long, default_value = "relayorb.json", global = true)]
+        config: PathBuf,
+    },
     /// Correct an estimated or unresolved request to the provider's charge in USD micros
     Reconcile {
         request_id: String,
         #[arg(long)]
         cost_micros: i64,
     },
+}
+
+#[derive(Subcommand)]
+enum ImportFrom {
+    /// Turn LiteLLM Proxy's config.yaml into a RelayOrb config, and list what can't be converted
+    Litellm(litellm::Import),
 }
 
 #[derive(Subcommand)]
@@ -119,6 +182,12 @@ enum PricesAction {
     },
 }
 
+#[derive(Subcommand)]
+enum LoggingAction {
+    /// Send a sample event and a sample alert to each destination, and say what happened
+    Test,
+}
+
 #[derive(Args)]
 struct Address {
     /// Listen here instead of the config's address
@@ -129,72 +198,8 @@ struct Address {
     allow_remote: bool,
 }
 
-#[derive(Subcommand)]
-enum KeyAction {
-    /// Create a key and print it once
-    Create {
-        name: String,
-        #[command(flatten)]
-        limits: Limits,
-        /// Stop accepting the key after this many days
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=36_500))]
-        expires_days: Option<u32>,
-    },
-    /// Change some of a key's limits, effective on its next request
-    Update {
-        name: String,
-        #[command(flatten)]
-        limits: Limits,
-    },
-    /// Stop accepting a key
-    Revoke { name: String },
-    /// Show every key with its limits and spending
-    List,
-}
-
-#[derive(Args)]
-struct Limits {
-    /// Route or pool the key may use (repeatable) [default when creating: all of them]
-    #[arg(long = "route", value_name = "ROUTE")]
-    routes: Vec<String>,
-    /// Requests allowed in any 60 seconds [default when creating: 60]
-    #[arg(long)]
-    rpm: Option<u32>,
-    /// Lifetime budget in dollars; 0 removes it
-    #[arg(long, value_parser = parse_usd)]
-    budget_usd: Option<i64>,
-    /// Budget for each UTC day in dollars; 0 removes it
-    #[arg(long, value_parser = parse_usd)]
-    daily_usd: Option<i64>,
-    /// Budget for each UTC month in dollars; 0 removes it
-    #[arg(long, value_parser = parse_usd)]
-    monthly_usd: Option<i64>,
-    /// Answer repeated identical requests from memory for this many seconds; 0 turns it off
-    #[arg(long)]
-    cache_ttl: Option<u32>,
-}
-
-impl Limits {
-    fn apply(self, app: &mut App) {
-        if !self.routes.is_empty() {
-            app.allowed_routes = self.routes;
-        }
-        app.requests_per_minute = self.rpm.unwrap_or(app.requests_per_minute);
-        app.cache_ttl_seconds = self.cache_ttl.unwrap_or(app.cache_ttl_seconds);
-        for (new, budget) in [
-            (self.budget_usd, &mut app.budget_micros),
-            (self.daily_usd, &mut app.daily_budget_micros),
-            (self.monthly_usd, &mut app.monthly_budget_micros),
-        ] {
-            if let Some(micros) = new {
-                *budget = (micros > 0).then_some(micros);
-            }
-        }
-    }
-}
-
 /// Reads dollars exactly, to the microdollar.
-fn parse_usd(text: &str) -> Result<i64> {
+pub fn parse_usd(text: &str) -> Result<i64> {
     let digits = text.strip_prefix('$').unwrap_or(text);
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
     let numeric = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
@@ -209,20 +214,20 @@ fn parse_usd(text: &str) -> Result<i64> {
         .context("amount is too large")
 }
 
-fn all_routes(config: &Config) -> Vec<String> {
-    config
-        .pools
-        .keys()
-        .chain(config.routes.keys())
-        .cloned()
-        .collect()
-}
-
 fn usd(micros: i64) -> String {
     format!("${:.6}", micros as f64 / 1_000_000.0)
 }
 
+/// Dollars with as few decimals as say it exactly, but at least two.
+fn short_usd(micros: i64) -> String {
+    let text = usd(micros);
+    let short = text.trim_end_matches('0');
+    let decimals = short.len() - text.find('.').unwrap_or(0) - 1;
+    format!("{short}{}", "0".repeat(2_usize.saturating_sub(decimals)))
+}
+
 fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
+    let config = &live::config(config, ledger)?;
     let priced = Priced::load(config, ledger)?;
     let state = ledger.price_state()?;
     if json {
@@ -240,11 +245,17 @@ fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
                 continue;
             }
         };
+        if settings.is_local() && settings.prices.is_none() {
+            println!("  Free, on your own hardware");
+            continue;
+        }
         println!("  {}", route.prices.describe());
-        println!(
-            "  Limits  {} context  {} output",
-            route.context_tokens, route.max_output_tokens
-        );
+        if route.context_tokens > 0 {
+            println!(
+                "  Limits  {} context  {} output",
+                route.context_tokens, route.max_output_tokens
+            );
+        }
         match &route.listing {
             None => println!("  Set by hand in the config"),
             Some(listing) => {
@@ -270,6 +281,60 @@ fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn show_diagnosis(db: &Path, request: Option<ledger::RequestRow>, holds: &[ledger::RequestRow]) {
+    let Some(request) = request else {
+        println!("No request was recorded for this selection.");
+        return;
+    };
+    let mut line = format!("{}  key {}", request.id, request.app);
+    if let Some(team) = &request.team {
+        line += &format!("  team {team}");
+    }
+    if let (Some(provider), Some(model)) = (&request.provider, &request.model) {
+        line += &format!("  {provider} {model}");
+    }
+    println!("{line}  {}\n", request.outcome);
+    println!("{}", explain_outcome(&request.outcome));
+    let receipt = Ledger::admission_receipt(db, None, Some(&request.id))
+        .ok()
+        .and_then(|receipt| serde_json::from_str::<serde_json::Value>(&receipt).ok());
+    if let Some(receipt) = receipt.filter(|_| request.outcome == "over_budget") {
+        let amount = |name: &str| {
+            let micros = receipt[name].as_str().and_then(|text| text.parse().ok());
+            usd(micros.unwrap_or(0))
+        };
+        println!(
+            "  It could cost {}. The {} budget of {} is {}, with {} spent and {} held.",
+            amount("required_micros"),
+            receipt["period"].as_str().unwrap_or("lifetime"),
+            receipt["scope"].as_str().map_or_else(
+                || format!("key {}", request.app),
+                |scope| scope.replacen(':', " ", 1)
+            ),
+            amount("budget_micros"),
+            amount("spent_micros"),
+            amount("held_micros"),
+        );
+        println!(
+            "  Raise the budget, ask for less output with max_tokens, or send a shorter prompt."
+        );
+    }
+    if let Some(status) = request.provider_status {
+        println!("  Provider status  {status}");
+    }
+    if let Some(cost) = request.cost_micros {
+        println!("  Cost  {}", usd(cost));
+    }
+    if !holds.is_empty() {
+        let held = holds.iter().filter_map(|hold| hold.reserved_micros).sum();
+        println!(
+            "  Held now for {} running requests  {}",
+            holds.len(),
+            usd(held)
+        );
+    }
+}
+
 fn explain_outcome(outcome: &str) -> &str {
     match outcome {
         "invalid_json" => "RelayOrb rejected the request because its body was not valid JSON.",
@@ -286,10 +351,13 @@ fn explain_outcome(outcome: &str) -> &str {
         "interrupted_estimate" => "The request ended before the provider reported its usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
         "completed_estimate" => "The provider reported no usable usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
         "cached" => "RelayOrb answered from its response cache at no cost.",
-        "unresolved" => "RelayOrb could not settle the request. Its reservation remains held until reconciliation.",
+        "unresolved" => "This is a batch that the provider hasn't finished. Its reservation is held until RelayOrb settles it to the usage in the results.",
         "pending" => "The request is awaiting settlement and its reservation is held.",
+        "batch_file" => "RelayOrb checked a batch file against the budget before it uploaded it. Nothing was charged.",
+        "batch_failed" | "batch_cancelled" | "batch_expired" => "The batch ended early. RelayOrb charged the requests that had finished.",
         "completed" => "RelayOrb recorded this request as completed and settled its usage.",
         "over_reservation" => "The estimated charge exceeded the reservation. RelayOrb recorded the reported usage.",
+        "imported" => "This is spending from before the switch to RelayOrb.",
         "reconciled" => "The owner reconciled this request and released its reservation.",
         _ => "The ledger contains an outcome this build does not recognize.",
     }
@@ -321,16 +389,27 @@ async fn serve(
     ready: impl FnOnce(&Config, &Ledger, SocketAddr) -> Result<()>,
 ) -> Result<()> {
     let ledger = Ledger::open(db)?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(db.with_extension("gateway.lock"))?;
-    lock.try_lock()
-        .context("another gateway is serving this ledger")?;
+    // PostgreSQL serves several gateways at once, a file only one.
+    let lock = (!ledger.is_shared())
+        .then(|| {
+            fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(db.with_extension("gateway.lock"))
+        })
+        .transpose()?;
+    if let Some(lock) = &lock {
+        lock.try_lock()
+            .context("another gateway is serving this ledger")?;
+    }
     // A model newer than this binary may be on the published list already. The other routes don't
     // wait long for it: the first pass of `keep_prices_current` tries again.
-    if Priced::load(&config, &ledger)?.unpriced().next().is_some() && prices::due(&config, &ledger)?
+    if Priced::load(&live::config(&config, &ledger)?, &ledger)?
+        .unpriced()
+        .next()
+        .is_some()
+        && prices::due(&config, &ledger)?
     {
         let refresh = prices::refresh_unattended(&config, &ledger);
         match tokio::time::timeout(std::time::Duration::from_secs(3), refresh).await {
@@ -348,120 +427,146 @@ async fn serve(
             eprintln!("Route {name}: {warning}");
         }
     }
-    let listener = tokio::net::TcpListener::bind(server.config.listen)
+    let listener = tokio::net::TcpListener::bind(server.file.listen)
         .await
-        .with_context(|| format!("listen on {}", server.config.listen))?;
+        .with_context(|| format!("listen on {}", server.file.listen))?;
     ledger.recover()?;
     let address = listener.local_addr()?;
-    if server.config.apps.is_empty() && server.admin_key.is_none() && ledger.keys()?.is_empty() {
+    let _running = (!ledger.is_shared()).then(|| start::Running::note(db, address));
+    if server.file.apps.is_empty() && server.admin_key.is_none() && ledger.keys()?.is_empty() {
         eprintln!(
             "No keys exist yet. Create one with: relayorb gateway key create NAME --daily-usd 5"
         );
     }
-    ready(&server.config, &ledger, address)?;
-    // An address that means "every interface" isn't one a browser can open.
-    let shown = if address.ip().is_unspecified() {
-        SocketAddr::from(([127, 0, 0, 1], address.port()))
-    } else {
-        address
-    };
+    let shown = start::reachable(address);
     eprintln!("RelayOrb gateway listening at http://{shown}/v1");
     if server.admin_key.is_some() {
         eprintln!("Dashboard at http://{shown}/admin");
     }
+    ready(&server.config(), &ledger, address)?;
     if !address.ip().is_loopback() {
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
     }
     tokio::spawn(server.clone().keep_prices_current());
-    axum::serve(listener, http::Gateway::shared_router(server))
+    let signing_in = server.clone();
+    tokio::spawn(async move { sso::check(&signing_in).await });
+    tokio::spawn(observe::run(server.clone()));
+    tokio::spawn(batches::follow(server.clone()));
+    axum::serve(listener, http::Gateway::shared_router(server.clone()))
         .with_graceful_shutdown(stop_signal())
         .await?;
-    Ok(())
+    let saved = ledger.flush(std::time::Duration::from_secs(20));
+    observe::finish(&server).await;
+    saved
 }
 
-fn first_key(config: &Config, ledger: &Ledger, daily: i64, address: SocketAddr) -> Result<()> {
-    if !config.apps.is_empty() || !ledger.keys()?.is_empty() {
-        return Ok(());
+/// Everything that `relayorb start` and `relayorb gateway quickstart` take.
+#[derive(Args)]
+#[group(skip)] // The subcommand has the same name, and clap allows a group name once.
+pub struct Start {
+    #[command(flatten)]
+    address: Address,
+    /// Daily budget for the first key, in dollars
+    #[arg(long, default_value = "20", value_parser = parse_usd)]
+    daily_usd: i64,
+    /// Never fetch the published price list
+    #[arg(long)]
+    no_price_updates: bool,
+    /// Don't ask providers whether the keys work while setting up
+    #[arg(long)]
+    no_key_check: bool,
+}
+
+/// Sets up what is missing, then serves.
+pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path) -> Result<()> {
+    let Start {
+        address,
+        daily_usd,
+        no_price_updates,
+        no_key_check,
+    } = options;
+    let mut new = !config.exists();
+    if new {
+        eprintln!("Looking for provider keys:\n");
+        start::set_up(
+            &config,
+            db,
+            !no_price_updates,
+            !no_key_check,
+            Some(daily_usd),
+        )
+        .await?;
+    } else {
+        new = start::make_admin_key(&config)?;
     }
-    let app = App {
-        allowed_routes: all_routes(config),
-        requests_per_minute: 120,
-        daily_budget_micros: Some(daily),
-        ..App::default()
-    };
-    let key = admin::create_key(config, ledger, "default", &app, None)?;
-    let port = address.port();
-    eprintln!(
-        "\nYour key, shown only this once (${} a day):\n\n  {key}\n\n\
-         Claude Code:\n  ANTHROPIC_BASE_URL=http://127.0.0.1:{port} ANTHROPIC_AUTH_TOKEN={key} claude\n\n\
-         Codex:\n  CODEX_API_KEY={key} codex exec -c 'openai_base_url=\"http://127.0.0.1:{port}/v1\"' \"your task\"\n\n\
-         OpenAI SDKs:\n  OPENAI_BASE_URL=http://127.0.0.1:{port}/v1 OPENAI_API_KEY={key}\n",
-        daily as f64 / 1_000_000.0
-    );
-    Ok(())
-}
-
-fn change_keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
-    let ledger = Ledger::open(db)?;
-    match action {
-        KeyAction::Create {
-            name,
-            limits,
-            expires_days,
-        } => {
-            let config = Config::read(config)?;
-            let mut app = App {
-                allowed_routes: all_routes(&config),
-                requests_per_minute: 60,
-                ..App::default()
-            };
-            limits.apply(&mut app);
-            let expires =
-                expires_days.map(|days| crate::store::now_ms() + i64::from(days) * 86_400_000);
-            let key = admin::create_key(&config, &ledger, &name, &app, expires)?;
-            eprintln!("Created {name}. The key is shown only this once:");
-            println!("{key}");
-        }
-        KeyAction::Update { name, limits } => {
-            let config = Config::read(config)?;
-            let Some(record) = ledger.keys()?.into_iter().find(|key| key.name == name) else {
-                bail!("no key named {name}");
-            };
-            let mut app = record.settings;
-            limits.apply(&mut app);
-            admin::update_key(&config, &ledger, &name, &app)?;
-            println!("Updated {name}");
-        }
-        KeyAction::Revoke { name } => {
-            ledger.revoke_key(&name)?;
-            println!("Revoked {name}");
-        }
-        KeyAction::List => {
-            for key in ledger.keys()? {
-                let totals = ledger.totals(&key.name)?;
-                let state = match (key.revoked_ms, key.expires_ms) {
-                    (Some(_), _) => "revoked".to_owned(),
-                    (None, Some(expires)) if expires <= crate::store::now_ms() => {
-                        "expired".to_owned()
-                    }
-                    (None, Some(expires)) => {
-                        format!("active until {} UTC", crate::show::format_utc(expires))
-                    }
-                    (None, None) => "active".to_owned(),
-                };
-                println!(
-                    "{}  {state}  {} rpm  routes {}",
-                    key.name,
-                    key.settings.requests_per_minute,
-                    key.settings.allowed_routes.join(",")
+    let path = config;
+    let mut config = Config::read_with(&path, address.listen, address.allow_remote)?;
+    config.price_updates &= !no_price_updates;
+    if let (None, Some(running)) = (address.listen, start::running_at(db)) {
+        config.listen = running;
+    }
+    if config.listen.port() != 0 {
+        match start::ask(config.listen).await {
+            start::Answer::Nothing => {}
+            start::Answer::Another => return Err(start::port_taken(config.listen)),
+            start::Answer::Gateway => {
+                start::explain(&config, config.listen, None, new);
+                eprintln!(
+                    "It was running already. Stop it with: {} stop",
+                    start::command()
                 );
-                for (period, budget, spent) in totals.budgets(&key.settings) {
-                    println!("  {period}  {} of {}", usd(spent), usd(budget));
-                }
+                return Ok(());
             }
         }
     }
-    Ok(())
+    let first = {
+        let ledger = Ledger::open(db)?;
+        if config.apps.is_empty() && ledger.keys()?.is_empty() {
+            let all = live::config(&config, &ledger)?;
+            let key = start::new_key(&all, &ledger, "default", daily_usd)?;
+            start::remember(&path, &[(start::FIRST_KEY, &key)])?;
+            Some(key)
+        } else {
+            None
+        }
+    };
+    if background {
+        let mut flags = Vec::new();
+        if address.allow_remote {
+            flags.push("--allow-remote");
+        }
+        if no_price_updates {
+            flags.push("--no-price-updates");
+        }
+        start::in_background(&path, db, config.listen, &flags).await?;
+        start::explain(&config, config.listen, first, new);
+        eprintln!(
+            "It runs in the background. Stop it with: {} stop",
+            start::command()
+        );
+        return Ok(());
+    }
+    // A config without an admin key gets one that lasts until the gateway stops.
+    let chosen = config::variable(start::ADMIN_KEY);
+    let generated = (chosen.is_none() && config.admin_key_env.is_none()).then(keys::generate);
+    let shown = generated.clone();
+    serve(
+        config,
+        db,
+        chosen.or(generated),
+        move |config, _, address| {
+            start::explain(config, address, first, new);
+            if let Some(key) = shown {
+                eprintln!(
+                    "  Dashboard        http://{}/admin\n  Admin key        {key} (until this \
+                     gateway stops)\n",
+                    start::reachable(address)
+                );
+            }
+            Ok(())
+        },
+    )
+    .await
 }
 
 pub async fn run(command: Command, db: PathBuf) -> Result<()> {
@@ -475,40 +580,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             config.price_updates &= !no_price_updates;
             serve(config, &db, None, |_, _, _| Ok(())).await?;
         }
-        Action::Quickstart {
-            config,
-            address,
-            daily_usd,
-            no_price_updates,
-        } => {
-            if !config.exists() {
-                quickstart::write(&config, &db, !no_price_updates).await?;
-            }
-            let mut config = Config::read_with(&config, address.listen, address.allow_remote)?;
-            config.price_updates &= !no_price_updates;
-            // Without a chosen admin key, make one that lasts until the gateway stops.
-            let chosen = env::var("RELAYORB_ADMIN_KEY")
-                .ok()
-                .filter(|key| !key.is_empty());
-            let generated =
-                (chosen.is_none() && config.admin_key_env.is_none()).then(keys::generate);
-            let shown = generated.clone();
-            serve(
-                config,
-                &db,
-                chosen.or(generated),
-                |config, ledger, address| {
-                    first_key(config, ledger, daily_usd, address)?;
-                    if let Some(key) = shown {
-                        eprintln!(
-                            "Admin key for the dashboard until this gateway stops:\n\n  {key}\n"
-                        );
-                    }
-                    Ok(())
-                },
-            )
-            .await?;
-        }
+        Action::Quickstart { config, options } => start(config, options, false, &db).await?,
         Action::Prices {
             action,
             config,
@@ -540,7 +612,12 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             }
             show_prices(&config, &ledger, json)?;
         }
-        Action::Key { action, config } => change_keys(action, &config, &db)?,
+        Action::Providers => providers::show(),
+        Action::Key { action, config } => manage::keys(action, &config, &db)?,
+        Action::Team { action, config } => manage::teams(action, &config, &db)?,
+        Action::User { action, config } => manage::users(action, &config, &db)?,
+        Action::Limits { limits, config } => manage::whole(limits, &config, &db)?,
+        Action::Audit { limit, json } => manage::audit(limit, json, &db)?,
         Action::Usage {
             config,
             app,
@@ -549,7 +626,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
         } => {
             let config = Config::read(&config)?;
             let ledger = Ledger::open(&db)?;
-            let mut summaries = admin::summaries(&config, &ledger)?;
+            let mut summaries = admin::summaries(&config, &ledger, &TERMINAL)?;
             if let Some(app) = &app {
                 summaries.retain(|summary| summary.app == *app);
                 ensure!(!summaries.is_empty(), "unknown app {app}");
@@ -564,20 +641,24 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                 );
             } else {
                 for row in summaries {
+                    let limits = row.settings.limits();
                     let budgets: String = [
-                        ("budget", row.budget_micros),
-                        ("daily budget", row.daily_budget_micros),
-                        ("monthly budget", row.monthly_budget_micros),
+                        ("budget", limits.budget_micros),
+                        ("daily budget", limits.daily_budget_micros),
+                        ("weekly budget", limits.weekly_budget_micros),
+                        ("monthly budget", limits.monthly_budget_micros),
                     ]
                     .into_iter()
                     .filter_map(|(label, budget)| Some(format!("  {label} {}", usd(budget?))))
                     .collect();
+                    let team = row.settings.team.as_ref();
+                    let team = team.map_or(String::new(), |team| format!("  team {team}"));
                     println!(
-                        "{}{budgets}  estimated spend {}  reserved {}  available {}",
+                        "{}{team}{budgets}  spent {}  reserved {}  available {}",
                         row.app,
-                        usd(row.spent_micros),
+                        usd(row.totals.spent_micros),
                         usd(row.reserved_micros),
-                        usd(row.remaining_micros)
+                        row.remaining_micros.map_or("-".to_owned(), usd)
                     );
                 }
                 for request in requests {
@@ -600,11 +681,17 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                         if usage.web_searches > 0 {
                             println!("  Web searches  {}", usage.web_searches);
                         }
+                        if !usage.media.is_empty() {
+                            println!("  Media  {}", usage.media);
+                        }
                     }
                     if let Some(cost) = request.cost_micros {
                         println!("  Cost  {}", usd(cost));
                     } else if let Some(reserve) = request.reserved_micros {
                         println!("  Reserved  {}", usd(reserve));
+                    }
+                    if let Some(batch) = request.batch {
+                        println!("  Batch  {batch}");
                     }
                     if let Some(first) = request.retry_of {
                         println!("  Retry of  {first}");
@@ -615,15 +702,29 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                 }
             }
         }
+        Action::Import {
+            from: ImportFrom::Litellm(import),
+        } => litellm::run(import, &db)?,
+        Action::Logging {
+            action: LoggingAction::Test,
+            config,
+        } => {
+            let config = Config::read(&config)?;
+            observe::test_destinations(&config, &config::variable).await?;
+        }
         Action::Reconcile {
             request_id,
             cost_micros,
         } => {
-            Ledger::open(&db)?.reconcile(&request_id, cost_micros)?;
+            Ledger::open(&db)?.reconcile(TERMINAL.name(), &request_id, cost_micros)?;
             println!("Reconciled {request_id} at {}", usd(cost_micros));
         }
-        Action::Diagnose { app } => {
+        Action::Diagnose { app, json } => {
             let (request, holds) = Ledger::diagnose(&db, app.as_deref())?;
+            if !json {
+                show_diagnosis(&db, request, &holds);
+                return Ok(());
+            }
             let explanation = request
                 .as_ref()
                 .map(|request| explain_outcome(&request.outcome))
@@ -648,8 +749,18 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
 }
 
 #[cfg(test)]
+mod live_tests;
+#[cfg(test)]
+mod media_tests;
+#[cfg(test)]
+mod people_tests;
+#[cfg(test)]
 mod price_tests;
+#[cfg(test)]
+mod providers_tests;
 #[cfg(test)]
 mod routing_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod translate_tests;

@@ -1,0 +1,6 @@
+target
+node_modules
+.git
+site/.next
+site/out
+**/target

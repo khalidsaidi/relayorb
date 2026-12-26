@@ -4,19 +4,21 @@ use std::{
     collections::BTreeMap,
     io,
     pin::Pin,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::{
     body::{Body, Bytes},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{sse::Event, IntoResponse, Response, Sse},
     Json,
 };
 use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
-use serde_json::{json, Value};
+use reqwest::multipart::{Form, Part};
+use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -24,42 +26,52 @@ use super::{
     cache,
     cloud::{AwsKeys, EventStream, GoogleTokens},
     config::{self, Api, Config, Demand, Provider, Route, RouteSettings, Usage, Wire},
-    http::{database, error, internal, Gateway},
-    ledger::Ledger,
-    provider::{self, Estimate, Step},
+    http::{error, internal, Gateway},
+    ledger::{Finish, Grant, Ledger},
+    media_requests,
+    observe::{self, Listener},
+    provider::{self, prompt_too_long, Estimate, Step},
+    translate,
+    uploads::Upload,
 };
 
+#[derive(Clone)]
 pub struct Credentials {
     keys: BTreeMap<String, HeaderValue>,
-    aws: Option<AwsKeys>,
-    google: Option<GoogleTokens>,
+    aws: Option<Arc<AwsKeys>>,
+    google: Option<Arc<GoogleTokens>>,
 }
 
 impl Credentials {
     pub fn load(config: &Config, client: &reqwest::Client) -> Result<Self> {
-        let mut keys = BTreeMap::new();
-        for route in config.routes.values() {
-            if let Some(name) = &route.key_env {
+        let mut all = Self {
+            keys: BTreeMap::new(),
+            aws: None,
+            google: None,
+        };
+        for (alias, route) in &config.routes {
+            all.add(route, client).with_context(|| {
+                let provider = route.provider.name();
+                format!("route {alias} has no {provider} key")
+            })?;
+        }
+        Ok(all)
+    }
+
+    /// Reads what a route needs, unless it's already there.
+    pub fn add(&mut self, route: &RouteSettings, client: &reqwest::Client) -> Result<()> {
+        if let Some(name) = route.key_variable() {
+            if !self.keys.contains_key(name) {
                 let mut key = HeaderValue::from_str(&config::secret(name)?)?;
                 key.set_sensitive(true);
-                keys.insert(name.clone(), key);
+                self.keys.insert(name.to_owned(), key);
             }
+        } else if route.provider == Provider::Bedrock && self.aws.is_none() {
+            self.aws = Some(Arc::new(AwsKeys::from_env()?));
+        } else if route.provider == Provider::Vertex && self.google.is_none() {
+            self.google = Some(Arc::new(GoogleTokens::from_env(client.clone())?));
         }
-        let uses = |provider| {
-            config
-                .routes
-                .values()
-                .any(|route| route.provider == provider && route.key_env.is_none())
-        };
-        Ok(Self {
-            keys,
-            aws: uses(Provider::Bedrock)
-                .then(AwsKeys::from_env)
-                .transpose()?,
-            google: uses(Provider::Vertex)
-                .then(|| GoogleTokens::from_env(client.clone()))
-                .transpose()?,
-        })
+        Ok(())
     }
 
     #[cfg(test)]
@@ -78,14 +90,17 @@ impl Credentials {
         body: &[u8],
         headers: &mut HeaderMap,
     ) -> Result<()> {
-        let key = route.key_env.as_ref().map(|name| &self.keys[name]);
+        let key = route
+            .key_variable()
+            .map(|name| self.keys.get(name).context("the route's key isn't loaded"))
+            .transpose()?;
         let bearer = |key: &HeaderValue| {
             let mut value = HeaderValue::from_bytes(&[b"Bearer ", key.as_bytes()].concat())?;
             value.set_sensitive(true);
             anyhow::Ok(value)
         };
         match (route.provider, key) {
-            (Provider::Openai | Provider::Bedrock, Some(key)) => {
+            (Provider::Openai | Provider::Bedrock | Provider::Named(_), Some(key)) => {
                 headers.insert(header::AUTHORIZATION, bearer(key)?);
             }
             (Provider::Anthropic, Some(key)) => {
@@ -112,7 +127,7 @@ impl Credentials {
                     headers.insert(header::AUTHORIZATION, google.authorization().await?);
                 }
             }
-            (Provider::Openai | Provider::Anthropic | Provider::Azure, None) => {}
+            (_, None) => {}
         }
         Ok(())
     }
@@ -137,27 +152,36 @@ impl CacheSlot {
 #[derive(Clone)]
 pub struct Charge {
     ledger: Ledger,
-    id: String,
-    route: Route,
+    grant: Grant,
+    pub(super) route: Route,
     reserve: i64,
-    demand: Demand,
-    started: Instant,
+    pub(super) demand: Demand,
+    pub(super) started: Instant,
+    observed: observe::Try,
 }
 
 impl Charge {
-    pub fn new(ledger: Ledger, id: String, route: Route, reserve: i64, demand: Demand) -> Self {
+    pub fn new(
+        ledger: Ledger,
+        grant: Grant,
+        route: Route,
+        reserve: i64,
+        demand: Demand,
+        observed: observe::Try,
+    ) -> Self {
         Self {
             ledger,
-            id,
+            grant,
             route,
             reserve,
             demand,
             started: Instant::now(),
+            observed,
         }
     }
 
     /// Records the reported usage, or a high estimate when the provider reported none.
-    async fn settle(
+    pub(super) fn settle(
         &self,
         outcome: &'static str,
         usage: Option<Usage>,
@@ -168,17 +192,38 @@ impl Charge {
             Some((usage, cost)) if cost > self.reserve => ("over_reservation", Some(usage), cost),
             Some((usage, cost)) => (outcome, Some(usage), cost),
             None => {
+                let output = estimate.output_tokens.min(self.demand.output_tokens.into());
+                let tokens = u64::from(self.demand.input_tokens) + output;
                 let (usage, cost) = self.estimate(estimate);
                 let outcome = if outcome == "completed" {
                     "completed_estimate"
                 } else {
                     "interrupted_estimate"
                 };
-                (outcome, usage, cost)
+                let tokens = usage.map_or(tokens, Usage::total_tokens);
+                return self.finish(outcome, usage, tokens, cost);
             }
         };
-        let (ledger, id) = (self.ledger.clone(), self.id.clone());
-        database(move || ledger.finish(&id, outcome, usage, Some(cost))).await
+        self.finish(outcome, usage, usage.map_or(0, Usage::total_tokens), cost)
+    }
+
+    fn finish(
+        &self,
+        outcome: &'static str,
+        usage: Option<Usage>,
+        tokens: u64,
+        cost: i64,
+    ) -> Result<()> {
+        self.ledger.finish(Finish {
+            id: self.grant.id.clone(),
+            outcome,
+            usage,
+            tokens,
+            cost,
+            counts_for: self.grant.counts_for.clone(),
+        })?;
+        self.observed.settled(outcome, usage, cost);
+        Ok(())
     }
 
     fn estimate(&self, seen: Estimate) -> (Option<Usage>, i64) {
@@ -198,16 +243,16 @@ impl Charge {
         (None, cost.unwrap_or(self.reserve).min(self.reserve))
     }
 
-    async fn not_charged(&self, outcome: &'static str) -> Result<()> {
-        let (ledger, id) = (self.ledger.clone(), self.id.clone());
-        database(move || ledger.finish(&id, outcome, None, Some(0))).await
+    fn not_charged(&self, outcome: &'static str) -> Result<()> {
+        self.finish(outcome, None, 0, 0)
     }
 
-    async fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {
+    fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {
+        self.observed.status(status.as_u16());
         let field = match self.route.provider {
             Provider::Anthropic => "request-id",
             Provider::Bedrock => "x-amzn-requestid",
-            Provider::Openai | Provider::Azure | Provider::Vertex => "x-request-id",
+            _ => "x-request-id",
         };
         let upstream_id = headers
             .get(field)
@@ -219,13 +264,8 @@ impl Charge {
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
             })
             .map(str::to_owned);
-        let charge = self.clone();
-        database(move || {
-            charge
-                .ledger
-                .note_provider(&charge.id, status.as_u16(), upstream_id.as_deref())
-        })
-        .await
+        self.ledger
+            .note_provider(&self.grant.id, status.as_u16(), upstream_id)
     }
 }
 
@@ -233,11 +273,17 @@ pub struct Attempt {
     pub response: Response,
     /// Set when the failure is temporary and another attempt could succeed.
     pub retry: Option<Retry>,
+    /// Set when the model takes this request only through the Responses API.
+    pub needs_bridge: bool,
+    /// Set when the model refuses this field's value, and works without it.
+    pub unwanted: Option<&'static str>,
 }
 
 pub struct Retry {
     pub after: Option<Duration>,
     pub same_route: bool,
+    /// Whether the route itself is in trouble, and not only this request.
+    pub cool_down: bool,
 }
 
 impl From<Response> for Attempt {
@@ -245,6 +291,8 @@ impl From<Response> for Attempt {
         Self {
             response,
             retry: None,
+            needs_bridge: false,
+            unwanted: None,
         }
     }
 }
@@ -267,6 +315,7 @@ fn retryable(status: StatusCode, headers: &HeaderMap) -> Option<Retry> {
             .and_then(|value| value.parse().ok())
             .map(Duration::from_secs),
         same_route: header("x-should-retry") != Some("false"),
+        cool_down: true,
     })
 }
 
@@ -284,11 +333,32 @@ fn endpoint(state: &Gateway, route: &RouteSettings, api: Api, stream: bool) -> S
     route.endpoint(api, stream)
 }
 
-enum SendError {
+pub(super) enum SendError {
     /// The provider can't have seen the request.
     NotSent(&'static str),
     /// The connection failed after the request may have arrived.
     Lost { timed_out: bool },
+}
+
+impl From<reqwest::Error> for SendError {
+    fn from(err: reqwest::Error) -> Self {
+        if err.is_connect() {
+            Self::NotSent("RelayOrb could not complete the connection to the model provider.")
+        } else {
+            Self::Lost {
+                timed_out: err.is_timeout(),
+            }
+        }
+    }
+}
+
+impl SendError {
+    pub(super) fn reason(&self) -> &'static str {
+        match self {
+            Self::NotSent(reason) => reason,
+            Self::Lost { .. } => "The connection to the model provider was lost.",
+        }
+    }
 }
 
 /// Puts a request into the form its platform expects and sends it.
@@ -297,6 +367,7 @@ async fn send(
     route: &RouteSettings,
     mut url: String,
     mut body: Value,
+    files: &[Upload],
     client: &HeaderMap,
     waits_for_whole_reply: bool,
 ) -> Result<reqwest::Response, SendError> {
@@ -341,14 +412,7 @@ async fn send(
                 if !beta.is_empty() {
                     url.push_str("?beta=true");
                 }
-                for (name, value) in client {
-                    if name.as_str().starts_with("anthropic-") {
-                        headers.append(name, value.clone());
-                    }
-                }
-                headers
-                    .entry("anthropic-version")
-                    .or_insert(HeaderValue::from_static("2023-06-01"));
+                anthropic_headers(client, &mut headers);
             }
         }
     }
@@ -358,6 +422,7 @@ async fn send(
         ));
     };
     if let Err(err) = state
+        .live()
         .credentials
         .authorize(route, &url, &bytes, &mut headers)
         .await
@@ -370,16 +435,84 @@ async fn send(
     } else {
         &state.client
     };
-    let request = http.post(url).headers(headers).body(bytes);
-    request.send().await.map_err(|err| {
-        if err.is_connect() {
-            SendError::NotSent("RelayOrb could not complete the connection to the model provider.")
-        } else {
-            SendError::Lost {
-                timed_out: err.is_timeout(),
-            }
+    let request = if files.is_empty() {
+        http.post(url).headers(headers).body(bytes)
+    } else {
+        headers.remove(header::CONTENT_TYPE);
+        http.post(url).headers(headers).multipart(form(body, files))
+    };
+    request.send().await.map_err(SendError::from)
+}
+
+/// Calls another endpoint of a route's provider, such as the ones for files and batches.
+pub async fn call(
+    state: &Gateway,
+    route: &RouteSettings,
+    method: Method,
+    url: &str,
+    client: &HeaderMap,
+    body: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, SendError> {
+    const NOT_SENT: SendError =
+        SendError::NotSent("RelayOrb could not build the provider request.");
+    let mut headers = HeaderMap::new();
+    if route.wire() == Wire::Anthropic {
+        anthropic_headers(client, &mut headers);
+    }
+    let url = reqwest::Url::parse(url).map_err(|_| NOT_SENT)?;
+    let credentials = state.live().credentials.clone();
+    credentials
+        .authorize(route, &url, &[], &mut headers)
+        .await
+        .map_err(|_| SendError::NotSent("RelayOrb has no working key for this provider."))?;
+    let request = state.patient_client.request(method, url).headers(headers);
+    body(request).send().await.map_err(SendError::from)
+}
+
+fn anthropic_headers(client: &HeaderMap, headers: &mut HeaderMap) {
+    for (name, value) in client {
+        if name.as_str().starts_with("anthropic-") {
+            headers.append(name, value.clone());
         }
-    })
+    }
+    headers
+        .entry("anthropic-version")
+        .or_insert(HeaderValue::from_static("2023-06-01"));
+}
+
+/// Writes a request's fields and files as a form.
+fn form(body: Value, files: &[Upload]) -> Form {
+    let mut form = Form::new();
+    let fields = match body {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    };
+    for (name, value) in fields {
+        let values = match value {
+            Value::Null => continue,
+            Value::Array(values) => values,
+            value => vec![value],
+        };
+        for value in values {
+            let text = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            form = form.text(name.clone(), text);
+        }
+    }
+    for file in files {
+        let length = file.data.len() as u64;
+        let part = |name: &str| {
+            Part::stream_with_length(file.data.clone(), length).file_name(name.to_owned())
+        };
+        let typed = file
+            .content_type
+            .as_deref()
+            .and_then(|kind| part(&file.filename).mime_str(kind).ok());
+        let part = typed.unwrap_or_else(|| part(&file.filename));
+        form = form.part(file.field.clone(), part);
+    }
+    form
 }
 
 pub async fn count_tokens(
@@ -389,12 +522,16 @@ pub async fn count_tokens(
     client: &HeaderMap,
 ) -> Option<(StatusCode, Bytes)> {
     provider::target_messages(&mut body, route).ok()?;
+    // Other providers' reasoning, which Anthropic would refuse.
+    translate::remove_sealed(&mut body);
     let url = format!(
         "{}/count_tokens",
         endpoint(state, route, Api::Messages, false)
     );
     let counted = async {
-        let response = send(state, route, url, body, client, false).await.ok()?;
+        let response = send(state, route, url, body, &[], client, false)
+            .await
+            .ok()?;
         Some((response.status(), response.bytes().await.ok()?))
     };
     tokio::time::timeout(Duration::from_secs(60), counted)
@@ -407,38 +544,61 @@ pub async fn attempt(
     client: &HeaderMap,
     api: Api,
     prepared: &provider::Request,
+    files: &[Upload],
     charge: Charge,
     slot: Option<CacheSlot>,
 ) -> Attempt {
     let started = charge.started;
     let wire = charge.route.wire();
+    // What the provider speaks, when that isn't the client's format.
+    let translation = prepared.translation.as_ref();
+    let upstream_api = translation.map_or(api, |translation| translation.sent);
     let retry = |same_route| {
         Some(Retry {
             after: None,
             same_route,
+            cool_down: true,
         })
     };
-    let url = endpoint(state, &charge.route, api, prepared.stream);
+    let url = endpoint(state, &charge.route, upstream_api, prepared.stream);
     let body = prepared.body.clone();
-    let sent = send(state, &charge.route, url, body, client, !prepared.stream).await;
+    let sending = send(
+        state,
+        &charge.route,
+        url,
+        body,
+        files,
+        client,
+        !prepared.stream,
+    );
+    let sent = match charge.route.timeout_seconds {
+        Some(limit) => tokio::time::timeout(Duration::from_secs(limit.into()), sending)
+            .await
+            .unwrap_or(Err(SendError::Lost { timed_out: true })),
+        None => sending.await,
+    };
     let response = match sent {
         Ok(response) => response,
         Err(failure) => {
             // A request that already ran out of time would only run out, and be charged, again.
             let same_route = !matches!(failure, SendError::Lost { timed_out: true });
             let (settled, message) = match failure {
-                SendError::NotSent(message) => {
-                    (charge.not_charged("upstream_error").await, message)
-                }
+                SendError::NotSent(message) => (charge.not_charged("upstream_error"), message),
                 SendError::Lost { .. } => (
-                    charge
-                        .settle(
-                            "interrupted",
-                            None,
-                            Estimate::hidden(&charge.route, started, prepared.demand),
-                        )
-                        .await,
-                    "RelayOrb lost the connection to the model provider.",
+                    charge.settle(
+                        "interrupted",
+                        None,
+                        if same_route {
+                            Estimate::hidden(&charge.route, started, prepared.demand)
+                        } else {
+                            Estimate::all(prepared.demand)
+                        },
+                    ),
+                    if same_route {
+                        "RelayOrb lost the connection to the model provider."
+                    } else {
+                        "The model provider took too long to answer."
+                    },
                 ),
             };
             if settled.is_err() {
@@ -447,12 +607,19 @@ pub async fn attempt(
             return Attempt {
                 response: error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
                 retry: retry(same_route),
+                needs_bridge: false,
+                unwanted: None,
             };
         }
     };
-    let status = response.status();
-    if charge.annotate(status, response.headers()).await.is_err() {
+    let mut status = response.status();
+    if charge.annotate(status, response.headers()).is_err() {
         return internal(api).into();
+    }
+    if status.is_success() && api.is_media() {
+        return media_requests::respond(response, charge, prepared, api)
+            .await
+            .into();
     }
     let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
     let failed = retryable(status, response.headers());
@@ -465,26 +632,16 @@ pub async fn attempt(
                 || value.starts_with("application/vnd.amazon.eventstream")
         });
     if status.is_success() && prepared.stream && streams {
-        return stream(
-            state.clone(),
-            response,
-            charge,
-            prepared.include_usage,
-            api,
-            slot,
-        )
-        .into();
+        return stream(state.clone(), response, charge, prepared, api, slot).into();
     }
     let bytes = match response.bytes().await {
         Ok(bytes) => bytes,
         Err(_) => {
-            let settled = charge
-                .settle(
-                    "interrupted",
-                    None,
-                    Estimate::hidden(&charge.route, started, prepared.demand),
-                )
-                .await;
+            let settled = charge.settle(
+                "interrupted",
+                None,
+                Estimate::hidden(&charge.route, started, prepared.demand),
+            );
             if settled.is_err() {
                 return internal(api).into();
             }
@@ -497,10 +654,31 @@ pub async fn attempt(
                 ),
                 // A successful status means the provider did the work and may have charged for it.
                 retry: retry(true).filter(|_| !status.is_success()),
+                needs_bridge: false,
+                unwanted: None,
             };
         }
     };
     let json = serde_json::from_slice::<Value>(&bytes).ok();
+    let message = json.as_ref().and_then(provider::error_message);
+    // Gemini and xAI answer a wrong key with 400, which clients read as their own mistake.
+    if status == StatusCode::BAD_REQUEST
+        && charge.route.named().is_some()
+        && message.is_some_and(|text| {
+            text.contains("valid API key") || text.contains("Incorrect API key")
+        })
+    {
+        status = StatusCode::UNAUTHORIZED;
+        charge.observed.status(status.as_u16());
+    }
+    let failed = failed.or_else(|| {
+        let too_long = status.is_client_error() && json.as_ref().is_some_and(prompt_too_long);
+        too_long.then_some(Retry {
+            after: None,
+            same_route: false,
+            cool_down: false,
+        })
+    });
     let answered = json.as_ref().is_some_and(|value| {
         value["error"].is_null()
             && (value["status"].is_null() || value["status"] == "completed")
@@ -519,38 +697,37 @@ pub async fn attempt(
             web_searches: prepared.demand.web_searches.into(),
             ..Usage::default()
         }),
-        (Some(json), _) => provider::reported_usage(wire, api, json),
+        (Some(json), _) => provider::reported_usage(wire, upstream_api, json),
         (None, _) => None,
     };
+    if let Some(json) = json.as_ref().filter(|_| status.is_success()) {
+        charge.observed.answered(|answer| answer.read(json));
+    }
     let settlement = if status.is_success() {
         let mut estimate = Estimate::hidden(&charge.route, started, prepared.demand);
         estimate.output_tokens = estimate.output_tokens.max(bytes.len() as u64);
-        charge.settle("completed", usage, estimate).await
+        charge.settle("completed", usage, estimate)
     } else if usage.is_some() {
-        charge
-            .settle(
-                "provider_error",
-                usage,
-                Estimate::hidden(&charge.route, started, prepared.demand),
-            )
-            .await
+        charge.settle(
+            "provider_error",
+            usage,
+            Estimate::hidden(&charge.route, started, prepared.demand),
+        )
     } else if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT
         || status.as_u16() == 529
     {
         // The provider refused the request before running the model.
-        charge.not_charged("provider_rejected").await
+        charge.not_charged("provider_rejected")
     } else if json.is_some() && status != StatusCode::GATEWAY_TIMEOUT {
         // The provider's own error reply, with no usage to bill.
-        charge.not_charged("provider_error").await
+        charge.not_charged("provider_error")
     } else {
         // A timeout, or a proxy's error page: the model may have run.
-        charge
-            .settle(
-                "interrupted",
-                None,
-                Estimate::hidden(&charge.route, started, prepared.demand),
-            )
-            .await
+        charge.settle(
+            "interrupted",
+            None,
+            Estimate::hidden(&charge.route, started, prepared.demand),
+        )
     };
     if settlement.is_err() {
         return internal(api).into();
@@ -565,10 +742,17 @@ pub async fn attempt(
         .into();
     }
     if status.is_success() {
-        let body = if wire == Wire::Anthropic && api == Api::Chat {
+        let body = if wire == Wire::Anthropic && upstream_api == Api::Chat || translation.is_some()
+        {
             let completion = json
-                .as_ref()
-                .and_then(|value| provider::claude_completion(value, usage).ok());
+                .and_then(|value| match wire {
+                    Wire::Anthropic => provider::claude_completion(&value, usage).ok(),
+                    Wire::Openai => Some(value),
+                })
+                .and_then(|value| match translation {
+                    Some(translation) => translation.whole(&value, usage),
+                    None => Some(value),
+                });
             let Some(completion) = completion else {
                 return error(
                     api,
@@ -598,8 +782,32 @@ pub async fn attempt(
             .insert(header::CONTENT_TYPE, content_type);
         return output.into();
     }
+    let needs_bridge = status == StatusCode::BAD_REQUEST
+        && api == Api::Chat
+        && translation.is_none()
+        && translate::is_openai(&charge.route)
+        && message.is_some_and(translate::tools_conflict);
+    let unwanted = json
+        .as_ref()
+        .filter(|_| status == StatusCode::BAD_REQUEST && api == Api::Chat && translation.is_none())
+        .and_then(|reply| translate::unwanted_sampling(reply, &charge.route));
     // Keep a provider's error as it is when it has the shape clients expect.
     let mut output = match json {
+        Some(value) if api == Api::Messages && translation.is_some() => {
+            let message =
+                provider::error_message(&value).unwrap_or("The model provider returned an error.");
+            let message = match translation {
+                Some(translation) if prompt_too_long(&value) => translation.too_long(message),
+                _ => message.to_owned(),
+            };
+            // Claude Code takes a 413 for Anthropic's limit in bytes, and hides these words. Groq
+            // means tokens per minute.
+            let status = match status {
+                StatusCode::PAYLOAD_TOO_LARGE => StatusCode::BAD_REQUEST,
+                status => status,
+            };
+            error(api, status, "provider_error", &message)
+        }
         Some(value)
             if value["error"].is_object() && (api != Api::Messages || value["type"] == "error") =>
         {
@@ -608,17 +816,7 @@ pub async fn attempt(
         value => {
             let message = value
                 .as_ref()
-                .and_then(|value| {
-                    [
-                        "/error/message",
-                        "/0/error/message",
-                        "/message",
-                        "/Message",
-                        "/error",
-                    ]
-                    .iter()
-                    .find_map(|path| value.pointer(path)?.as_str())
-                })
+                .and_then(provider::error_message)
                 .unwrap_or("The model provider returned an error.");
             error(api, status, "provider_error", message)
         }
@@ -629,13 +827,15 @@ pub async fn attempt(
     Attempt {
         response: output,
         retry: failed,
+        needs_bridge,
+        unwanted,
     }
 }
 
-type Events = Pin<Box<dyn Stream<Item = Result<(String, String)>> + Send>>;
+pub(super) type Events = Pin<Box<dyn Stream<Item = Result<(String, String)>> + Send>>;
 
 /// Reads (event name, data) pairs from server-sent events or Bedrock's binary framing.
-fn events(response: reqwest::Response, provider: Provider) -> Events {
+pub(super) fn events(response: reqwest::Response, provider: Provider) -> Events {
     if provider != Provider::Bedrock {
         return response
             .bytes_stream()
@@ -669,31 +869,50 @@ fn stream(
     state: std::sync::Arc<Gateway>,
     response: reqwest::Response,
     charge: Charge,
-    include_usage: bool,
+    prepared: &provider::Request,
     api: Api,
     slot: Option<CacheSlot>,
 ) -> Response {
     // These clients dispatch on the event name.
     let named = matches!(api, Api::Messages | Api::Responses);
+    let include_usage = prepared.include_usage;
+    let translation = prepared.translation.clone();
+    let sent = translation
+        .as_ref()
+        .map_or(api, |translation| translation.sent);
     let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(4);
     tokio::spawn(async move {
         let mut codec =
-            provider::Stream::new(charge.route.wire(), api, include_usage, charge.started);
+            provider::Stream::new(charge.route.wire(), sent, include_usage, charge.started);
+        let mut reply = translation
+            .as_ref()
+            .map(|translation| translate::Reply::new(translation, include_usage));
         let mut events = events(response, charge.route.provider);
         let mut transcript = slot.as_ref().map(|_| String::new());
+        let mut listener = Listener::new(charge.observed.clone());
         loop {
             let next = tokio::select! {
-                _ = send.closed() => break,
+                _ = send.closed() => {
+                    charge.observed.client_left();
+                    break;
+                }
                 next = events.next() => next,
             };
             let Some(Ok((name, data))) = next else {
                 break;
             };
-            let step = codec.read(data);
+            let mut step = codec.read(data);
+            if let Some(reply) = &mut reply {
+                step = step.map(|step| reply.step(step, codec.usage()));
+            }
+            let name = |data: &str| match &reply {
+                Some(_) => translate::event_name(data),
+                None => name.clone(),
+            };
             let emit = |data: String| {
                 let event = Event::default();
                 if named {
-                    event.event(&name).data(data)
+                    event.event(name(&data)).data(data)
                 } else {
                     event.data(data)
                 }
@@ -703,18 +922,24 @@ fn stream(
             {
                 for data in events {
                     if named {
-                        transcript.push_str(&format!("event: {name}\n"));
+                        transcript.push_str(&format!("event: {}\n", name(data)));
                     }
                     transcript.push_str(&format!("data: {data}\n\n"));
                 }
+            }
+            if let Ok(Step::Data(events) | Step::Done(events)) = &step {
+                listener.hear(events, codec.has_output());
             }
             match step {
                 Ok(Step::Data(events)) => {
                     for event in events {
                         if send.send(Ok(emit(event))).await.is_err() {
-                            let _ = charge
-                                .settle("interrupted", codec.usage(), codec.estimate(&charge.route))
-                                .await;
+                            charge.observed.client_left();
+                            let _ = charge.settle(
+                                "interrupted",
+                                codec.usage(),
+                                codec.estimate(&charge.route),
+                            );
                             return;
                         }
                     }
@@ -722,7 +947,6 @@ fn stream(
                 Ok(Step::Done(events)) => {
                     if charge
                         .settle("completed", codec.usage(), codec.estimate(&charge.route))
-                        .await
                         .is_err()
                     {
                         let _ = send
@@ -747,16 +971,18 @@ fn stream(
                     return;
                 }
                 Ok(Step::UpstreamError(event)) => {
-                    let _ = charge
-                        .settle(
-                            "provider_error",
-                            codec.usage(),
-                            codec.estimate(&charge.route),
-                        )
-                        .await;
+                    let _ = charge.settle(
+                        "provider_error",
+                        codec.usage(),
+                        codec.estimate(&charge.route),
+                    );
                     let _ = send
                         .send(Ok(Event::default()
-                            .event(if named { name.as_str() } else { "error" })
+                            .event(if named {
+                                name(&event)
+                            } else {
+                                "error".to_owned()
+                            })
                             .data(event)))
                         .await;
                     return;
@@ -764,9 +990,19 @@ fn stream(
                 Err(_) => break,
             }
         }
-        let _ = charge
-            .settle("interrupted", codec.usage(), codec.estimate(&charge.route))
-            .await;
+        let _ = charge.settle("interrupted", codec.usage(), codec.estimate(&charge.route));
+        if let Some(reply) = &mut reply {
+            // A stream that was built here can still end in a way that clients understand.
+            let event = reply.fail("The model provider's answer was cut off. Try again.", false);
+            let name = match named {
+                true => translate::event_name(&event),
+                false => "error".to_owned(),
+            };
+            let _ = send
+                .send(Ok(Event::default().event(name).data(event)))
+                .await;
+            return;
+        }
         let _ = send
             .send(Err(io::Error::other("upstream stream interrupted")))
             .await;

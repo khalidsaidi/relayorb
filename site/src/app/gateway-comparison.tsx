@@ -87,7 +87,7 @@ const gateways = [
     ],
     callouts: [
       ["topStart", "One endpoint for your models", "The app sends its RelayOrb key and a model name or route."],
-      ["topCenter", "Resolve the model", "RelayOrb’s Object Request Broker chooses the configured provider and model."],
+      ["topCenter", "Resolve the model", "The gateway finds the provider that serves it, and holds that provider’s key."],
       ["bottomStart", "Block requests over budget", "The app’s spending limit includes funds held for calls already in flight."],
       ["bottomCenter", "Reserve before forwarding", "RelayOrb uses the model’s prices, the size of the prompt and the output limit."],
       ["topEnd", "Send to one model", "The selected OpenAI or Claude model streams its reply. The other route stays idle."],
@@ -327,23 +327,15 @@ function GatewayPanel({ gateway, paused }: { gateway: Gateway; paused: boolean }
   );
 }
 
-export function GatewayComparison() {
+export function LlmGateway() {
   const [paused, setPaused] = useState(false);
-
   return (
-    <section className="mt-12 sm:mt-16" aria-labelledby="gateway-comparison">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-x-8 gap-y-3 sm:mb-7">
-        <h2 id="gateway-comparison" className="scroll-mt-24 text-balance text-2xl font-semibold tracking-tight text-white sm:text-4xl">
-          API Gateway vs. LLM Gateway
-        </h2>
-        <label className={styles.playback}>
-          <input type="checkbox" checked={paused} onChange={(event) => setPaused(event.currentTarget.checked)} />
-          Pause animation
-        </label>
-      </div>
-      <div className="grid gap-4 sm:gap-6">
-        {gateways.map((gateway) => <GatewayPanel key={gateway.kind} gateway={gateway} paused={paused} />)}
-      </div>
-    </section>
+    <>
+      <GatewayPanel gateway={gateways[1]} paused={paused} />
+      <label className={`${styles.playback} mt-3`}>
+        <input type="checkbox" checked={paused} onChange={(event) => setPaused(event.currentTarget.checked)} />
+        Pause animation
+      </label>
+    </>
   );
 }

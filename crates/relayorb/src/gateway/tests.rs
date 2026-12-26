@@ -23,7 +23,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::{
     config::{digest, App, Config, Usage},
     http::Gateway,
-    ledger::Ledger,
+    ledger::{test_path, Ledger},
 };
 
 #[derive(Default)]
@@ -138,7 +138,7 @@ async fn listener() -> (tokio::net::TcpListener, String) {
 #[tokio::test]
 async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("gateway.db");
+    let path = test_path(dir.path());
     let ledger = Ledger::open(&path).unwrap();
     let mock_state = Arc::new(Upstream::default());
     let (mock_socket, mock_url) = listener().await;
@@ -163,7 +163,7 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
             App {
                 key_env: Some(name.to_owned()),
                 allowed_routes: aliases.into_iter().map(str::to_owned).collect(),
-                requests_per_minute: rate,
+                requests_per_minute: Some(rate),
                 budget_micros: Some(budget),
                 ..App::default()
             },
@@ -358,7 +358,8 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
             cache_write: 3,
             cache_write_1h: 0,
             output: 8,
-            web_searches: 0
+            web_searches: 0,
+            media: Default::default(),
         }
     );
     assert_eq!(ledger.totals("client").unwrap().spent_micros, 58);
@@ -389,6 +390,8 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .await
         .unwrap()
         .contains("provider rejected"));
+    // Diagnosis reads the file, which gets the settlement a moment after the client's answer.
+    ledger.flush(Duration::from_secs(5)).unwrap();
     let (latest, holds) = Ledger::diagnose(&path, Some("client")).unwrap();
     let latest = latest.unwrap();
     assert_eq!(latest.outcome, "provider_rejected");
@@ -420,7 +423,7 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
     let (latest, holds) = Ledger::diagnose(&path, Some("client")).unwrap();
     assert_eq!(latest.unwrap().id, id);
     assert!(holds.is_empty());
-    reopened.reconcile(&id, 15).unwrap();
+    reopened.reconcile("test", &id, 15).unwrap();
     let totals = reopened.totals("client").unwrap();
     assert_eq!((totals.spent_micros, totals.held_micros), (102, 0));
 }

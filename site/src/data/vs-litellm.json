@@ -1,0 +1,556 @@
+{
+  "date": "2026-12-26",
+  "litellm_image": "ghcr.io/berriai/litellm:v1.115.1",
+  "cpu": "13th Gen Intel(R) Core(TM) i9-13900H",
+  "relayorb": {
+    "start": {
+      "seconds": 0.7,
+      "runs": [
+        0.9,
+        0.6,
+        0.7
+      ],
+      "idle_megabytes": {
+        "relayorb": 3.6
+      },
+      "image_megabytes": 46
+    },
+    "speed": {
+      "one client": {
+        "requests_per_second": 1013,
+        "added_ms": {
+          "p50": 0.79,
+          "p95": 1.47,
+          "p99": 2.2
+        },
+        "statuses": {
+          "200": 20270
+        },
+        "peak_megabytes": {
+          "relayorb": 6.5
+        },
+        "direct_requests_per_second": 16729
+      },
+      "100 clients, 100 ms answers": {
+        "requests_per_second": 935,
+        "added_ms": {
+          "p50": 4.37,
+          "p95": 7.49,
+          "p99": 16.71
+        },
+        "statuses": {
+          "200": 18800
+        },
+        "peak_megabytes": {
+          "relayorb": 21.9
+        },
+        "direct_requests_per_second": 979
+      },
+      "100 clients, 100 ms streams": {
+        "requests_per_second": 795,
+        "added_ms": {
+          "p50": 2.47,
+          "p95": 5.16,
+          "p99": 7.41
+        },
+        "statuses": {
+          "200": 15997
+        },
+        "peak_megabytes": {
+          "relayorb": 25.4
+        },
+        "direct_requests_per_second": 810
+      },
+      "most requests": {
+        "requests_per_second": 19168,
+        "added_ms": {
+          "p50": 8.3,
+          "p95": 12.58,
+          "p99": 18.03
+        },
+        "statuses": {
+          "200": 383501
+        },
+        "peak_megabytes": {
+          "relayorb": 41.5
+        },
+        "direct_requests_per_second": 121448
+      },
+      "500 clients, 500 ms answers": {
+        "requests_per_second": 986,
+        "added_ms": {
+          "p50": 9.58,
+          "p95": 34.44,
+          "p99": 113.08
+        },
+        "statuses": {
+          "200": 20000
+        },
+        "peak_megabytes": {
+          "relayorb": 80.9
+        },
+        "direct_requests_per_second": 1015
+      }
+    },
+    "budget": {
+      "50 clients": {
+        "budget": 0.6,
+        "billed": 0.59682,
+        "over_percent": 0.0,
+        "unused_percent": 0.5,
+        "statuses": {
+          "200": 290,
+          "402": 750
+        }
+      },
+      "50 clients, streaming": {
+        "budget": 0.6,
+        "billed": 0.59682,
+        "over_percent": 0.0,
+        "unused_percent": 0.5,
+        "statuses": {
+          "200": 290,
+          "402": 750
+        }
+      },
+      "500 clients": {
+        "budget": 2,
+        "billed": 1.99626,
+        "over_percent": 0.0,
+        "unused_percent": 0.2,
+        "statuses": {
+          "200": 970,
+          "402": 7608
+        }
+      },
+      "500 clients, streaming": {
+        "budget": 2,
+        "billed": 1.99626,
+        "over_percent": 0.0,
+        "unused_percent": 0.2,
+        "statuses": {
+          "200": 970,
+          "402": 7836
+        }
+      },
+      "50 clients that hang up": {
+        "budget": 0.6,
+        "billed": 0.203136,
+        "over_percent": 0.0,
+        "unused_percent": 66.1,
+        "statuses": {
+          "402": 750,
+          "abandoned": 192
+        },
+        "recorded": 0.59808
+      },
+      "50 clients, gateway killed": {
+        "budget": 0.6,
+        "billed": 0.48363,
+        "over_percent": 0.0,
+        "unused_percent": 19.4,
+        "statuses": {
+          "200": 35,
+          "402": 750
+        }
+      },
+      "50 clients, gateway restarted": {
+        "budget": 0.6,
+        "billed": 0.59682,
+        "over_percent": 0.0,
+        "unused_percent": 0.5,
+        "statuses": {
+          "200": 90,
+          "402": 750
+        }
+      },
+      "500 clients, gateway killed": {
+        "budget": 2,
+        "billed": 1.843968,
+        "over_percent": 0.0,
+        "unused_percent": 7.8,
+        "statuses": {
+          "402": 7500
+        }
+      }
+    }
+  },
+  "cluster": {
+    "start": {
+      "seconds": 4.0,
+      "runs": [
+        4.1,
+        4.0,
+        3.8
+      ],
+      "idle_megabytes": {
+        "relayorb": 3.2,
+        "relayorb2": 3.1,
+        "relayorb3": 3.2,
+        "postgres": 27.6
+      },
+      "image_megabytes": 341
+    },
+    "speed": {
+      "one client": {
+        "requests_per_second": 497,
+        "added_ms": {
+          "p50": 1.86,
+          "p95": 2.55,
+          "p99": 3.36
+        },
+        "statuses": {
+          "200": 9934
+        },
+        "peak_megabytes": {
+          "relayorb": 3.8,
+          "relayorb2": 3.2,
+          "relayorb3": 3.3,
+          "postgres": 28.0
+        },
+        "direct_requests_per_second": 19509
+      },
+      "100 clients, 100 ms answers": {
+        "requests_per_second": 918,
+        "added_ms": {
+          "p50": 6.46,
+          "p95": 9.28,
+          "p99": 11.67
+        },
+        "statuses": {
+          "200": 18459
+        },
+        "peak_megabytes": {
+          "relayorb": 8.9,
+          "relayorb2": 8.5,
+          "relayorb3": 8.6,
+          "postgres": 28.5
+        },
+        "direct_requests_per_second": 977
+      },
+      "100 clients, 100 ms streams": {
+        "requests_per_second": 773,
+        "added_ms": {
+          "p50": 6.04,
+          "p95": 9.02,
+          "p99": 10.87
+        },
+        "statuses": {
+          "200": 15567
+        },
+        "peak_megabytes": {
+          "relayorb": 9.4,
+          "relayorb2": 9.4,
+          "relayorb3": 9.1,
+          "postgres": 30.2
+        },
+        "direct_requests_per_second": 812
+      },
+      "most requests": {
+        "requests_per_second": 2550,
+        "added_ms": {
+          "p50": 62.21,
+          "p95": 223.11,
+          "p99": 414.32
+        },
+        "statuses": {
+          "200": 51193
+        },
+        "peak_megabytes": {
+          "relayorb": 17.4,
+          "relayorb2": 17.7,
+          "relayorb3": 17.3,
+          "postgres": 28.7
+        },
+        "direct_requests_per_second": 111018
+      },
+      "500 clients, 500 ms answers": {
+        "requests_per_second": 946,
+        "added_ms": {
+          "p50": 27.18,
+          "p95": 45.87,
+          "p99": 132.0
+        },
+        "statuses": {
+          "200": 19401
+        },
+        "peak_megabytes": {
+          "relayorb": 29.8,
+          "relayorb2": 29.0,
+          "relayorb3": 28.3,
+          "postgres": 28.7
+        },
+        "direct_requests_per_second": 1015
+      }
+    },
+    "budget": {
+      "50 clients": {
+        "budget": 0.6,
+        "billed": 0.59682,
+        "over_percent": 0.0,
+        "unused_percent": 0.5,
+        "statuses": {
+          "200": 290,
+          "402": 774
+        }
+      },
+      "50 clients, streaming": {
+        "budget": 0.6,
+        "billed": 0.59682,
+        "over_percent": 0.0,
+        "unused_percent": 0.5,
+        "statuses": {
+          "200": 290,
+          "402": 755
+        }
+      },
+      "500 clients": {
+        "budget": 2,
+        "billed": 1.99626,
+        "over_percent": 0.0,
+        "unused_percent": 0.2,
+        "statuses": {
+          "200": 970,
+          "402": 8130
+        }
+      },
+      "500 clients, streaming": {
+        "budget": 2,
+        "billed": 1.99626,
+        "over_percent": 0.0,
+        "unused_percent": 0.2,
+        "statuses": {
+          "200": 970,
+          "402": 8541
+        }
+      },
+      "50 clients that hang up": {
+        "budget": 0.6,
+        "billed": 0.203136,
+        "over_percent": 0.0,
+        "unused_percent": 66.1,
+        "statuses": {
+          "402": 750,
+          "abandoned": 192
+        },
+        "recorded": 0.597276
+      },
+      "50 clients, gateway killed": {
+        "budget": 0.6,
+        "billed": 0.557718,
+        "over_percent": 0.0,
+        "unused_percent": 7.0,
+        "statuses": {
+          "200": 88,
+          "402": 764
+        }
+      },
+      "50 clients, gateway restarted": {
+        "budget": 0.6,
+        "billed": 0.59682,
+        "over_percent": 0.0,
+        "unused_percent": 0.5,
+        "statuses": {
+          "200": 90,
+          "402": 755
+        }
+      },
+      "500 clients, gateway killed": {
+        "budget": 2,
+        "billed": 1.899534,
+        "over_percent": 0.0,
+        "unused_percent": 5.0,
+        "statuses": {
+          "200": 47,
+          "402": 7589
+        }
+      }
+    }
+  },
+  "litellm": {
+    "start": {
+      "seconds": 37.1,
+      "runs": [
+        34.1,
+        37.1,
+        37.1
+      ],
+      "idle_megabytes": {
+        "litellm": 4366.7,
+        "postgres": 51.7,
+        "redis": 3.2
+      },
+      "image_megabytes": 2086
+    },
+    "speed": {
+      "one client": {
+        "requests_per_second": 49,
+        "added_ms": {
+          "p50": 19.5,
+          "p95": 24.03,
+          "p99": 51.56
+        },
+        "statuses": {
+          "200": 978
+        },
+        "peak_megabytes": {
+          "litellm": 4494.5,
+          "postgres": 62.8,
+          "redis": 3.3
+        },
+        "direct_requests_per_second": 16282
+      },
+      "100 clients, 100 ms answers": {
+        "requests_per_second": 143,
+        "added_ms": {
+          "p50": 615.02,
+          "p95": 893.75,
+          "p99": 973.93
+        },
+        "statuses": {
+          "200": 2937
+        },
+        "peak_megabytes": {
+          "litellm": 4833.0,
+          "postgres": 99.0,
+          "redis": 3.2
+        },
+        "direct_requests_per_second": 983
+      },
+      "100 clients, 100 ms streams": {
+        "requests_per_second": 99,
+        "added_ms": {
+          "p50": 674.48,
+          "p95": 1721.65,
+          "p99": 1869.15
+        },
+        "statuses": {
+          "200": 2097
+        },
+        "peak_megabytes": {
+          "litellm": 4903.2,
+          "postgres": 133.0,
+          "redis": 3.2
+        },
+        "direct_requests_per_second": 814
+      },
+      "most requests": {
+        "requests_per_second": 135,
+        "added_ms": {
+          "p50": 1406.64,
+          "p95": 2035.81,
+          "p99": 2739.92
+        },
+        "statuses": {
+          "200": 2860
+        },
+        "peak_megabytes": {
+          "litellm": 4983.8,
+          "postgres": 157.6,
+          "redis": 3.2
+        },
+        "direct_requests_per_second": 108604
+      },
+      "500 clients, 500 ms answers": {
+        "requests_per_second": 148,
+        "added_ms": {
+          "p50": 2642.95,
+          "p95": 4911.99,
+          "p99": 8048.14
+        },
+        "statuses": {
+          "200": 3470
+        },
+        "peak_megabytes": {
+          "litellm": 5101.9,
+          "postgres": 166.9,
+          "redis": 3.2
+        },
+        "direct_requests_per_second": 1016
+      }
+    },
+    "budget": {
+      "50 clients": {
+        "budget": 0.6,
+        "billed": 0.600936,
+        "over_percent": 0.2,
+        "unused_percent": 0.0,
+        "statuses": {
+          "200": 292,
+          "422": 750
+        }
+      },
+      "50 clients, streaming": {
+        "budget": 0.6,
+        "billed": 0.600936,
+        "over_percent": 0.2,
+        "unused_percent": 0.0,
+        "statuses": {
+          "200": 292,
+          "422": 750
+        }
+      },
+      "500 clients": {
+        "budget": 2,
+        "billed": 2.00655,
+        "over_percent": 0.3,
+        "unused_percent": 0.0,
+        "statuses": {
+          "200": 975,
+          "422": 7500
+        }
+      },
+      "500 clients, streaming": {
+        "budget": 2,
+        "billed": 2.002434,
+        "over_percent": 0.1,
+        "unused_percent": 0.0,
+        "statuses": {
+          "200": 973,
+          "422": 7500
+        }
+      },
+      "50 clients that hang up": {
+        "budget": 0.6,
+        "billed": 7.102606,
+        "over_percent": 1083.8,
+        "unused_percent": 0.0,
+        "statuses": {
+          "422": 2961,
+          "abandoned": 7707
+        },
+        "recorded": 0.599228
+      },
+      "50 clients, gateway killed": {
+        "budget": 0.6,
+        "billed": 0.600936,
+        "over_percent": 0.2,
+        "unused_percent": 0.0,
+        "statuses": {
+          "200": 141,
+          "422": 750
+        }
+      },
+      "50 clients, gateway restarted": {
+        "budget": 0.6,
+        "billed": 0.600936,
+        "over_percent": 0.2,
+        "unused_percent": 0.0,
+        "statuses": {
+          "200": 146,
+          "422": 750
+        }
+      },
+      "500 clients, gateway killed": {
+        "budget": 2,
+        "billed": 1.93452,
+        "over_percent": 0.0,
+        "unused_percent": 3.3,
+        "statuses": {
+          "200": 596,
+          "422": 7500
+        }
+      }
+    }
+  }
+}

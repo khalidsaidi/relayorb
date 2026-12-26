@@ -27,7 +27,7 @@ class PriceScript(unittest.TestCase):
         self.folder = pathlib.Path(folder.name)
         self.list = self.folder / "prices.json"
         self.committed = {
-            "format": 1,
+            "format": prices.FORMAT,
             "published": "2026-01-01T00:00:00Z",
             "revised": "2026-01-01T00:00:00Z",
             "providers": {
@@ -190,6 +190,153 @@ class PriceScript(unittest.TestCase):
         self.assertEqual(gemini["cache_write_micros_per_million"], 1_100_000)
         self.assertEqual(gemini["long_context"]["cache_write_micros_per_million"], 3_100_000)
 
+    def read(self, source, pages, strict=False):
+        """What a source makes of these pages. Real pages list more models than a test needs."""
+        def fetch(url, *_, **__):
+            return next((text for part, text in pages.items() if part in url), "")
+
+        def need(found, message):
+            if strict and not found:
+                raise ValueError(message)
+
+        with (
+            mock.patch.object(prices, "fetch", fetch),
+            mock.patch.object(prices, "fetch_all", lambda urls, **_: [fetch(url) for url in urls]),
+            mock.patch.object(prices, "need", need),
+        ):
+            return {name: prices.describe(model) for name, model in source()[0].items()}
+
+    def test_a_page_that_changed_fails_instead_of_emptying_the_list(self):
+        page = '{"data":[]}<table><tr><td>New design</td></tr></table>'
+        for provider in prices.SOURCES.keys() - {"openai", "anthropic", "azure", "bedrock", "vertex", "groq", "openrouter"}:
+            text = '{"data":[]}' if provider in prices.LISTINGS else page
+            with (
+                self.subTest(provider),
+                mock.patch.object(prices, "SOURCES", {provider: "https://example.com"}),
+                mock.patch.object(prices, "fetch", lambda *_, **__: text),
+                mock.patch.object(prices, "fetch_all", lambda urls, **_: [text for _ in urls]),
+                redirect_stderr(io.StringIO()),
+            ):
+                found, errors = prices.collect(self.today)
+                self.assertNotIn(provider, found)
+                self.assertIn(provider, errors)
+
+    def test_prices_finer_than_a_micro_round_up(self):
+        self.assertEqual(prices.exact(0.0029999998), 3_000)
+        self.assertEqual(prices.per_token("0.0000000087"), 8_700)
+        self.assertEqual(prices.exact("0.0000015"), 2)
+        self.assertIsNone(prices.exact(None))
+        self.assertEqual([prices.size("1M"), prices.size("128K"), prices.size("128k", 1000)], [1_048_576, 131_072, 128_000])
+
+    def test_a_gateways_tiers_become_a_long_context_price(self):
+        def item(name, **extra):
+            pricing = {"input": "0.000001", "output": "0.000002", **extra}
+            return {"id": name, "type": "language", "context_window": 1000, "max_tokens": 100, "pricing": pricing}
+
+        tiers = [{"cost": "0.000001", "min": 0, "max": 201}, {"cost": "0.000004", "min": 201}]
+        three = [*tiers, {"cost": "0.000009", "min": 501}]
+        items = [
+            item("tiered", input_tiers=tiers), item("three", input_tiers=three),
+            item("varies", varies_by_provider=True), item("unknown", request="0.01"),
+            item("perplexity/sonar"), item("anthropic/a-batch"), item("free", input="0", output="0"),
+            {"id": "embed", "type": "embedding", "context_window": 0, "pricing": {"input": "0.0000001"}},
+        ]
+        found = self.read(prices.vercel, {"vercel": json.dumps({"data": items})})
+        self.assertEqual(found, {
+            "tiered": "$1 / $2 / - / - / -; above 200: $4 / $2 / - / - / -; 1,000 in, 100 out",
+            "embed": "$0.1 / $0.1 / - / - / -; 8,192 in, 1 out",
+        })
+
+    def test_long_context_tiers_in_documentation(self):
+        page = """
+| Model | Context | Input | Cached | Output |
+| --- | --- | --- | --- | --- |
+| grok-9 (< 200k prompt tokens) | 500k | $2 | $0.50 | $6 |
+| grok-9 (≥ 200k prompt tokens) | 500k | $4 | $1 | $12 |
+| grok-9-multi-agent (< 200k prompt tokens) | 500k | $2 | $0.50 | $6 |
+"""
+        about = "**Context window:** 500,000 tokens\n**Aliases:** `grok-9-latest`"
+        found = self.read(prices.xai, {"models.md": page, "models/grok-9.md": about})
+        price = "$2 / $6 / $0.5 / - / -; above 199,999: $4 / $12 / $1 / - / -; 500,000 in, 500,000 out"
+        self.assertEqual(found, {"grok-9": price, "grok-9-latest": price})
+
+        page = r"""
+> **Cache writes** are billed once, at 1.25 times the input rate, on Anthropic models and on `openai/new-*`. On `amazon/one`, cache writes are billed at 1.25 times.
+> | `openai/new-a` | x | 1,000,000 | 128,000 | 1 (≤272k) 2 (\>272k) | 5 (≤272k) 10 (\>272k) | 0.1 (≤272k) 0.2 (\>272k) |
+> | `xai/b` | x | 1,000,000 | 128,000 | 1 (\<200k) 2 (≥200k) | 5 (\<200k) 10 (≥200k) | 0.1 (\<200k) 0.2 (≥200k) |
+"""
+        self.assertEqual(self.read(prices.perplexity, {"perplexity": page}), {
+            "openai/new-a": "$1 / $5 / $0.1 / $1.25 / -; above 272,000: $2 / $10 / $0.2 / $2.5 / -; 1,000,000 in, 128,000 out",
+            "xai/b": "$1 / $5 / $0.1 / - / -; above 199,999: $2 / $10 / $0.2 / - / -; 1,000,000 in, 128,000 out",
+        })
+
+    def test_the_higher_price_counts_when_it_depends_on_the_hour(self):
+        page = """<table>
+<tr><td colspan="2">MODEL</td><td>flash (1)</td><td>pro</td></tr>
+<tr><td colspan="2">CONTEXT LENGTH</td><td colspan="2">1M</td></tr>
+<tr><td colspan="2">MAX OUTPUT</td><td colspan="2">MAXIMUM: 384K</td></tr>
+<tr><td rowspan="2">1M INPUT TOKENS (CACHE HIT)</td><td>OFF-PEAK</td><td>$0.01</td><td>$0.02</td></tr>
+<tr><td>PEAK</td><td>$0.02</td><td>$0.04</td></tr>
+<tr><td rowspan="2">1M INPUT TOKENS (CACHE MISS)</td><td>OFF-PEAK</td><td>$0.1</td><td>$0.2</td></tr>
+<tr><td>PEAK</td><td>$0.2</td><td>$0.4</td></tr>
+<tr><td rowspan="2">1M OUTPUT TOKENS</td><td>OFF-PEAK</td><td>$1</td><td>$2</td></tr>
+<tr><td>PEAK</td><td>$2</td><td>$4</td></tr>
+</table>"""
+        self.assertEqual(self.read(prices.deepseek, {"deepseek": page}), {
+            "flash": "$0.2 / $2 / $0.02 / - / -; 1,048,576 in, 384,000 out",
+            "pro": "$0.4 / $4 / $0.04 / - / -; 1,048,576 in, 384,000 out",
+        })
+
+    def test_prices_for_training_a_model_are_not_its_prices(self):
+        def table(label, price):
+            cells = "".join(f'<span></span><span class="x">{cell}</span>' for cell in ["GLM 5.3 Fast", price, "$0.10", "$2.00"])
+            return f'<div aria-label="{label}"><div role="row"><div role="rowheader">{cells}</div></div></div>'
+
+        found = self.read(prices.baseten, {
+            "docs.baseten": "| GLM-5.3 Fast | `zai/GLM-Fast` | 1048k | 131k |",
+            "pricing": table("Token pricing ($ per 1M tokens)", "$1.00") + table("Loops token pricing", "$9.00"),
+        })
+        self.assertEqual(found, {"zai/GLM-Fast": "$1 / $2 / $0.1 / - / -; 1,049,000 in, 131,000 out"})
+
+    def test_only_current_mistral_models_priced_by_token_are_listed(self):
+        def card(number, ids, status="active", unit="/M Tokens", retired=None, price=1):
+            pricing = [{"direction": "input", "unit": unit, "priceUsd": price}, {"direction": "output", "unit": unit, "priceUsd": 2}]
+            return {
+                "id": number, "slug": f"m{number}", "modelIds": ids, "status": status, "retiredAt": retired,
+                "pricing": pricing, "contextWindow": 1000, "maxOutputTokens": None, "outputs": ["text"],
+            }
+
+        cards = [
+            card(1, ["new", "latest"]), card(2, ["old", "latest"], "deprecated", price=9),
+            card(3, ["gone"], "retired"), card(4, ["past"], retired="2020-01-01"), card(5, ["pages"], unit="/1000 Pages"),
+        ]
+        text = json.dumps(json.dumps(cards, separators=(",", ":")))[1:-1]
+        page = f'<script>self.__next_f.push([1,"{text}"])</script>'
+        found = self.read(lambda: prices.mistral(self.today), {"mistral": page})
+        new, old = ("$%d / $2 / - / - / -; 1,000 in, 1,000 out" % price for price in (1, 9))
+        self.assertEqual(found, {"new": new, "latest": new, "old": old})
+
+    def test_gemini_api_prices_that_change_on_a_date(self):
+        page = """Starting January 12, 2099, cache writes on all Gemini 4 models cost 1.25x the input price.
+## Gemini 4 Test {#t}
+[`gemini-4-test`](/x)
+Standard
+<table><tr><td>Feature</td><td>Free Tier</td><td>Paid Tier</td></tr>
+<tr><td>Input price (text, image)</td><td>Free</td><td>$1.00 through December 31, 2098. $2.00 starting January 1, 2099. $7.00 (audio)</td></tr>
+<tr><td>Output price (including thinking tokens)</td><td>Free</td><td>$5.00</td></tr>
+<tr><td>Context caching price</td><td>-</td><td>$0.10 $1.00 / 1,000,000 tokens per hour (storage price)</td></tr></table>
+## Gemini Live {#l}
+[`gemini-4-live`](/x)
+Standard
+<table><tr><td>Input price</td><td>-</td><td>$1.00</td></tr></table>
+"""
+        about = "**Input token limit**\n1,048,576\n**Output token limit**\n65,536"
+        found = self.read(lambda: prices.gemini_api(self.today), {"pricing.md": page, "models/": about})
+        self.assertEqual(found, {
+            "gemini-4-test": "$1 / $5 / $0.1 / - / -; 1,048,576 in, 65,536 out; from 2099-01-01: $2 / $5 / $0.1 / - / -"
+            "; from 2099-01-12: $2 / $5 / $0.1 / $2.5 / -",
+        })
+
     def test_the_published_dates_are_not_dropped_when_they_cannot_be_read(self):
         def failing(error):
             return mock.patch.object(prices, "fetch", side_effect=error)
@@ -279,6 +426,52 @@ class PriceScript(unittest.TestCase):
         listed = entry(100, changes=[{"from": "2027-01-01", "prices": later}])
         self.assertEqual(prices.current(listed, "2026-12-31"), listed)
         self.assertEqual(prices.current(listed, "2027-01-01"), entry(200))
+
+    def test_older_gateways_get_only_what_they_can_read(self):
+        models = self.committed["providers"]["openai"]["models"]
+        models["a"]["prices"]["batch"] = {"input_micros_per_million": 50, "output_micros_per_million": 250}
+        models["a"]["changes"] = [{"from": "2999-01-01", "prices": copy.deepcopy(models["a"]["prices"])}]
+        models["speech"] = prices.media_model({"characters_micros_per_million": 5})
+        reranker = {"context_tokens": 9, "prices": {"input_micros_per_million": 5}}
+        self.committed["providers"]["cohere"] = {
+            "source": prices.SOURCES["cohere"], "checked": "2026-01-01", "models": {"r": reranker},
+        }
+        self.list.write_text(json.dumps(self.committed))
+        old = self.stamp()
+        self.assertEqual(old.keys(), {"openai", "groq"})
+        self.assertEqual(old["openai"]["models"].keys(), {"a", "b"})
+        self.assertNotIn("batch", json.dumps(old))
+        new = json.loads((self.folder / "site/v2.json").read_text())
+        self.assertEqual(new["format"], 2)
+        self.assertEqual(json.loads((self.folder / "site/v1.json").read_text())["format"], 1)
+        self.assertIn("batch", new["providers"]["openai"]["models"]["a"]["prices"])
+        self.assertEqual(new["providers"]["cohere"]["models"]["r"], reranker)
+
+    def test_a_batch_costs_half_of_all_token_prices(self):
+        rates = {"input": 100, "output": 501}
+        table = prices.prices(rates, {"input": 200, "output": 900}, 1000, 10_000)
+        half = prices.halved(table)
+        self.assertEqual(half["output_micros_per_million"], 251)
+        self.assertEqual(half["web_search_micros_per_call"], 10_000)
+        self.assertEqual(half["long_context"], {
+            "above_input_tokens": 1000, "input_micros_per_million": 100, "output_micros_per_million": 450,
+        })
+
+    def test_image_prices_come_with_the_tokens_of_each_quality(self):
+        def table(image, output, text):
+            return f"""| gpt-image-9-flare | Image | {image} | {output} | - |
+| gpt-image-9-flare | Text | {text} | - | - |
+| gpt-image-8 | Image | {image} | {output} | - |
+"""
+        page = "Images\n" + table("$8.00", "$30.00", "$5.00") + "\nBatch\n" + table("$4.00", "$15.00", "$2.50") + '<a id="audio">'
+        guide = "| GPT-Image-9 | low | 1,196 tokens · $0.005 | 158 tokens |"
+        with mock.patch.object(prices, "fetch", lambda url: guide):
+            models = prices.openai_images(page)
+        self.assertEqual(models.keys(), {"gpt-image-9-flare"})
+        found = models["gpt-image-9-flare"]["prices"]
+        self.assertEqual(found["input_micros_per_million"], 5_000_000)
+        self.assertEqual(found["media"]["image_output_tokens"], {"low": 1196})
+        self.assertEqual(found["batch"]["media"]["image_output_micros_per_million"], 15_000_000)
 
     def test_dollars_become_exact_micros(self):
         self.assertEqual(prices.micros("$0.0055 / MTok"), 5_500)

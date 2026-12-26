@@ -1,0 +1,38 @@
+# A startup's proxy: many providers, logging, alerts, a response cache and Google sign-in.
+model_list:
+  - model_name: fast
+    litellm_params: {model: groq/openai/gpt-oss-120b, api_key: os.environ/GROQ_API_KEY}
+  - model_name: gemini
+    litellm_params: {model: gemini/gemini-3.8-flash}
+  - model_name: together
+    litellm_params: {model: together_ai/deepseek-ai/DeepSeek-V4.1-Flash}
+  - model_name: hf
+    litellm_params: {model: huggingface/cerebras/openai/gpt-oss-120b}
+  - model_name: nim
+    litellm_params: {model: nvidia_nim/meta/llama-4-maverick}
+    model_info: {max_input_tokens: 128000, max_output_tokens: 8192, input_cost_per_token: 0.0000002, output_cost_per_token: 0.0000006}
+  - model_name: edge
+    litellm_params: {model: "cloudflare/@cf/openai/gpt-oss-120b"}
+  - model_name: foundry
+    litellm_params: {model: azure_ai/gpt-6-luna, api_base: https://example.services.ai.azure.com/models}
+
+litellm_settings:
+  callbacks: [prometheus, langfuse]
+  success_callback: [datadog]
+  fallbacks: [{fast: [gemini]}]
+  cache: true
+  cache_params: {type: redis, ttl: 300}
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  alerting: [slack]
+
+environment_variables:
+  CLOUDFLARE_ACCOUNT_ID: abc123
+  LANGFUSE_PUBLIC_KEY: pk-lf-example
+  LANGFUSE_SECRET_KEY: sk-lf-example
+  SLACK_WEBHOOK_URL: https://hooks.slack.com/services/EXAMPLE
+  GOOGLE_CLIENT_ID: example.apps.googleusercontent.com
+  GOOGLE_CLIENT_SECRET: secret-for-google
+  PROXY_BASE_URL: https://llm.example.com
+  ALLOWED_EMAIL_DOMAINS: example.com

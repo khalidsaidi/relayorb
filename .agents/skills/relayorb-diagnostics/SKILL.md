@@ -5,8 +5,8 @@ description: Explain a failed or blocked RelayOrb gateway request from its local
 
 # Diagnose a RelayOrb request
 
-Run `relayorb gateway diagnose`. In the RelayOrb source checkout, use
-`cargo run --quiet --bin relayorb -- gateway diagnose` if the installed release
+Run `relayorb gateway diagnose --json`. In the RelayOrb source checkout, use
+`cargo run --quiet --bin relayorb -- gateway diagnose --json` if the installed release
 lacks the command. Pass `--app NAME` if the user identifies an app and
 `--db PATH` if they configured a separate gateway ledger. The default
 ledger is `~/.relayorb/gateway.db`.

@@ -1,4 +1,4 @@
-//! RelayOrb: a flight recorder for AI agents.
+//! RelayOrb: an LLM gateway with budgets that hold, and a recorder for MCP servers.
 //!
 //! Wrap any stdio MCP server to record every message between an agent and its tools,
 //! then inspect, replay, or regression-check those sessions.
@@ -23,8 +23,8 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "relayorb",
     version,
-    about = "Local LLM gateway and MCP flight recorder.",
-    after_help = "Example (MCP client config):\n  \"command\": \"relayorb\",\n  \"args\": [\"record\", \"--name\", \"fs\", \"--\", \"npx\", \"-y\", \"@modelcontextprotocol/server-filesystem\", \"/tmp\"]"
+    about = "LLM gateway with budgets that hold, and a recorder for MCP servers.",
+    after_help = "Examples:\n  relayorb start                                      set up a gateway and run it\n  relayorb claude --daily-usd 5                       Claude Code under a budget\n  relayorb gateway key create alice --daily-usd 5     a key for a person or an app\n  relayorb gateway import litellm config.yaml         convert a LiteLLM setup\n  relayorb record --name fs -- SERVER_COMMAND         record an MCP server\n\nDocs: https://relayorb.com/docs"
 )]
 struct Cli {
     /// Database path [defaults: ~/.relayorb/gateway.db or ~/.relayorb/recordings.db]
@@ -37,7 +37,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run and inspect the local LLM gateway
+    /// Set up a gateway from the provider keys on this machine, and run it
+    Start {
+        /// Written if it doesn't exist [default: ./relayorb.json if it's there, or
+        /// ~/.relayorb/relayorb.json]
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Keep it running in the background
+        #[arg(long, short)]
+        background: bool,
+        #[command(flatten)]
+        options: gateway::Start,
+    },
+    /// Stop the gateway on this machine
+    Stop,
+    /// Run Claude Code through the gateway, with a budget of its own
+    Claude(Tool),
+    /// Run Codex through the gateway, with a budget of its own
+    Codex(Tool),
+    /// Run and inspect the gateway: keys, teams, prices, usage, imports
     Gateway(gateway::Command),
     /// Run an MCP server and record everything that passes between it and the agent
     Record {
@@ -113,7 +131,29 @@ enum Cmd {
     },
 }
 
+#[derive(clap::Args)]
+struct Tool {
+    /// The gateway's config [default: the one that `relayorb start` uses]
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Daily budget for the tool's key, in dollars. It stays until you give another [default: 20]
+    #[arg(long, value_parser = gateway::parse_usd)]
+    daily_usd: Option<i64>,
+    /// Passed on to the tool, such as --model NAME for any model of the gateway
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
 fn main() {
+    // `relayorb gateway usage | head` closes the pipe early, which isn't worth a message.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info.payload().downcast_ref::<String>();
+        if text.is_some_and(|text| text.starts_with("failed printing to stdout")) {
+            std::process::exit(0);
+        }
+        report(info);
+    }));
     let cli = Cli::parse();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -131,15 +171,36 @@ fn main() {
 }
 
 async fn run(cli: Cli) -> Result<i32> {
-    if let Cmd::Gateway(command) = cli.command {
-        let db = cli
-            .db
-            .unwrap_or_else(|| store::default_db_path().with_file_name("gateway.db"));
-        return gateway::run(command, db).await.map(|_| 0);
-    }
+    let ledger = cli
+        .db
+        .clone()
+        .unwrap_or_else(|| store::default_db_path().with_file_name("gateway.db"));
+    let launch = |tool, options: Tool| gateway::launch::Launch {
+        tool,
+        config: options.config,
+        daily: options.daily_usd,
+        args: options.args,
+    };
     let db = cli.db.unwrap_or_else(store::default_db_path);
     match cli.command {
-        Cmd::Gateway(_) => unreachable!(),
+        Cmd::Gateway(command) => gateway::run(command, ledger).await.map(|()| 0),
+        Cmd::Start {
+            config,
+            background,
+            options,
+        } => {
+            let config = gateway::start::config_path(config);
+            gateway::start(config, options, background, &ledger)
+                .await
+                .map(|()| 0)
+        }
+        Cmd::Stop => gateway::start::stop(&ledger).await.map(|()| 0),
+        Cmd::Claude(options) => {
+            gateway::launch::run(launch(gateway::launch::Tool::Claude, options), &ledger).await
+        }
+        Cmd::Codex(options) => {
+            gateway::launch::run(launch(gateway::launch::Tool::Codex, options), &ledger).await
+        }
         Cmd::Record { name, command } => record::run(&db, name, command).await,
         Cmd::List { limit } => show::list(&db, limit).map(|_| 0),
         Cmd::Show { session, json } => {
@@ -184,5 +245,15 @@ async fn run(cli: Cli) -> Result<i32> {
             println!("deleted session {}", &id[..8.min(id.len())]);
             Ok(0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_command_line_is_well_defined() {
+        super::Cli::command().debug_assert();
     }
 }

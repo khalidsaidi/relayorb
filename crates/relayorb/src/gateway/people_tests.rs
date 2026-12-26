@@ -1,0 +1,581 @@
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    extract::{Form, State},
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde_json::{json, Value};
+
+use super::routing_tests::Harness;
+
+/// Two routes whose requests reserve about 230 micros and cost 14.
+async fn start(extra: Value) -> Harness {
+    Harness::start_with(
+        extra,
+        json!({"requests_per_minute":1000}),
+        &[
+            ("main", "openai", "good", json!({})),
+            ("other", "openai", "good", json!({})),
+        ],
+    )
+    .await
+}
+
+impl Harness {
+    async fn chat_as(&self, key: &str, model: &str) -> (StatusCode, Value) {
+        let response = self
+            .client
+            .post(format!("{}/v1/chat/completions", self.url))
+            .bearer_auth(key)
+            .json(&json!({"model":model,"messages":[{"role":"user","content":"hi"}]}))
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    async fn ok(&self, method: &str, path: &str, body: Value) -> Value {
+        let (status, body) = self.admin(method, path, body).await;
+        assert!(status.is_success(), "{method} {path}: {status} {body}");
+        body
+    }
+
+    async fn key(&self, name: &str, extra: Value) -> String {
+        let mut settings = json!({"allowed_routes":["main","other"],"requests_per_minute":1000});
+        for (field, value) in extra.as_object().unwrap() {
+            settings[field] = value.clone();
+        }
+        let made = self
+            .ok("POST", "keys", json!({"name":name,"settings":settings}))
+            .await;
+        made["key"].as_str().unwrap().to_owned()
+    }
+
+    /// Signs a user in with a link, and returns the cookie.
+    async fn sign_in(&self, user: &str) -> String {
+        let path = self
+            .ok("POST", &format!("users/{user}/link"), json!({}))
+            .await;
+        let link = path["path"].as_str().unwrap().split('=').nth(1).unwrap();
+        let response = self.use_link(link).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(self.use_link(link).await.status(), StatusCode::UNAUTHORIZED);
+        let cookie = response.headers()["set-cookie"].to_str().unwrap();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    async fn use_link(&self, link: &str) -> reqwest::Response {
+        self.client
+            .post(format!("{}/admin/api/session", self.url))
+            .json(&json!({"link":link}))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn as_user(
+        &self,
+        cookie: &str,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let response = self
+            .client
+            .request(
+                method.parse().unwrap(),
+                format!("{}/admin/api/{path}", self.url),
+            )
+            .header("cookie", cookie)
+            .header("x-relayorb-request", "1")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_request_must_fit_the_key_the_user_the_team_and_the_gateway() {
+    let gateway = start(json!({})).await;
+    let teams = json!({"limits":{"monthly_budget_micros":2_500}});
+    gateway.ok("PUT", "teams/growth", teams).await;
+    let user = json!({"limits":{"daily_budget_micros":10_000},"teams":{"growth":"member"}});
+    gateway.ok("PUT", "users/ada@example.com", user).await;
+    let owner = json!({"team":"growth","user":"ada@example.com"});
+    let first = gateway.key("first", owner.clone()).await;
+    let second = gateway.key("second", owner).await;
+
+    // The keys have no budget of their own and share what the team has.
+    let mut spent = 0;
+    loop {
+        let key = if spent % 28 == 0 { &first } else { &second };
+        let (status, body) = gateway.chat_as(key, "main").await;
+        if status == StatusCode::OK {
+            spent += 14;
+            continue;
+        }
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with("Team growth's remaining monthly budget"));
+        break;
+    }
+    assert!((28..=2_500).contains(&spent), "{spent}");
+    let teams = gateway.ok("GET", "teams", json!({})).await;
+    assert_eq!(teams[0]["team"]["spent_micros"], spent);
+    assert_eq!(teams[0]["members"][0]["name"], "ada@example.com");
+    let users = gateway.ok("GET", "users", json!({})).await;
+    assert_eq!(users[0]["spent_today_micros"], spent);
+
+    // More for the team helps at once, until the whole gateway's limit stops it.
+    let more = json!({"limits":{"monthly_budget_micros":1_000_000}});
+    gateway.ok("PUT", "teams/growth", more).await;
+    assert_eq!(gateway.chat_as(&first, "main").await.0, StatusCode::OK);
+    let whole = json!({"limits":{"budget_micros":100}});
+    gateway.ok("PUT", "limits", whole).await;
+    let (status, body) = gateway.chat_as(&first, "main").await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("This gateway's remaining lifetime budget"));
+}
+
+#[tokio::test]
+async fn teams_and_users_narrow_routes_and_take_their_keys_with_them() {
+    let gateway = start(json!({})).await;
+    let budget = json!({"budget_micros":1_000_000});
+    for (path, body) in [
+        (
+            "teams/a",
+            json!({"limits":budget,"allowed_routes":["main"]}),
+        ),
+        ("teams/b", json!({"limits":budget})),
+        ("users/ada", json!({"teams":{"a":"member","b":"member"}})),
+        ("users/bob", json!({"limits":budget})),
+    ] {
+        gateway.ok("PUT", path, body).await;
+    }
+    let narrow = gateway
+        .key("narrow", json!({"team":"a","user":"ada"}))
+        .await;
+    assert_eq!(gateway.chat_as(&narrow, "main").await.0, StatusCode::OK);
+    assert_eq!(
+        gateway.chat_as(&narrow, "other").await.0,
+        StatusCode::FORBIDDEN
+    );
+    let bob = gateway.key("bob", json!({"user":"bob"})).await;
+    let wide = gateway.key("wide", json!({"team":"b","user":"ada"})).await;
+    assert_eq!(gateway.chat_as(&wide, "other").await.0, StatusCode::OK);
+
+    // Leaving a team ends the keys in it, and only those.
+    gateway.ok("DELETE", "teams/a/members/ada", json!({})).await;
+    assert_eq!(
+        gateway.chat_as(&narrow, "main").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(gateway.chat_as(&wide, "main").await.0, StatusCode::OK);
+    gateway
+        .ok("PUT", "users/bob", json!({"limits":budget,"disabled":true}))
+        .await;
+    assert_eq!(
+        gateway.chat_as(&bob, "main").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    gateway.ok("DELETE", "teams/b", json!({})).await;
+    assert_eq!(
+        gateway.chat_as(&wide, "main").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let audit = gateway.ok("GET", "audit", json!({})).await;
+    assert_eq!(audit[0]["action"], "team.remove");
+    assert_eq!(audit[0]["detail"]["revoked_keys"], json!(["wide"]));
+    assert_eq!(audit[0]["actor"], "admin key");
+    assert!(!audit.to_string().contains(&wide));
+}
+
+#[tokio::test]
+async fn members_manage_their_own_keys_within_what_they_were_given() {
+    let gateway = start(json!({})).await;
+    let budget = json!({"budget_micros":5_000});
+    for (path, body) in [
+        ("teams/a", json!({"limits":budget})),
+        ("users/lead", json!({"teams":{"a":"lead"}})),
+        ("users/ada", json!({"teams":{"a":"member"}})),
+        ("users/eve", json!({})),
+        ("users/viewer", json!({"role":"viewer"})),
+        ("users/boss", json!({"role":"admin"})),
+    ] {
+        gateway.ok("PUT", path, body).await;
+    }
+    let key = |owner: Value| {
+        let mut settings = json!({"allowed_routes":["main"],"requests_per_minute":5});
+        for (field, value) in owner.as_object().unwrap() {
+            settings[field] = value.clone();
+        }
+        settings
+    };
+    let new = |name: &str, owner: Value| json!({"name":name,"settings":key(owner)});
+    let ada = gateway.sign_in("ada").await;
+    let eve = gateway.sign_in("eve").await;
+    let lead = gateway.sign_in("lead").await;
+    let viewer = gateway.sign_in("viewer").await;
+    let boss = gateway.sign_in("boss").await;
+
+    let mine = new("ada-1", json!({"user":"ada","team":"a"}));
+    assert_eq!(
+        gateway.as_user(&ada, "POST", "keys", mine).await.0,
+        StatusCode::CREATED
+    );
+    for (who, refused) in [
+        // Money that nobody granted.
+        (
+            &eve,
+            new("x", json!({"user":"eve","budget_micros":1_000_000})),
+        ),
+        (
+            &ada,
+            new("x", json!({"user":"ada","budget_micros":1_000_000})),
+        ),
+        // Somebody else's name, team, or nobody's.
+        (&eve, new("x", json!({"user":"ada","team":"a"}))),
+        (&eve, new("x", json!({"user":"eve","team":"a"}))),
+        (&ada, new("x", json!({"team":"a"}))),
+        (&eve, new("x", json!({"budget_micros":5}))),
+        (
+            &viewer,
+            new("x", json!({"user":"viewer","budget_micros":5})),
+        ),
+    ] {
+        let (status, body) = gateway.as_user(who, "POST", "keys", refused.clone()).await;
+        assert!(status.is_client_error(), "{refused}: {body}");
+    }
+    // Another person's key looks like one that doesn't exist.
+    for (method, path) in [
+        ("DELETE", "keys/ada-1"),
+        ("POST", "keys/ada-1/rotate"),
+        ("PATCH", "keys/ada-1"),
+    ] {
+        let body = key(json!({"user":"eve","budget_micros":5}));
+        let (status, body) = gateway.as_user(&eve, method, path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["message"], "no active key is named ada-1");
+    }
+    // Nor may someone hand their key to another budget.
+    let moved = key(json!({"user":"ada","team":null,"budget_micros":1_000_000}));
+    let (status, _) = gateway.as_user(&ada, "PATCH", "keys/ada-1", moved).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let seen = |body: &Value| body["apps"].as_array().unwrap().len();
+    let (_, body) = gateway.as_user(&eve, "GET", "overview", json!({})).await;
+    assert_eq!((seen(&body), &body["whole"]), (0, &Value::Null));
+    let (_, body) = gateway.as_user(&lead, "GET", "overview", json!({})).await;
+    assert_eq!(seen(&body), 1);
+    let (_, body) = gateway.as_user(&viewer, "GET", "overview", json!({})).await;
+    assert_eq!(seen(&body), 2);
+
+    // A lead can't spend a member's own budget.
+    let theirs = new("x", json!({"user":"ada","team":"a"}));
+    let (status, _) = gateway.as_user(&lead, "POST", "keys", theirs).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let rotate = "keys/ada-1/rotate";
+    let (status, _) = gateway.as_user(&lead, "POST", rotate, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Changing one field leaves the others alone.
+    let slower = json!({"requests_per_minute":4});
+    let (status, _) = gateway.as_user(&lead, "PATCH", "keys/ada-1", slower).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = gateway.as_user(&lead, "GET", "overview", json!({})).await;
+    assert_eq!(body["apps"][0]["team"], "a");
+    assert_eq!(body["apps"][0]["requests_per_minute"], 4);
+
+    // Requests and usage follow the same rule.
+    let rotated = gateway
+        .as_user(&ada, "POST", "keys/ada-1/rotate", json!({}))
+        .await
+        .1;
+    let secret = rotated["key"].as_str().unwrap();
+    assert_eq!(gateway.chat_as(secret, "main").await.0, StatusCode::OK);
+    for (who, rows) in [(&ada, 1), (&lead, 1), (&viewer, 1), (&eve, 0)] {
+        for path in ["requests", "usage?by=user"] {
+            let (_, body) = gateway.as_user(who, "GET", path, json!({})).await;
+            assert_eq!(body.as_array().unwrap().len(), rows, "{path}");
+        }
+    }
+
+    // Leads manage members. Only admins manage the rest.
+    let role = json!({"role":"member"});
+    let add = "teams/a/members/eve";
+    assert_eq!(
+        gateway.as_user(&ada, "PUT", add, role.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        gateway.as_user(&lead, "PUT", add, role).await.0,
+        StatusCode::OK
+    );
+    for (method, path, body) in [
+        ("PUT", "teams/a", json!({})),
+        ("PUT", "users/eve", json!({"role":"admin"})),
+        ("PUT", "limits", json!({})),
+        ("DELETE", "users/ada", json!({})),
+        ("POST", "users/boss/link", json!({})),
+        ("GET", "audit", json!({})),
+    ] {
+        for who in [&eve, &lead] {
+            let (status, _) = gateway.as_user(who, method, path, body.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        }
+        if method != "GET" {
+            let (status, _) = gateway.as_user(&viewer, method, path, body.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+
+    // A form on another site can send the cookie, but not the header.
+    let forged = gateway
+        .client
+        .delete(format!("{}/admin/api/keys/ada-1", gateway.url))
+        .header("cookie", &boss)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged.status(), StatusCode::FORBIDDEN);
+
+    // Turning access off ends sessions at once.
+    gateway
+        .ok("PUT", "users/ada", json!({"disabled":true}))
+        .await;
+    assert_eq!(
+        gateway.as_user(&ada, "GET", "me", json!({})).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let signed_out = gateway.as_user(&boss, "DELETE", "session", json!({})).await;
+    assert_eq!(signed_out.0, StatusCode::OK);
+    assert_eq!(
+        gateway.as_user(&boss, "GET", "me", json!({})).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn tokens_per_minute_and_parallel_requests_are_limited() {
+    let gateway = start(json!({})).await;
+    let limits = json!({"budget_micros":1_000_000,"tokens_per_minute":20});
+    let key = gateway.key("tokens", limits).await;
+    // Each answer uses 12 tokens, so the second one passes the limit.
+    for _ in 0..2 {
+        assert_eq!(gateway.chat_as(&key, "main").await.0, StatusCode::OK);
+    }
+    let (status, body) = gateway.chat_as(&key, "main").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        body["error"]["message"],
+        "This key has reached its tokens-per-minute limit."
+    );
+}
+
+#[tokio::test]
+async fn a_key_stops_when_the_budget_or_the_person_behind_it_goes() {
+    let gateway = start(json!({})).await;
+    let budget = json!({"limits":{"budget_micros":1_000_000}});
+    gateway.ok("PUT", "teams/a", budget.clone()).await;
+    let key = gateway.key("shared", json!({"team":"a"})).await;
+    assert_eq!(gateway.chat_as(&key, "main").await.0, StatusCode::OK);
+    gateway.ok("PUT", "teams/a", json!({})).await;
+    let (status, body) = gateway.chat_as(&key, "main").await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("has no budget"), "{message}");
+
+    // A user keeps working, and can be turned off, after a route has left the config.
+    gateway.ok("PUT", "users/bob", budget).await;
+    let key = gateway.key("bob", json!({"user":"bob"})).await;
+    let old = r#"{"limits":{"budget_micros":1000000},"allowed_routes":["gone","main"]}"#;
+    let store = move |db: &mut super::db::Db| {
+        let sql = "UPDATE gateway_groups SET settings=?1 WHERE name='bob'";
+        db.execute(sql, super::db::args![old])
+    };
+    gateway.ledger.write(store).unwrap();
+    let off = json!({"allowed_routes":["gone","main"],"disabled":true});
+    gateway.ok("PUT", "users/bob", off).await;
+    for path in ["messages/count_tokens", "chat/completions"] {
+        let response = gateway
+            .client
+            .post(format!("{}/v1/{path}", gateway.url))
+            .bearer_auth(&key)
+            .json(&json!({"model":"main","messages":[]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+type Asked = Arc<Mutex<Vec<Value>>>;
+
+/// A sign-in provider that says whatever the code asks for.
+async fn identity_provider() -> (String, Asked) {
+    let asked = Asked::default();
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", socket.local_addr().unwrap());
+    let about = json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/authorize"),
+        "token_endpoint":format!("{issuer}/token"),"userinfo_endpoint":format!("{issuer}/me")});
+    let own = issuer.clone();
+    let app = Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || async move { Json(about) }),
+        )
+        .route(
+            "/token",
+            post(
+                move |State(asked): State<Asked>, Form(form): Form<Value>| async move {
+                    let mut claims: Value =
+                        serde_json::from_str(form["code"].as_str().unwrap()).unwrap();
+                    for (field, value) in [
+                        ("iss", json!(own)),
+                        ("aud", json!("client")),
+                        ("exp", json!(4_000_000_000_u64)),
+                        ("email_verified", json!(true)),
+                    ] {
+                        if claims[field].is_null() {
+                            claims[field] = value;
+                        }
+                    }
+                    asked.lock().unwrap().push(form);
+                    let token = URL_SAFE_NO_PAD.encode(claims.to_string());
+                    Json(json!({"id_token":format!("x.{token}.x"),"access_token":"t"}))
+                },
+            ),
+        )
+        .with_state(asked.clone());
+    tokio::spawn(async move { axum::serve(socket, app).await });
+    (issuer, asked)
+}
+
+#[tokio::test]
+async fn people_sign_in_with_an_openid_provider() {
+    std::env::set_var("SSO_TEST_SECRET", "secret");
+    let (issuer, asked) = identity_provider().await;
+    let gateway = start(json!({"sso":{"issuer":issuer,"client_id":"client",
+        "client_secret_env":"SSO_TEST_SECRET","public_url":"http://localhost:1",
+        "allowed_domains":["example.com"],"admins":["Boss@example.com"],
+        "team_groups":{"g1":"a","g2":"b"},"new_user_limits":{"daily_budget_micros":5_000_000}}}))
+    .await;
+    for team in ["teams/a", "teams/b"] {
+        gateway.ok("PUT", team, json!({})).await;
+    }
+    let browser = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let sign_in = async |claims: Value, tamper: &str| {
+        let begun = browser
+            .get(format!("{}/admin/login", gateway.url))
+            .send()
+            .await
+            .unwrap();
+        let sent = reqwest::Url::parse(begun.headers()["location"].to_str().unwrap()).unwrap();
+        let sent: std::collections::BTreeMap<_, _> = sent.query_pairs().into_owned().collect();
+        assert_eq!(sent["redirect_uri"], "http://localhost:1/admin/callback");
+        assert_eq!(sent["code_challenge_method"], "S256");
+        let cookie = begun.headers()["set-cookie"].to_str().unwrap();
+        let cookie = cookie.split(';').next().unwrap().to_owned();
+        let mut claims = claims;
+        if claims["nonce"].is_null() {
+            claims["nonce"] = json!(sent["nonce"]);
+        }
+        let state = if tamper == "state" {
+            "x"
+        } else {
+            &sent["state"]
+        };
+        let cookie = if tamper == "cookie" {
+            String::new()
+        } else {
+            cookie
+        };
+        let back = browser
+            .get(format!("{}/admin/callback", gateway.url))
+            .query(&[("code", claims.to_string().as_str()), ("state", state)])
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap();
+        let session = back
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|value| value.to_str().ok()?.split(';').next())
+            .find(|cookie| cookie.starts_with("relayorb_session=rk-"))
+            .map(str::to_owned);
+        session.ok_or_else(|| back.headers()["location"].to_str().unwrap().to_owned())
+    };
+
+    let ada = json!({"email":"Ada@Example.com","groups":["g1","elsewhere"]});
+    let session = sign_in(ada.clone(), "").await.unwrap();
+    let (_, me) = gateway.as_user(&session, "GET", "me", json!({})).await;
+    assert_eq!(me["name"], "ada@example.com");
+    assert_eq!(
+        (&me["role"], &me["teams"]),
+        (&json!("member"), &json!({"a":"member"}))
+    );
+    let form = asked.lock().unwrap()[0].clone();
+    assert_eq!(form["code_verifier"].as_str().unwrap().len(), 67);
+
+    // Groups at the provider decide about the teams they stand for on every sign-in.
+    let moved = json!({"email":"ada@example.com","groups":["g2"]});
+    let session = sign_in(moved, "").await.unwrap();
+    let (_, me) = gateway.as_user(&session, "GET", "me", json!({})).await;
+    assert_eq!(me["teams"], json!({"b":"member"}));
+    let users = gateway.ok("GET", "users", json!({})).await;
+    assert_eq!(users.as_array().unwrap().len(), 1);
+    assert_eq!(users[0]["limits"]["daily_budget_micros"], 5_000_000);
+
+    let boss = sign_in(json!({"email":"boss@example.com"}), "")
+        .await
+        .unwrap();
+    let (status, _) = gateway.as_user(&boss, "GET", "audit", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    for (claims, tamper) in [
+        (json!({"email":"eve@evil.com"}), ""),
+        (json!({"email":"eve@notexample.com"}), ""),
+        (
+            json!({"email":"ada@example.com","email_verified":false}),
+            "",
+        ),
+        (json!({"email":"ada@example.com","aud":"another app"}), ""),
+        (
+            json!({"email":"ada@example.com","iss":"https://evil.com"}),
+            "",
+        ),
+        (json!({"email":"ada@example.com","nonce":"old"}), ""),
+        (json!({"email":"ada@example.com","exp":1}), ""),
+        (ada.clone(), "state"),
+        (ada, "cookie"),
+    ] {
+        let refused = sign_in(claims.clone(), tamper).await.unwrap_err();
+        assert!(refused.starts_with("/admin#error="), "{claims}: {refused}");
+    }
+    // A provider that says nothing about groups or verification.
+    let quiet = json!({"email":"ada@example.com"});
+    let session = sign_in(quiet, "").await.unwrap();
+    let (_, me) = gateway.as_user(&session, "GET", "me", json!({})).await;
+    assert_eq!(me["teams"], json!({"b":"member"}));
+    let unsure = json!({"email":"boss@example.com","email_verified":"unknown"});
+    assert!(sign_in(unsure, "").await.is_err());
+    // A mapped team that is gone locks nobody out.
+    gateway.ok("DELETE", "teams/b", json!({})).await;
+    let boss = json!({"email":"boss@example.com","groups":["g1","g2"]});
+    assert!(sign_in(boss, "").await.is_ok());
+
+    // Someone an admin added may sign in from any domain.
+    gateway.ok("PUT", "users/eve@evil.com", json!({})).await;
+    assert!(sign_in(json!({"email":"eve@evil.com"}), "").await.is_ok());
+}

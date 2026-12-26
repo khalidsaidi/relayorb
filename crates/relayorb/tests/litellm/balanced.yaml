@@ -1,0 +1,46 @@
+# A team's proxy: load balancing, fallbacks, aliases and a budget.
+model_list:
+  - model_name: chat
+    litellm_params: &openai
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_API_KEY
+      rpm: 6000
+  - model_name: chat
+    litellm_params:
+      model: azure/chat-prod
+      api_base: https://example.openai.azure.com/
+      api_key: os.environ/AZURE_API_KEY
+      api_version: "2025-01-01-preview"
+      rpm: 2_000
+    model_info:
+      base_model: azure/gpt-6-luna
+  - model_name: backup
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+      max_tokens: 8192
+      temperature: 0.2
+  - model_name: cheap
+    litellm_params:
+      <<: *openai
+      timeout: 30
+    model_info:
+      access_groups: ["everyone"]
+
+router_settings:
+  routing_strategy: usage-based-routing-v2
+  num_retries: 2
+  cooldown_time: 45
+  model_group_alias: {"gpt-4": "chat"}
+  redis_host: os.environ/REDIS_HOST
+
+litellm_settings:
+  fallbacks: [{"chat": ["backup"]}]
+  context_window_fallbacks: [{"cheap": ["chat"]}]
+  max_budget: 500
+  budget_duration: 30d
+  success_callback: ["langfuse"]
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL

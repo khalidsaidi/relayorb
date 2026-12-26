@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.0.0
+
+### Added
+
+- `relayorb start` finds the provider keys on this machine, in the environment, `.env`, Claude Code, Codex, Ollama and LM Studio, or asks for one, then sets up a gateway and runs it. `relayorb stop` stops it.
+- `relayorb claude` and `relayorb codex` run Claude Code and Codex through the gateway with a budget of their own, without changing their settings.
+- `relayorb gateway import litellm config.yaml` converts a LiteLLM Proxy setup, and with `--database` its keys, teams, users, budgets and spending. Clients keep their keys. It lists what it can't convert.
+- 34 providers by name, up from 5. A route needs only a provider and a model, and `*` stands for all models of a provider.
+- Prices for 30 providers, with images, audio, reranking and batches.
+- Every text model works through Chat Completions, Responses and Messages, so Claude Code runs on OpenAI, Gemini, DeepSeek and others, and Codex on Claude.
+- Images, speech, transcription, translation, reranking, files and batches, priced and held under budgets.
+- Users and teams with roles, and limits for each key, user, team and everything together: dollars a day, week, month or in total, requests and tokens a minute, and parallel requests.
+- Single sign-on with OpenID Connect, one-time sign-in links, and an audit log.
+- PostgreSQL for several gateways that share exact budgets. SQLite stays the default.
+- OpenTelemetry, Prometheus, Langfuse, Datadog, webhooks, and Slack alerts for budgets, failing providers and price changes. Prompts are only sent if you turn that on.
+- A new dashboard for all of this, on desktop and phone, light and dark.
+- A [published test](https://relayorb.com/litellm) against LiteLLM Proxy that anyone can run.
+
+### Changed
+
+- Much faster: requests are written to the ledger in groups.
+- Error messages say what to do.
+- `gateway diagnose` explains the last request in words. Scripts that read its JSON need `--json` now.
+- `gateway quickstart` still works, and does the same as `relayorb start` with the config in the current folder.
+- The gateway reads the price list from `relayorb.com/prices/v2.json`. Older gateways keep using `v1.json`.
+
+Configs and ledgers from v0.5 and v0.6 keep working without changes.
+
 ## v0.6.0
 
 ### Added

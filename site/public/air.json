@@ -3,7 +3,7 @@
   "canonical_base_url": "https://relayorb.com",
   "product": {
     "name": "RelayOrb",
-    "description": "Self-hosted LLM gateway with hard spending limits, per-user keys and a dashboard, plus MCP recording and replay.",
+    "description": "Self-hosted LLM gateway with budgets that hold, per-user keys and a dashboard, plus MCP recording and replay.",
     "home_url": "https://relayorb.com"
   },
   "legal": {

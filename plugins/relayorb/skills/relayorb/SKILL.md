@@ -5,11 +5,10 @@ description: Set up the RelayOrb LLM gateway for Claude Code, Codex or an app, m
 
 # RelayOrb
 
-Use the [gateway docs](https://relayorb.com/docs#gateway) and
-[example configuration](https://relayorb.com/gateway.example.json) for RelayOrb 0.6.0.
-Give the user their specific config or a command to run locally. Ask for the CLI
-version when it matters. Keep credentials in environment variables and use
-sanitized excerpts of logs, configuration, and usage output.
+Use the [docs](https://relayorb.com/docs), also as [one Markdown file](https://relayorb.com/llms-full.txt),
+for RelayOrb 1.0.0. Give the user a command to run locally, or their specific config.
+Ask for `relayorb --version` when it matters. Keep credentials in environment variables
+and use sanitized excerpts of logs, configuration, and usage output.
 
 When the RelayOrb MCP tools are available, use `build_gateway_config` for a
 single-app configuration and `estimate_gateway_reservation` to calculate a
@@ -21,38 +20,44 @@ recordings out of hosted tool inputs.
 
 1. Install with `npm install -g @khalidsaidi/relayorb`, or use the Docker image
    `ghcr.io/khalidsaidi/relayorb`.
-2. With `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or both set in the user's shell, run
-   `relayorb gateway quickstart`. It writes `relayorb.json`, prints a key with a $20
-   daily budget once, and serves on `127.0.0.1:8787`.
-3. To serve an existing config instead, run `relayorb gateway serve --config relayorb.json`.
-   For Azure OpenAI, Bedrock, Vertex or another compatible server, add a route as the
-   [provider table](https://relayorb.com/docs#providers) shows. Leave out
-   prices and limits when the [price list](https://relayorb.com/prices) covers the model. On
-   `azure`, set `price_as` to the model the deployment runs. For other models, take them from
-   the provider's own pages. `relayorb gateway prices` shows what each route uses.
+2. For Claude Code or Codex, run `relayorb claude` or `relayorb codex`. It finds the
+   user's provider keys, starts a gateway in the background and gives the tool a key with
+   its own budget. `--daily-usd 10` sets the budget, and `--model NAME` picks a model.
+   The tool's own settings aren't changed.
+3. For everything else, run `relayorb start`. It prints the dashboard address, the admin key
+   and a first key with $20 a day once, and serves on `127.0.0.1:8787`. The configuration
+   is `~/.relayorb/relayorb.json`, and `relayorb stop` stops the gateway.
 
-With the key in `RELAYORB_KEY`, connect clients like this. Sending a request can incur
+A route needs a provider and a model, for example
+`"claude-haiku": { "provider": "anthropic", "model": "claude-haiku-5-5" }`. The
+[provider pages](https://relayorb.com/docs/providers) show each one. Leave out prices and
+limits when the [price list](https://relayorb.com/prices) covers the model. On `azure`, set
+`price_as` to the model the deployment runs. For other models, take prices from the
+provider's own pages. `relayorb gateway prices` shows what each route uses.
+
+OpenAI SDKs use `http://127.0.0.1:8787/v1`, and Anthropic SDKs `http://127.0.0.1:8787`,
+with a RelayOrb key. Any text model works through both. Sending a request can incur
 provider charges; `GET /v1/models` does not.
 
-- **Claude Code:** set `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` and
-  `ANTHROPIC_AUTH_TOKEN` to the key. The gateway needs routes for the models it asks for.
-- **Codex:** in `~/.codex/config.toml`, set `model_provider = "relayorb"` and add
-  `[model_providers.relayorb]` with `name`, `base_url = "http://127.0.0.1:8787/v1"`,
-  `env_key = "RELAYORB_KEY"`, `wire_api = "responses"` and
-  `supports_standalone_web_search = true`.
-- **SDKs:** OpenAI SDKs use `http://127.0.0.1:8787/v1`. Anthropic SDKs use
-  `http://127.0.0.1:8787`.
+## Switch from LiteLLM
+
+`relayorb gateway import litellm config.yaml --dry-run` shows what would be converted, and
+what can't be. Without `--dry-run` it writes the configuration. `--database "$DATABASE_URL"`
+also brings keys, teams, users, budgets and spending. LiteLLM is only read. See the
+[guide](https://relayorb.com/docs/switch-from-litellm).
 
 ## Manage keys and budgets
 
 `relayorb gateway key create NAME --daily-usd 10 --monthly-usd 100 --route ROUTE` prints a
 new key once. `key update`, `key revoke` and `key list` take effect without a restart.
-Apps in the config file work too and need a restart to change. Budgets can be daily,
-monthly (both UTC) and lifetime, and a request must fit every one that is set.
+Budgets can be daily, weekly, monthly (all UTC) and lifetime. `gateway team set` and
+`gateway user set` give teams and users limits, and `gateway limits` the whole gateway. A
+request must fit every one that is set.
 
 The gateway answers only its own machine unless started with `--listen` and
 `--allow-remote`. Recommend those only when the user wants to share it, with TLS in
-front. The dashboard at `/admin` needs its own admin key.
+front. Several gateways can share a PostgreSQL ledger with `--db`. The dashboard at `/admin`
+needs the admin key, or single sign-on once it is set up.
 
 ## Diagnose
 

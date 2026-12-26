@@ -50,6 +50,54 @@ jobs:
           cargo build -p relayorb
           RELAYORB_BIN="$PWD/target/debug/relayorb" python3 -m unittest discover -s plugins/relayorb-copilot/tests -v
 
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pw
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Gateway tests with the ledger in PostgreSQL
+        run: "cargo test -p relayorb --bin relayorb gateway::"
+        env:
+          RELAYORB_TEST_POSTGRES: postgres://postgres:pw@127.0.0.1:5432/postgres
+
+  dashboard:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Use the dashboard in a browser
+        run: |
+          cargo build -p relayorb
+          pip install playwright==1.55.0 axe-playwright-python==0.1.10
+          playwright install --with-deps chromium
+          python3 tests/dashboard/test_dashboard.py
+
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -72,21 +120,23 @@ jobs:
         run: |
           set -euo pipefail
           docker run --detach --name gateway -p 127.0.0.1:8787:8787 -v relayorb:/data \
-            -e OPENAI_API_KEY=placeholder relayorb
+            -e OPENAI_API_KEY=placeholder relayorb \
+            gateway quickstart --listen 0.0.0.0:8787 --allow-remote --no-key-check
           timeout 30 sh -c 'until curl -fs http://127.0.0.1:8787/health; do sleep 1; done'
           key="$(docker exec gateway relayorb gateway key create ci --daily-usd 1)"
           curl -fs -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models | grep '"gpt-'
           docker exec gateway relayorb gateway key revoke ci
-          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+            -d '{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}]}' http://127.0.0.1:8787/v1/chat/completions)" = 401
           time docker stop gateway
           docker start gateway
           timeout 30 sh -c 'until curl -fs http://127.0.0.1:8787/health; do sleep 1; done'
 
   # Single status check for branch protection ("rust").
   rust:
-    needs: [test, docker]
+    needs: [test, postgres, dashboard, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: All test jobs passed
-        run: test "${{ needs.test.result }} ${{ needs.docker.result }}" = "success success"
+        run: test "${{ needs.test.result }} ${{ needs.postgres.result }} ${{ needs.dashboard.result }} ${{ needs.docker.result }}" = "success success success success"

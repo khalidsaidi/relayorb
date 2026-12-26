@@ -1,25 +1,29 @@
 # Test results
 
-RelayOrb **0.6.0**, tested 2026-12-26 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51867200597).
+RelayOrb **1.0.0**, tested 2026-12-26 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51924788330).
 
 ## LLM gateway
 
-Tested by hand with paid requests on 2026-12-25, on Linux x64. The automated tests, which use mock providers,
-run on Linux, macOS and Windows for every change.
+RelayOrb **1.0.0**, tested with real providers on 2026-12-26, on Linux x64. The automated tests, which use
+stand-ins for the providers, run on Linux, macOS and Windows for every change. The comparison with LiteLLM is at
+[relayorb.com/litellm](https://relayorb.com/litellm), and its source in [`tests/vs-litellm/`](tests/vs-litellm/).
 
 | Test | What was checked | Result |
 |---|---|---|
-| OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex | streamed and not streamed, with cache, long-context and web search rates; recorded cost compared with the usage the provider reported, at its published prices | pass |
-| Claude Code 2.1.358, default model | on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request | pass |
-| Codex 0.179.0, default model | on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request | pass |
-| Prices refreshed while 50 workers spent a $0.10 budget | 1,036 paid requests, 3 refreshes; spent plus reserved peaked at $0.099998, and each request settled at the price it was reserved at | pass |
-| Killed with 29 requests in flight | the restarted gateway counted all of them against the budget | pass |
-| Pool with one broken route | 12 of 12 requests answered by the working routes | pass |
-| Docker image | started from quickstart and listed its prices; CI also creates and revokes a key | pass |
-| Upgrade from v0.5.0 | opened a v0.5.0 config and ledger, kept its totals and hand-set prices, and served from them | pass |
-| Bedrock | no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server | not live tested |
-| Claude on Vertex | the test project had no quota for Claude; checked against a mock server | not live tested |
-| OpenRouter | no account was available; it uses the same code as Groq | not live tested |
+| OpenAI, Anthropic, Azure OpenAI, Google Cloud Vertex AI, Cohere, DeepSeek, Google Gemini API, Groq, xAI | chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage | pass |
+| Images, speech, transcription, reranking, embeddings and batches | with OpenAI, Gemini, Groq and Cohere, each where it has the API | pass |
+| Claude Code | tool calls and streaming on models from Anthropic, OpenAI, Gemini and DeepSeek, and web search on Claude | pass |
+| Codex | tool calls, streaming and web search on OpenAI models, and tool calls on Claude | pass |
+| Official OpenAI and Anthropic SDKs | 10 checks on each of three imported LiteLLM configurations, with the clients' old keys | pass |
+| Killed with requests in flight | the restarted gateway counted all of them against the budget | pass |
+| Upgrade from v0.5 and v0.6 | opened their configurations and ledgers, and the old versions could open them again | pass |
+| Claude on Vertex | the test project had no quota for it | not live tested |
+| Azure files and batches, Groq speech | the Azure test resource had no deployment for them, and Groq asks the account owner to accept terms first | not live tested |
+| Amazon Bedrock | no working AWS account was available. Signing is checked against AWS’s own test vector | not live tested |
+| Alibaba Cloud Model Studio, Baseten, Cerebras, Cloudflare Workers AI, DeepInfra, Fireworks AI, Friendli, Hugging Face Inference Providers, Inception, MiniMax, Moonshot AI (Kimi), Novita AI, Perplexity, SambaNova, StepFun, Together AI, Vercel AI Gateway, Z.ai | no account was available. Its server was reached and refused a wrong key, as expected | not live tested |
+| llama.cpp, LM Studio, Ollama, vLLM | no server with a model was running. Automated tests use a stand-in | not live tested |
+| Mistral | the account needs a paid plan | not live tested |
+| OpenRouter | no account was available | not live tested |
 
 ## MCP recorder
 
@@ -33,7 +37,7 @@ Run it yourself with `python3 tests/compat/harness.py --relayorb target/release/
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 0.5.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 0.6.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
 ### Real MCP servers
 
@@ -65,7 +69,7 @@ The GitHub server runs in Docker, so it is tested on Linux only.
 
 | Test | What happened | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|---|
-| large_payload | 5 MB response relayed, recorded, and replayed intact (0.11s through the proxy) | pass | pass | pass | pass | pass |
+| large_payload | 5 MB response relayed, recorded, and replayed intact (0.12s through the proxy) | pass | pass | pass | pass | pass |
 | long_session | 2,000 sequential calls, all recorded (0.22 ms per round trip incl. client) | pass | pass | pass | pass | pass |
 | concurrent | 5 recordings started at the same instant on a new database, 200 calls each, nothing lost | pass | pass | pass | pass | pass |
 | server_crash | server died mid-call: agent sees end-of-stream, relayorb exits with the server's code (3), session saved with the unanswered call | pass | pass | pass | pass | pass |
@@ -92,7 +96,7 @@ SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped ther
 
 ### Soak test
 
-One recording (relayorb 0.5.0) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 173,372 calls (3,468 with 200 KB responses, 87,600 notifications). Recorded: 173,372 of 173,372. Memory: 12.9 MB after warm-up, 12.9 MB at the end. Recordings database: 805.1 MB. Result: pass.
+One recording (relayorb 0.6.0) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 173,367 calls (3,468 with 200 KB responses, 87,600 notifications). Recorded: 173,367 of 173,367. Memory: 13.1 MB after warm-up, 13.5 MB at the end. Recordings database: 805.1 MB. Result: pass.
 
 ### Compatibility notes (not RelayOrb bugs)
 
