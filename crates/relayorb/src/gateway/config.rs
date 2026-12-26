@@ -1,20 +1,23 @@
 use std::{collections::BTreeMap, env, fs, net::SocketAddr, path::Path};
 
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::prices::Listing;
+use super::{
+    prices::Listing,
+    providers::{self, Named},
+};
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
     Openai,
     Anthropic,
     Azure,
     Bedrock,
     Vertex,
+    Named(&'static Named),
 }
 
 impl Provider {
@@ -25,6 +28,7 @@ impl Provider {
             Self::Azure => "azure",
             Self::Bedrock => "bedrock",
             Self::Vertex => "vertex",
+            Self::Named(named) => named.name,
         }
     }
 }
@@ -136,7 +140,8 @@ pub struct RouteSettings {
     pub provider: Provider,
     /// The provider's model ID. For Azure this is the deployment name.
     pub model: String,
-    /// Optional only for `base_url` servers without a credential, and for cloud credentials.
+    /// The variable with the key. Without it, a provider's own servers get its usual one, and
+    /// other servers none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_env: Option<String>,
     /// Another server that speaks this provider's API. OpenAI-style URLs include `/v1`.
@@ -213,6 +218,11 @@ impl Route {
         }
     }
 
+    /// What the config says, without anything from the price list.
+    pub fn settings(&self) -> &RouteSettings {
+        &self.settings
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.context_tokens > 0
@@ -227,8 +237,12 @@ impl Route {
                     && self.prices.cache_write_micros_per_million.is_some()),
             "cache_prompt requires Claude cache read and write prices"
         );
-        let compatible = matches!(self.provider, Provider::Openai | Provider::Anthropic)
-            && self.base_url.is_some();
+        let compatible = match self.provider {
+            Provider::Openai | Provider::Anthropic => self.base_url.is_some(),
+            // Some give a model away.
+            Provider::Named(_) => true,
+            _ => false,
+        };
         self.prices.validate(compatible)?;
         self.prices.reserve(Demand {
             input_tokens: self.context_tokens,
@@ -263,19 +277,46 @@ fn default_web_searches() -> u32 {
 impl RouteSettings {
     pub fn wire(&self) -> Wire {
         match self.provider {
-            Provider::Openai | Provider::Azure => Wire::Openai,
+            Provider::Openai | Provider::Azure | Provider::Named(_) => Wire::Openai,
             Provider::Anthropic | Provider::Bedrock => Wire::Anthropic,
             Provider::Vertex if self.model.starts_with("claude") => Wire::Anthropic,
             Provider::Vertex => Wire::Openai,
         }
     }
 
+    /// The host in `base_url`.
+    pub fn custom_host(&self) -> Option<String> {
+        let url = reqwest::Url::parse(self.base_url.as_deref()?).ok()?;
+        url.host_str().map(str::to_owned)
+    }
+
+    pub fn named(&self) -> Option<&'static Named> {
+        match self.provider {
+            Provider::Named(named) => Some(named),
+            _ => None,
+        }
+    }
+
+    /// A server on the user's own hardware.
+    pub fn is_local(&self) -> bool {
+        self.named().is_some_and(Named::is_local)
+    }
+
+    /// The variable with this route's key. The usual one is only for the provider's own servers.
+    pub fn key_variable(&self) -> Option<&str> {
+        self.key_env.as_deref().or_else(|| {
+            let own = self
+                .custom_host()
+                .is_none_or(|host| self.named().is_some_and(|named| named.has_host(&host)));
+            self.provider.usual_key().filter(|_| own)
+        })
+    }
+
     pub fn on_openrouter(&self) -> bool {
-        self.base_url
-            .as_deref()
-            .and_then(|base| reqwest::Url::parse(base).ok())
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
+        self.provider.name() == "openrouter"
+            || self
+                .custom_host()
+                .is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
     }
 
     /// Whether requests go to OpenAI's or Anthropic's own API.
@@ -287,7 +328,7 @@ impl RouteSettings {
     /// listed platforms reached 250 tokens per second when measured in December 2026. Servers
     /// behind a custom URL can be much faster.
     pub fn hidden_tokens_per_second(&self) -> u64 {
-        if self.base_url.is_none() || self.provider == Provider::Azure {
+        if self.base_url.is_none() && self.named().is_none() || self.provider == Provider::Azure {
             500
         } else {
             3_000
@@ -299,9 +340,12 @@ impl RouteSettings {
             Api::Chat => true,
             Api::Messages => self.wire() == Wire::Anthropic,
             Api::Search => self.provider == Provider::Openai && self.first_party(),
-            Api::Responses | Api::Embeddings => {
-                matches!(self.provider, Provider::Openai | Provider::Azure)
-            }
+            Api::Responses | Api::Embeddings => match self.provider {
+                Provider::Openai | Provider::Azure => true,
+                Provider::Named(named) if api == Api::Responses => named.responses,
+                Provider::Named(named) => named.embeddings,
+                _ => false,
+            },
         }
     }
 
@@ -323,6 +367,9 @@ impl RouteSettings {
                     "{}{openai_path}",
                     base.unwrap_or("https://api.openai.com/v1")
                 )
+            }
+            Provider::Named(named) => {
+                format!("{}{openai_path}", base.unwrap_or(named.base_url))
             }
             Provider::Anthropic => {
                 format!(
@@ -391,11 +438,30 @@ impl RouteSettings {
             })
         };
         match self.provider {
-            Provider::Openai | Provider::Anthropic => {
+            Provider::Openai | Provider::Anthropic => {}
+            Provider::Named(named) => {
                 ensure!(
-                    self.key_env.is_some() || self.base_url.is_some(),
-                    "key_env is required"
+                    self.base_url.is_some() || !named.base_url.is_empty(),
+                    "{} needs a base_url with your account ID, such as \
+                     https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1",
+                    named.name
                 );
+                if named.is_local() {
+                    // It would be billed as free.
+                    let hosted = self
+                        .custom_host()
+                        .and_then(|host| providers::at_host(&host));
+                    if let Some(hosted) = hosted {
+                        bail!("that base_url belongs to the provider {}", hosted.name);
+                    }
+                } else {
+                    ensure!(
+                        self.key_variable().is_some(),
+                        "set key_env, because {} is only sent to {}'s own servers",
+                        named.key.unwrap_or_default(),
+                        named.title
+                    );
+                }
             }
             Provider::Azure => ensure!(
                 self.key_env.is_some() && self.base_url.is_some(),
@@ -450,8 +516,8 @@ impl RouteSettings {
             "base_url must contain only a scheme, host, port and path"
         );
         let local = is_loopback(&url);
-        let sends_credential =
-            self.key_env.is_some() || matches!(self.provider, Provider::Bedrock | Provider::Vertex);
+        let sends_credential = self.key_variable().is_some()
+            || matches!(self.provider, Provider::Bedrock | Provider::Vertex);
         ensure!(
             url.scheme() == "https" || (url.scheme() == "http" && (local || !sends_credential)),
             "base_url must use https when it sends a key to another machine"
@@ -676,7 +742,7 @@ fn dollars(micros: i64) -> String {
 
 impl Prices {
     /// One price for input, output and every kind of caching.
-    fn flat(micros_per_million: i64) -> Self {
+    pub fn flat(micros_per_million: i64) -> Self {
         Self {
             input_micros_per_million: micros_per_million,
             output_micros_per_million: micros_per_million,
@@ -1023,8 +1089,16 @@ impl Config {
     fn parse(path: &Path) -> Result<Self> {
         let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
         serde_json::from_slice(&bytes).map_err(|err| {
+            // Other messages can quote a secret from the file.
+            let text = err.to_string();
+            let reason = text
+                .strip_prefix(providers::UNKNOWN)
+                .and_then(|rest| Some(rest.rsplit_once(" at line ")?.0))
+                .map_or(String::new(), |rest| {
+                    format!(": {}{rest}", providers::UNKNOWN)
+                });
             anyhow!(
-                "invalid gateway config at line {}, column {}",
+                "invalid gateway config at line {}, column {}{reason}",
                 err.line(),
                 err.column()
             )

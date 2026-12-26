@@ -462,10 +462,9 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         (
             StatusCode::OK,
             edited(|list| {
-                list["providers"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("openrouter");
+                let providers = list["providers"].as_object_mut().unwrap();
+                providers.remove("openrouter");
+                providers.remove("huggingface");
             }),
             "drops",
         ),
@@ -1181,12 +1180,38 @@ fn fields_that_change_the_price_are_refused() {
 }
 
 #[test]
+fn a_list_of_your_own_survives_providers_that_an_upgrade_adds() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let few = |date: &str| {
+        published(|list| {
+            let providers = list["providers"].as_object_mut().unwrap();
+            providers.retain(|name, _| ["openai", "anthropic", "azure"].contains(&name.as_str()));
+            for field in ["published", "revised"] {
+                list[field] = json!(format!("{date}T00:00:00Z"));
+            }
+        })
+    };
+    // From before the upgrade, so older than the list that comes with this version.
+    ledger
+        .save_prices(&few("2026-01-01"), "2026-01-01T00:00:00Z", None)
+        .unwrap();
+    let config = config(dir.path(), "https://example.com/v1.json", |_| {});
+    let mut newer = few("2026-01-01");
+    let now = published(|_| {});
+    let now: Value = serde_json::from_str(&now).unwrap();
+    newer = newer.replace("2026-01-01T00:00:00Z", now["published"].as_str().unwrap());
+    prices::adopt_for_test(&newer, &config, &ledger, false).unwrap();
+}
+
+#[test]
 fn accepting_changes_does_not_accept_a_truncated_list() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
     let short = published(|list| {
         let providers = list["providers"].as_object_mut().unwrap();
         providers.remove("openrouter");
+        providers.remove("huggingface");
     });
     let mut config = config(dir.path(), "https://example.com/v1.json", |_| {});
     assert!(prices::adopt_for_test(&short, &config, &ledger, true).is_ok());

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     config::{CacheWrites, Config, Demand, Prices, Provider, Route, RouteSettings},
     ledger::Ledger,
+    providers::{at_host, nearest, LOCAL_CONTEXT},
 };
 use crate::store::now_ms;
 
@@ -593,9 +594,16 @@ impl List {
             Some((list, model))
         });
         let Some((list, model)) = found else {
+            let known = self.providers.get(provider).map(|list| list.models.keys());
+            let near = nearest(&entry, known.into_iter().flatten().map(String::as_str));
+            let hint = if near.is_empty() {
+                String::new()
+            } else {
+                format!(". The list has {}", near.join(", "))
+            };
             bail!(
-                "no known price for {provider} model {entry}. Run `relayorb gateway prices update`, \
-                 or set context_tokens, max_output_tokens and prices on the route"
+                "no known price for {provider} model {entry}{hint}. Run `relayorb gateway prices \
+                 update`, or set context_tokens, max_output_tokens and prices on the route"
             );
         };
         Ok((entry, list, model))
@@ -603,6 +611,18 @@ impl List {
 
     /// Fills in what a route left out. Values set by hand always win.
     pub fn resolve(&self, settings: &RouteSettings, day: i64) -> Result<Route> {
+        if settings.is_local() {
+            let context = settings.context_tokens.unwrap_or(LOCAL_CONTEXT);
+            let route = Route::new(
+                settings.clone(),
+                context,
+                settings.max_output_tokens.unwrap_or(context),
+                settings.prices.clone().unwrap_or_else(|| Prices::flat(0)),
+                None,
+            );
+            route.validate()?;
+            return Ok(route);
+        }
         let found = if settings.uses_list() {
             Some(self.find(settings)?)
         } else {
@@ -1010,7 +1030,12 @@ fn merge(text: &str, saved: Option<&str>, config: &Config, by: By) -> Result<(Li
     let mut moves = if behind {
         Vec::new()
     } else {
-        let moves = current.far_moves(&new, today());
+        let mut moves = current.far_moves(&new, today());
+        // A list of your own doesn't have to follow what an upgrade added to the shipped one.
+        if let Some(saved) = saved.and_then(|text| List::parse(text).ok()) {
+            let before = saved.far_moves(&new, today());
+            (moves.total, moves.missing) = (before.total, before.missing);
+        }
         moves.check(accept, config.price_list_url.is_some())?;
         moves.large
     };
@@ -1059,21 +1084,30 @@ fn regional(model: &str) -> String {
 impl RouteSettings {
     /// Whether the price list has to fill anything in.
     pub fn uses_list(&self) -> bool {
-        self.prices.is_none() || self.context_tokens.is_none() || self.max_output_tokens.is_none()
+        !self.is_local()
+            && (self.prices.is_none()
+                || self.context_tokens.is_none()
+                || self.max_output_tokens.is_none())
     }
 
     /// The provider and entry in the price list that describe this route.
     fn listed_as(&self) -> Result<(&'static str, String)> {
         let by_hand = "set context_tokens, max_output_tokens and prices on the route";
-        let host = self
-            .base_url
-            .as_deref()
-            .and_then(|base| reqwest::Url::parse(base).ok())
-            .and_then(|url| url.host_str().map(str::to_owned));
+        let host = self.custom_host();
         let provider = match (self.provider, host.as_deref()) {
             (Provider::Openai | Provider::Anthropic, Some("openrouter.ai")) => "openrouter",
             (Provider::Openai, Some("api.groq.com")) => "groq",
+            (Provider::Named(named), Some(host)) if !named.has_host(host) => {
+                bail!("the price list doesn't cover {host}; {by_hand}")
+            }
             (Provider::Openai | Provider::Anthropic, Some(host)) => {
+                if let Some(named) = at_host(host).filter(|_| self.provider == Provider::Openai) {
+                    bail!(
+                        "that server is the provider {0}, so set \"provider\":\"{0}\" to use its \
+                         listed prices, or {by_hand}",
+                        named.name
+                    );
+                }
                 bail!("the price list doesn't cover {host}; {by_hand}")
             }
             (Provider::Azure, Some(host))
@@ -1126,7 +1160,7 @@ impl RouteSettings {
                     Some(_) => regional(model),
                 }
             }
-            Provider::Azure | Provider::Openai | Provider::Anthropic => {
+            Provider::Azure | Provider::Openai | Provider::Anthropic | Provider::Named(_) => {
                 named.unwrap_or(&self.model).to_owned()
             }
         };

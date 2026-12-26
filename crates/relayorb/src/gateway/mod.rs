@@ -11,6 +11,7 @@ mod keys;
 mod ledger;
 mod prices;
 mod provider;
+mod providers;
 mod quickstart;
 mod upstream;
 
@@ -69,6 +70,8 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// List the providers a route can name, and which of their keys are set
+    Providers,
     /// Create, change, list or revoke keys while the gateway runs
     Key {
         #[command(subcommand)]
@@ -241,6 +244,10 @@ fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
                 continue;
             }
         };
+        if settings.is_local() && settings.prices.is_none() {
+            println!("  Free, on your own hardware");
+            continue;
+        }
         println!("  {}", route.prices.describe());
         println!(
             "  Limits  {} context  {} output",
@@ -548,6 +555,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             }
             show_prices(&config, &ledger, json)?;
         }
+        Action::Providers => providers::show(),
         Action::Key { action, config } => change_keys(action, &config, &db)?,
         Action::Usage {
             config,
@@ -657,6 +665,8 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
 
 #[cfg(test)]
 mod price_tests;
+#[cfg(test)]
+mod providers_tests;
 #[cfg(test)]
 mod routing_tests;
 #[cfg(test)]

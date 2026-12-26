@@ -144,6 +144,26 @@ fn default_output(body: &Value, route: &Route) -> u32 {
         .min(u32::try_from(left).unwrap_or(u32::MAX))
 }
 
+/// The most output a request can be billed for. For some models the limit covers only the visible
+/// answer: Grok 4.20 reasoned for 8,439 tokens under a limit of 50. Only the context window bounds
+/// those.
+fn output_ceiling(route: &Route, effort: &Value, limit: u32) -> u32 {
+    let model = route.model.to_ascii_lowercase();
+    let unbounded = match route.named().map(|named| named.name) {
+        // Alibaba Cloud bounds the reasoning of newer models only, and the list has just those.
+        Some("dashscope") => route.listing.is_none(),
+        Some("xai") => true,
+        // Others resell the same models.
+        Some(_) => model.contains("grok"),
+        None => false,
+    };
+    if unbounded && effort != "none" && !model.contains("non-reasoning") && !route.is_local() {
+        route.context_tokens
+    } else {
+        limit
+    }
+}
+
 /// Whether a request carries a file that may cost more than the listed text price.
 fn has_unlisted_media(value: &Value, files: Files) -> bool {
     let fields = match value {
@@ -250,6 +270,8 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
         route.supports(api),
         "{}",
         match api {
+            Api::Responses | Api::Embeddings if route.named().is_some() =>
+                "this route's provider doesn't offer that API, or RelayOrb can't price it there",
             Api::Messages => "/v1/messages requires a Claude route",
             Api::Responses => "/v1/responses requires an openai or azure route",
             Api::Embeddings => "/v1/embeddings requires an openai or azure route",
@@ -273,6 +295,13 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
             } else {
                 "images and documents"
             }
+        );
+    }
+    if route.named().is_some() {
+        // Few of them report these apart from cheaper writes.
+        ensure!(
+            cache_writes(&body) != CacheWrites::OneHour,
+            "one-hour cache writes are not priced on this route"
         );
     }
     let mut request = match api {
@@ -362,7 +391,10 @@ const MESSAGES_FIELDS: [&str; 23] = [
 /// prices and on OpenRouter, only standard fields are known to be safe, and the server uses its
 /// default service tier. Other servers with prices set by hand can take any field.
 fn standard_fields(data: &mut Map<String, Value>, route: &Route, allowed: &[&str]) -> Result<()> {
-    if route.first_party() || route.base_url.is_none() || route.provider == Provider::Azure {
+    if route.first_party()
+        || route.base_url.is_none() && route.named().is_none()
+        || route.provider == Provider::Azure
+    {
         return Ok(());
     }
     if route.listing.is_none() && !route.on_openrouter() {
@@ -445,8 +477,11 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
     Ok(Request {
         demand: Demand {
             input_tokens: input_ceiling(&body, route),
-            output_tokens: u32::try_from(max_output)
-                .context("max_output_tokens is out of range")?,
+            output_tokens: output_ceiling(
+                route,
+                &body["reasoning"]["effort"],
+                u32::try_from(max_output).context("max_output_tokens is out of range")?,
+            ),
             cache: openai_cache(route),
             web_searches,
         },
@@ -522,6 +557,20 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
                 .contains(&key.as_str())
         ),
         "unsupported request field for embeddings"
+    );
+    // Mistral also takes images and audio here, which cost more than their size suggests.
+    let is_text = |item: &Value| {
+        !item.is_object()
+            && item
+                .as_array()
+                .is_none_or(|parts| parts.iter().all(Value::is_number))
+    };
+    ensure!(
+        route.named().is_none()
+            || data["input"]
+                .as_array()
+                .is_none_or(|items| items.iter().all(is_text)),
+        "only text can be embedded on this route"
     );
     let batch = match data.get("input") {
         Some(Value::String(text)) if !text.is_empty() => 1,
@@ -714,6 +763,7 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         "send only one output limit"
     );
     let limit = limit.or(legacy_limit).filter(|value| !value.is_null());
+    let limited = limit.is_some();
     let max_output = if let Some(value) = limit {
         value
             .as_u64()
@@ -815,24 +865,26 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
             if route.first_party() || route.provider == Provider::Azure {
                 data.insert("max_completion_tokens".into(), json!(max_output));
                 data.insert("service_tier".into(), json!("default"));
-            } else {
+            } else if limited || !route.is_local() || route.settings().max_output_tokens.is_some() {
                 // Compatible servers widely accept only the original name for the output limit.
-                data.insert("max_tokens".into(), json!(max_output));
+                let field = route.named().map_or("max_tokens", |named| named.limit);
+                data.insert(field.into(), json!(max_output));
             }
-            if stream {
+            if stream && route.named().is_none_or(|named| named.stream_options) {
                 data.insert("stream_options".into(), json!({"include_usage": true}));
             }
             body
         }
         Wire::Anthropic => claude_body(data, route, max_output, stream)?,
     };
+    let effort = &wire["reasoning_effort"];
     Ok(Request {
         demand: Demand {
             input_tokens: input_ceiling(&wire, route),
-            output_tokens: max_output,
+            output_tokens: output_ceiling(route, effort, max_output),
             cache: match route.wire() {
-                Wire::Openai => openai_cache(route),
-                Wire::Anthropic => cache_writes(&wire),
+                Wire::Openai if route.named().is_none() => openai_cache(route),
+                _ => cache_writes(&wire),
             },
             web_searches: 0,
         },
@@ -1225,6 +1277,21 @@ pub struct Stream {
     tools: BTreeMap<u64, usize>,
     saw_final: bool,
     output: Output,
+}
+
+/// The text of an error, in any of the shapes providers use.
+pub fn error_message(reply: &Value) -> Option<&str> {
+    [
+        "/error/message",
+        "/0/error/message",
+        "/errors/0/message",
+        "/message",
+        "/Message",
+        "/detail",
+        "/error",
+    ]
+    .iter()
+    .find_map(|path| reply.pointer(path)?.as_str())
 }
 
 /// What a stream has shown so far, for estimating the cost of one that stops early.
