@@ -131,7 +131,7 @@ pub static NAMED: &[Named] = &[
         name: "friendli",
         title: "Friendli",
         base_url: "https://api.friendli.ai/serverless/v1",
-        key: Some("FRIENDLI_TOKEN"),
+        key: Some("FRIENDLIAI_API_KEY"),
         docs: "https://friendli.ai/docs/guides/serverless_endpoints/openai-compatibility",
         ..HOSTED
     },
