@@ -813,6 +813,15 @@ impl Priced {
         Ok(new)
     }
 
+    /// When the list was published.
+    pub fn published_ms(&self) -> Option<i64> {
+        let day = day_number(self.published.get(..10)?)?;
+        let mut time = self.published.get(11..19)?.split(':');
+        let mut next = || time.next()?.parse::<i64>().ok();
+        let seconds = (next()? * 60 + next()?) * 60 + next()?;
+        Some(day * DAY_MS + seconds * 1_000)
+    }
+
     pub fn is_current(&self, ledger: &Ledger) -> Result<bool> {
         Ok(self.basis == (ledger.price_state()?.fetched_ms, today()))
     }

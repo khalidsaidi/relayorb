@@ -1326,6 +1326,11 @@ impl Stream {
         self.usage
     }
 
+    /// Whether the model has written anything yet.
+    pub fn has_output(&self) -> bool {
+        self.output.received_bytes > 0
+    }
+
     pub fn estimate(&self, route: &Route) -> Estimate {
         Estimate {
             input: self.claude_usage(),

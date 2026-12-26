@@ -9,6 +9,7 @@ mod db;
 mod http;
 mod keys;
 mod ledger;
+mod observe;
 mod prices;
 mod provider;
 mod quickstart;
@@ -102,6 +103,13 @@ enum Action {
         #[arg(long)]
         request_id: Option<String>,
     },
+    /// Check the destinations in the config's logging field
+    Logging {
+        #[command(subcommand)]
+        action: LoggingAction,
+        #[arg(long, default_value = "relayorb.json", global = true)]
+        config: PathBuf,
+    },
     /// Correct an estimated or unresolved request to the provider's charge in USD micros
     Reconcile {
         request_id: String,
@@ -118,6 +126,12 @@ enum PricesAction {
         #[arg(long)]
         accept: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum LoggingAction {
+    /// Send a sample event and a sample alert to each destination, and say what happened
+    Test,
 }
 
 #[derive(Args)]
@@ -381,10 +395,13 @@ async fn serve(
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
     }
     tokio::spawn(server.clone().keep_prices_current());
-    axum::serve(listener, http::Gateway::shared_router(server))
+    tokio::spawn(observe::run(server.clone()));
+    axum::serve(listener, http::Gateway::shared_router(server.clone()))
         .with_graceful_shutdown(stop_signal())
         .await?;
-    ledger.flush(std::time::Duration::from_secs(20))
+    let saved = ledger.flush(std::time::Duration::from_secs(20));
+    observe::finish(&server).await;
+    saved
 }
 
 fn first_key(config: &Config, ledger: &Ledger, daily: i64, address: SocketAddr) -> Result<()> {
@@ -622,6 +639,13 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                     }
                 }
             }
+        }
+        Action::Logging {
+            action: LoggingAction::Test,
+            config,
+        } => {
+            let config = Config::read(&config)?;
+            observe::test_destinations(&config, &|name| env::var(name).ok()).await?;
         }
         Action::Reconcile {
             request_id,

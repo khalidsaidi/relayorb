@@ -105,6 +105,7 @@ struct ProviderNote {
 }
 
 struct Rejection {
+    id: String,
     caller: Caller,
     outcome: &'static str,
     selection: Option<(String, RouteSettings)>,
@@ -357,6 +358,12 @@ const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
     CREATE TABLE IF NOT EXISTS gateway_instances (
         id TEXT PRIMARY KEY,
         seen_ms INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS gateway_alerts (
+        id TEXT PRIMARY KEY,
+        claimed_ms INTEGER NOT NULL,
+        sent_ms INTEGER,
+        expires_ms INTEGER NOT NULL
     );";
 
 /// Triggers keep daily sums, so they can't drift from the rows, whatever writes to the ledger.
@@ -621,18 +628,21 @@ impl Ledger {
         })
     }
 
-    /// Records a request that was refused before it could reserve anything.
+    /// Records a request that was refused before it could reserve anything, and returns its ID.
     pub fn reject(
         &self,
         caller: &Caller,
         outcome: &'static str,
         selection: Option<(&str, &RouteSettings)>,
-    ) -> Result<()> {
+    ) -> Result<String> {
+        let id = Uuid::now_v7().to_string();
         self.send(Job::Reject(Box::new(Rejection {
+            id: id.clone(),
             caller: caller.clone(),
             outcome,
             selection: selection.map(|(name, route)| (name.to_owned(), route.clone())),
-        })))
+        })))?;
+        Ok(id)
     }
 
     /// Reserves funds for one provider attempt, and answers once the reservation is saved. The
@@ -1220,7 +1230,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
     }
     for rejection in rejected {
         rows.push(row(
-            &Uuid::now_v7().to_string(),
+            &rejection.id,
             now,
             &rejection.caller,
             rejection.outcome,
@@ -1412,7 +1422,7 @@ fn balances(
 }
 
 /// The first day of the month that a day belongs to. Days count from 1970-01-01.
-fn month_start(day: i64) -> i64 {
+pub fn month_start(day: i64) -> i64 {
     // Counts years from March, so that a leap day comes last.
     let shifted = day + 719_468;
     let era_day = shifted.rem_euclid(146_097);
@@ -1423,7 +1433,7 @@ fn month_start(day: i64) -> i64 {
 }
 
 /// Mondays start a week, and 1970-01-01 was a Thursday.
-fn week_start(day: i64) -> i64 {
+pub fn week_start(day: i64) -> i64 {
     day - (day + 3).rem_euclid(7)
 }
 

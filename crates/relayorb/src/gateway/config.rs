@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::prices::Listing;
+use super::{observe::settings::Logging, prices::Listing};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +47,18 @@ pub enum Api {
     Search,
 }
 
+impl Api {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Responses => "responses",
+            Self::Embeddings => "embeddings",
+            Self::Messages => "messages",
+            Self::Search => "search",
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -69,6 +81,9 @@ pub struct Config {
     pub routes: BTreeMap<String, RouteSettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pools: BTreeMap<String, Pool>,
+    /// Tells other tools what the gateway did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logging: Option<Logging>,
 }
 
 fn enabled() -> bool {
@@ -1046,6 +1061,9 @@ impl Config {
             "listen must be a local loopback address unless allow_remote is true"
         );
         ensure!(!self.routes.is_empty(), "configure at least one route");
+        if let Some(logging) = &self.logging {
+            logging.validate()?;
+        }
         if let Some(url) = &self.price_list_url {
             let url = reqwest::Url::parse(url).context("price_list_url is not a valid URL")?;
             ensure!(

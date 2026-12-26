@@ -26,6 +26,7 @@ use super::{
     config::{self, Api, Config, Demand, Provider, Route, RouteSettings, Usage, Wire},
     http::{error, internal, Gateway},
     ledger::{Finish, Grant, Ledger},
+    observe::{self, Listener},
     provider::{self, Estimate, Step},
 };
 
@@ -142,10 +143,18 @@ pub struct Charge {
     reserve: i64,
     demand: Demand,
     started: Instant,
+    observed: observe::Try,
 }
 
 impl Charge {
-    pub fn new(ledger: Ledger, grant: Grant, route: Route, reserve: i64, demand: Demand) -> Self {
+    pub fn new(
+        ledger: Ledger,
+        grant: Grant,
+        route: Route,
+        reserve: i64,
+        demand: Demand,
+        observed: observe::Try,
+    ) -> Self {
         Self {
             ledger,
             grant,
@@ -153,6 +162,7 @@ impl Charge {
             reserve,
             demand,
             started: Instant::now(),
+            observed,
         }
     }
 
@@ -187,7 +197,9 @@ impl Charge {
             usage,
             cost,
             counts_for: self.grant.counts_for.clone(),
-        })
+        })?;
+        self.observed.settled(outcome, usage, cost);
+        Ok(())
     }
 
     fn estimate(&self, seen: Estimate) -> (Option<Usage>, i64) {
@@ -212,6 +224,7 @@ impl Charge {
     }
 
     fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {
+        self.observed.status(status.as_u16());
         let field = match self.route.provider {
             Provider::Anthropic => "request-id",
             Provider::Bedrock => "x-amzn-requestid",
@@ -519,6 +532,9 @@ pub async fn attempt(
         (Some(json), _) => provider::reported_usage(wire, api, json),
         (None, _) => None,
     };
+    if let Some(json) = json.as_ref().filter(|_| status.is_success()) {
+        charge.observed.answered(|answer| answer.read(json));
+    }
     let settlement = if status.is_success() {
         let mut estimate = Estimate::hidden(&charge.route, started, prepared.demand);
         estimate.output_tokens = estimate.output_tokens.max(bytes.len() as u64);
@@ -674,9 +690,13 @@ fn stream(
             provider::Stream::new(charge.route.wire(), api, include_usage, charge.started);
         let mut events = events(response, charge.route.provider);
         let mut transcript = slot.as_ref().map(|_| String::new());
+        let mut listener = Listener::new(charge.observed.clone());
         loop {
             let next = tokio::select! {
-                _ = send.closed() => break,
+                _ = send.closed() => {
+                    charge.observed.client_left();
+                    break;
+                }
                 next = events.next() => next,
             };
             let Some(Ok((name, data))) = next else {
@@ -701,10 +721,14 @@ fn stream(
                     transcript.push_str(&format!("data: {data}\n\n"));
                 }
             }
+            if let Ok(Step::Data(events) | Step::Done(events)) = &step {
+                listener.hear(events, codec.has_output());
+            }
             match step {
                 Ok(Step::Data(events)) => {
                     for event in events {
                         if send.send(Ok(emit(event))).await.is_err() {
+                            charge.observed.client_left();
                             let _ = charge.settle(
                                 "interrupted",
                                 codec.usage(),
