@@ -9,10 +9,10 @@ use std::{
 use anyhow::{ensure, Result};
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, MethodRouter},
     Json, Router,
 };
 use serde_json::{json, Value};
@@ -24,8 +24,9 @@ use super::{
     cache::{self, Cache},
     config::{self, Api, Config, Provider, RouteSettings},
     ledger::{Admission, Caller, Claim, Finish, Ledger},
+    media_requests,
     prices::{self, Priced},
-    provider,
+    uploads::{self, Held, Refusal, Room, Upload, MIB},
     upstream::{self, CacheSlot, Charge, Credentials},
 };
 
@@ -42,6 +43,7 @@ pub struct Gateway {
     pub(super) patient_client: reqwest::Client,
     pub(super) cooldowns: Cooldowns,
     pub(super) cache: Cache,
+    pub(super) uploads: Room,
     #[cfg(test)]
     pub endpoints: Option<BTreeMap<&'static str, String>>,
 }
@@ -106,6 +108,7 @@ impl Gateway {
             patient_client,
             cooldowns: Cooldowns::default(),
             cache: Cache::default(),
+            uploads: Room::default(),
             config,
             #[cfg(test)]
             endpoints: None,
@@ -136,6 +139,7 @@ impl Gateway {
             patient_client: reqwest::Client::new(),
             cooldowns: Cooldowns::default(),
             cache: Cache::default(),
+            uploads: Room::default(),
             endpoints: None,
         }
     }
@@ -194,7 +198,14 @@ impl Gateway {
             .route("/v1/embeddings", post(embeddings))
             .route("/v1/alpha/search", post(search))
             .route("/v1/messages", post(messages))
-            .route("/v1/messages/count_tokens", post(count_tokens));
+            .route("/v1/messages/count_tokens", post(count_tokens))
+            .route("/v1/images/generations", post(images))
+            .route("/v1/images/edits", unlimited(post(image_edits)))
+            .route("/v1/audio/speech", post(speech))
+            .route("/v1/audio/transcriptions", unlimited(post(transcriptions)))
+            .route("/v1/audio/translations", unlimited(post(translations)))
+            .route("/v1/rerank", post(rerank))
+            .route("/v2/rerank", post(rerank_v2));
         let router = if admin {
             router.merge(admin::router(state.clone()))
         } else {
@@ -206,7 +217,7 @@ impl Gateway {
     }
 
     /// Finds the app that a request's key belongs to.
-    async fn app(&self, headers: &HeaderMap) -> Result<Option<Caller>> {
+    pub(super) async fn app(&self, headers: &HeaderMap) -> Result<Option<Caller>> {
         let Some(actual) = sent_key(headers) else {
             return Ok(None);
         };
@@ -293,11 +304,112 @@ async fn messages(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: B
     serve(state, headers, body, Api::Messages).await
 }
 
-async fn serve(state: Arc<Gateway>, headers: HeaderMap, body: Bytes, api: Api) -> Response {
+async fn images(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::Images).await
+}
+
+async fn speech(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::Speech).await
+}
+
+async fn rerank(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::Rerank).await
+}
+
+async fn rerank_v2(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::RerankV2).await
+}
+
+async fn image_edits(State(state): State<Arc<Gateway>>, request: Request) -> Response {
+    serve_upload(state, request, Api::ImageEdits, 50 * MIB).await
+}
+
+async fn transcriptions(State(state): State<Arc<Gateway>>, request: Request) -> Response {
+    serve_upload(state, request, Api::Transcriptions, 25 * MIB).await
+}
+
+async fn translations(State(state): State<Arc<Gateway>>, request: Request) -> Response {
+    serve_upload(state, request, Api::Translations, 25 * MIB).await
+}
+
+/// For handlers that check the key first and then limit what they read themselves.
+pub(super) fn unlimited(handlers: MethodRouter<Arc<Gateway>>) -> MethodRouter<Arc<Gateway>> {
+    handlers.layer(DefaultBodyLimit::disable())
+}
+
+/// A request's JSON body, or the fields and files of its form.
+enum Input {
+    Json(Bytes),
+    Form(Value, Vec<Upload>, Held),
+}
+
+impl From<Bytes> for Input {
+    fn from(body: Bytes) -> Self {
+        Self::Json(body)
+    }
+}
+
+/// Serves a request whose files can each have `limit` bytes.
+async fn serve_upload(state: Arc<Gateway>, request: Request, api: Api, limit: usize) -> Response {
+    let headers = request.headers().clone();
+    let caller = match state.app(&headers).await {
+        Ok(Some(caller)) => caller,
+        Ok(None) => return unauthorized(api),
+        Err(_) => return internal(api),
+    };
+    let mut held = state.uploads.hold(&caller.name);
+    let read = async {
+        if !is_form(&headers) {
+            let body = uploads::read_body(request.into_body(), limit, &mut held).await?;
+            let value = serde_json::from_slice(&body)
+                .map_err(|_| Refusal::invalid("Expected a form or a JSON request body."))?;
+            return Ok((value, Vec::new()));
+        }
+        let form = Multipart::from_request(request, &())
+            .await
+            .map_err(|err| Refusal::invalid(err.body_text()))?;
+        let form = uploads::read_form(form, limit, &mut held).await?;
+        Ok(form.joined())
+    };
+    match read.await {
+        Ok((fields, files)) => serve(state, headers, Input::Form(fields, files, held), api).await,
+        Err(refusal) => refuse(&state, api, &caller, refusal),
+    }
+}
+
+pub(super) fn is_form(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("multipart/form-data"))
+}
+
+/// Answers and records a body that wasn't accepted.
+pub(super) fn refuse(state: &Gateway, api: Api, caller: &Caller, refusal: Refusal) -> Response {
+    let Refusal {
+        status,
+        code,
+        message,
+    } = refusal;
+    let mut response = reject(&state.ledger, api, caller, None, status, code, &message);
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    }
+    response
+}
+
+async fn serve(
+    state: Arc<Gateway>,
+    headers: HeaderMap,
+    body: impl Into<Input>,
+    api: Api,
+) -> Response {
     // Once admission starts, let it settle even if the client disconnects. Dropping `_connected`
     // tells the task to stop starting further attempts.
     let (client, _connected) = oneshot::channel();
-    tokio::spawn(run_request(state, headers, body, api, client))
+    tokio::spawn(run_request(state, headers, body.into(), api, client))
         .await
         .unwrap_or_else(|_| internal(api))
 }
@@ -365,7 +477,7 @@ async fn count_tokens(
 async fn run_request(
     state: Arc<Gateway>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Input,
     api: Api,
     mut client: oneshot::Sender<()>,
 ) -> Response {
@@ -374,7 +486,11 @@ async fn run_request(
         Ok(None) => return unauthorized(api),
         Err(_) => return internal(api),
     };
-    let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+    let (value, files, _held) = match body {
+        Input::Json(body) => (serde_json::from_slice(&body), Vec::new(), None),
+        Input::Form(fields, files, held) => (Ok(fields), files, Some(held)),
+    };
+    let Ok(value) = value else {
         return reject(
             &state.ledger,
             api,
@@ -385,6 +501,7 @@ async fn run_request(
             "Expected a JSON request body.",
         );
     };
+    let value: Value = value;
     let Some(model) = value["model"].as_str().filter(|name| !name.is_empty()) else {
         return reject(
             &state.ledger,
@@ -456,7 +573,7 @@ async fn run_request(
             }
             None => continue,
         };
-        let prepared = provider::prepare_for(api, value.clone(), route)
+        let prepared = media_requests::prepare(api, value.clone(), &files, route)
             .map_err(|err| ("unsupported_request", err.to_string()))
             .and_then(|prepared| match route.prices.reserve(prepared.demand) {
                 Ok(reserve) => Ok((prepared, reserve)),
@@ -508,7 +625,8 @@ async fn run_request(
                 prepared.demand,
             );
             let slot = cache_slot.clone().map(|slot| slot.for_route(alias));
-            let attempted = upstream::attempt(&state, &headers, api, &prepared, charge, slot).await;
+            let attempted =
+                upstream::attempt(&state, &headers, api, &prepared, &files, charge, slot).await;
             let response = with_route(with_request_id(attempted.response, &id), alias);
             let Some(retry) = attempted.retry else {
                 if response.status().is_success() {
@@ -547,13 +665,13 @@ async fn run_request(
     }
 }
 
-async fn admit(ledger: &Ledger, caller: &Caller, claim: Claim) -> Result<Admission> {
+pub(super) async fn admit(ledger: &Ledger, caller: &Caller, claim: Claim) -> Result<Admission> {
     ledger.admit(caller, claim).await.inspect_err(|err| {
         eprintln!("relayorb gateway: {err:#}");
     })
 }
 
-fn denial(api: Api, admission: Admission) -> Response {
+pub(super) fn denial(api: Api, admission: Admission) -> Response {
     match admission {
         Admission::Revoked | Admission::Accepted(_) => unauthorized(api),
         Admission::OverBudget(id, whose) => with_request_id(
@@ -587,7 +705,7 @@ fn cache_slot(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.contains("no-cache") || value.contains("no-store"));
     // A conversation changes on the provider's side with every request.
-    if app.cache_ttl_seconds == 0 || bypass || !value["conversation"].is_null() {
+    if app.cache_ttl_seconds == 0 || api.is_media() || bypass || !value["conversation"].is_null() {
         return None;
     }
     let beta = headers
@@ -662,7 +780,7 @@ pub(super) async fn database<T: Send + 'static>(
     result
 }
 
-fn unauthorized(api: Api) -> Response {
+pub(super) fn unauthorized(api: Api) -> Response {
     let mut response = error(
         api,
         StatusCode::UNAUTHORIZED,
@@ -684,7 +802,7 @@ pub(super) fn internal(api: Api) -> Response {
     )
 }
 
-fn reject(
+pub(super) fn reject(
     ledger: &Ledger,
     api: Api,
     caller: &Caller,
@@ -701,9 +819,6 @@ fn reject(
 
 pub(super) fn error(api: Api, status: StatusCode, code: &str, message: &str) -> Response {
     let body = match api {
-        Api::Chat | Api::Responses | Api::Embeddings | Api::Search => {
-            json!({"error":{"code":code,"type":code,"message":message}})
-        }
         Api::Messages => {
             let kind = match status.as_u16() {
                 400 => "invalid_request_error",
@@ -716,6 +831,7 @@ pub(super) fn error(api: Api, status: StatusCode, code: &str, message: &str) -> 
             };
             json!({"type":"error","error":{"type":kind,"code":code,"message":message}})
         }
+        _ => json!({"error":{"code":code,"type":code,"message":message}}),
     };
     (status, Json(body)).into_response()
 }

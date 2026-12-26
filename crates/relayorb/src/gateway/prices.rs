@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 use super::{
     config::{CacheWrites, Config, Demand, Prices, Provider, Route, RouteSettings},
     ledger::Ledger,
+    media::MediaUnits,
 };
 use crate::store::now_ms;
 
 const SHIPPED: &str = include_str!("prices.json");
-pub const LIST_URL: &str = "https://relayorb.com/prices/v1.json";
-const FORMAT: u32 = 1;
+pub const LIST_URL: &str = "https://relayorb.com/prices/v2.json";
+/// Format 2 added media and batch prices, which versions before 0.7 refuse to read.
+const FORMAT: u32 = 2;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -50,7 +52,10 @@ pub struct ProviderList {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Model {
+    /// Left out, with the output limit, by models that take no text requests.
+    #[serde(default, skip_serializing_if = "is_zero")]
     context_tokens: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
     max_output_tokens: u32,
     prices: Prices,
     /// Announced prices, in order of the UTC day they start.
@@ -89,11 +94,17 @@ struct Waiting {
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Values {
+    #[serde(default, skip_serializing_if = "is_zero")]
     context_tokens: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
     max_output_tokens: u32,
     prices: Prices,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     changes: Vec<Change>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Where a route's listed prices came from.
@@ -264,8 +275,9 @@ impl Model {
 
     fn validate(&self, allow_free: bool) -> Result<()> {
         ensure!(
-            self.max_output_tokens > 0 && self.max_output_tokens <= self.context_tokens,
-            "invalid token limits"
+            self.prices
+                .allow_limits(self.context_tokens, self.max_output_tokens),
+            "invalid token limits, or a missing price for text input or output"
         );
         let mut last = 0;
         for change in &self.changes {
@@ -277,12 +289,14 @@ impl Model {
             std::iter::once(&self.prices).chain(self.changes.iter().map(|change| &change.prices))
         {
             prices.validate(allow_free)?;
-            prices.reserve(Demand {
+            let most = Demand {
                 input_tokens: self.context_tokens,
                 output_tokens: self.max_output_tokens,
                 cache: CacheWrites::OneHour,
                 web_searches: 0,
-            })?;
+                media: MediaUnits::default(),
+            };
+            prices.reserve(most.priced_by(prices))?;
         }
         Ok(())
     }
@@ -351,7 +365,7 @@ impl List {
             )
         })?;
         ensure!(
-            list.format == FORMAT,
+            (1..=FORMAT).contains(&list.format),
             "this version of RelayOrb can't read price list format {}",
             list.format
         );
@@ -644,11 +658,12 @@ impl List {
         let context_tokens = settings
             .context_tokens
             .or(model.map(|model| model.context_tokens))
-            .context(known)?;
+            // Then the route takes only the requests that `media` prices.
+            .unwrap_or(0);
         let max_output_tokens = settings
             .max_output_tokens
             .or(model.map(|model| model.max_output_tokens.min(context_tokens)))
-            .context(known)?;
+            .unwrap_or(0);
         let prices = settings
             .prices
             .clone()
@@ -1059,7 +1074,10 @@ fn regional(model: &str) -> String {
 impl RouteSettings {
     /// Whether the price list has to fill anything in.
     pub fn uses_list(&self) -> bool {
-        self.prices.is_none() || self.context_tokens.is_none() || self.max_output_tokens.is_none()
+        self.prices.as_ref().is_none_or(|prices| {
+            prices.media.is_none() && self.context_tokens.is_none()
+                || prices.need_output_limit() && self.max_output_tokens.is_none()
+        })
     }
 
     /// The provider and entry in the price list that describe this route.
@@ -1073,6 +1091,7 @@ impl RouteSettings {
         let provider = match (self.provider, host.as_deref()) {
             (Provider::Openai | Provider::Anthropic, Some("openrouter.ai")) => "openrouter",
             (Provider::Openai, Some("api.groq.com")) => "groq",
+            (Provider::Openai, Some("api.cohere.com")) => "cohere",
             (Provider::Openai | Provider::Anthropic, Some(host)) => {
                 bail!("the price list doesn't cover {host}; {by_hand}")
             }

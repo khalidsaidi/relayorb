@@ -1,6 +1,7 @@
 //! Request broker for model routing, rate limits and token budgets.
 
 mod admin;
+mod audio;
 mod balance;
 mod cache;
 mod cloud;
@@ -9,9 +10,12 @@ mod db;
 mod http;
 mod keys;
 mod ledger;
+mod media;
+mod media_requests;
 mod prices;
 mod provider;
 mod quickstart;
+mod uploads;
 mod upstream;
 
 use std::{

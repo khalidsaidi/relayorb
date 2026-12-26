@@ -358,7 +358,8 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
             cache_write: 3,
             cache_write_1h: 0,
             output: 8,
-            web_searches: 0
+            web_searches: 0,
+            media: Default::default(),
         }
     );
     assert_eq!(ledger.totals("client").unwrap().spent_micros, 58);

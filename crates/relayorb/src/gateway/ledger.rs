@@ -22,6 +22,7 @@ use uuid::Uuid;
 use super::{
     config::{App, Limits, RouteSettings, Usage},
     db::{args, postgres_url, Args, Db, Row},
+    media::MediaUnits,
     prices::PriceState,
 };
 use crate::store::now_ms;
@@ -319,13 +320,21 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
     );";
 
 /// Columns introduced after v0.4.0. Existing ledgers gain them on open.
-const ADDED_COLUMNS: [(&str, &str); 6] = [
+const ADDED_COLUMNS: [(&str, &str); 14] = [
     ("cache_write_1h_tokens", "INTEGER"),
     ("web_searches", "INTEGER"),
     ("retry_of", "TEXT"),
     ("team", "TEXT"),
     ("member", "TEXT"),
     ("instance", "TEXT"),
+    ("image_input_tokens", "INTEGER"),
+    ("image_output_tokens", "INTEGER"),
+    ("audio_input_tokens", "INTEGER"),
+    ("audio_output_tokens", "INTEGER"),
+    ("images", "INTEGER"),
+    ("characters", "INTEGER"),
+    ("audio_seconds", "INTEGER"),
+    ("reranks", "INTEGER"),
 ];
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
@@ -1057,6 +1066,10 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         match job {
             Job::Finish(finish) => {
                 let usage = finish.usage;
+                // Text requests leave the columns for media empty.
+                let media = usage
+                    .map(|usage| usage.media)
+                    .filter(|media| !media.is_empty());
                 finished.push(args![
                     &finish.id,
                     finish.outcome,
@@ -1068,6 +1081,14 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                     usage.map(|usage| usage.cache_write_1h),
                     usage.map(|usage| usage.web_searches),
                     format!("lost:{instance}"),
+                    media.map(|media| media.image_input_tokens),
+                    media.map(|media| media.image_output_tokens),
+                    media.map(|media| media.audio_input_tokens),
+                    media.map(|media| media.audio_output_tokens),
+                    media.map(|media| media.images),
+                    media.map(|media| media.characters),
+                    media.map(|media| media.audio_seconds),
+                    media.map(|media| media.reranks),
                 ]);
                 for scope in &finish.counts_for {
                     minutes.entry(scope.code()).or_default().1 +=
@@ -1091,7 +1112,9 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
     db.execute_many(
         "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, input_tokens=?4,
             cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7,
-            cache_write_1h_tokens=?8, web_searches=?9, instance=NULL
+            cache_write_1h_tokens=?8, web_searches=?9, instance=NULL, image_input_tokens=?11,
+            image_output_tokens=?12, audio_input_tokens=?13, audio_output_tokens=?14, images=?15,
+            characters=?16, audio_seconds=?17, reranks=?18
          WHERE id=?1 AND (outcome='pending' OR instance=?10)",
         finished,
     )?;
@@ -1524,6 +1547,7 @@ fn report(db: &mut Db, app: Option<&str>, limit: i64, holds_only: bool) -> Resul
 }
 
 fn request_row(row: &Row) -> Result<RequestRow> {
+    let amount = |index| Ok::<_, anyhow::Error>(row.get::<Option<u64>>(index)?.unwrap_or(0));
     let usage = match row.get::<Option<u64>>(11)? {
         Some(input) => Some(Usage {
             input,
@@ -1532,6 +1556,17 @@ fn request_row(row: &Row) -> Result<RequestRow> {
             output: row.get(14)?,
             cache_write_1h: row.get::<Option<u64>>(15)?.unwrap_or(0),
             web_searches: row.get::<Option<u64>>(16)?.unwrap_or(0),
+            media: MediaUnits {
+                image_input_tokens: amount(21)?,
+                image_output_tokens: amount(22)?,
+                audio_input_tokens: amount(23)?,
+                audio_output_tokens: amount(24)?,
+                images: amount(25)?,
+                characters: amount(26)?,
+                audio_seconds: amount(27)?,
+                reranks: amount(28)?,
+                image_micros: 0,
+            },
         }),
         None => None,
     };
