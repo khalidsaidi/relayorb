@@ -1,26 +1,26 @@
 {
   "gateway": {
-    "version": "0.5.0",
+    "version": "0.6.0",
     "date": "2026-12-25",
     "tests": [
       {
         "test": "OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex",
-        "detail": "streamed and not streamed; recorded cost compared with the usage the provider reported, at its published prices",
+        "detail": "streamed and not streamed, with cache, long-context and web search rates; recorded cost compared with the usage the provider reported, at its published prices",
         "result": "pass"
       },
       {
         "test": "Claude Code 2.1.358, default model",
-        "detail": "tool calls, streaming, web search, cancelled mid-request",
+        "detail": "on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request",
         "result": "pass"
       },
       {
         "test": "Codex 0.179.0, default model",
-        "detail": "tool calls, streaming, web search, cancelled mid-request",
+        "detail": "on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request",
         "result": "pass"
       },
       {
-        "test": "80 concurrent requests, $0.02 budget",
-        "detail": "spent plus reserved peaked at $0.018535",
+        "test": "Prices refreshed while 50 workers spent a $0.10 budget",
+        "detail": "1,036 paid requests, 3 refreshes; spent plus reserved peaked at $0.099998, and each request settled at the price it was reserved at",
         "result": "pass"
       },
       {
@@ -30,17 +30,17 @@
       },
       {
         "test": "Pool with one broken route",
-        "detail": "12 of 12 requests answered by the working route",
+        "detail": "12 of 12 requests answered by the working routes",
         "result": "pass"
       },
       {
         "test": "Docker image",
-        "detail": "started, answered paid requests, created and revoked a key",
+        "detail": "started from quickstart and listed its prices; CI also creates and revokes a key",
         "result": "pass"
       },
       {
-        "test": "Upgrade from v0.4.0",
-        "detail": "opened a v0.4.0 config and ledger and served from them",
+        "test": "Upgrade from v0.5.0",
+        "detail": "opened a v0.5.0 config and ledger, kept its totals and hand-set prices, and served from them",
         "result": "pass"
       },
       {
@@ -60,9 +60,9 @@
       }
     ]
   },
-  "version": "0.5.0",
-  "date": "2026-12-25",
-  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51843030542",
+  "version": "0.6.0",
+  "date": "2026-12-26",
+  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51867200597",
   "platforms": [
     "Linux x64",
     "Linux arm64",
@@ -205,7 +205,7 @@
   "stress": [
     {
       "test": "large_payload",
-      "detail": "5 MB response relayed, recorded, and replayed intact (0.14s through the proxy)",
+      "detail": "5 MB response relayed, recorded, and replayed intact (0.11s through the proxy)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -214,7 +214,7 @@
     },
     {
       "test": "long_session",
-      "detail": "2,000 sequential calls, all recorded (0.33 ms per round trip incl. client)",
+      "detail": "2,000 sequential calls, all recorded (0.22 ms per round trip incl. client)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -343,254 +343,254 @@
     "os": "Linux 7.0.0-1024-azure x86_64",
     "date": "2026-12-25",
     "minutes": 60.0,
-    "calls": 174080,
-    "recorded_calls": 174080,
-    "large_responses": 3482,
-    "notifications": 87950,
-    "rss_mb_after_warmup": 13.1,
-    "rss_mb_end": 13.1,
+    "calls": 173372,
+    "recorded_calls": 173372,
+    "large_responses": 3468,
+    "notifications": 87600,
+    "rss_mb_after_warmup": 12.9,
+    "rss_mb_end": 12.9,
     "rss_growth_mb": 0.0,
-    "db_mb": 808.3,
+    "db_mb": 805.1,
     "rss_samples": [
       [
         0.0,
-        9.2
+        9.4
       ],
       [
         1.0,
-        12.7
+        12.9
       ],
       [
         2.0,
-        12.7
+        12.9
       ],
       [
         3.0,
-        12.7
+        12.9
       ],
       [
         4.0,
-        12.7
+        12.9
       ],
       [
         5.0,
-        13.1
+        12.9
       ],
       [
         6.0,
-        13.1
+        12.9
       ],
       [
         7.0,
-        13.1
+        12.9
       ],
       [
         8.0,
-        13.1
+        12.9
       ],
       [
         9.0,
-        13.1
+        12.9
       ],
       [
         10.0,
-        13.1
+        12.9
       ],
       [
         11.0,
-        13.1
+        12.9
       ],
       [
         12.0,
-        13.1
+        12.9
       ],
       [
         13.0,
-        13.1
+        12.9
       ],
       [
         14.0,
-        13.1
+        12.9
       ],
       [
         15.0,
-        13.1
+        12.9
       ],
       [
         16.0,
-        13.1
+        12.9
       ],
       [
         17.0,
-        13.1
+        12.9
       ],
       [
         18.0,
-        13.1
+        12.9
       ],
       [
         19.0,
-        13.1
+        12.9
       ],
       [
         20.0,
-        13.1
+        12.9
       ],
       [
         21.0,
-        13.1
+        12.9
       ],
       [
         22.0,
-        13.1
+        12.9
       ],
       [
         23.0,
-        13.1
+        12.9
       ],
       [
         24.0,
-        13.1
+        12.9
       ],
       [
         25.0,
-        13.1
+        12.9
       ],
       [
         26.0,
-        13.1
+        12.9
       ],
       [
         27.0,
-        13.1
+        12.9
       ],
       [
         28.0,
-        13.1
+        12.9
       ],
       [
         29.0,
-        13.1
+        12.9
       ],
       [
         30.0,
-        13.1
+        12.9
       ],
       [
         31.0,
-        13.1
+        12.9
       ],
       [
         32.0,
-        13.1
+        12.9
       ],
       [
         33.0,
-        13.1
+        12.9
       ],
       [
         34.0,
-        13.1
+        12.9
       ],
       [
         35.0,
-        13.1
+        12.9
       ],
       [
         36.0,
-        13.1
+        12.9
       ],
       [
         37.0,
-        13.1
+        12.9
       ],
       [
         38.0,
-        13.1
+        12.9
       ],
       [
         39.0,
-        13.1
+        12.9
       ],
       [
         40.0,
-        13.1
+        12.9
       ],
       [
         41.0,
-        13.1
+        12.9
       ],
       [
         42.0,
-        13.1
+        12.9
       ],
       [
         43.0,
-        13.1
+        12.9
       ],
       [
         44.0,
-        13.1
+        12.9
       ],
       [
         45.0,
-        13.1
+        12.9
       ],
       [
         46.0,
-        13.1
+        12.9
       ],
       [
         47.0,
-        13.1
+        12.9
       ],
       [
         48.0,
-        13.1
+        12.9
       ],
       [
         49.0,
-        13.1
+        12.9
       ],
       [
         50.0,
-        13.1
+        12.9
       ],
       [
         51.0,
-        13.1
+        12.9
       ],
       [
         52.0,
-        13.1
+        12.9
       ],
       [
         53.0,
-        13.1
+        12.9
       ],
       [
         54.0,
-        13.1
+        12.9
       ],
       [
         55.0,
-        13.1
+        12.9
       ],
       [
         56.0,
-        13.1
+        12.9
       ],
       [
         57.0,
-        13.1
+        12.9
       ],
       [
         58.0,
-        13.1
+        12.9
       ],
       [
         59.0,
-        13.1
+        12.9
       ]
     ],
     "passed": true

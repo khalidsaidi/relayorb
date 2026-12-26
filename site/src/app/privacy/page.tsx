@@ -45,6 +45,11 @@ export default function PrivacyPage() {
           spend and requests in the dashboard, without prompts or responses.
         </p>
         <p>
+          Once a day, a gateway that uses the price list downloads it from relayorb.com. The request carries no
+          key, version or identifier. Firebase Hosting, which serves the site, sees the IP address it came from.
+          Turn this off with <code>&quot;price_updates&quot;: false</code>.
+        </p>
+        <p>
           The MCP recorder saves full tool messages locally. Recordings can include file contents
           and secrets supplied to tools. Review them before sharing.
         </p>

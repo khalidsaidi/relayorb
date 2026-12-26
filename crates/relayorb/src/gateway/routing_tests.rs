@@ -18,9 +18,10 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    config::{digest, Api, App, CacheWrites, Config, Demand, Route, Usage},
+    config::{digest, Api, App, CacheWrites, Config, Demand, Route, RouteSettings, Usage},
     http::Gateway,
     ledger::{Admission, Claim, Ledger},
+    prices::List,
     provider,
 };
 
@@ -865,7 +866,7 @@ async fn concurrent_requests_never_exceed_the_budget() {
 #[test]
 fn hosted_search_is_bounded_wherever_it_appears() {
     let config = config(|_| {}).unwrap();
-    let prepare = |api, body: Value| provider::prepare_for(api, body, &config.routes["one"]);
+    let prepare = |api, body: Value| provider::prepare_for(api, body, &priced(&config, "one"));
     let tool = json!({"type":"web_search"});
     for body in [
         json!({"input":"hi","tools":[tool]}),
@@ -881,7 +882,7 @@ fn hosted_search_is_bounded_wherever_it_appears() {
 
     let search = |commands: Value| prepare(Api::Search, json!({"commands":commands}));
     let prepared = search(json!({"search_query":[{"q":"a"},{"q":"b"}]})).unwrap();
-    let prices = &config.routes["one"].prices;
+    let prices = priced(&config, "one").prices;
     assert_eq!(prices.reserve(prepared.demand).unwrap(), 20_000);
     let open = search(json!({"open":[{"ref_id":"x"}]})).unwrap();
     assert_eq!(prices.reserve(open.demand).unwrap(), 0);
@@ -893,7 +894,7 @@ fn budgets_reset_with_the_calendar_and_restarts_release_holds() {
     let path = dir.path().join("gateway.db");
     let ledger = Ledger::open(&path).unwrap();
     let config = config(|_| {}).unwrap();
-    let route = &config.routes["one"];
+    let route = &priced(&config, "one");
     let app = App {
         requests_per_minute: 100,
         daily_budget_micros: Some(100),
@@ -931,7 +932,7 @@ fn long_context_rates_cover_the_whole_request() {
             "input_micros_per_million":4_000_000,"output_micros_per_million":20_000_000});
     })
     .unwrap();
-    let prices = &config.routes["one"].prices;
+    let prices = priced(&config, "one").prices;
     let usage = |input| Usage {
         input,
         output: 100,
@@ -1036,7 +1037,7 @@ async fn responses_and_embeddings_settle_and_refuse_unpriced_work() {
     assert_eq!(gateway.servers().len(), before);
 
     // Stored context isn't visible here, so the whole window is reserved.
-    let route = config(|_| {}).unwrap().routes["one"].clone();
+    let route = priced(&config(|_| {}).unwrap(), "one");
     let body = json!({"input":"hi","previous_response_id":"r"});
     let prepared = provider::prepare_for(Api::Responses, body, &route).unwrap();
     assert_eq!(prepared.demand.input_tokens, 1_000_000);
@@ -1046,10 +1047,14 @@ fn claim(route: &Route, reserve: i64) -> Claim {
     Claim {
         retry_of: None,
         alias: "one".into(),
-        route: route.clone(),
+        route: RouteSettings::clone(route),
         reserve,
         record_shortfall: true,
     }
+}
+
+fn priced(config: &Config, name: &str) -> Route {
+    List::shipped().resolve(&config.routes[name], 0).unwrap()
 }
 
 fn config(edit: impl FnOnce(&mut Value)) -> anyhow::Result<Config> {
@@ -1104,7 +1109,7 @@ fn config_rejects_unsafe_or_dangling_routes() {
 #[test]
 fn reservations_follow_the_prompt_size() {
     let config = config(|_| {}).unwrap();
-    let (openai, claude) = (&config.routes["one"], &config.routes["two"]);
+    let (openai, claude) = (&priced(&config, "one"), &priced(&config, "two"));
     let chat = |content: Value, route| {
         provider::prepare(
             json!({"messages":[{"role":"user","content":content}]}),
@@ -1166,7 +1171,7 @@ fn chat_options_translate_to_claude() {
             {"role":"assistant","content":"yes","refusal":null,"annotations":[]},
             {"role":"user","content":"go on"}]});
         merge(&mut body, extra);
-        provider::prepare(body, &config.routes["two"])
+        provider::prepare(body, &priced(&config, "two"))
     };
     let body = prepare(json!({"reasoning_effort":"low","user":"u1","presence_penalty":0,
         "response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object"}}}}))
@@ -1382,7 +1387,7 @@ fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
     let path = dir.path().join("gateway.db");
     let ledger = Ledger::open(&path).unwrap();
     let config = config(|_| {}).unwrap();
-    let route = config.routes.values().next().unwrap();
+    let route = &priced(&config, "one");
     let app = |daily: i64| -> App {
         serde_json::from_value(json!({"allowed_routes":["r"],"requests_per_minute":9,
             "daily_budget_micros":daily,"monthly_budget_micros":500}))

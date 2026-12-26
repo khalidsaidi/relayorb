@@ -37,6 +37,7 @@ th { color: var(--muted); font-weight: 500; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tr:last-child td { border-bottom: 0; }
 td small { display: block; color: var(--muted); }
+td .wrap { white-space: normal; min-width: 16em; }
 button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); padding: 6px 10px; }
 button { cursor: pointer; }
 button.primary { background: var(--text); color: var(--surface); border-color: var(--text); }
@@ -100,7 +101,11 @@ fieldset input { width: auto; margin: 0; }
       <div class="head"><h2>Requests</h2><label>App <select id="filter"></select></label></div>
       <div class="scroll"><table id="requests"></table></div>
     </section>
-    <section><h2>Routes</h2><div class="scroll"><table id="routes"></table></div></section>
+    <section>
+      <h2>Routes and prices</h2>
+      <div id="prices" role="status"></div>
+      <div class="scroll"><table id="routes"></table></div>
+    </section>
   </main>
 </div>
 <script>
@@ -239,10 +244,45 @@ function drawOverview() {
       [String(app.allowed_routes.length), el("small", { textContent: app.allowed_routes.slice(0, 3).join(", ") + (app.allowed_routes.length > 3 ? "…" : "") })],
       active ? [el("button", { textContent: "Edit", onclick: () => edit(app) }), " ", el("button", { textContent: "Revoke", onclick: (event) => revoke(app, event.target) })] : ""];
   }), "No keys yet.");
-  table("#routes", [["Route"], ["Provider"], ["Model"], ["Status"]], overview.routes.map((route) => [route.name, route.provider, route.model, route.cooling ? "Cooling down after failures" : "Ready"]), "");
+  drawRoutes();
   const chosen = $("#filter").value;
   $("#filter").replaceChildren(el("option", { value: "", textContent: "All" }), ...apps.map((app) => el("option", { value: app.app, textContent: app.app })));
   $("#filter").value = chosen;
+}
+function drawRoutes() {
+  const { routes, prices: { routes: priced, list } } = overview;
+  const names = (wanted) => routes.map((route) => route.name).filter((name) => wanted(priced[name])).join(", ");
+  const unpriced = names((price) => price.error), stale = names((price) => price.listing?.stale);
+  const failed = list.error && `The last price refresh failed, so the last good prices are in use: ${list.error}`;
+  const off = !list.refreshes && names((price) => price.listing) && "Daily price updates are off.";
+  $("#prices").replaceChildren(...[
+    unpriced && [`No known price, so these routes refuse requests: ${unpriced}`, true],
+    ...Object.entries(priced).filter(([, price]) => price.warning).map(([name, price]) => [`${name}: ${price.warning}`, true]),
+    stale && [`These prices were last checked more than two weeks ago: ${stale}`, true],
+    failed && [failed, true],
+    off && [off, false],
+  ].filter(Boolean).map(([textContent, warning]) => el("p", { className: warning ? "error" : "muted", textContent })));
+  // Cached and long-context rates sit under the main ones.
+  const rate = (price, name, extra, label) => {
+    const long = price.prices.long_context;
+    const lines = [];
+    if (price.prices[extra] !== undefined) lines.push(`${usd(price.prices[extra])} ${label}`);
+    if (long) lines.push(`${usd(long[name])} above ${count(long.above_input_tokens)}`);
+    return [usd(price.prices[name]), ...lines.map((textContent) => el("small", { textContent }))];
+  };
+  const source = ({ listing }) => {
+    if (!listing) return "Set by hand";
+    const age = listing.age_days === 0 ? "today" : listing.age_days === 1 ? "yesterday" : `${listing.age_days} days ago`;
+    return [el("a", { href: listing.source, target: "_blank", rel: "noreferrer", textContent: "Price list" }), el("small", { textContent: `checked ${age}` })];
+  };
+  table("#routes", [["Route"], ["Provider"], ["Status"], ["Input, per million", true], ["Output, per million", true], ["Price source"]], routes.map((route) => {
+    const price = priced[route.name];
+    const cells = [[route.name, route.model === route.name ? null : el("small", { textContent: route.model })], route.provider];
+    if (price.error) return [...cells, "No known price", "–", "–", el("small", { className: "wrap", textContent: price.error })];
+    return [...cells, route.cooling ? "Cooling down after failures" : "Ready",
+      rate(price, "input_micros_per_million", "cache_read_micros_per_million", "cached"),
+      rate(price, "output_micros_per_million"), source(price)];
+  }), "");
 }
 function drawRequests(rows) {
   table("#requests", [["Time"], ["App"], ["Route"], ["Result"], ["Input", true], ["Output", true], ["Cost", true]], rows.map((row) => {

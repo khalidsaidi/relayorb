@@ -12,6 +12,7 @@
 ## LLM gateway
 
 - [Gateway setup](https://relayorb.com/docs#gateway)
+- [Model prices](https://relayorb.com/prices): token, cache, long-context and web search prices and limits for 7 providers, compared with their own pages daily. [JSON](https://relayorb.com/prices/v1.json)
 - [Example configuration](https://relayorb.com/gateway.example.json)
 - [RelayOrb vs LiteLLM](https://relayorb.com/docs#litellm)
 - `npx @khalidsaidi/relayorb gateway quickstart` writes a config from OPENAI_API_KEY and ANTHROPIC_API_KEY, creates a key and serves.
@@ -19,6 +20,7 @@
 - `relayorb gateway serve --config relayorb.json` serves an existing config.
 - `relayorb gateway key create NAME --daily-usd 10` creates a key; `key update`, `key revoke` and `key list` manage keys without a restart.
 - `relayorb gateway usage` shows spend, budgets and reservations.
+- `relayorb gateway prices` shows each route's price, source and age; `prices update` refreshes the list now.
 - `relayorb gateway reconcile <request-id> --cost-micros <amount>` corrects an estimated charge.
 
 ## MCP commands

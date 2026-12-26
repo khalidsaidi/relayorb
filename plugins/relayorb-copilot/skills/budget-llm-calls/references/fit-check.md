@@ -1,6 +1,6 @@
 # Fit check
 
-These rules come from the gateway's request handling in RelayOrb 0.5.0
+These rules come from the gateway's request handling in RelayOrb 0.6.0
 (`crates/relayorb/src/gateway/provider.rs`, `http.rs` and `config.rs`). A call site fits
 only if every rule for its endpoint holds. The gateway rejects a request that breaks a
 rule with `400 unsupported_request`, before anything is sent to a provider.
@@ -45,14 +45,31 @@ passes.
 | Field | Rule | Message when broken |
 |---|---|---|
 | `n` | Absent, `null` or `1` | "only one completion is supported" |
-| `max_tokens`, `max_completion_tokens` | At most one of the two; from 1 to the route's `max_output_tokens`. When both are absent the route's cap is used | "send only one output limit"; "output limit is outside the configured route range" |
+| `max_tokens`, `max_completion_tokens` | At most one of the two; from 1 to the route's `max_output_tokens`. When both are absent the route's cap is used, or less when the prompt is long | "send only one output limit"; "output limit is outside the configured route range" |
 | `stream_options` | Only with `"stream": true`, and only the key `include_usage` | "unsupported stream options" |
 | `tools` | Every tool has `"type": "function"` and a function name | "only client-side function tools are supported" |
 | `response_format` | On Claude routes, only `json_schema` | "Claude routes support response_format with a json_schema" |
-| User images | `image_url` parts with an `https` or base64 data URL | "only text and image content is supported" |
+| User images | `image_url` parts with a base64 data URL, or an `https` URL where the next section allows it | "only text and image content is supported" |
 | Other content | Text only. `null` only on an assistant message with `tool_calls` | "only text message content is supported"; "message content is required" |
 | Message `name` | Not on Claude routes | "named messages are unsupported on Claude routes" |
 | System messages | On Claude routes, before the conversation | "Claude requires system messages before the conversation" |
+
+## Routes that take their prices from the list
+
+The list has text prices, so these requests are refused unless the route sets its own `prices`:
+
+| Request | Routes | Message |
+|---|---|---|
+| Audio or video | All | "the price list has no audio or video prices" |
+| `https` links to images or files | OpenRouter, Groq and Gemini | "on a route with listed prices, send images and documents as data URLs", or "send images as data URLs" on OpenRouter |
+| PDFs, also as data URLs | OpenRouter | "on a route with listed prices, send images as data URLs" |
+| Embeddings | All | "no known price" with `unpriced_request`, because the list has no embedding models |
+
+On Responses and Messages, a route with a `base_url` and listed prices takes only the fields of
+the official API, and so does every route to OpenRouter. Others are refused with "is not a
+standard field, and this gateway can't tell what it costs". `service_tier` is dropped there. On OpenRouter routes with
+listed prices, the gateway sets `provider.max_price`, so OpenRouter answers with an error when no
+host serves the model at the listed price.
 
 ## Reaching the gateway
 

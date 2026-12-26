@@ -8,7 +8,7 @@ import { ComparisonTable } from "@/components/ComparisonTable";
 import {
   cargoInstallCommand, claudeCodeSetup, codexSetup, commands, dockerCommand, gatewayCommands, gatewayProviders,
   gatewayRequest, gatewayUsageCommand, installCommand, keyCommands, links, npmInstallCommand, poolExample,
-  quickstartCommand, teamCommands,
+  priceCommands, quickstartCommand, routeExample, teamCommands,
 } from "@/lib/site";
 
 const title = "RelayOrb docs | LLM gateway and MCP recorder";
@@ -102,9 +102,9 @@ export default function DocsPage() {
             <CodeBlock title="Quickstart" code={quickstartCommand} snippetId="docs_gateway_quickstart" />
             <CodeBlock title="Docker" code={dockerCommand} snippetId="docs_gateway_docker" />
             <p>
-              Quickstart writes <code>relayorb.json</code> with current models and prices, then prints a key with a $20 daily
-              budget and the dashboard address. Set <code>RELAYORB_KEY</code> to that key for the examples below.
-              Check the prices against your provider accounts.
+              Quickstart writes <code>relayorb.json</code> with current models, then prints a key with a $20 daily budget and
+              the dashboard address. Set <code>RELAYORB_KEY</code> to that key for the examples below. Prices come from the{" "}
+              <a className="text-cyan-200" href="#prices">price list</a>.
             </p>
             <CodeBlock title="Send a request" code={gatewayRequest} snippetId="docs_gateway_request" />
             <CodeBlock title="Claude Code" code={claudeCodeSetup} snippetId="docs_gateway_claude_code" />
@@ -139,8 +139,7 @@ export default function DocsPage() {
 
             <h3 id="providers" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Providers</h3>
             <p>
-              Add routes to <code>relayorb.json</code>. Each names a <code>provider</code>, a <code>model</code>, token limits and{" "}
-              <code>prices</code> in USD micros per million tokens. The{" "}
+              Add routes to <code>relayorb.json</code>. Each names a <code>provider</code> and a <code>model</code>. The{" "}
               <a className="text-cyan-200" href="/gateway.example.json" download="relayorb.json">example configuration</a> shows
               the format.
             </p>
@@ -152,6 +151,29 @@ export default function DocsPage() {
                 </div>
               ))}
             </dl>
+
+            <h3 id="prices" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Prices</h3>
+            <CodeBlock title="Routes without prices" code={routeExample} snippetId="docs_gateway_routes" />
+            <p>
+              Prices and token limits come from the <Link className="text-cyan-200" href="/prices">RelayOrb price list</Link>,
+              which covers text models from OpenAI, Anthropic, Azure OpenAI, Bedrock, Vertex, Groq and OpenRouter. The gateway
+              refreshes it every day without a restart. A new price applies to new requests only.
+            </p>
+            <p>
+              Anything you set on a route wins: <code>prices</code> in USD micros per million tokens (replacing all of the
+              listed ones), <code>context_tokens</code> or <code>max_output_tokens</code>. Set your own for embeddings, audio,
+              other servers and negotiated rates. A model with no known price is refused. On OpenRouter, Groq
+              and Gemini routes with listed prices, send images as data URLs, not links. OpenRouter is told to skip
+              hosts that charge more than the listed price. A lower{" "}
+              <code>max_output_tokens</code> makes each request reserve less.
+            </p>
+            <CodeBlock title="See or refresh prices" code={priceCommands} snippetId="docs_gateway_prices" />
+            <p>
+              If a refresh fails or the list is damaged, the last good list stays in use. When a price moves more
+              than threefold, the higher of the two counts and you get a warning. After checking a large change yourself, accept it with <code>prices update --accept</code>.
+              A model that leaves the list keeps its last known price, with a warning. Prices not checked for two weeks get a warning too. The refresh downloads one public file and sends nothing about
+              you. Turn it off with <code>&quot;price_updates&quot;: false</code> or <code>--no-price-updates</code>.
+            </p>
 
             <h3 id="routing" className="scroll-mt-20 pt-4 text-lg font-semibold text-white">Load balancing and fallbacks</h3>
             <CodeBlock title="Spread requests by weight" code={poolExample} snippetId="docs_gateway_pool" />
@@ -223,7 +245,8 @@ export default function DocsPage() {
             Override either path with <code>--db &lt;path&gt;</code> or <code>RELAYORB_DB</code>.
             Recordings contain everything the tools received and returned,
             including file contents and secrets passed as arguments, so review exported session
-            files before sharing or committing them.
+            files before sharing or committing them. The gateway also downloads the{" "}
+            <a className="text-cyan-200" href="#prices">price list</a> once a day, unless you turn that off.
           </p>
           <p className="mt-3 text-slate-300">
             RelayOrb supports the stdio transport used by local MCP servers. Streamable HTTP servers

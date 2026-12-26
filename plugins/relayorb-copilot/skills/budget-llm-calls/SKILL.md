@@ -9,8 +9,9 @@ RelayOrb's gateway is one process, on a loopback address by default. It serves O
 Chat Completions, Responses and Embeddings APIs and Anthropic's Messages API, and forwards
 each admitted request to the route's provider with the developer's credentials. Before
 forwarding, it holds the most the request could cost against the calling app's budget, so
-the budget holds as long as the configured prices and limits are right. This skill fits
-that gateway to the code in the current repository. Everything here matches RelayOrb 0.5.0, the release `npm install -g @khalidsaidi/relayorb` installs.
+the budget holds as long as its prices and limits are right. They come from the
+[RelayOrb price list](https://relayorb.com/prices) or from the config. This skill fits
+that gateway to the code in the current repository. Everything here matches RelayOrb 0.6.0, the release `npm install -g @khalidsaidi/relayorb` installs.
 
 Paths such as `scripts/size_budget.py` are relative to this skill's directory.
 
@@ -30,9 +31,9 @@ Paths such as `scripts/size_budget.py` are relative to this skill's directory.
 ## Inputs
 
 - The repository, with read and write access.
-- From the developer: which services to cover, a budget in US dollars for each, and the
-  provider prices for each model. Never guess a price.
-- Tools on the machine: `relayorb` 0.5.0 (`relayorb --version`), `python3`, `sh` and `curl`.
+- From the developer: which services to cover, a budget in US dollars for each, and prices
+  for any model the price list doesn't cover. Never guess a price.
+- Tools on the machine: `relayorb` 0.6.0 (`relayorb --version`), `python3`, `sh` and `curl`.
   On Windows, run the scripts in Git Bash or WSL. If one is missing, name it and stop.
 
 ## Procedure
@@ -61,15 +62,17 @@ Paths such as `scripts/size_budget.py` are relative to this skill's directory.
    [config and sizing](references/config-and-sizing.md). Use one app per service, each
    with its own `key_env`. Add one route per model actually used, and give each app only
    the routes its code uses. Set `max_output_tokens` to the largest cap that service
-   requests, and `context_tokens` to the provider's documented context window. Take
-   prices from the developer or the provider's price page. For any price you do not
-   have, write `0` and ask: the gateway refuses to start with a zero price unless the
-   route has a `base_url`, so check those routes yourself.
+   requests. Leave out `context_tokens` and `prices`, then run
+   `relayorb gateway prices --config relayorb.json`. A route that says
+   `Refuses requests` isn't on the price list: ask the developer for its context window and
+   prices, or take them from the provider's own pages. Keep any price the developer already
+   set by hand.
 
 4. **Size the budget.** Run:
 
    ```sh
-   python3 scripts/size_budget.py relayorb.json --app <app>=<concurrency> --prompt-bytes <largest body>
+   relayorb gateway prices --config relayorb.json --json > prices.json
+   python3 scripts/size_budget.py relayorb.json --prices prices.json --app <app>=<concurrency> --prompt-bytes <largest body>
    ```
 
    Each in-flight request holds the cost of its prompt, counting one token per byte, plus
@@ -77,7 +80,7 @@ Paths such as `scripts/size_budget.py` are relative to this skill's directory.
    documents or images: those can hold a full context window. An app whose budget is below `concurrency × hold` gets
    `402 over_budget` on requests it could afford. If the script prints `TOO SMALL`, show
    the developer the numbers and offer the three real options: raise the budget,
-   lower the concurrency in the code, or lower `max_output_tokens`. Do not lower
+   lower the concurrency in the code, or lower `max_output_tokens`. Do not set
    `context_tokens` below the model's real window to make the numbers fit; that removes
    the guarantee. Exit status 0 is required before step 5.
 
@@ -122,6 +125,7 @@ paid request was run.
 | `another gateway is serving this ledger` at startup | A gateway already runs on the same ledger file | Use the running one, or stop it first |
 | 400 `unsupported_request`, "unsupported request field for priced chat completions" | A chat completion has a field outside the allowed set | Remove the field at the call site, or leave that call site out |
 | 400 `unsupported_request`, "output limit is outside the configured route range" | The requested cap is 0 or above the route's `max_output_tokens` | Lower the cap in code or raise the route's, then repeat step 4 |
+| 400 `unpriced_request`, "no known price" | The price list doesn't cover the route's model | Run `relayorb gateway prices update --config relayorb.json`, or set the route's prices and limits from the provider's pages |
 | 402 `over_budget` | Spent plus held plus this request's hold exceeds the budget the message names | Repeat step 4 with `--usage` |
 | 429 `rate_limited` | The app reached `requests_per_minute` in the last 60 seconds | Raise the limit to the real peak, or slow the caller |
 

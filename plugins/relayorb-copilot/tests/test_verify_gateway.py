@@ -30,7 +30,8 @@ class VerifyGatewayTest(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
-            env={**os.environ, "RELAYORB_BIN": RELAYORB},
+            # An empty home, so a developer's own ledger can't change the prices.
+            env={**os.environ, "RELAYORB_BIN": RELAYORB, "HOME": self.work.name},
         )
 
     def request(self, name, body):
@@ -87,7 +88,15 @@ class VerifyGatewayTest(unittest.TestCase):
         app = self.config["apps"]["my-app"]
         del app["budget_micros"]
         app["daily_budget_micros"] = 5_000_000
-        app["allowed_routes"].append("local")
+        app["allowed_routes"] += ["local", "groq"]
+        self.config["routes"]["groq"] = {
+            "provider": "openai",
+            "base_url": "https://api.groq.com/openai/v1",
+            "model": "openai/gpt-oss-20b",
+            "key_env": "GROQ_API_KEY",
+            # Its limits still come from the price list.
+            "prices": {"input_micros_per_million": 100_000, "output_micros_per_million": 100_000},
+        }
         self.config["admin_key_env"] = "RELAYORB_ADMIN_KEY"
         self.config["routes"]["local"] = {
             "provider": "openai",
@@ -106,13 +115,65 @@ class VerifyGatewayTest(unittest.TestCase):
                 "m.json", {"model": "claude", "max_tokens": 64, "messages": messages}
             ),
             "-r", self.request("l.json", {"model": "local", "messages": messages}),
+            "-r", self.request("g.json", {"model": "groq", "messages": messages}),
             self.path, "RELAYORB_APP_KEY", "openai", "claude", "local",
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("fields accepted on a route with no price", result.stdout)
 
+    def test_rules_for_listed_prices_apply(self):
+        self.config["apps"]["my-app"]["allowed_routes"].append("router")
+        self.config["routes"]["router"] = {
+            "provider": "openai",
+            "base_url": "https://openrouter.ai/api/v1",
+            "model": "openai/gpt-6-luna",
+            "key_env": "OPENROUTER_API_KEY",
+        }
+        support.write_json(self.path, self.config)
+        search = {"model": "router", "input": "Hello", "tools": [{"type": "web_search"}]}
+        result = self.verify(
+            "-r", "responses:" + self.request("s.json", search), self.path, "RELAYORB_APP_KEY"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("web search is off for this route", result.stdout)
+
+    def test_the_gateways_own_error_is_shown(self):
+        self.config["routes"]["router"] = {
+            "provider": "openai",
+            "base_url": "https://openrouter.ai/api/v1",
+            "model": "openai/gpt-6-luna",
+            "key_env": "OPENROUTER_API_KEY",
+        }
+        self.config["apps"]["my-app"]["requests_per_minute"] = 0
+        support.write_json(self.path, self.config)
+        result = self.verify(self.path, "RELAYORB_APP_KEY")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("invalid limits", result.stdout)
+
+    def test_openrouter_rules_apply_to_prices_set_by_hand(self):
+        self.config["apps"]["my-app"]["allowed_routes"].append("router")
+        self.config["routes"]["router"] = {
+            "provider": "openai",
+            "base_url": "https://openrouter.ai/api/v1",
+            "model": "openai/gpt-6-luna",
+            "key_env": "OPENROUTER_API_KEY",
+            "prices": {"input_micros_per_million": 0, "output_micros_per_million": 0},
+        }
+        support.write_json(self.path, self.config)
+        body = {"model": "router", "input": "Hello"}
+        plain = "responses:" + self.request("plain.json", body)
+        result = self.verify("-r", plain, self.path, "RELAYORB_APP_KEY")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        plugins = "responses:" + self.request("plugins.json", {**body, "plugins": [{"id": "web"}]})
+        result = self.verify("-r", plugins, self.path, "RELAYORB_APP_KEY")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("plugins is not a standard field", result.stdout)
+
     def test_config_the_gateway_refuses_fails_at_start(self):
-        self.config["routes"]["openai"]["prices"]["input_micros_per_million"] = 0
+        self.config["routes"]["openai"]["prices"] = {
+            "input_micros_per_million": 0,
+            "output_micros_per_million": 1,
+        }
         support.write_json(self.path, self.config)
         result = self.verify(self.path, "RELAYORB_APP_KEY")
         self.assertEqual(result.returncode, 1)

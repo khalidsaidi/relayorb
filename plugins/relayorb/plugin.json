@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "relayorb-gateway-replay",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Replay a real denial from your RelayOrb gateway and check whether different app limits would have admitted the request.",
   "author": {
     "name": "Khalid Saidi",

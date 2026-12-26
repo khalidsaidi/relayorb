@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use super::prices::Listing;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
@@ -45,7 +47,7 @@ pub enum Api {
     Search,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default = "local_address")]
@@ -56,11 +58,21 @@ pub struct Config {
     /// Turns on the dashboard and its API at /admin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_key_env: Option<String>,
+    /// Whether to fetch the published price list every day.
+    #[serde(default = "enabled", skip_serializing_if = "Clone::clone")]
+    pub price_updates: bool,
+    /// Another place to fetch the price list from, such as an internal mirror.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_list_url: Option<String>,
     #[serde(default)]
     pub apps: BTreeMap<String, App>,
-    pub routes: BTreeMap<String, Route>,
+    pub routes: BTreeMap<String, RouteSettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pools: BTreeMap<String, Pool>,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 pub fn local_address() -> SocketAddr {
@@ -103,9 +115,10 @@ pub struct Pool {
     pub fallbacks: Vec<String>,
 }
 
+/// A route as the config describes it. The price list fills in the limits and prices it omits.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Route {
+pub struct RouteSettings {
     pub provider: Provider,
     /// The provider's model ID. For Azure this is the deployment name.
     pub model: String,
@@ -130,15 +143,95 @@ pub struct Route {
     /// Routes to try, in order, once this one is exhausted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<String>,
+    /// The entry in the price list to use, when `model` isn't its name there. Azure needs this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_as: Option<String>,
     /// The upstream model's documented context window, used as the input-token upper bound.
-    pub context_tokens: u32,
-    pub max_output_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
     /// The most hosted web searches one request may run.
     #[serde(default = "default_web_searches")]
     pub max_web_searches: u32,
-    pub prices: Prices,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prices: Option<Prices>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cache_prompt: bool,
+}
+
+/// A route with the limits and prices that apply to a request.
+#[derive(Clone)]
+pub struct Route {
+    settings: RouteSettings,
+    pub context_tokens: u32,
+    pub max_output_tokens: u32,
+    pub prices: Prices,
+    /// Where the prices came from, unless they were set by hand.
+    pub listing: Option<Listing>,
+    /// Why a value from the price list may be wrong.
+    pub warning: Option<String>,
+}
+
+impl std::ops::Deref for Route {
+    type Target = RouteSettings;
+
+    fn deref(&self) -> &RouteSettings {
+        &self.settings
+    }
+}
+
+impl Route {
+    pub fn new(
+        settings: RouteSettings,
+        context_tokens: u32,
+        max_output_tokens: u32,
+        prices: Prices,
+        listing: Option<Listing>,
+    ) -> Self {
+        Self {
+            settings,
+            context_tokens,
+            max_output_tokens,
+            prices,
+            listing,
+            warning: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.context_tokens > 0
+                && self.max_output_tokens > 0
+                && self.max_output_tokens <= self.context_tokens,
+            "invalid token limits"
+        );
+        ensure!(
+            !self.cache_prompt
+                || (self.wire() == Wire::Anthropic
+                    && self.prices.cache_read_micros_per_million.is_some()
+                    && self.prices.cache_write_micros_per_million.is_some()),
+            "cache_prompt requires Claude cache read and write prices"
+        );
+        let compatible = matches!(self.provider, Provider::Openai | Provider::Anthropic)
+            && self.base_url.is_some();
+        self.prices.validate(compatible)?;
+        self.prices.reserve(Demand {
+            input_tokens: self.context_tokens,
+            output_tokens: self.max_output_tokens,
+            cache: CacheWrites::OneHour,
+            web_searches: self.max_web_searches,
+        })?;
+        Ok(())
+    }
+
+    /// Hosted search can be billed in ways that only OpenAI's and Anthropic's own APIs report
+    /// reliably, so other servers need a fee set by hand.
+    pub fn allows_web_search(&self) -> bool {
+        self.max_web_searches > 0
+            && (self.first_party()
+                || (self.listing.is_none() && self.prices.web_search_micros_per_call.is_some()))
+    }
 }
 
 fn default_retries() -> u32 {
@@ -153,7 +246,7 @@ fn default_web_searches() -> u32 {
     3
 }
 
-impl Route {
+impl RouteSettings {
     pub fn wire(&self) -> Wire {
         match self.provider {
             Provider::Openai | Provider::Azure => Wire::Openai,
@@ -161,6 +254,14 @@ impl Route {
             Provider::Vertex if self.model.starts_with("claude") => Wire::Anthropic,
             Provider::Vertex => Wire::Openai,
         }
+    }
+
+    pub fn on_openrouter(&self) -> bool {
+        self.base_url
+            .as_deref()
+            .and_then(|base| reqwest::Url::parse(base).ok())
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
     }
 
     /// Whether requests go to OpenAI's or Anthropic's own API.
@@ -334,12 +435,7 @@ impl Route {
                 && url.fragment().is_none(),
             "base_url must contain only a scheme, host, port and path"
         );
-        let host = url.host_str().unwrap_or_default();
-        let local = host == "localhost"
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
+        let local = is_loopback(&url);
         let sends_credential =
             self.key_env.is_some() || matches!(self.provider, Provider::Bedrock | Provider::Vertex);
         ensure!(
@@ -348,6 +444,15 @@ impl Route {
         );
         Ok(())
     }
+}
+
+fn is_loopback(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// How a request may write to the provider's prompt cache.
@@ -384,7 +489,7 @@ impl Demand {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prices {
     pub input_micros_per_million: i64,
@@ -403,7 +508,7 @@ pub struct Prices {
     pub long_context: Option<Box<LongContext>>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LongContext {
     pub above_input_tokens: u32,
@@ -488,7 +593,84 @@ impl Rates {
     }
 }
 
+fn dollars(micros: i64) -> String {
+    let text = format!("{:.6}", micros as f64 / 1_000_000.0);
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    format!("${whole}.{:0<2}", fraction.trim_end_matches('0'))
+}
+
 impl Prices {
+    /// One price for input, output and every kind of caching.
+    fn flat(micros_per_million: i64) -> Self {
+        Self {
+            input_micros_per_million: micros_per_million,
+            output_micros_per_million: micros_per_million,
+            cache_read_micros_per_million: Some(micros_per_million),
+            cache_write_micros_per_million: Some(micros_per_million),
+            cache_write_1h_micros_per_million: Some(micros_per_million),
+            web_search_micros_per_call: None,
+            long_context: None,
+        }
+    }
+
+    /// Whether any rate differs from `other` by more than `factor` times in either direction.
+    pub fn moved_beyond(&self, other: &Self, factor: i64) -> bool {
+        // Each rate as it is charged, and whether it was set or derived from the input price.
+        let rates = |prices: &Self| {
+            let long = prices.long_context.as_deref();
+            let short = prices.standard();
+            let set = |read: Option<i64>, write: Option<i64>, hour: Option<i64>| {
+                [true, true, read.is_some(), write.is_some(), hour.is_some()]
+            };
+            let short_set = set(
+                prices.cache_read_micros_per_million,
+                prices.cache_write_micros_per_million,
+                prices.cache_write_1h_micros_per_million,
+            );
+            let long_set = long.map_or(short_set, |long| {
+                set(
+                    long.cache_read_micros_per_million,
+                    long.cache_write_micros_per_million,
+                    long.cache_write_1h_micros_per_million,
+                )
+            });
+            let long = prices.long(u64::MAX).unwrap_or_else(|| prices.standard());
+            [(short, short_set), (long, long_set)]
+                .into_iter()
+                .flat_map(|(rates, set)| {
+                    [
+                        rates.input,
+                        rates.output,
+                        rates.cache_read,
+                        rates.cache_write,
+                        rates.cache_write_1h,
+                    ]
+                    .into_iter()
+                    .zip(set)
+                })
+                .collect::<Vec<_>>()
+        };
+        let factor = i128::from(factor);
+        let far = |was: i128, now: i128| now > was * factor;
+        // A first cache price is usually far below the input price, so only a rise counts then.
+        let tokens =
+            rates(self)
+                .into_iter()
+                .zip(rates(other))
+                .any(|((was, was_set), (now, now_set))| {
+                    far(was, now) || was_set && now_set && far(now, was)
+                });
+        // Where the higher rates start matters as much as the rates.
+        let thresholds = self.long_context.as_ref().zip(other.long_context.as_ref());
+        let threshold = thresholds.is_some_and(|(was, now)| {
+            let (was, now) = (was.above_input_tokens.into(), now.above_input_tokens.into());
+            far(was, now) || far(now, was)
+        });
+        let (was, now) = (self.search_fee(), other.search_fee());
+        let search = far(was.into(), now.into()) || far(now.into(), was.into());
+        tokens || threshold || search
+    }
+
     fn standard(&self) -> Rates {
         Rates::new(
             self.input_micros_per_million,
@@ -515,11 +697,192 @@ impl Prices {
             })
     }
 
-    fn search_fee(&self) -> i128 {
-        self.web_search_micros_per_call.unwrap_or(10_000).into()
+    /// The higher of each rate in the two tables, counting what unset rates cost.
+    pub fn higher(&self, other: &Self) -> Self {
+        // Input, output, cache read, cache write and one-hour cache write.
+        type Table = (i64, i64, [Option<i64>; 3]);
+        let short = |prices: &Self| -> Table {
+            let cached = [
+                prices.cache_read_micros_per_million,
+                prices.cache_write_micros_per_million,
+                prices.cache_write_1h_micros_per_million,
+            ];
+            (
+                prices.input_micros_per_million,
+                prices.output_micros_per_million,
+                cached,
+            )
+        };
+        let long = |long: &LongContext| -> Table {
+            let cached = [
+                long.cache_read_micros_per_million,
+                long.cache_write_micros_per_million,
+                long.cache_write_1h_micros_per_million,
+            ];
+            (
+                long.input_micros_per_million,
+                long.output_micros_per_million,
+                cached,
+            )
+        };
+        let highest = |tables: &[Table]| -> Table {
+            let mut most = (0, 0, [0; 3]);
+            let mut set = [false; 3];
+            for (input, output, cached) in tables {
+                let rates = Rates::new(*input, *output, cached[0], cached[1], cached[2]);
+                most.0 = most.0.max(*input);
+                most.1 = most.1.max(*output);
+                let charged = [rates.cache_read, rates.cache_write, rates.cache_write_1h];
+                for (index, rate) in charged.into_iter().enumerate() {
+                    most.2[index] = most.2[index].max(i64::try_from(rate).unwrap_or(i64::MAX));
+                    set[index] |= cached[index].is_some();
+                }
+            }
+            let cached = [0, 1, 2].map(|index| set[index].then_some(most.2[index]));
+            (most.0, most.1, cached)
+        };
+        let standard = [short(self), short(other)];
+        let above: Vec<_> = [self, other]
+            .into_iter()
+            .filter_map(|prices| prices.long_context.as_deref())
+            .collect();
+        let long_context = above
+            .iter()
+            .map(|long| long.above_input_tokens)
+            .min()
+            .map(|start| {
+                // One table's standard rates can still apply above the other's threshold.
+                let tables: Vec<_> = standard
+                    .into_iter()
+                    .chain(above.iter().map(|table| long(table)))
+                    .collect();
+                let (input, output, [read, write, hour]) = highest(&tables);
+                Box::new(LongContext {
+                    above_input_tokens: start,
+                    input_micros_per_million: input,
+                    output_micros_per_million: output,
+                    cache_read_micros_per_million: read,
+                    cache_write_micros_per_million: write,
+                    cache_write_1h_micros_per_million: hour,
+                })
+            });
+        let (input, output, [read, write, hour]) = highest(&standard);
+        Self {
+            input_micros_per_million: input,
+            output_micros_per_million: output,
+            cache_read_micros_per_million: read,
+            cache_write_micros_per_million: write,
+            cache_write_1h_micros_per_million: hour,
+            web_search_micros_per_call: self
+                .web_search_micros_per_call
+                .or(other.web_search_micros_per_call)
+                .map(|_| self.search_fee().max(other.search_fee())),
+            long_context,
+        }
     }
 
-    fn validate(&self, allow_free: bool) -> Result<()> {
+    /// Names the rates that differ in `now`, with both values.
+    pub fn differences(&self, now: &Self) -> Vec<String> {
+        let rates = |prices: &Self| {
+            let long = prices.long_context.as_deref();
+            [
+                ("input", Some(prices.input_micros_per_million)),
+                ("output", Some(prices.output_micros_per_million)),
+                ("cache read", prices.cache_read_micros_per_million),
+                ("cache write", prices.cache_write_micros_per_million),
+                ("long cache write", prices.cache_write_1h_micros_per_million),
+                ("web search", prices.web_search_micros_per_call),
+                (
+                    "long-context input",
+                    long.map(|long| long.input_micros_per_million),
+                ),
+                (
+                    "long-context output",
+                    long.map(|long| long.output_micros_per_million),
+                ),
+                (
+                    "long-context cache read",
+                    long.and_then(|long| long.cache_read_micros_per_million),
+                ),
+                (
+                    "long-context cache write",
+                    long.and_then(|long| long.cache_write_micros_per_million),
+                ),
+                (
+                    "long-context long cache write",
+                    long.and_then(|long| long.cache_write_1h_micros_per_million),
+                ),
+            ]
+        };
+        let shown = |rate: Option<i64>| rate.map_or("none".to_owned(), dollars);
+        let mut changed: Vec<String> = rates(self)
+            .into_iter()
+            .zip(rates(now))
+            .filter(|((_, was), (_, now))| was != now)
+            .map(|((label, was), (_, now))| {
+                format!("{label} price from {} to {}", shown(was), shown(now))
+            })
+            .collect();
+        let start = |prices: &Self| {
+            prices
+                .long_context
+                .as_ref()
+                .map(|long| long.above_input_tokens)
+        };
+        if let (Some(was), Some(now)) = (start(self), start(now)) {
+            if was != now {
+                changed.push(format!(
+                    "start of long-context prices from {was} to {now} tokens"
+                ));
+            }
+        }
+        changed
+    }
+
+    /// The token prices in dollars per million, for people.
+    pub fn describe(&self) -> String {
+        let table = |input, output, read: Option<i64>, write: Option<i64>, hour: Option<i64>| {
+            let mut text = format!("{} input  {} output", dollars(input), dollars(output));
+            for (rate, label) in [
+                (read, "cache read"),
+                (write, "cache write"),
+                (hour, "long cache write"),
+            ] {
+                if let Some(rate) = rate {
+                    text += &format!("  {} {label}", dollars(rate));
+                }
+            }
+            text
+        };
+        let mut text = table(
+            self.input_micros_per_million,
+            self.output_micros_per_million,
+            self.cache_read_micros_per_million,
+            self.cache_write_micros_per_million,
+            self.cache_write_1h_micros_per_million,
+        ) + "  per million tokens";
+        if let Some(long) = &self.long_context {
+            text += &format!("\n  Above {} input tokens  ", long.above_input_tokens);
+            text += &table(
+                long.input_micros_per_million,
+                long.output_micros_per_million,
+                long.cache_read_micros_per_million,
+                long.cache_write_micros_per_million,
+                long.cache_write_1h_micros_per_million,
+            );
+        }
+        if let Some(fee) = self.web_search_micros_per_call {
+            text += &format!("\n  {} per web search", dollars(fee));
+        }
+        text
+    }
+
+    /// What a search costs, also when the price isn't set.
+    fn search_fee(&self) -> i64 {
+        self.web_search_micros_per_call.unwrap_or(10_000)
+    }
+
+    pub fn validate(&self, allow_free: bool) -> Result<()> {
         let floor = i128::from(!allow_free);
         ensure!(
             self.standard().valid(floor)
@@ -538,7 +901,10 @@ impl Prices {
                 + i128::from(demand.output_tokens) * rates.output
         };
         let tokens = price(self.standard()).max(self.long(input).map_or(0, price));
-        micros(tokens, i128::from(demand.web_searches) * self.search_fee())
+        micros(
+            tokens,
+            i128::from(demand.web_searches) * i128::from(self.search_fee()),
+        )
     }
 
     pub fn cost(&self, usage: Usage) -> Result<i64> {
@@ -551,7 +917,7 @@ impl Prices {
                 + i128::from(usage.cache_read) * rates.cache_read
                 + i128::from(usage.cache_write) * rates.cache_write
                 + i128::from(usage.cache_write_1h) * rates.cache_write_1h,
-            i128::from(usage.web_searches) * self.search_fee(),
+            i128::from(usage.web_searches) * i128::from(self.search_fee()),
         )
     }
 }
@@ -605,40 +971,45 @@ impl Config {
             "listen must be a local loopback address unless allow_remote is true"
         );
         ensure!(!self.routes.is_empty(), "configure at least one route");
+        if let Some(url) = &self.price_list_url {
+            let url = reqwest::Url::parse(url).context("price_list_url is not a valid URL")?;
+            ensure!(
+                url.scheme() == "https" || (url.scheme() == "http" && is_loopback(&url)),
+                "price_list_url must use https"
+            );
+            // The address appears in logs and in the dashboard.
+            ensure!(
+                url.username().is_empty() && url.password().is_none() && url.query().is_none(),
+                "price_list_url must not contain a password or a query"
+            );
+        }
         for (name, route) in &self.routes {
             ensure!(
                 !name.trim().is_empty()
                     && !route.model.trim().is_empty()
-                    && route.key_env.as_ref().is_none_or(|name| !name.is_empty())
-                    && route.context_tokens > 0
-                    && route.max_output_tokens > 0
-                    && route.max_output_tokens <= route.context_tokens,
-                "route {name} has a missing model, credential variable or invalid token limits"
+                    && route.key_env.as_ref().is_none_or(|name| !name.is_empty()),
+                "route {name} has a missing model or credential variable"
             );
-            ensure!(
-                !route.cache_prompt
-                    || (route.wire() == Wire::Anthropic
-                        && route.prices.cache_read_micros_per_million.is_some()
-                        && route.prices.cache_write_micros_per_million.is_some()),
-                "route {name} requires Claude cache read and write prices to enable cache_prompt"
-            );
-            let compatible = matches!(route.provider, Provider::Openai | Provider::Anthropic)
-                && route.base_url.is_some();
             route
                 .validate_connection()
-                .and_then(|()| route.prices.validate(compatible))
                 .with_context(|| format!("route {name}"))?;
             ensure!(route.retries <= 5, "route {name} allows at most 5 retries");
             ensure!(
                 route.max_web_searches <= 50,
                 "route {name} allows at most 50 web searches"
             );
-            route.prices.reserve(Demand {
-                input_tokens: route.context_tokens,
-                output_tokens: route.max_output_tokens,
-                cache: CacheWrites::OneHour,
-                web_searches: route.max_web_searches,
-            })?;
+            // Mistakes in values set by hand stop the gateway from starting. A model without a
+            // known price only turns off its own route.
+            let hand_set = Route::new(
+                route.clone(),
+                route.context_tokens.unwrap_or(u32::MAX),
+                route.max_output_tokens.unwrap_or(1),
+                route.prices.clone().unwrap_or_else(|| Prices::flat(1)),
+                None,
+            );
+            hand_set
+                .validate()
+                .with_context(|| format!("route {name}"))?;
             self.validate_fallbacks(&format!("route {name}"), &route.fallbacks, |fallback| {
                 fallback == name
             })?;

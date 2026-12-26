@@ -9,6 +9,11 @@ on:
       - "firebase.json"
       - ".firebaserc"
       - ".github/workflows/deploy-site.yml"
+      - "crates/relayorb/src/gateway/prices.json"
+      - "scripts/prices.py"
+  # Gateways fetch the price list every day. This dates the prices that still match their source.
+  schedule:
+    - cron: "47 5 * * *"
   workflow_dispatch: {}
 
 concurrency:
@@ -21,6 +26,8 @@ permissions:
 
 jobs:
   deploy:
+    # Gateways trust what this publishes, so only main can.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -28,6 +35,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Not the commit of an old run that is started again, which would publish old prices.
+          ref: main
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2
@@ -51,6 +61,11 @@ jobs:
 
       - name: Install site dependencies
         run: pnpm --dir site install --frozen-lockfile
+
+      # Only prices already merged to main are published. An entry that no longer matches its
+      # source keeps its old date until someone merges the update.
+      - name: Date the price list
+        run: python3 scripts/prices.py stamp site/public/prices/v1.json
 
       - name: Build static site
         run: pnpm --dir site build

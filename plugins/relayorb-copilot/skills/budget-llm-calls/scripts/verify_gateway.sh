@@ -2,8 +2,10 @@
 # Verify a RelayOrb gateway config without spending anything.
 #
 # Starts a throwaway gateway on loopback from a copy of the config in which
-# every app budget is 1 micro and every base_url points at a closed local port,
-# with placeholder values for every key variable and a temporary ledger. That
+# every app budget is 1 micro and every base_url points at a closed local port
+# (unless the price list needs the address to find the route's price),
+# with placeholder values for every key variable, the prices your routes have
+# now, and a temporary ledger. That
 # gateway cannot reach a provider: the copy's budgets are below any priced
 # reservation, and routes with a price of 0 lead nowhere. Your own keys, ledger
 # and running gateway are not touched. A vertex route needs Google Application
@@ -19,7 +21,7 @@
 #                fields. Prefix the file with responses:, messages: or
 #                embeddings: for those APIs. Repeatable.
 #
-# Needs sh, curl, grep, sed and the relayorb CLI (or RELAYORB_BIN).
+# Needs sh, curl, grep, sed, python3 and the relayorb CLI (or RELAYORB_BIN).
 # Exit status: 0 all checks passed, 1 a check failed, 2 usage or setup error.
 
 requests=""
@@ -42,6 +44,7 @@ shift 2
 relayorb=${RELAYORB_BIN:-relayorb}
 command -v "$relayorb" >/dev/null 2>&1 || { echo "verify_gateway: $relayorb not found; install it with: npm install -g @khalidsaidi/relayorb" >&2; exit 2; }
 command -v curl >/dev/null 2>&1 || { echo "verify_gateway: curl not found" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || { echo "verify_gateway: python3 not found" >&2; exit 2; }
 [ -r "$config" ] || { echo "verify_gateway: cannot read $config" >&2; exit 2; }
 
 work=$(mktemp -d) || exit 2
@@ -69,9 +72,62 @@ done
 
 export AWS_ACCESS_KEY_ID=relayorb-verify-placeholder AWS_SECRET_ACCESS_KEY=relayorb-verify-placeholder
 unset AWS_SESSION_TOKEN
-sed -e 's/\("[a-z_]*budget_micros"[[:space:]]*:[[:space:]]*\)[0-9][0-9]*/\11/g' \
-  -e 's|\("base_url"[[:space:]]*:[[:space:]]*\)"[^"]*"|\1"http://127.0.0.1:9/v1"|g' \
-  "$config" > "$work/relayorb.json"
+
+# Use the prices in the real gateway's ledger, if there is one, or the ones in the CLI.
+"$relayorb" --db "$work/gateway.db" gateway prices --config "$config" --json > "$work/prices.json" 2> "$work/prices.log" || echo '{"routes":{}}' > "$work/prices.json"
+ledger=${RELAYORB_DB:-$HOME/.relayorb/gateway.db}
+if [ -f "$ledger" ]; then
+  python3 - "$ledger" "$work/gateway.db" <<'PY' && "$relayorb" --db "$work/gateway.db" gateway prices --config "$config" --json > "$work/newer.json" 2>/dev/null && mv "$work/newer.json" "$work/prices.json"
+import pathlib
+import sqlite3
+import sys
+
+real = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True)
+copy = sqlite3.connect(sys.argv[2])
+try:
+    saved = real.execute("SELECT list, published, fetched_ms FROM gateway_prices").fetchone()
+    copy.execute("UPDATE gateway_prices SET list=?, published=?, fetched_ms=?", saved)
+    copy.commit()
+except sqlite3.Error:
+    sys.exit(1)  # A ledger from before the price list.
+PY
+fi
+python3 - "$config" "$work/prices.json" "$work/relayorb.json" <<'PY' || { echo "verify_gateway: $config is not a JSON object" >&2; exit 2; }
+import json
+import sys
+import urllib.parse
+
+config, prices = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3])
+config["price_updates"] = False
+for app in config.get("apps", {}).values():
+    app.update({field: 1 for field in app if field.endswith("budget_micros")})
+for name, route in config.get("routes", {}).items():
+    if "base_url" not in route:
+        continue
+    found = prices["routes"].get(name, {})
+    if "prices" not in found:
+        # The gateway says what is wrong when it starts.
+        if "prices" in route:
+            route["base_url"] = "http://127.0.0.1:9/v1"
+        continue
+    if (urllib.parse.urlsplit(route["base_url"]).hostname or "").endswith("openrouter.ai"):
+        # Some rules depend on this address. Prices that a 1-micro budget can't cover keep
+        # requests from it.
+        if not found.get("listing"):
+            for field in ("input_micros_per_million", "output_micros_per_million"):
+                route["prices"][field] = max(route["prices"][field], 1_000_000)
+            continue
+        if found["prices"]["input_micros_per_million"] < 1_000:
+            print(f"NOTE  {name}: this model is free, so the rules on files and nonstandard fields weren't checked")
+    if route.get("provider") != "azure":
+        # The list knows this server by its address. A 1-micro budget keeps requests from it,
+        # except to a model that is nearly free.
+        if found.get("listing") and found["prices"]["input_micros_per_million"] >= 1_000:
+            continue
+        route.update({field: found[field] for field in ("context_tokens", "max_output_tokens", "prices")})
+    route["base_url"] = "http://127.0.0.1:9/v1"
+json.dump(config, open(sys.argv[3], "w", encoding="utf-8"))
+PY
 listen=$(grep -o '"listen"[[:space:]]*:[[:space:]]*"[^"]*"' "$config" | sed 's/.*:[[:space:]]*"\([^"]*\)"$/\1/')
 listen="127.0.0.1:$(echo "${listen:-127.0.0.1:8787}" | sed 's/.*://')"
 base="http://$listen/v1"

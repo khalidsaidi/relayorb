@@ -19,3 +19,4 @@ node_modules
 firebase-debug.log
 site/.next/
 site/out/
+__pycache__/

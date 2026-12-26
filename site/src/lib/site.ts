@@ -31,13 +31,26 @@ relayorb gateway key update alice --daily-usd 20
 relayorb gateway key revoke alice`;
 export const teamCommands = `export RELAYORB_ADMIN_KEY="$(openssl rand -hex 32)"
 relayorb gateway quickstart --listen 0.0.0.0:8787 --allow-remote`;
+export const priceListUrl = "https://relayorb.com/prices/v1.json";
+export const priceCommands = `relayorb gateway prices --config relayorb.json
+relayorb gateway prices update --config relayorb.json`;
+export const routeExample = `"routes": {
+  "gpt": { "provider": "openai", "model": "gpt-6-luna", "key_env": "OPENAI_API_KEY" },
+  "gpt-on-azure": {
+    "provider": "azure",
+    "base_url": "https://YOUR-RESOURCE.openai.azure.com",
+    "model": "YOUR-DEPLOYMENT",
+    "price_as": "gpt-6-luna",
+    "key_env": "AZURE_OPENAI_API_KEY"
+  }
+}`;
 export const poolExample = `"pools": {
   "fast": { "routes": { "openai-luna": 3, "azure-luna": 1 }, "fallbacks": ["claude-haiku-5-5"] }
 }`;
 
 export const gatewayProviders = [
   { name: "openai, anthropic", settings: "key_env" },
-  { name: "azure", settings: "key_env, base_url of the resource, and the deployment name as model" },
+  { name: "azure", settings: "key_env, base_url of the resource, the deployment name as model, and price_as to name the model it runs" },
   { name: "bedrock", settings: "region, with AWS access keys in the environment or a Bedrock API key in key_env" },
   { name: "vertex", settings: "project and optional region, with Google Application Default Credentials" },
   { name: "openai or anthropic with base_url", settings: "any compatible server, such as OpenRouter, Groq, vLLM or Ollama" },
@@ -48,6 +61,8 @@ export const gatewayCommands = [
   { usage: "relayorb gateway serve --config relayorb.json [--listen ADDRESS] [--allow-remote]", summary: "Serve an existing config." },
   { usage: "relayorb gateway key create|update|revoke|list", summary: "Manage keys, budgets, allowed routes and expiry while the gateway runs." },
   { usage: "relayorb gateway usage [--app NAME] [--json]", summary: "Show spend, reservations, remaining budgets and recent requests." },
+  { usage: "relayorb gateway prices [--json]", summary: "Show each route’s price, where it came from and how old it is." },
+  { usage: "relayorb gateway prices update [--accept]", summary: "Refresh the price list now. --accept takes the large changes that were shown before." },
   { usage: "relayorb gateway export-denial [--app NAME]", summary: "Export a budget or rate denial as JSON, without prompts." },
   { usage: "relayorb gateway reconcile <request-id> --cost-micros <amount>", summary: "Correct an estimated cost to the provider’s charge, in USD micros." },
 ];
@@ -61,7 +76,7 @@ export const comparison: [topic: string, relayorb: string, litellm: string][] = 
   ["More than one instance", "No, one process per ledger", "Yes, with Redis"],
   ["Budgets", "Per key: daily, monthly, lifetime", "Per key, user, team, organization and more, with custom periods"],
   ["Cost reserved before each call", "Always. Calls it can’t price are refused", "Yes, except for models without a known price. If its counters are unavailable, calls go through unless you turn on fail_closed_budget_enforcement"],
-  ["Prices", "You set them; quickstart fills in current OpenAI and Claude models", "Maintained list for its supported models"],
+  ["Prices", "Maintained list for 7 providers, refreshed daily without a restart. Your own prices win", "Maintained list for its supported models"],
   ["Load balancing, retries, fallbacks", "Weighted, with cooldown", "More strategies, including latency and usage based"],
   ["Cache", "Exact match, in memory", "Exact and semantic, with Redis, S3 and others"],
   ["Guardrails, MCP gateway", "No", "Yes"],

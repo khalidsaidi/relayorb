@@ -18,6 +18,7 @@ use super::{
     config::{self, App, Config},
     http::{database, sent_key, Gateway},
     ledger::{Ledger, Totals},
+    prices,
 };
 use crate::store::now_ms;
 
@@ -191,6 +192,11 @@ async fn overview(State(state): State<Arc<Gateway>>) -> Response {
             .into_iter()
             .map(|(day, app, spent)| json!({"day":day,"app":app,"spent_micros":spent}))
             .collect();
+        let prices = prices::overview(
+            &reader.config,
+            &reader.priced(),
+            &reader.ledger.price_state()?,
+        );
         let routes: Vec<_> = reader
             .config
             .routes
@@ -206,6 +212,7 @@ async fn overview(State(state): State<Arc<Gateway>>) -> Response {
             "apps":apps,
             "daily":daily,
             "routes":routes,
+            "prices":prices,
             "pools":reader.config.pools,
         }))
     })

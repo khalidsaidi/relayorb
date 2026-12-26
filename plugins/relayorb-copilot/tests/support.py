@@ -29,6 +29,37 @@ def example_config():
     return json.loads(EXAMPLE.read_text(encoding="utf-8"))
 
 
+def priced_config():
+    """The example with prices set by hand, so price list updates don't change results."""
+    config = example_config()
+    config["routes"]["openai"].update(
+        context_tokens=1_050_000,
+        prices={
+            "input_micros_per_million": 100_000,
+            "output_micros_per_million": 500_000,
+            "cache_read_micros_per_million": 10_000,
+            "cache_write_micros_per_million": 125_000,
+            "long_context": {
+                "above_input_tokens": 272_000,
+                "input_micros_per_million": 200_000,
+                "output_micros_per_million": 750_000,
+                "cache_read_micros_per_million": 20_000,
+                "cache_write_micros_per_million": 250_000,
+            },
+        },
+    )
+    config["routes"]["claude"].update(
+        context_tokens=1_000_000,
+        prices={
+            "input_micros_per_million": 2_000_000,
+            "output_micros_per_million": 10_000_000,
+            "cache_read_micros_per_million": 100_000,
+            "cache_write_micros_per_million": 2_500_000,
+        },
+    )
+    return config
+
+
 def write_json(path, value):
     Path(path).write_text(json.dumps(value, indent=2), encoding="utf-8")
     return str(path)

@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::config::{Api, CacheWrites, Demand, Provider, Route, Usage, Wire};
+use super::config::{Api, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
 
@@ -22,6 +22,14 @@ const REASONING_FIELDS: [&str; 3] = ["reasoning", "reasoning_content", "reasonin
 /// byte, and the allowances cover the prompt text providers add for tools. Media whose token
 /// count isn't bounded that way reserves the whole context window.
 fn input_ceiling(body: &Value, route: &Route) -> u32 {
+    input_bound(body, route)
+        .and_then(|bound| u32::try_from(bound).ok())
+        .unwrap_or(u32::MAX)
+        .min(route.context_tokens)
+}
+
+/// The most input tokens a request can have, if its size says so.
+fn input_bound(body: &Value, route: &Route) -> Option<u64> {
     const REQUEST_ALLOWANCE: u64 = 2_048;
     const BUILT_IN_TOOLS_ALLOWANCE: u64 = 8_192;
     const CLAUDE_IMAGE_TOKENS: u64 = 4_784;
@@ -59,7 +67,7 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
     // Claude is the same model on every cloud, but a compatible server can run anything.
     let claude = route.wire() == Wire::Anthropic && route.base_url.is_none();
     if unbounded || (images > 0 && !claude) {
-        return route.context_tokens;
+        return None;
     }
     let built_in = body["tools"].as_array().is_some_and(|tools| {
         tools
@@ -74,9 +82,113 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
         } else {
             0
         };
-    u32::try_from(bound)
-        .unwrap_or(u32::MAX)
-        .min(route.context_tokens)
+    Some(bound)
+}
+
+/// Which files a route with listed prices takes. The list has text prices only.
+#[derive(Clone, Copy, PartialEq)]
+enum Files {
+    /// Anything that isn't marked as audio or video.
+    Unmarked,
+    /// Images and documents sent as data. The server takes audio and video through the same
+    /// fields, so a link could be either.
+    Recognized,
+    /// The same without PDFs. OpenRouter adds a fee per page when a model can't read them.
+    Images,
+}
+
+impl Files {
+    fn on(route: &Route) -> Self {
+        if route.on_openrouter() {
+            Self::Images
+        } else if route.wire() == Wire::Openai
+            && route.provider != Provider::Azure
+            && !route.first_party()
+        {
+            Self::Recognized
+        } else {
+            Self::Unmarked
+        }
+    }
+
+    fn allow_type(self, kind: &str) -> bool {
+        let kind = kind.to_ascii_lowercase();
+        match self {
+            Self::Unmarked => !kind.contains("audio") && !kind.contains("video"),
+            _ if kind == "application/pdf" => self == Self::Recognized,
+            _ => kind.starts_with("image/") || kind.starts_with("text/"),
+        }
+    }
+
+    fn allow_url(self, url: &str) -> bool {
+        match url.split_once(':') {
+            Some((scheme, data)) if scheme.eq_ignore_ascii_case("data") => {
+                self.allow_type(data.split([',', ';']).next().unwrap_or_default())
+            }
+            // A link, an ID or plain base64, which don't say what the file is.
+            _ => self == Self::Unmarked,
+        }
+    }
+}
+
+/// The output limit for a request that sets none. A server can refuse a request whose prompt and
+/// limit together pass the context window, so a long prompt leaves less. Text and code have about
+/// three to four bytes per token.
+fn default_output(body: &Value, route: &Route) -> u32 {
+    let context = u64::from(route.context_tokens);
+    let input = input_bound(body, route).map_or(context / 2, |bound| bound / 3);
+    // Never so little that a normal reply is cut off, unless the whole window is small.
+    let left = context.saturating_sub(input).max(4_096.min(context / 4));
+    route
+        .max_output_tokens
+        .min(u32::try_from(left).unwrap_or(u32::MAX))
+}
+
+/// Whether a request carries a file that may cost more than the listed text price.
+fn has_unlisted_media(value: &Value, files: Files) -> bool {
+    let fields = match value {
+        Value::Array(items) => return items.iter().any(|item| has_unlisted_media(item, files)),
+        Value::Object(fields) => fields,
+        _ => return false,
+    };
+    let kind = fields.get("type").and_then(Value::as_str).unwrap_or("");
+    // Only content parts have these fields. Tools, schemas and tool arguments can use any name.
+    if kind.ends_with("tool_use") {
+        return false;
+    }
+    if ["input_audio", "input_video", "audio_url", "video_url"].contains(&kind) {
+        return true;
+    }
+    let nested = ["messages", "input", "content", "output", "source"]
+        .iter()
+        .filter_map(|name| fields.get(*name))
+        .any(|nested| has_unlisted_media(nested, files));
+    let source = &value["source"];
+    let mut parts = vec![&value["image_url"], &value["file"]];
+    match kind {
+        // The Responses API puts the file on the part itself.
+        "input_file" | "input_image" => parts.push(value),
+        // Claude's format.
+        "image" | "document" => {
+            if source["media_type"]
+                .as_str()
+                .is_some_and(|kind| !files.allow_type(kind))
+            {
+                return true;
+            }
+            parts.push(source);
+        }
+        _ => {}
+    }
+    nested
+        || parts.into_iter().any(|part| {
+            ["url", "file_data", "file_url", "file_id"]
+                .iter()
+                .map(|field| &part[*field])
+                .chain([part])
+                .filter_map(Value::as_str)
+                .any(|url| !files.allow_url(url))
+        })
 }
 
 /// The longest cache lifetime requested anywhere in the body.
@@ -121,8 +233,7 @@ fn openai_cache(route: &Route) -> CacheWrites {
 /// Caps hosted searches and returns how many a request may run.
 fn search_limit(route: &Route, requested: &Value) -> Result<u32> {
     ensure!(
-        route.max_web_searches > 0
-            && (route.first_party() || route.prices.web_search_micros_per_call.is_some()),
+        route.allows_web_search(),
         "web search is off for this route"
     );
     let requested = match requested {
@@ -146,19 +257,133 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
             Api::Chat => "unsupported route",
         }
     );
-    match api {
+    if route.listing.is_some() {
+        ensure!(
+            !has_unlisted_media(&body, Files::Unmarked),
+            "the price list has no audio or video prices; set this route's prices by hand to send \
+             them"
+        );
+        let files = Files::on(route);
+        ensure!(
+            !has_unlisted_media(&body, files),
+            "on a route with listed prices, send {} as data URLs, because other files and links \
+             can cost more; or set this route's prices by hand",
+            if files == Files::Images {
+                "images"
+            } else {
+                "images and documents"
+            }
+        );
+    }
+    let mut request = match api {
         Api::Search => prepare_search(body, route),
         Api::Chat => prepare(body, route),
         Api::Responses => prepare_responses(body, route),
         Api::Embeddings => prepare_embeddings(body, route),
         Api::Messages => prepare_messages(body, route),
+    }?;
+    if route.listing.is_some() && route.on_openrouter() {
+        // Hosts of one model can charge different prices. This skips the ones above the listed
+        // price. The extra millionth of a dollar covers rounding.
+        let dollars = |micros: i64| (micros + 1) as f64 / 1_000_000.0;
+        request.body["provider"] = json!({"max_price": {
+            "prompt": dollars(route.prices.input_micros_per_million),
+            "completion": dollars(route.prices.output_micros_per_million),
+            "request": 0,
+        }});
     }
+    Ok(request)
+}
+
+/// Fields of the OpenAI Responses API.
+const RESPONSES_FIELDS: [&str; 32] = [
+    "background",
+    "background_options",
+    "client_metadata",
+    "context_management",
+    "conversation",
+    "include",
+    "input",
+    "instructions",
+    "max_output_tokens",
+    "max_tool_calls",
+    "metadata",
+    "model",
+    "parallel_tool_calls",
+    "previous_response_id",
+    "prompt",
+    "prompt_cache_key",
+    "prompt_cache_options",
+    "prompt_cache_retention",
+    "reasoning",
+    "safety_identifier",
+    "service_tier",
+    "store",
+    "stream",
+    "stream_options",
+    "temperature",
+    "text",
+    "tool_choice",
+    "tools",
+    "top_logprobs",
+    "top_p",
+    "truncation",
+    "user",
+];
+
+/// Fields of the Anthropic Messages API.
+const MESSAGES_FIELDS: [&str; 23] = [
+    "cache_control",
+    "container",
+    "context_management",
+    "fallbacks",
+    "inference_geo",
+    "max_tokens",
+    "mcp_servers",
+    "messages",
+    "metadata",
+    "model",
+    "output_config",
+    "output_format",
+    "service_tier",
+    "speed",
+    "stop_sequences",
+    "stream",
+    "system",
+    "temperature",
+    "thinking",
+    "tool_choice",
+    "tools",
+    "top_k",
+    "top_p",
+];
+
+/// Refuses fields that can make another server choose a dearer model or add fees. With listed
+/// prices and on OpenRouter, only standard fields are known to be safe, and the server uses its
+/// default service tier. Other servers with prices set by hand can take any field.
+fn standard_fields(data: &mut Map<String, Value>, route: &Route, allowed: &[&str]) -> Result<()> {
+    if route.first_party() || route.base_url.is_none() || route.provider == Provider::Azure {
+        return Ok(());
+    }
+    if route.listing.is_none() && !route.on_openrouter() {
+        return Ok(());
+    }
+    for name in data.keys().map(String::as_str) {
+        ensure!(
+            allowed.contains(&name),
+            "{name} is not a standard field, and this gateway can't tell what it costs"
+        );
+    }
+    data.remove("service_tier");
+    Ok(())
 }
 
 /// Prepares an OpenAI Responses request. Like native Anthropic requests, fields pass through
 /// unless they would add charges that token prices don't cover.
 fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
+    let default_output = default_output(&body, route);
     let data = body.as_object_mut().context("expected a JSON object")?;
+    standard_fields(data, route, &RESPONSES_FIELDS)?;
     let stream = optional_bool(data.get("stream"), false)?;
     ensure!(
         !optional_bool(data.get("background"), false)?,
@@ -210,7 +435,7 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
             .filter(|tokens| *tokens > 0)
             .context("invalid max_output_tokens")?
             .min(route.max_output_tokens.into()),
-        None => route.max_output_tokens.into(),
+        None => default_output.into(),
     };
     data.insert("max_output_tokens".into(), json!(max_output));
     data.insert("model".into(), json!(route.model));
@@ -325,6 +550,7 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
 pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
     target_messages(&mut body, route)?;
     let data = body.as_object_mut().context("expected a JSON object")?;
+    standard_fields(data, route, &MESSAGES_FIELDS)?;
     let stream = optional_bool(data.get("stream"), false)?;
     // Agents ask for their model's full output limit, so apply the route's cap instead of
     // refusing. The response then ends with the usual max_tokens stop reason.
@@ -391,6 +617,23 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
                 .any(|prefix| kind.starts_with(prefix)),
             "the {kind} server tool is not priced by this gateway"
         );
+        // Another server can have paid tools of its own.
+        ensure!(
+            (route.listing.is_none() && !route.on_openrouter())
+                || route.base_url.is_none()
+                || [
+                    "custom",
+                    "bash_",
+                    "text_editor_",
+                    "memory_",
+                    "computer_",
+                    "tool_search_",
+                    "web_search_2"
+                ]
+                .iter()
+                .any(|prefix| kind.starts_with(prefix)),
+            "the {kind} tool is not priced by this gateway"
+        );
         if kind.starts_with("web_search") {
             let limit = search_limit(route, &tool["max_uses"])?;
             tool["max_uses"] = json!(limit);
@@ -417,7 +660,7 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
 }
 
 /// Points a native request at the route's model.
-pub fn target_messages(body: &mut Value, route: &Route) -> Result<()> {
+pub fn target_messages(body: &mut Value, route: &RouteSettings) -> Result<()> {
     body.as_object_mut()
         .context("expected a JSON object")?
         .insert("model".into(), json!(route.model));
@@ -425,6 +668,7 @@ pub fn target_messages(body: &mut Value, route: &Route) -> Result<()> {
 }
 
 pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
+    let default_output = default_output(&body, route);
     let data = body.as_object_mut().context("expected a JSON object")?;
     let allowed = [
         "model",
@@ -477,7 +721,7 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
             .filter(|tokens| *tokens > 0 && *tokens <= route.max_output_tokens)
             .context("output limit is outside the configured route range")?
     } else {
-        route.max_output_tokens
+        default_output
     };
     ensure!(
         data.remove("n")
@@ -1287,5 +1531,85 @@ impl Stream {
             chunk["usage"] = Value::Null;
         }
         chunk.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_that_may_cost_more_than_text_is_recognized() {
+        let image = |url: &str| {
+            json!({"messages":[{"role":"user","content":[
+            {"type":"image_url","image_url":{"url":url}}]}]})
+        };
+        for (url, always, strict) in [
+            ("data:image/png;base64,AA", false, false),
+            ("DATA:image/png;base64,AA", false, false),
+            ("data:Audio/mp3;base64,AA", true, true),
+            ("Data:video/mp4,AA", true, true),
+            ("data:;base64,AA", false, true),
+            ("https://example.com/talk.mp3", false, true),
+            ("gs://bucket/talk", false, true),
+        ] {
+            assert_eq!(
+                has_unlisted_media(&image(url), Files::Unmarked),
+                always,
+                "{url}"
+            );
+            assert_eq!(
+                has_unlisted_media(&image(url), Files::Recognized),
+                strict,
+                "{url}"
+            );
+        }
+        let file = json!({"messages":[{"content":[{"type":"file",
+            "file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,AA"}}]}]});
+        assert!(!has_unlisted_media(&file, Files::Recognized));
+        assert!(has_unlisted_media(&file, Files::Images));
+        let claude = |kind: &str, source: Value| {
+            json!({"messages":[{"content":[
+            {"type":kind,"source":source}]}]})
+        };
+        let pdf = claude(
+            "document",
+            json!({"type":"base64","media_type":"application/pdf","data":"AA"}),
+        );
+        assert!(
+            !has_unlisted_media(&pdf, Files::Unmarked) && has_unlisted_media(&pdf, Files::Images)
+        );
+        let picture = claude(
+            "image",
+            json!({"type":"base64","media_type":"image/png","data":"AA"}),
+        );
+        assert!(!has_unlisted_media(&picture, Files::Images));
+        // The arguments of a tool call can look like anything.
+        let call = json!({"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t",
+            "name":"n","input":{"content":[{"type":"audio_url","file":{"url":"x"}}]}}]}]});
+        assert!(!has_unlisted_media(&call, Files::Images));
+        let part = |part: Value| json!({"input":[{"role":"user","content":[part]}]});
+        let audio = part(json!({"type":"input_file","file_data":"data:audio/mp3;base64,AA"}));
+        assert!(has_unlisted_media(&audio, Files::Unmarked));
+        for (field, url) in [
+            ("file_url", "https://example.com/talk.mp3"),
+            ("file_id", "file-1"),
+        ] {
+            let linked = part(json!({"type":"input_file",field:url}));
+            assert!(
+                has_unlisted_media(&linked, Files::Recognized)
+                    && !has_unlisted_media(&linked, Files::Unmarked)
+            );
+        }
+        // A tool's result can hold files too.
+        let result = json!({"input":[{"type":"function_call_output","call_id":"c","output":[
+            {"type":"input_file","file_url":"https://example.com/talk.mp3"}]}]});
+        assert!(has_unlisted_media(&result, Files::Recognized));
+        let picture = part(json!({"type":"input_image","image_url":"data:image/png;base64,AA"}));
+        assert!(!has_unlisted_media(&picture, Files::Recognized));
+        // A tool may use these names for anything.
+        let tool = json!({"tools":[{"parameters":{"properties":{"image_url":{"type":"audio_url"}}}}],
+            "messages":[{"content":"see https://example.com/talk.mp3"}]});
+        assert!(!has_unlisted_media(&tool, Files::Recognized));
     }
 }

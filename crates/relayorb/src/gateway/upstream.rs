@@ -23,7 +23,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::{
     cache,
     cloud::{AwsKeys, EventStream, GoogleTokens},
-    config::{self, Api, Config, Demand, Provider, Route, Usage, Wire},
+    config::{self, Api, Config, Demand, Provider, Route, RouteSettings, Usage, Wire},
     http::{database, error, internal, Gateway},
     ledger::Ledger,
     provider::{self, Estimate, Step},
@@ -73,7 +73,7 @@ impl Credentials {
 
     async fn authorize(
         &self,
-        route: &Route,
+        route: &RouteSettings,
         url: &reqwest::Url,
         body: &[u8],
         headers: &mut HeaderMap,
@@ -270,7 +270,7 @@ fn retryable(status: StatusCode, headers: &HeaderMap) -> Option<Retry> {
     })
 }
 
-fn endpoint(state: &Gateway, route: &Route, api: Api, stream: bool) -> String {
+fn endpoint(state: &Gateway, route: &RouteSettings, api: Api, stream: bool) -> String {
     #[cfg(test)]
     if let Some(url) = state
         .endpoints
@@ -294,7 +294,7 @@ enum SendError {
 /// Puts a request into the form its platform expects and sends it.
 async fn send(
     state: &Gateway,
-    route: &Route,
+    route: &RouteSettings,
     mut url: String,
     mut body: Value,
     client: &HeaderMap,
@@ -384,7 +384,7 @@ async fn send(
 
 pub async fn count_tokens(
     state: &Gateway,
-    route: &Route,
+    route: &RouteSettings,
     mut body: Value,
     client: &HeaderMap,
 ) -> Option<(StatusCode, Bytes)> {

@@ -1,0 +1,108 @@
+name: Check prices
+
+# Compares the committed price list with the providers' own pages every day and opens a pull
+# request when something changed. A person merges it. Nothing here does.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: prices
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+env:
+  BRANCH: prices/update
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compare with the official sources
+        id: compare
+        run: |
+          set -euo pipefail
+          # A fork can use the same branch name, so only this repository's own pull request counts.
+          open="$(gh pr list --head "$BRANCH" --state open --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')"
+          echo "open=$open" >> "$GITHUB_OUTPUT"
+          pending=()
+          if [ -n "$open" ]; then
+            # Its changes from a source that can't be read today stay in the pull request.
+            list=crates/relayorb/src/gateway/prices.json
+            git fetch origin "$BRANCH"
+            # A person's correction in the pull request must not be overwritten.
+            # Amending or rebasing changes only the committer.
+            people="$(git log --format='%ae%n%ce' HEAD..FETCH_HEAD | sed '/^41898282+github-actions/d')"
+            if [ -n "$people" ]; then
+              echo "::notice::Left #$open as it was, because a person changed it. Merge or close it."
+              echo "Left #$open as it was, because a person changed it." >> "$GITHUB_STEP_SUMMARY"
+              echo "edited=true" >> "$GITHUB_OUTPUT"
+              echo "failed=0" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "tip=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+            git show "FETCH_HEAD:$list" > "$RUNNER_TEMP/pending.json"
+            git show "$(git merge-base HEAD FETCH_HEAD):$list" > "$RUNNER_TEMP/base.json"
+            pending=(--pending "$RUNNER_TEMP/pending.json" "$RUNNER_TEMP/base.json")
+          fi
+          # The script fails when it couldn't read a source. Report that after the pull request.
+          python3 scripts/prices.py update --summary "$RUNNER_TEMP/summary.md" "${pending[@]}" \
+            && failed=0 || failed=1
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update the pull request
+        if: steps.compare.outputs.edited != 'true'
+        env:
+          open: ${{ steps.compare.outputs.open }}
+          tip: ${{ steps.compare.outputs.tip }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            # Not if someone changed the pull request since it was checked.
+            if [ -n "$open" ] && [ "$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)" = "$tip" ]; then
+              gh pr close "$open" --delete-branch --comment "No price changes are left to review."
+            fi
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --create "$BRANCH"
+          git commit --all --message "Update model prices from the official sources"
+          if [ -n "$open" ]; then
+            # Fails if someone changed the pull request since it was checked.
+            git push --force-with-lease="$BRANCH:$tip" origin "$BRANCH"
+          else
+            git push --force origin "$BRANCH"
+          fi
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --body-file "$RUNNER_TEMP/summary.md"
+          else
+            gh pr create --base main --head "$BRANCH" --title "Update model prices" --body-file "$RUNNER_TEMP/summary.md"
+          fi
+          gh workflow run ci.yml --ref "$BRANCH"
+
+      - name: Fail if a source couldn't be read
+        if: steps.compare.outputs.failed != '0'
+        run: |
+          echo "::error::At least one official source couldn't be read. See the summary."
+          exit 1

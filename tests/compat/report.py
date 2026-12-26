@@ -51,16 +51,16 @@ AGENT_TESTS = [
 
 # Paid requests through the release build. Costs were compared with each provider's reported usage.
 GATEWAY_DATE = "2026-12-25"
-GATEWAY_VERSION = "0.5.0"
+GATEWAY_VERSION = "0.6.0"
 GATEWAY_TESTS = [
-    ("OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex", "streamed and not streamed; recorded cost compared with the usage the provider reported, at its published prices", "pass"),
-    ("Claude Code 2.1.358, default model", "tool calls, streaming, web search, cancelled mid-request", "pass"),
-    ("Codex 0.179.0, default model", "tool calls, streaming, web search, cancelled mid-request", "pass"),
-    ("80 concurrent requests, $0.02 budget", "spent plus reserved peaked at $0.018535", "pass"),
+    ("OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex", "streamed and not streamed, with cache, long-context and web search rates; recorded cost compared with the usage the provider reported, at its published prices", "pass"),
+    ("Claude Code 2.1.358, default model", "on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request", "pass"),
+    ("Codex 0.179.0, default model", "on a quickstart config without prices: tool calls, streaming, web search, cancelled mid-request", "pass"),
+    ("Prices refreshed while 50 workers spent a $0.10 budget", "1,036 paid requests, 3 refreshes; spent plus reserved peaked at $0.099998, and each request settled at the price it was reserved at", "pass"),
     ("Killed with 29 requests in flight", "the restarted gateway counted all of them against the budget", "pass"),
-    ("Pool with one broken route", "12 of 12 requests answered by the working route", "pass"),
-    ("Docker image", "started, answered paid requests, created and revoked a key", "pass"),
-    ("Upgrade from v0.4.0", "opened a v0.4.0 config and ledger and served from them", "pass"),
+    ("Pool with one broken route", "12 of 12 requests answered by the working routes", "pass"),
+    ("Docker image", "started from quickstart and listed its prices; CI also creates and revokes a key", "pass"),
+    ("Upgrade from v0.5.0", "opened a v0.5.0 config and ledger, kept its totals and hand-set prices, and served from them", "pass"),
     ("Bedrock", "no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server", "not live tested"),
     ("Claude on Vertex", "the test project had no quota for Claude; checked against a mock server", "not live tested"),
     ("OpenRouter", "no account was available; it uses the same code as Groq", "not live tested"),

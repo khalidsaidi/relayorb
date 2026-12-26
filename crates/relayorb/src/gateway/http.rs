@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
+    sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -22,14 +22,17 @@ use super::{
     admin,
     balance::Cooldowns,
     cache::{self, Cache},
-    config::{self, Api, App, Config, Provider, Route},
+    config::{self, Api, App, Config, Provider, RouteSettings},
     ledger::{Admission, Claim, Ledger},
+    prices::{self, Priced},
     provider,
     upstream::{self, CacheSlot, Charge, Credentials},
 };
 
 pub struct Gateway {
     pub(super) config: Config,
+    /// Replaced as a whole when the price list changes.
+    priced: RwLock<Arc<Priced>>,
     keys: BTreeMap<String, [u8; 32]>,
     pub(super) admin_key: Option<[u8; 32]>,
     pub(super) credentials: Credentials,
@@ -94,6 +97,7 @@ impl Gateway {
         };
         let (client, patient_client) = (client(300)?, client(600)?);
         Ok(Self {
+            priced: RwLock::new(Arc::new(Priced::load(&config, &ledger)?)),
             credentials: Credentials::load(&config, &client)?,
             keys,
             admin_key,
@@ -122,6 +126,7 @@ impl Gateway {
         provider_keys: BTreeMap<String, HeaderValue>,
     ) -> Self {
         Self {
+            priced: RwLock::new(Arc::new(Priced::load(&config, &ledger).unwrap())),
             config,
             keys: app_keys,
             admin_key: None,
@@ -135,8 +140,52 @@ impl Gateway {
         }
     }
 
+    /// The routes with the prices that apply now. Hold the result for a whole request.
+    pub(super) fn priced(&self) -> Arc<Priced> {
+        self.priced
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Adopts a list that was refreshed here or by the `prices update` command, and prices that
+    /// take effect on a new day.
+    pub(super) fn reload_prices(&self) -> Result<()> {
+        if self.priced().is_current(&self.ledger)? {
+            return Ok(());
+        }
+        let priced = Arc::new(self.priced().reload(&self.config, &self.ledger)?);
+        *self.priced.write().unwrap_or_else(PoisonError::into_inner) = priced;
+        Ok(())
+    }
+
+    /// Keeps prices current for as long as the gateway runs.
+    pub async fn keep_prices_current(self: Arc<Self>) {
+        loop {
+            let state = self.clone();
+            let due = database(move || prices::due(&state.config, &state.ledger)).await;
+            if due.unwrap_or(false) {
+                match prices::refresh_unattended(&self.config, &self.ledger).await {
+                    Ok(refreshed) => {
+                        eprintln!("Checked prices against the list of {}", refreshed.published);
+                    }
+                    Err(err) => eprintln!("Kept the last good prices: {err:#}"),
+                }
+            }
+            let state = self.clone();
+            // A busy ledger only delays this until the next pass.
+            let _ = database(move || state.reload_prices()).await;
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        }
+    }
+
+    #[cfg(test)]
     pub fn router(self) -> Router {
-        let admin = self.admin_key.is_some();
+        Self::shared_router(Arc::new(self))
+    }
+
+    pub fn shared_router(state: Arc<Self>) -> Router {
+        let admin = state.admin_key.is_some();
         let router = Router::new()
             .route("/health", get(|| async { "ok" }))
             .route("/v1/models", get(models))
@@ -146,7 +195,6 @@ impl Gateway {
             .route("/v1/alpha/search", post(search))
             .route("/v1/messages", post(messages))
             .route("/v1/messages/count_tokens", post(count_tokens));
-        let state = Arc::new(self);
         let router = if admin {
             router.merge(admin::router(state.clone()))
         } else {
@@ -365,15 +413,22 @@ async fn run_request(
 
     let mut first_id: Option<String> = None;
     let mut failure: Option<Response> = None;
-    let mut refusal: Option<(&str, &Route, &'static str, String)> = None;
+    // Every attempt uses the prices from when the request arrived.
+    let priced = state.priced();
+    let mut refusal: Option<(&str, &RouteSettings, &'static str, String)> = None;
     // A short budget moves a request to a cheaper route in its pool. Fallbacks are for provider
     // failures, so they wait until one happens. A denial is recorded only once no route fits.
     let mut last_chance = false;
-    let mut too_dear: Option<(&str, &Route)> = None;
+    let mut too_dear: Option<(&str, &RouteSettings)> = None;
     let mut waiting = Vec::new();
-    let mut queue = VecDeque::from(state.cooldowns.order(&state.config, &target));
+    let mut queue = state
+        .cooldowns
+        .order(&target)
+        .into_iter()
+        .filter_map(|name| Some((name, state.config.routes.get(name)?)))
+        .collect::<VecDeque<_>>();
     loop {
-        let Some((alias, route)) = queue.pop_front() else {
+        let Some((alias, settings)) = queue.pop_front() else {
             if failure.is_some() && !waiting.is_empty() {
                 queue.extend(waiting.drain(..));
                 continue;
@@ -386,9 +441,17 @@ async fn run_request(
             continue;
         };
         if too_dear.is_some() && failure.is_none() && !target.is_primary(alias) {
-            waiting.push((alias, route));
+            waiting.push((alias, settings));
             continue;
         }
+        let route = match priced.routes.get(alias) {
+            Some(Ok(route)) => route,
+            Some(Err(message)) => {
+                refusal.get_or_insert((alias, settings, "unpriced_request", message.clone()));
+                continue;
+            }
+            None => continue,
+        };
         let prepared = provider::prepare_for(api, value.clone(), route)
             .map_err(|err| ("unsupported_request", err.to_string()))
             .and_then(|prepared| match route.prices.reserve(prepared.demand) {
@@ -402,7 +465,7 @@ async fn run_request(
             Ok(prepared) => prepared,
             // Another route may be able to express this request.
             Err((code, message)) => {
-                refusal.get_or_insert((alias, route, code, message));
+                refusal.get_or_insert((alias, settings, code, message));
                 continue;
             }
         };
@@ -414,7 +477,7 @@ async fn run_request(
             let claim = Claim {
                 retry_of: first_id.clone(),
                 alias: alias.to_owned(),
-                route: route.clone(),
+                route: RouteSettings::clone(route),
                 reserve,
                 record_shortfall: last_chance && failure.is_none(),
             };
@@ -425,7 +488,7 @@ async fn run_request(
                 Ok(Admission::OverBudget(..)) if failure.is_some() => break,
                 Ok(Admission::OverBudget(..)) if !last_chance => {
                     if too_dear.is_none_or(|(name, _)| !target.is_primary(name)) {
-                        too_dear = Some((alias, route));
+                        too_dear = Some((alias, settings));
                     }
                     break;
                 }
@@ -633,7 +696,7 @@ async fn reject(
     ledger: &Ledger,
     api: Api,
     app: &str,
-    selection: Option<(&str, &Route)>,
+    selection: Option<(&str, &RouteSettings)>,
     status: StatusCode,
     code: &'static str,
     message: &str,

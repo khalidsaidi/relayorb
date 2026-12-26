@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The price job starts CI on its own branch, because GitHub ignores pushes made by a workflow.
+  workflow_dispatch:
 
 jobs:
   test:
@@ -39,6 +41,9 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      - name: Price list tests
+        run: python3 -m unittest discover -s scripts -v
+
       - name: Copilot plugin tests
         if: runner.os != 'Windows'
         run: |
@@ -70,7 +75,7 @@ jobs:
             -e OPENAI_API_KEY=placeholder relayorb
           timeout 30 sh -c 'until curl -fs http://127.0.0.1:8787/health; do sleep 1; done'
           key="$(docker exec gateway relayorb gateway key create ci --daily-usd 1)"
-          curl -fs -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models | grep gpt-6-luna
+          curl -fs -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models | grep '"gpt-'
           docker exec gateway relayorb gateway key revoke ci
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models)" = 401
           time docker stop gateway

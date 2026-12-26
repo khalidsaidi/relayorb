@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "relayorb",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Put a repository's model calls behind a local RelayOrb gateway with a sized spending budget, and turn recordings of your own stdio MCP server into CI regression checks.",
   "author": {
     "name": "Khalid Saidi",
