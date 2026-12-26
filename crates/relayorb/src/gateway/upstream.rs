@@ -139,11 +139,13 @@ pub struct CacheSlot {
     pub key: cache::Key,
     pub ttl: Duration,
     pub route: String,
+    pub left_out: Option<String>,
 }
 
 impl CacheSlot {
-    pub fn for_route(mut self, route: &str) -> Self {
+    pub fn for_route(mut self, route: &str, left_out: Option<String>) -> Self {
         route.clone_into(&mut self.route);
+        self.left_out = left_out;
         self
     }
 }
@@ -779,6 +781,7 @@ pub async fn attempt(
                 slot.key,
                 slot.ttl,
                 &slot.route,
+                slot.left_out,
                 content_type.clone(),
                 body.clone(),
             );
@@ -962,6 +965,7 @@ fn stream(
                             slot.key,
                             slot.ttl,
                             &slot.route,
+                            slot.left_out,
                             HeaderValue::from_static("text/event-stream"),
                             transcript.into(),
                         );

@@ -753,7 +753,9 @@ async fn run_request(
                 prepared.demand,
                 watch.attempt(&id, alias, route, reserve),
             );
-            let slot = cache_slot.clone().map(|slot| slot.for_route(alias));
+            let slot = cache_slot
+                .clone()
+                .map(|slot| slot.for_route(alias, left_out.clone()));
             let attempted =
                 upstream::attempt(&state, &headers, api, &prepared, &files, charge, slot).await;
             if let Some(key) = bridge.clone().filter(|_| attempted.needs_bridge) {
@@ -769,10 +771,8 @@ async fn run_request(
                     break;
                 }
             }
-            let mut response = with_route(with_request_id(attempted.response, &id), alias);
-            if let Some(fields) = &left_out {
-                response = with_header(response, "x-relayorb-left-out", fields);
-            }
+            let response = with_route(with_request_id(attempted.response, &id), alias);
+            let response = with_left_out(response, left_out.as_deref());
             let Some(retry) = attempted.retry else {
                 if response.status().is_success() {
                     state.cooldowns.clear(alias);
@@ -872,6 +872,7 @@ fn cache_slot(
         key: cache::key(name, api, &beta, value),
         ttl: Duration::from_secs(app.cache_ttl_seconds.into()),
         route: String::new(),
+        left_out: None,
     })
 }
 
@@ -940,7 +941,8 @@ async fn serve_cached(
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, entry.content_type);
     headers.insert("x-relayorb-cache", HeaderValue::from_static("hit"));
-    with_route(with_request_id(response, &id), &entry.route)
+    let response = with_route(with_request_id(response, &id), &entry.route);
+    with_left_out(response, entry.left_out.as_deref())
 }
 
 pub(super) fn with_request_id(response: Response, id: &str) -> Response {
@@ -949,6 +951,14 @@ pub(super) fn with_request_id(response: Response, id: &str) -> Response {
 
 fn with_route(response: Response, alias: &str) -> Response {
     with_header(response, "x-relayorb-route", alias)
+}
+
+/// Names the settings that the model doesn't take.
+fn with_left_out(response: Response, fields: Option<&str>) -> Response {
+    match fields {
+        Some(fields) => with_header(response, "x-relayorb-left-out", fields),
+        None => response,
+    }
 }
 
 fn with_header(mut response: Response, name: &'static str, value: &str) -> Response {

@@ -677,18 +677,25 @@ async fn sampling_that_openai_refuses_is_left_out() {
 
 #[tokio::test]
 async fn answers_name_the_settings_that_claude_does_not_have() {
-    let gateway = Harness::start(plenty(), &[("claude", "anthropic", "claude", json!({}))]).await;
-    let body = json!({"model":"claude","max_completion_tokens":50,"temperature":0.2,"seed":7,
-        "messages":[{"role":"user","content":"hi"}]});
-    let response = post(&gateway, "chat/completions", &body).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let sent = last_body(&gateway);
-    assert!(sent["seed"].is_null());
-    let expected = match sent["temperature"].is_null() {
-        true => "temperature, seed",
-        false => "seed",
-    };
-    assert_eq!(response.headers()["x-relayorb-left-out"], expected);
+    let gateway = Harness::start(
+        json!({"requests_per_minute":1000,"cache_ttl_seconds":60}),
+        &[("claude", "anthropic", "claude", json!({}))],
+    )
+    .await;
+    for stream in [false, true] {
+        let body = json!({"model":"claude","max_completion_tokens":50,"temperature":0.2,"seed":7,
+            "stream":stream,"messages":[{"role":"user","content":"hi"}]});
+        // The second answer comes from memory.
+        for cached in [false, true] {
+            let response = post(&gateway, "chat/completions", &body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let headers = response.headers().clone();
+            assert_eq!(headers.contains_key("x-relayorb-cache"), cached);
+            assert_eq!(headers["x-relayorb-left-out"], "temperature, seed");
+            response.bytes().await.unwrap();
+        }
+    }
+    assert!(last_body(&gateway)["temperature"].is_null());
 }
 
 #[tokio::test]
