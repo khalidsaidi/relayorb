@@ -163,7 +163,7 @@ impl Gateway {
     pub async fn keep_prices_current(self: Arc<Self>) {
         loop {
             if prices::due(&self.config, &self.ledger).unwrap_or(false) {
-                match prices::refresh(&self.config, &self.ledger, false).await {
+                match prices::refresh_daily(&self.config, &self.ledger).await {
                     Ok(refreshed) => {
                         eprintln!("Checked prices against the list of {}", refreshed.published);
                     }

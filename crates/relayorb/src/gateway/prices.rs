@@ -81,6 +81,9 @@ struct Change {
 struct Waiting {
     earlier: Values,
     published: Values,
+    /// Set once `prices update` has named the change to a person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shown: bool,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -323,8 +326,6 @@ struct FarMove {
     id: String,
     price: bool,
     limits: bool,
-    /// The change, for people.
-    shown: String,
 }
 
 /// What a refresh did.
@@ -439,7 +440,15 @@ impl List {
                 earlier.max_output_tokens = published.max_output_tokens;
             }
             new.set(earlier.safer(&published));
-            new.waiting = Some(Box::new(Waiting { earlier, published }));
+            let shown = model
+                .waiting
+                .as_ref()
+                .is_some_and(|waiting| waiting.shown && waiting.published == published);
+            new.waiting = Some(Box::new(Waiting {
+                earlier,
+                published,
+                shown,
+            }));
             new.checked = Some(model.checked.as_ref().unwrap_or(&old.checked).clone());
         }
         self
@@ -466,38 +475,53 @@ impl List {
         for price in [false, true] {
             let held = new.clone().holding(self, moves);
             for settings in self.turned_off(&held, config) {
-                self.hold(new, settings, price, moves);
+                Self::hold(settings, price, moves);
             }
         }
     }
 
-    /// The changes in `new` that already waited in this list, by provider and model.
-    fn seen(&self, new: &Self) -> BTreeMap<(String, String), String> {
-        let mut seen = BTreeMap::new();
-        for (provider, list) in &self.providers {
-            for (id, model) in &list.models {
-                let Some(waiting) = &model.waiting else {
-                    continue;
-                };
-                let now = new
+    /// Every large change that waits, by provider and model, with its description.
+    fn waiting(&self) -> impl Iterator<Item = ((&str, &str), &Waiting, String)> {
+        self.providers.iter().flat_map(|(provider, list)| {
+            list.models.iter().filter_map(move |(id, model)| {
+                let waiting = model.waiting.as_deref()?;
+                let name = format!("{provider} {id}");
+                let change = waiting
+                    .earlier
+                    .describe_move(&name, &waiting.published, today());
+                Some(((provider.as_str(), id.as_str()), waiting, change))
+            })
+        })
+    }
+
+    /// The waiting changes that a person was told about and that `new` still has. The gateway
+    /// warns about the models of its routes, and `prices update` names all changes.
+    fn seen(&self, new: &Self, config: &Config) -> BTreeMap<(String, String), String> {
+        let routed: Vec<_> = config
+            .routes
+            .values()
+            .filter(|route| route.uses_list())
+            .filter_map(|route| route.listed_as().ok())
+            .collect();
+        self.waiting()
+            .filter(|((provider, id), waiting, _)| {
+                let same = new
                     .providers
-                    .get(provider)
-                    .and_then(|list| list.models.get(id));
-                if now.is_some_and(|now| now.waiting.is_some() || now.values() == waiting.published)
-                {
-                    let name = format!("{provider} {id}");
-                    let shown = waiting
-                        .earlier
-                        .describe_move(&name, &waiting.published, today());
-                    seen.insert((provider.clone(), id.clone()), shown);
-                }
-            }
-        }
-        seen
+                    .get(*provider)
+                    .and_then(|list| list.models.get(*id))
+                    .is_some_and(|now| match &now.waiting {
+                        Some(now) => now.published == waiting.published,
+                        None => now.values() == waiting.published,
+                    });
+                let named = routed.iter().any(|(at, of)| at == provider && of == id);
+                same && (waiting.shown || named)
+            })
+            .map(|((provider, id), _, change)| ((provider.to_owned(), id.to_owned()), change))
+            .collect()
     }
 
     /// Adds the model of a route to the ones whose limits, and maybe prices, wait for approval.
-    fn hold(&self, new: &Self, route: &RouteSettings, price: bool, moves: &mut Vec<FarMove>) {
+    fn hold(route: &RouteSettings, price: bool, moves: &mut Vec<FarMove>) {
         let Ok((provider, id)) = route.listed_as() else {
             return;
         };
@@ -509,23 +533,22 @@ impl List {
             moved.price |= price;
             return;
         }
-        let model = |list: &Self| Some(list.providers.get(provider)?.models.get(&id)?.clone());
-        if let (Some(old), Some(new)) = (model(self), model(new)) {
-            let name = format!("{provider} {id}");
-            moves.push(FarMove {
-                provider: provider.to_owned(),
-                shown: old.accepted().describe_move(&name, &new.values(), today()),
-                id,
-                price,
-                limits: true,
-            });
-        }
+        moves.push(FarMove {
+            provider: provider.to_owned(),
+            id,
+            price,
+            limits: true,
+        });
     }
 
-    /// Takes the values that waited, also of models that have left the list since.
-    fn accepting(mut self) -> Self {
-        for provider in self.providers.values_mut() {
-            for model in provider.models.values_mut() {
+    /// Takes the new values of these models, also if they have left the list since.
+    fn accepting(mut self, accepted: &BTreeMap<(String, String), String>) -> Self {
+        for (provider, id) in accepted.keys() {
+            let model = self
+                .providers
+                .get_mut(provider)
+                .and_then(|list| list.models.get_mut(id));
+            if let Some(model) = model {
                 if let Some(waiting) = model.waiting.take() {
                     model.set(waiting.published);
                 }
@@ -581,17 +604,6 @@ impl List {
     }
 
     /// Fills in what a route left out. Values set by hand always win.
-    /// The price and its source for a route that takes them from the list, whatever else is wrong
-    /// with the route.
-    fn price(&self, settings: &RouteSettings, day: i64) -> Option<(Prices, Listing)> {
-        if settings.prices.is_some() {
-            return None;
-        }
-        let (entry, list, model) = self.find(settings).ok()?;
-        let prices = model.prices_on(day).clone();
-        Some((prices, Listing::new(entry, list, model, day)))
-    }
-
     pub fn resolve(&self, settings: &RouteSettings, day: i64) -> Result<Route> {
         let found = if settings.uses_list() {
             Some(self.find(settings)?)
@@ -721,7 +733,6 @@ impl List {
                         id: id.clone(),
                         price,
                         limits,
-                        shown: accepted.describe_move(&format!("{name} {id}"), &published, day),
                     });
                 }
             }
@@ -780,9 +791,16 @@ impl Priced {
                 "The current price list would turn this route off, so its last settings stay, \
                  with the new prices, until the gateway restarts: {reason}"
             ));
-            if let Some((prices, listing)) = list.price(&config.routes[name], new.basis.1) {
-                kept.prices = prices;
-                kept.listing = Some(listing);
+            let settings = &config.routes[name];
+            if let Ok((entry, provider, model)) = list.find(settings) {
+                if settings.prices.is_none() {
+                    kept.prices = model.prices_on(new.basis.1).clone();
+                    kept.listing = Some(Listing::new(entry, provider, model, new.basis.1));
+                }
+                if settings.context_tokens.is_none() {
+                    // Reservations count prompts up to this size.
+                    kept.context_tokens = kept.context_tokens.max(model.context_tokens);
+                }
             }
             *route = Ok(kept);
         }
@@ -911,12 +929,30 @@ async fn download(url: &str) -> Result<String> {
     String::from_utf8(body).context("the price list isn't text")
 }
 
-/// Fetches the published list and saves it if it is usable. On any failure the last good list
-/// stays in use and the ledger keeps the reason. `accept` allows large price changes.
+/// Who asked for new prices. A person sees every change that waits, and can accept the ones they
+/// have seen.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    Gateway,
+    Person { accept: bool },
+}
+
+/// The daily refresh of a running gateway.
+pub async fn refresh_daily(config: &Config, ledger: &Ledger) -> Result<Refreshed> {
+    fetch(config, ledger, By::Gateway).await
+}
+
+/// A refresh by a person, who is told about the result.
 pub async fn refresh(config: &Config, ledger: &Ledger, accept: bool) -> Result<Refreshed> {
+    fetch(config, ledger, By::Person { accept }).await
+}
+
+/// Fetches the published list and saves it if it is usable. On any failure the last good list
+/// stays in use and the ledger keeps the reason.
+async fn fetch(config: &Config, ledger: &Ledger, by: By) -> Result<Refreshed> {
     let url = config.price_list_url.as_deref().unwrap_or(LIST_URL);
     let result = match download(url).await {
-        Ok(text) => adopt(&text, config, ledger, accept),
+        Ok(text) => adopt(&text, config, ledger, by),
         Err(err) => Err(err),
     };
     if let Err(err) = &result {
@@ -925,11 +961,11 @@ pub async fn refresh(config: &Config, ledger: &Ledger, accept: bool) -> Result<R
     result
 }
 
-fn adopt(text: &str, config: &Config, ledger: &Ledger, accept: bool) -> Result<Refreshed> {
+fn adopt(text: &str, config: &Config, ledger: &Ledger, by: By) -> Result<Refreshed> {
     // Another process can save a list at the same time, such as one that a person accepted.
     for _ in 0..10 {
         let saved = ledger.price_state()?.list;
-        let (new, refreshed) = merge(text, saved.as_deref(), config, accept)?;
+        let (new, refreshed) = merge(text, saved.as_deref(), config, by)?;
         if ledger.save_prices(
             &serde_json::to_string(&new)?,
             &new.published,
@@ -942,12 +978,8 @@ fn adopt(text: &str, config: &Config, ledger: &Ledger, accept: bool) -> Result<R
 }
 
 /// Checks a new list against the saved one and combines them.
-fn merge(
-    text: &str,
-    saved: Option<&str>,
-    config: &Config,
-    accept: bool,
-) -> Result<(List, Refreshed)> {
+fn merge(text: &str, saved: Option<&str>, config: &Config, by: By) -> Result<(List, Refreshed)> {
+    let accept = by == By::Person { accept: true };
     let new = List::parse(text)?;
     let current = List::newest(saved, Some(config));
     ensure!(
@@ -986,19 +1018,26 @@ fn merge(
     };
     current.hold_routes(&new, config, &mut moves);
     let mut accepted = BTreeMap::new();
-    let new = if accept {
-        // Only what was shown before. A change that is new in this list waits like any other.
-        accepted = current.seen(&new);
+    if accept {
+        // A change that is new in this list waits like any other.
+        accepted = current.seen(&new, config);
         moves.retain(|moved| !accepted.contains_key(&(moved.provider.clone(), moved.id.clone())));
-        new.accepting()
-    } else {
-        new
-    };
-    let new = new.holding(&current, &moves);
+    }
+    let mut new = new.accepting(&accepted).holding(&current, &moves);
+    let waiting = new.waiting().map(|(_, _, change)| change).collect();
+    if by != By::Gateway {
+        let models = new
+            .providers
+            .values_mut()
+            .flat_map(|list| list.models.values_mut());
+        for waiting in models.filter_map(|model| model.waiting.as_mut()) {
+            waiting.shown = true;
+        }
+    }
     let refreshed = Refreshed {
         published: new.published.clone(),
         accepted: accepted.into_values().collect(),
-        waiting: moves.into_iter().map(|moved| moved.shown).collect(),
+        waiting,
     };
     Ok((new, refreshed))
 }

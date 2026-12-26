@@ -48,7 +48,7 @@ const providers: [id: string, name: string, note?: string][] = [
   ["bedrock", "Claude on Bedrock", "Plain names are for global inference profiles, and :regional for every other region or profile. GovCloud isn't covered."],
   ["vertex", "Vertex", "Plain names are for the global endpoint, and :regional for every other location."],
   ["groq", "Groq"],
-  ["openrouter", "OpenRouter", "OpenRouter can send a request to a host that charges more than the listed price."],
+  ["openrouter", "OpenRouter", "The gateway tells OpenRouter to skip hosts that charge more than the listed price."],
 ];
 
 const title = "LLM API prices for 7 providers, checked daily";

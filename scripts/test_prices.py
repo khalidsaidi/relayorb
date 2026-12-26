@@ -128,6 +128,28 @@ class PriceScript(unittest.TestCase):
         timeline = prices.gemini_timeline(starts, "2027-01-12", "2027-01-12")
         self.assertEqual([day for day, _ in timeline], ["", "2027-01-12"])
 
+    def test_an_azure_promotion_ends_at_the_price_of_openai(self):
+        always, promotion = ("2026-01-01", "9999-12-31"), ("2026-09-01", "2026-12-31")
+        meters = {
+            ("m", "global", "short"): {"input": [(*promotion, 400)], "output": [(*promotion, 2000)]},
+            ("m", "zone", "short"): {"input": [(*promotion, 440)], "output": [(*promotion, 2200)]},
+            ("n", "global", "short"): {
+                "input": [("2026-01-01", "2026-12-31", 5), ("2027-01-01", "9999-12-31", 3)],
+                "output": [(*always, 9)],
+            },
+        }
+        official = {"m": {"prices": {"input_micros_per_million": 500, "output_micros_per_million": 3000}}}
+
+        def rates(name, area, today="2026-12-26"):
+            timeline = prices.azure_timeline(meters, name, area, official, today)
+            return [(first, *list(table.values())[:2]) for first, table in timeline]
+
+        self.assertEqual(rates("m", "global"), [("2026-12-26", 400, 2000), ("2027-01-01", 500, 3000)])
+        self.assertEqual(rates("m", "zone"), [("2026-12-26", 440, 2200), ("2027-01-01", 550, 3300)])
+        # Azure's own next price counts when there is one.
+        self.assertEqual(rates("n", "global"), [("2026-12-26", 5, 9), ("2027-01-01", 3, 9)])
+        self.assertEqual(rates("m", "global", "2027-01-01"), [])
+
     def test_openrouter_models_one_price_cannot_describe_are_left_out(self):
         def listed(name, **pricing):
             return {

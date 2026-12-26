@@ -1,7 +1,7 @@
 {
  "format": 1,
- "published": "2026-12-26T02:13:42Z",
- "revised": "2026-12-26T02:13:42Z",
+ "published": "2026-12-26T03:12:41Z",
+ "revised": "2026-12-26T03:12:41Z",
  "providers": {
   "openai": {
    "source": "https://developers.openai.com/api/docs/pricing",
@@ -658,7 +658,7 @@
   },
   "azure": {
    "source": "https://azure.microsoft.com/en-us/pricing/details/azure-openai/",
-   "checked": "2026-12-25",
+   "checked": "2026-12-26",
    "models": {
     "gpt-4.1": {
      "context_tokens": 1047576,
@@ -1328,7 +1328,27 @@
        "cache_write_micros_per_million": 10000000,
        "cache_write_1h_micros_per_million": 20000000
       }
-     }
+     },
+     "changes": [
+      {
+       "from": "2027-01-01",
+       "prices": {
+        "input_micros_per_million": 5000000,
+        "output_micros_per_million": 30000000,
+        "cache_read_micros_per_million": 500000,
+        "cache_write_micros_per_million": 6250000,
+        "cache_write_1h_micros_per_million": 10000000,
+        "long_context": {
+         "above_input_tokens": 272000,
+         "input_micros_per_million": 10000000,
+         "output_micros_per_million": 45000000,
+         "cache_read_micros_per_million": 1000000,
+         "cache_write_micros_per_million": 12500000,
+         "cache_write_1h_micros_per_million": 20000000
+        }
+       }
+      }
+     ]
     },
     "gpt-5.6-sol:data-zone-eu": {
      "context_tokens": 1050000,
@@ -1347,7 +1367,27 @@
        "cache_write_micros_per_million": 11000000,
        "cache_write_1h_micros_per_million": 24000000
       }
-     }
+     },
+     "changes": [
+      {
+       "from": "2027-01-01",
+       "prices": {
+        "input_micros_per_million": 5500000,
+        "output_micros_per_million": 33000000,
+        "cache_read_micros_per_million": 550000,
+        "cache_write_micros_per_million": 6875000,
+        "cache_write_1h_micros_per_million": 12000000,
+        "long_context": {
+         "above_input_tokens": 272000,
+         "input_micros_per_million": 11000000,
+         "output_micros_per_million": 49500000,
+         "cache_read_micros_per_million": 1100000,
+         "cache_write_micros_per_million": 13750000,
+         "cache_write_1h_micros_per_million": 24000000
+        }
+       }
+      }
+     ]
     },
     "gpt-5.6-sol:data-zone-us": {
      "context_tokens": 1050000,
@@ -1366,7 +1406,27 @@
        "cache_write_micros_per_million": 11000000,
        "cache_write_1h_micros_per_million": 22000000
       }
-     }
+     },
+     "changes": [
+      {
+       "from": "2027-01-01",
+       "prices": {
+        "input_micros_per_million": 5500000,
+        "output_micros_per_million": 33000000,
+        "cache_read_micros_per_million": 550000,
+        "cache_write_micros_per_million": 6875000,
+        "cache_write_1h_micros_per_million": 11000000,
+        "long_context": {
+         "above_input_tokens": 272000,
+         "input_micros_per_million": 11000000,
+         "output_micros_per_million": 49500000,
+         "cache_read_micros_per_million": 1100000,
+         "cache_write_micros_per_million": 13750000,
+         "cache_write_1h_micros_per_million": 22000000
+        }
+       }
+      }
+     ]
     },
     "gpt-5.6-terra": {
      "context_tokens": 1050000,
@@ -2351,7 +2411,7 @@
   },
   "vertex": {
    "source": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
-   "checked": "2026-12-25",
+   "checked": "2026-12-26",
    "models": {
     "claude-fable-5": {
      "context_tokens": 1000000,
@@ -2989,7 +3049,7 @@
     },
     "gemini-4-argon": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 4000000,
       "output_micros_per_million": 20000000,
@@ -2998,7 +3058,7 @@
     },
     "gemini-4-argon:regional": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 4400000,
       "output_micros_per_million": 22000000,
@@ -3007,7 +3067,7 @@
     },
     "gemini-4-carbon": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 4000000,
       "output_micros_per_million": 20000000,
@@ -3016,7 +3076,7 @@
     },
     "gemini-4-carbon:regional": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 4400000,
       "output_micros_per_million": 22000000,
@@ -3025,7 +3085,7 @@
     },
     "gemini-4-hydrogen": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 1500000,
       "output_micros_per_million": 7500000,
@@ -3045,7 +3105,7 @@
     },
     "gemini-4-hydrogen:regional": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 1650000,
       "output_micros_per_million": 8250000,
@@ -3065,7 +3125,7 @@
     },
     "gemini-4-neon": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 3000000,
       "output_micros_per_million": 15000000,
@@ -3085,7 +3145,7 @@
     },
     "gemini-4-neon:regional": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 3300000,
       "output_micros_per_million": 16500000,
@@ -3105,7 +3165,7 @@
     },
     "gemini-helium": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 1500000,
       "output_micros_per_million": 7500000,
@@ -3125,7 +3185,7 @@
     },
     "gemini-helium:regional": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 1650000,
       "output_micros_per_million": 8250000,
@@ -3797,9 +3857,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 45000,
-      "output_micros_per_million": 250000,
-      "cache_read_micros_per_million": 2500
+      "input_micros_per_million": 40000,
+      "output_micros_per_million": 300000,
+      "cache_read_micros_per_million": 11100
      }
     },
     "deepseek/deepseek-v4.1-flash-1017:tee": {

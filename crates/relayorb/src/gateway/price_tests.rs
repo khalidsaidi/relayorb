@@ -1027,9 +1027,12 @@ async fn a_running_route_that_no_longer_works_still_gets_new_prices() {
     let was = model["prices"]["input_micros_per_million"]
         .as_i64()
         .unwrap();
+    let context = model["context_tokens"].as_u64().unwrap();
     let id = id.clone();
     let server = ListServer::start(published(|list| {
-        let prices = &mut list["providers"]["anthropic"]["models"][&id]["prices"];
+        let model = &mut list["providers"]["anthropic"]["models"][&id];
+        model["context_tokens"] = json!(context * 2);
+        let prices = &mut model["prices"];
         prices["input_micros_per_million"] = json!(was * 2);
         let prices = prices.as_object_mut().unwrap();
         prices.remove("cache_write_micros_per_million");
@@ -1057,6 +1060,8 @@ async fn a_running_route_that_no_longer_works_still_gets_new_prices() {
     let route = priced.route("luna").unwrap();
     assert!(route.warning.is_some());
     assert_eq!(route.prices.input_micros_per_million, was * 2);
+    // Longer prompts fit the model now, so they have to be reserved for.
+    assert_eq!(u64::from(route.context_tokens), context * 2);
 }
 
 #[test]
@@ -1165,6 +1170,62 @@ fn fields_that_change_the_price_are_refused() {
     assert!(responses(("store", json!(false)), &listed).is_ok());
     let pdf = json!([{"type":"input_file","file_data":"data:application/pdf;base64,AA"}]);
     assert!(responses(("input", json!([{"role":"user","content":pdf}])), &listed).is_err());
+}
+
+#[test]
+fn openrouter_may_not_pick_a_dearer_host() {
+    let list = fixture();
+    let route = |prices: Value| {
+        let route = settings(
+            json!({"provider":"openai","model":"maker/open","prices":prices,
+            "base_url":"https://openrouter.ai/api/v1","context_tokens":1000,
+            "max_output_tokens":100}),
+        );
+        list.resolve(&route, prices::today()).unwrap()
+    };
+    let sent = |api, body: Value, prices| {
+        let mut request = provider::prepare_for(api, body, &route(prices)).unwrap();
+        request.body["provider"].take()
+    };
+    let chat = json!({"model":"x","messages":[{"role":"user","content":"hi"}]});
+    let limit = sent(Api::Chat, chat.clone(), Value::Null);
+    assert_eq!(limit["max_price"]["prompt"], 0.000_601);
+    let responses = json!({"model":"x","input":"hi"});
+    assert_eq!(sent(Api::Responses, responses, Value::Null), limit);
+    let own = json!({"input_micros_per_million":5,"output_micros_per_million":5});
+    assert_eq!(sent(Api::Chat, chat, own), Value::Null);
+}
+
+#[tokio::test]
+async fn accepting_takes_only_what_a_person_was_told_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let server = ListServer::start(published(|list| {
+        for provider in ["groq", "openai"] {
+            let models = list["providers"][provider]["models"]
+                .as_object_mut()
+                .unwrap();
+            for (id, model) in models {
+                if provider == "groq" || *id == self::model() {
+                    model["prices"]["output_micros_per_million"] = json!(9_000_000_000_i64);
+                    if provider == "groq" {
+                        break;
+                    }
+                }
+            }
+        }
+    }))
+    .await;
+    let config = config(dir.path(), &server.url, |_| {});
+    // The gateway names only the change to its own route.
+    prices::refresh_daily(&config, &ledger).await.unwrap();
+    let first = prices::refresh(&config, &ledger, true).await.unwrap();
+    assert!(first.accepted.len() == 1 && first.accepted[0].starts_with("openai"));
+    assert!(first.waiting.len() == 1 && first.waiting[0].starts_with("groq"));
+    // The daily refresh doesn't forget that the other one was named now.
+    prices::refresh_daily(&config, &ledger).await.unwrap();
+    let second = prices::refresh(&config, &ledger, true).await.unwrap();
+    assert!(second.accepted.len() == 1 && second.waiting.is_empty());
 }
 
 #[test]

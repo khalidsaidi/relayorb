@@ -167,7 +167,8 @@ Anything you set on a route wins: \`prices\` in USD micros per million tokens
 (replacing all of the listed ones), \`context_tokens\` or \`max_output_tokens\`. Set
 your own for embeddings, audio, other servers and negotiated rates. A model with no
 known price is refused. On OpenRouter, Groq and Gemini routes with listed prices, send
-images as data URLs, not links. A lower \`max_output_tokens\` makes each request reserve less.
+images as data URLs, not links. OpenRouter is told to skip hosts that charge more than the
+listed price. A lower \`max_output_tokens\` makes each request reserve less.
 
 \`\`\`sh
 ${priceCommands}

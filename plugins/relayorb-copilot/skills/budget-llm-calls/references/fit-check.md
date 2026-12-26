@@ -67,7 +67,9 @@ The list has text prices, so these requests are refused unless the route sets it
 
 On Responses and Messages, a route with a `base_url` and listed prices takes only the fields of
 the official API, and so does every route to OpenRouter. Others are refused with "is not a
-standard field, and this gateway can't tell what it costs". `service_tier` is dropped there.
+standard field, and this gateway can't tell what it costs". `service_tier` is dropped there. On OpenRouter routes with
+listed prices, the gateway sets `provider.max_price`, so OpenRouter answers with an error when no
+host serves the model at the listed price.
 
 ## Reaching the gateway
 

@@ -314,8 +314,9 @@ AZURE_NAME = re.compile(
 )
 
 
-def azure_rates(region):
-    rates = collections.defaultdict(dict)
+def azure_meters(region):
+    """The meters of each price: {(name, area, length): {rate: [(first day, last day, micros)]}}."""
+    meters = collections.defaultdict(lambda: collections.defaultdict(list))
     query = f"serviceName eq 'Foundry Models' and armRegionName eq '{region}' and contains(productName,'Azure OpenAI')"
     url = AZURE + "?" + urllib.parse.urlencode({"$filter": query})
     while url:
@@ -343,15 +344,54 @@ def azure_rates(region):
             )
             length = "long" if (found["length"] or "").startswith("lo") else "short"
             area = "global" if found["area"].startswith("gl") else "zone"
-            slot = rates[(name, area, length)]
-            # Two meters for one rate happen while a price changes over. Keep the higher.
-            slot[rate] = max(value, slot.get(rate, 0))
-    return rates
+            first, last = item["effectiveStartDate"][:10], (item.get("effectiveEndDate") or "9999-12-31")[:10]
+            meters[(name, area, length)][rate].append((first, last, value))
+    return meters
 
 
-def azure():
+def azure_timeline(meters, name, area, official, today):
+    """[(first day, prices)] from today on. When a price ends and Azure lists no other, OpenAI's own
+    price follows, which Azure charges for every model without a promotion."""
+    slots = {(at, length): meters.get((name, at, length), {}) for at in ("global", area) for length in ("short", "long")}
+    ends = [meter for slot in slots.values() for all_of in slot.values() for meter in all_of]
+    after = lambda last: (datetime.date.fromisoformat(last) + datetime.timedelta(days=1)).isoformat()
+    days = {today} | {first for first, _, _ in ends} | {after(last) for _, last, _ in ends if last < "9999"}
+
+    def rate(at, length, name_of, first):
+        # Two meters for one rate happen while a price changes over. The higher one counts.
+        return max((value for start, end, value in slots[(at, length)].get(name_of, []) if start <= first <= end), default=None)
+
+    timeline = []
+    for first in sorted(day for day in days if day >= today):
+        tables = []
+        for length in ("short", "long"):
+            table = {}
+            for name_of in slots[(area, length)]:
+                value, before = rate(area, length, name_of, first), rate(area, length, name_of, today)
+                if value is None and before is not None:
+                    need(name in official, f"Azure's price for {name} ends, and OpenAI has none")
+                    own = official[name]["prices"]
+                    own = (own.get("long_context") or own) if length == "long" else own
+                    listed = own.get(f"{name_of}_micros_per_million", 0)
+                    # Data zones cost more than the global price by a fixed share.
+                    share = Decimal(before) / (rate("global", length, name_of, today) or before)
+                    value = max(before, round(listed * share))
+                if value is not None:
+                    table[name_of] = value
+            tables.append(table)
+        short, long = tables
+        if not {"input", "output"} <= short.keys() or (long and not {"input", "output"} <= long.keys()):
+            continue
+        table = prices(short, long, 272_000)
+        if not timeline or timeline[-1][1] != table:
+            timeline.append((first, table))
+    return timeline
+
+
+def azure(today):
     # A data zone costs more in the EU than in the US. Global prices are the same everywhere.
-    united_states, europe = azure_rates("eastus2"), azure_rates("swedencentral")
+    united_states, europe = azure_meters("eastus2"), azure_meters("swedencentral")
+    official, _ = openai()
     names = sorted({name for name, _, _ in united_states})
     need(len(names) >= 5, "Azure's meter names changed")
     limits = dict(zip(names, ThreadPoolExecutor(8).map(openai_limits, names)))
@@ -359,15 +399,15 @@ def azure():
     for name in names:
         if not limits[name]:
             continue
-        for suffix, rates, area in [
+        for suffix, meters, area in [
             ("", united_states, "global"),
             (":data-zone-us", united_states, "zone"),
             (":data-zone-eu", europe, "zone"),
         ]:
-            short, long = rates.get((name, area, "short"), {}), rates.get((name, area, "long"), {})
-            if not {"input", "output"} <= short.keys() or (long and not {"input", "output"} <= long.keys()):
-                continue
-            models[name + suffix] = model(*limits[name][:2], prices(short, long, 272_000))
+            timeline = azure_timeline(meters, name, area, official, today)
+            if timeline and timeline[0][0] == today:
+                changes = [{"from": first, "prices": table} for first, table in timeline[1:]]
+                models[name + suffix] = model(*limits[name][:2], timeline[0][1], changes)
     return models, []
 
 
@@ -487,7 +527,11 @@ def gemini_page(name):
     output = re.search(r"\|Maximum output tokens\|([0-9,]+)", text)
     if not (found and context and output):
         return None
-    return found[1], number(context[1]), number(output[1])
+    # Longer answers of newer models take several requests in Google's own API. One chat response
+    # ends at this limit.
+    response = re.search(r"segment generates up to ([0-9,]+) output tokens", text.replace("|", " "))
+    most = number(response[1]) if response else 65_536
+    return found[1], number(context[1]), min(number(output[1]), most)
 
 
 def gemini_timeline(starts, write_day, today):
@@ -689,7 +733,7 @@ def openrouter():
 def collect(today):
     """Reads every source. Returns the providers that could be read and the errors of the rest."""
     readers = {
-        "openai": openai, "anthropic": anthropic, "azure": azure, "bedrock": bedrock,
+        "openai": openai, "anthropic": anthropic, "azure": lambda: azure(today), "bedrock": bedrock,
         "vertex": lambda: vertex(today), "groq": groq, "openrouter": openrouter,
     }
     found, errors = {}, {}

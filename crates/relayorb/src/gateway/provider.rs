@@ -275,13 +275,24 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
             }
         );
     }
-    match api {
+    let mut request = match api {
         Api::Search => prepare_search(body, route),
         Api::Chat => prepare(body, route),
         Api::Responses => prepare_responses(body, route),
         Api::Embeddings => prepare_embeddings(body, route),
         Api::Messages => prepare_messages(body, route),
+    }?;
+    if route.listing.is_some() && route.on_openrouter() {
+        // Hosts of one model can charge different prices. This skips the ones above the listed
+        // price. The extra millionth of a dollar covers rounding.
+        let dollars = |micros: i64| (micros + 1) as f64 / 1_000_000.0;
+        request.body["provider"] = json!({"max_price": {
+            "prompt": dollars(route.prices.input_micros_per_million),
+            "completion": dollars(route.prices.output_micros_per_million),
+            "request": 0,
+        }});
     }
+    Ok(request)
 }
 
 /// Fields of the OpenAI Responses API.

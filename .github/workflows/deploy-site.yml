@@ -35,6 +35,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Not the commit of an old run that is started again, which would publish old prices.
+          ref: main
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2
