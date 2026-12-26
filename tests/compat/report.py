@@ -77,6 +77,7 @@ GATEWAY_TESTS = [
     ("Killed with requests in flight", "the restarted gateway counted all of them against the budget", "pass"),
     ("Upgrade from v0.5 and v0.6", "opened their configurations and ledgers, and the old versions could open them again", "pass"),
     ("Single sign-on", "a real Keycloak server in a browser: a verified user got the right role, team and budget, and leaving the group ended the team, and an unknown domain, an unverified address and a removed user were refused", "pass"),
+    ("RelayOrb 1.0.1", "the 16 budget tests, sign-on with Keycloak, and requests to OpenAI, Anthropic and Groq, one of them from Claude Code, again after its fixes", "pass"),
     ("Logging", "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver", "pass"),
     ("Datadog and Slack", "no account was available. Automated tests use stand-ins built from their documentation", "not live tested"),
     ("Claude on Vertex", "the test project had no quota for it", "not live tested"),
