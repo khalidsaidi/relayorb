@@ -76,15 +76,19 @@ async fn chat(State(state): State<Arc<Provider>>, Json(body): Json<Value>) -> Re
                 tokio::time::sleep(Duration::from_millis(delay / CHUNKS)).await;
             }
             let last = index == CHUNKS;
-            // A stream that is closed early costs only what was generated until then.
+            // A stream that is closed early costs only what was generated until then. The text is as
+            // long as what it costs, because gateways estimate the cost from it.
+            let part = match last {
+                true => 0,
+                false => output * (index + 1) / CHUNKS - output * index / CHUNKS,
+            };
             if !last {
-                let part = output * (index + 1) / CHUNKS - output * index / CHUNKS;
                 state.billed.fetch_add(part * OUTPUT_PRICE, Relaxed);
             }
             let mut chunk = json!({
                 "id": "chatcmpl-bench", "object": "chat.completion.chunk", "created": 1_760_000_000,
                 "model": model,
-                "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok ok "},
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok ".repeat(part as usize)},
                     "finish_reason": if last { json!("length") } else { Value::Null }}],
             });
             if !last {
