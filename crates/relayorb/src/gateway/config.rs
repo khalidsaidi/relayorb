@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, env, fs, net::SocketAddr, path::Path, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    net::SocketAddr,
+    path::Path,
+    sync::{PoisonError, RwLock},
+};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -1713,7 +1719,7 @@ impl Config {
 }
 
 /// Variables from the file next to the config, such as `relayorb.env` for `relayorb.json`.
-static FROM_FILE: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+static FROM_FILE: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
 
 pub fn load_variables(config: &Path) -> Result<()> {
     let path = config.with_extension("env");
@@ -1721,7 +1727,8 @@ pub fn load_variables(config: &Path) -> Result<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         text => text.with_context(|| format!("read {}", path.display()))?,
     };
-    let _ = FROM_FILE.set(parse_variables(&text).with_context(|| path.display().to_string())?);
+    let variables = parse_variables(&text).with_context(|| path.display().to_string())?;
+    *FROM_FILE.write().unwrap_or_else(PoisonError::into_inner) = variables;
     Ok(())
 }
 
@@ -1749,7 +1756,10 @@ pub fn parse_variables(text: &str) -> Result<BTreeMap<String, String>> {
 pub fn variable(name: &str) -> Option<String> {
     env::var(name)
         .ok()
-        .or_else(|| FROM_FILE.get()?.get(name).cloned())
+        .or_else(|| {
+            let file = FROM_FILE.read().unwrap_or_else(PoisonError::into_inner);
+            file.get(name).cloned()
+        })
         .filter(|value| !value.is_empty())
 }
 

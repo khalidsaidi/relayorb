@@ -519,6 +519,8 @@ pub async fn count_tokens(
     client: &HeaderMap,
 ) -> Option<(StatusCode, Bytes)> {
     provider::target_messages(&mut body, route).ok()?;
+    // Other providers' reasoning, which Anthropic would refuse.
+    translate::remove_sealed(&mut body);
     let url = format!(
         "{}/count_tokens",
         endpoint(state, route, Api::Messages, false)

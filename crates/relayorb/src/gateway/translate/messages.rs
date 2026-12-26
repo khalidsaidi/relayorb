@@ -37,6 +37,19 @@ pub fn to_chat(body: &Value, route: &Route) -> Result<(Value, Translation)> {
             server_tool = server_tool.or(tool["type"].as_str());
         }
     }
+    let searches = |tool: &Value| {
+        let kind = tool["type"].as_str();
+        kind.is_some_and(|kind| kind.starts_with("tool_search_"))
+    };
+    if body["tools"]
+        .as_array()
+        .is_some_and(|tools| tools.iter().any(searches))
+    {
+        // Anthropic would run the search. Without it, the model gets all the tools at once.
+        for tool in std::mem::take(&mut request.deferred) {
+            request.offer(tool);
+        }
+    }
     request.system(&body["system"])?;
     for message in messages {
         request.message(message)?;

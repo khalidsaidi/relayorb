@@ -1,4 +1,4 @@
-//! RelayOrb: a flight recorder for AI agents.
+//! RelayOrb: an LLM gateway with budgets that hold, and a recorder for MCP servers.
 //!
 //! Wrap any stdio MCP server to record every message between an agent and its tools,
 //! then inspect, replay, or regression-check those sessions.
@@ -23,7 +23,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "relayorb",
     version,
-    about = "Local LLM gateway and MCP flight recorder.",
+    about = "LLM gateway with budgets that hold, and a recorder for MCP servers.",
     after_help = "Example (MCP client config):\n  \"command\": \"relayorb\",\n  \"args\": [\"record\", \"--name\", \"fs\", \"--\", \"npx\", \"-y\", \"@modelcontextprotocol/server-filesystem\", \"/tmp\"]"
 )]
 struct Cli {
@@ -236,5 +236,15 @@ async fn run(cli: Cli) -> Result<i32> {
             println!("deleted session {}", &id[..8.min(id.len())]);
             Ok(0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_command_line_is_well_defined() {
+        super::Cli::command().debug_assert();
     }
 }

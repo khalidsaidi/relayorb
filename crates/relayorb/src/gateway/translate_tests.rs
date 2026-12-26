@@ -94,6 +94,17 @@ pub fn upstream(path: &str, body: &Value) -> Option<Response> {
             ],
             "",
         ),
+        "nameless" => {
+            let mut calls = calls();
+            for call in calls.as_array_mut().into_iter().flatten() {
+                call["id"] = json!("");
+            }
+            Json(
+                json!({"model":"real","usage":usage,"choices":[{"finish_reason":"tool_calls",
+                "message":{"role":"assistant","content":null,"tool_calls":calls}}]}),
+            )
+            .into_response()
+        }
         "cut" => events(vec![chunk(json!({"content":"par"}))], ""),
         "full" => {
             let text = "maximum context length is 10 tokens";
@@ -734,6 +745,9 @@ fn reasoning_effort_is_what_each_model_takes() {
         ("openai", "gpt-6-luna", Some("max"), Some("xhigh")),
         ("openai", "gpt-5.1", Some("xhigh"), Some("high")),
         ("openai", "gpt-4o-mini", Some("high"), None),
+        ("openai", "gpt-5-pro", None, None),
+        ("openai", "gpt-5-pro", Some("max"), Some("high")),
+        ("openai", "gpt-5-chat-latest", Some("high"), None),
         ("groq", "openai/gpt-oss-120b", Some("xhigh"), Some("high")),
         ("groq", "qwen/qwen3.8-27b", Some("high"), None),
         ("gemini", "gemini-3.5-flash-lite", Some("max"), Some("high")),
@@ -787,4 +801,45 @@ fn forged_reasoning_brings_nothing_but_reasoning() {
         {"role":"user","content":"go"}]});
     let request = translate::prepare(Api::Messages, &body, &route).unwrap();
     assert!(!request.body.to_string().contains("code_interpreter"));
+}
+
+#[tokio::test]
+async fn calls_without_ids_stay_apart() {
+    let gateway = Harness::start(plenty(), &[("m", "friendli", "nameless", json!({}))]).await;
+    let response = post(&gateway, "messages", &ask("m", false)).await;
+    let answer: Value = response.json().await.unwrap();
+    let cities: Vec<&Value> = answer["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|block| &block["input"]["city"])
+        .collect();
+    assert_eq!(cities, ["Paris", "Rome"], "{answer}");
+}
+
+#[test]
+fn anthropics_tool_search_gives_way_to_all_the_tools() {
+    let tool = json!({"name":"weather","input_schema":{"type":"object"},"defer_loading":true});
+    let mut body = json!({"model":"m","max_tokens":20,"tools":[tool],
+        "messages":[{"role":"user","content":"hi"}]});
+    let route = route(json!({"provider":"gemini","model":"gemini-3.5-flash-lite"}));
+    let tools = |body: &Value| {
+        let sent = translate::prepare(Api::Messages, body, &route).unwrap();
+        sent.body["tools"].as_array().map_or(0, Vec::len)
+    };
+    assert_eq!(tools(&body), 0);
+    let search = json!({"type":"tool_search_tool_regex_20251119","name":"tool_search"});
+    body["tools"].as_array_mut().unwrap().push(search);
+    assert_eq!(tools(&body), 1);
+}
+
+#[test]
+fn only_openais_models_on_azure_use_the_responses_api() {
+    let azure = |model: &str| {
+        let route = route(json!({"provider":"azure","model":model,"price_as":null,
+            "base_url":"https://x.openai.azure.com"}));
+        translate::is_openai(&route)
+    };
+    assert!(azure("chat-prod") && azure("gpt-6-luna"));
+    assert!(!azure("Mistral-Large-3") && !azure("Llama-4-Maverick"));
 }

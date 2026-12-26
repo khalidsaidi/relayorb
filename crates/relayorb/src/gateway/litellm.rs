@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 
 use super::{
     config::{includes, App, Config, Limits},
-    db::{args, Db},
+    db::{args, postgres_url, Db},
     ledger::Ledger,
     live,
     manage::TERMINAL,
@@ -651,9 +651,10 @@ impl<'a> Converter<'a> {
                 };
                 let mut prices = rates(input, output, read, write);
                 // `input_cost_per_token_above_200k_tokens` and the like.
-                let above = source.keys().find_map(|name| {
+                let above = source.iter().find_map(|(name, value)| {
                     let size = name.strip_prefix("input_cost_per_token_above_")?;
-                    size.strip_suffix("k_tokens")?.parse::<u32>().ok()
+                    let size = size.strip_suffix("k_tokens")?.parse::<u32>().ok()?;
+                    (!value.is_null() && output.is_some()).then_some(size)
                 });
                 if let Some(above) = above {
                     let mut long =
@@ -1342,6 +1343,8 @@ struct ImportedKey {
     app: App,
     expires_ms: Option<i64>,
     spent: i64,
+    /// It's in the ledger already with other settings, which stay.
+    keep: bool,
 }
 
 struct PeopleConverter<'a> {
@@ -1647,6 +1650,7 @@ impl PeopleConverter<'_> {
                 app,
                 expires_ms,
                 spent: micros(number(&mut row, "spend").unwrap_or_default()),
+                keep: false,
             });
         }
         if tables.member_budgets > 0 {
@@ -1730,22 +1734,44 @@ fn fit(
     replace: bool,
     notes: &mut Notes,
 ) -> Result<()> {
-    let keys: BTreeMap<[u8; 32], String> = ledger.read(|db: &mut Db| {
-        db.query("SELECT digest, name FROM gateway_keys", args![])?
-            .iter()
-            .map(|row| {
-                let digest: Vec<u8> = row.get(0)?;
-                let digest = digest.try_into().ok().context("a damaged key")?;
-                Ok((digest, row.get(1)?))
-            })
-            .collect()
+    /// A key that the ledger has.
+    struct Existing {
+        name: String,
+        settings: (String, Option<i64>),
+        works: bool,
+    }
+    let keys: BTreeMap<[u8; 32], Existing> = ledger.read(|db: &mut Db| {
+        db.query(
+            "SELECT digest, name, settings, expires_ms, revoked_ms FROM gateway_keys",
+            args![],
+        )?
+        .iter()
+        .map(|row| {
+            let digest: Vec<u8> = row.get(0)?;
+            let key = Existing {
+                name: row.get(1)?,
+                settings: (row.get(2)?, row.get(3)?),
+                works: row.get::<Option<i64>>(4)?.is_none(),
+            };
+            Ok((digest.try_into().ok().context("a damaged key")?, key))
+        })
+        .collect()
     })?;
-    let mut taken: BTreeSet<String> = keys.values().cloned().collect();
+    let mut taken: BTreeSet<String> = keys.values().map(|key| key.name.clone()).collect();
     taken.extend(people.keys.iter().map(|key| key.name.clone()));
     for key in &mut people.keys {
-        if let Some(name) = keys.get(&key.digest) {
-            key.name.clone_from(name);
-        } else if keys.values().any(|name| *name == key.name) {
+        if let Some(existing) = keys.get(&key.digest) {
+            key.name.clone_from(&existing.name);
+            let now = (serde_json::to_string(&key.app)?, key.expires_ms);
+            if !replace && existing.settings != now {
+                key.keep = true;
+                notes.add(
+                    "keys that are here already with other limits",
+                    &existing.name,
+                    "stay as they are here; --replace gives them LiteLLM's",
+                );
+            }
+        } else if keys.values().any(|other| other.name == key.name) {
             let name = unused(key.name.clone(), &mut taken);
             let note = format!("exists here already, so LiteLLM's became {name}");
             notes.add("a key's name", &key.name, note);
@@ -1765,7 +1791,7 @@ fn fit(
         .map(|row| Ok(serde_json::from_str(&row.get::<String>(0)?)?))
         .collect()
     })?;
-    for (_, name) in keys.iter().filter(|(digest, _)| !known(digest)) {
+    for (_, Existing { name, .. }) in keys.iter().filter(|(digest, _)| !known(digest)) {
         if earlier.iter().any(|import| {
             let names = import["names"].as_array();
             names.is_some_and(|names| names.iter().any(|other| other == name))
@@ -1777,9 +1803,19 @@ fn fit(
             );
         }
     }
+    let stopped = people.stopped.iter().filter_map(|digest| keys.get(digest));
+    for key in stopped.filter(|key| key.works) {
+        let note = if replace {
+            "are revoked here too"
+        } else {
+            "still work here; --replace revokes them too"
+        };
+        notes.add("keys that LiteLLM stopped", &key.name, note);
+    }
     if replace {
         return Ok(());
     }
+    people.stopped.clear();
     let here: BTreeMap<(String, String), String> = ledger.read(|db: &mut Db| {
         db.query("SELECT kind, name, settings FROM gateway_groups", args![])?
             .iter()
@@ -1846,13 +1882,15 @@ fn save(ledger: &Ledger, people: People, limits: Option<Limits>) -> Result<()> {
         let mut in_teams: BTreeMap<&String, i64> = BTreeMap::new();
         let mut in_users: BTreeMap<&String, i64> = BTreeMap::new();
         for key in &people.keys {
-            db.execute(
-                "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms)
-                 VALUES (?1,?2,?3,?4,?5) ON CONFLICT (digest) DO UPDATE
-                 SET settings=excluded.settings, expires_ms=excluded.expires_ms",
-                args![&key.name, &key.digest, serde_json::to_string(&key.app)?, now, key.expires_ms],
-            )
-            .with_context(|| format!("another key is already named {}", key.name))?;
+            if !key.keep {
+                db.execute(
+                    "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms)
+                     VALUES (?1,?2,?3,?4,?5) ON CONFLICT (digest) DO UPDATE
+                     SET settings=excluded.settings, expires_ms=excluded.expires_ms",
+                    args![&key.name, &key.digest, serde_json::to_string(&key.app)?, now, key.expires_ms],
+                )
+                .with_context(|| format!("another key is already named {}", key.name))?;
+            }
             let id = format!("litellm-key-{}", hex::encode(&key.digest[..8]));
             carry(db, &id, &key.name, key.app.team.as_ref(), key.app.user.as_ref(), key.spent)?;
             if let Some(team) = &key.app.team {
@@ -1983,6 +2021,18 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
             .map(|(name, value)| format!("{name}={value}\n"))
             .collect();
         write_file(&secrets_path, &secrets, import.replace, true)?;
+    } else if postgres_url(db).is_some() {
+        eprintln!("A dry run doesn't look at what RelayOrb's PostgreSQL database already has.");
+    } else if db.exists() {
+        let mut limits = Some(converted.limits.clone());
+        let ledger = Ledger::open(db)?;
+        fit(
+            &ledger,
+            &mut people,
+            &mut limits,
+            import.replace,
+            &mut notes,
+        )?;
     }
     let count = |number, thing| format!("{number} {thing}{}", if number == 1 { "" } else { "s" });
     let verb = if import.dry_run {
@@ -2258,8 +2308,18 @@ mod tests {
         assert_ne!(works("sk-1").unwrap().name, works("sk-2").unwrap().name);
         let refused = import(&ledger, json!([]), 99, false).err().unwrap();
         assert!(refused.to_string().contains("team growth"), "{refused}");
-        // Blocked in LiteLLM since the last import.
+        // Changed here since, or blocked in LiteLLM.
+        let raised = json!([named("sk-1", json!({"rpm_limit":9}))]);
+        let notes = import(&ledger, raised.clone(), 10, false).unwrap();
+        let known = "keys that are here already with other limits";
+        assert!(notes.open.contains_key(known));
+        assert_eq!(works("sk-1").unwrap().app.requests_per_minute, None);
+        import(&ledger, raised, 10, true).unwrap();
+        assert_eq!(works("sk-1").unwrap().app.requests_per_minute, Some(9));
         let blocked = json!([named("sk-1", json!({"blocked":true}))]);
+        let notes = import(&ledger, blocked.clone(), 10, false).unwrap();
+        assert!(works("sk-1").is_some());
+        assert!(notes.open.contains_key("keys that LiteLLM stopped"));
         let notes = import(&ledger, blocked, 99, true).unwrap();
         assert!(works("sk-1").is_none() && works("sk-2").is_some());
         assert!(notes

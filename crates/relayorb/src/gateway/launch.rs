@@ -118,22 +118,21 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
                 "relayorb claude needs --settings for itself, to send everything through the \
                  gateway. Put yours in .claude/settings.local.json"
             );
-            Some(Settings::write(
-                &path,
-                &claude_variables(address, &key, &models),
-            )?)
+            let folder = start::usual_config().with_file_name("sessions");
+            let variables = claude_variables(address, &key, &models);
+            Some(Settings::write(&folder, &variables)?)
         }
         Tool::Codex => None,
     };
-    let status = command(
+    let status = wait(command(
         tool,
         settings.as_ref(),
         address,
         &key,
         &models,
         &launch.args,
-    )
-    .status();
+    ))
+    .await;
     drop(settings);
     let status = match status {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => bail!(
@@ -147,6 +146,40 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
         eprintln!("{line}");
     }
     Ok(status.code().unwrap_or(1))
+}
+
+/// Waits for the tool. This process outlives a Ctrl-C or a closed terminal, so that it can clean
+/// up. The tool gets those signals too.
+async fn wait(command: Command) -> std::io::Result<std::process::ExitStatus> {
+    let mut child = tokio::process::Command::from(command).spawn()?;
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut hang_up = signal(SignalKind::hangup())?;
+        loop {
+            tokio::select! {
+                status = child.wait() => return status,
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => break,
+                _ = hang_up.recv() => break,
+            }
+        }
+        let time = std::time::Duration::from_secs(3);
+        if let Ok(status) = tokio::time::timeout(time, child.wait()).await {
+            return status;
+        }
+        child.start_kill()?;
+        child.wait().await
+    }
+    #[cfg(not(unix))]
+    loop {
+        tokio::select! {
+            status = child.wait() => return status,
+            _ = tokio::signal::ctrl_c() => {}
+        }
+    }
 }
 
 /// The tool's key: the one it had, or a new one.
@@ -205,13 +238,33 @@ const OTHER_WAYS: [&str; 7] = [
     "CLAUDE_CODE_USE_VERTEX",
 ];
 
+const MODEL_SETTINGS: [&str; 7] = [
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+];
+
 /// What a user's own Claude Code settings say about servers and keys wins over the environment,
 /// and only a file named on the command line wins over those. It's gone when the tool ends.
 struct Settings(PathBuf);
 
 impl Settings {
-    fn write(config: &Path, variables: &BTreeMap<String, String>) -> Result<Self> {
-        let path = config.with_extension(format!("claude-{}.json", std::process::id()));
+    fn write(folder: &Path, variables: &BTreeMap<String, String>) -> Result<Self> {
+        // It holds a key, so it doesn't go next to a config that may be in a project.
+        std::fs::create_dir_all(folder)?;
+        for old in std::fs::read_dir(folder)?.flatten() {
+            // Left by a process that was killed.
+            let changed = old.metadata().and_then(|data| data.modified());
+            let age = changed.ok().and_then(|time| time.elapsed().ok());
+            if age.is_some_and(|age| age.as_secs() > 7 * 86_400) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        let path = folder.join(format!("claude-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -255,6 +308,9 @@ fn claude_variables(address: SocketAddr, key: &str, models: &Models) -> BTreeMap
         set("ANTHROPIC_DEFAULT_OPUS_MODEL", lineup.opus.clone());
         set("ANTHROPIC_DEFAULT_SONNET_MODEL", lineup.sonnet.clone());
         set("ANTHROPIC_DEFAULT_HAIKU_MODEL", lineup.haiku.clone());
+    }
+    for name in &models.unknown {
+        set(name, String::new());
     }
     // Claude Code assumes a million tokens for a model it doesn't know, and asks for answers of
     // 32,000.
@@ -360,6 +416,8 @@ struct Models {
     lineup: Option<Lineup>,
     /// Whether the user chose the model.
     chosen: bool,
+    /// Claude Code's own settings that name a model which this gateway doesn't have.
+    unknown: Vec<&'static str>,
     /// The limits of a model that the tool may not know.
     context_tokens: Option<u32>,
     max_output_tokens: Option<u32>,
@@ -403,7 +461,25 @@ impl Models {
         let route = route.filter(|route| {
             !is_known(route) && (!route.is_local() || route.settings().context_tokens.is_some())
         });
+        let is_missing = |name: &&'static str| {
+            let value = start::claude_setting(name).or_else(|| std::env::var(name).ok());
+            value.is_some_and(|model| {
+                // `opus[1m]` asks for a longer context, and `opus` for the newest one.
+                let model = model.split('[').next().unwrap_or_default();
+                let is_alias = [
+                    "best", "default", "fable", "haiku", "opus", "opusplan", "sonnet",
+                ]
+                .contains(&model);
+                !model.is_empty() && !is_alias && config.target(&everything, model).is_none()
+            })
+        };
+        let unknown = if tool == Tool::Claude && lineup.is_none() {
+            MODEL_SETTINGS.into_iter().filter(is_missing).collect()
+        } else {
+            Vec::new()
+        };
         Self {
+            unknown,
             lineup,
             chosen: named.is_some(),
             context_tokens: route.map(|route| route.context_tokens),
@@ -509,7 +585,7 @@ mod tests {
         assert_eq!(set["ANTHROPIC_API_KEY"], "");
         assert_eq!(set["CLAUDE_CODE_USE_FOUNDRY"], "");
         let dir = tempfile::tempdir().unwrap();
-        let settings = Settings::write(&dir.path().join("relayorb.json"), &set).unwrap();
+        let settings = Settings::write(dir.path(), &set).unwrap();
         let none = Models::default();
         let claude = command(Tool::Claude, Some(&settings), address, "rk-1", &none, &args);
         let text = format!("{claude:?}");

@@ -4,8 +4,10 @@
     python3 tests/vs-litellm/run.py [--only relayorb|cluster|litellm] [--part start|speed|budget] [--out results.json]
 
 All gateways get the same CPUs, talk to the same fake provider and use the same prices. `cluster` is
-three RelayOrb gateways that share one PostgreSQL ledger. LiteLLM runs with PostgreSQL, Redis and one worker per CPU, as its production guide says for a single machine. The
-fake provider keeps the bill, so overspending is what a provider would really have charged.
+three RelayOrb gateways that share one PostgreSQL ledger. LiteLLM runs with PostgreSQL, Redis and
+one worker per CPU, as its production guide says for a single machine. The
+fake provider keeps the bill, so overspending is what a provider would really have charged. It stops
+generating, and charging, when its connection closes.
 """
 import argparse
 import json
@@ -87,13 +89,28 @@ class Relayorb:
         remove("relayorb")
         docker("volume", "rm", "-f", "vs-relayorb", check=False)
 
+    def recorded(self, key):
+        """What the gateway thinks this key has spent, in dollars."""
+        name, member = self.names[key], self.containers[1 if len(self.containers) > 1 else 0]
+        db = [] if len(self.containers) > 1 else ["--db", "/data/gateway.db"]
+        out = docker("exec", f"vs-{member}", "relayorb", *db, "gateway", "usage", "--config", "/relayorb.json", "--app", name)
+        line = next(line for line in out.splitlines() if line.startswith(name))
+        return float(line.split("estimated spend $")[1].split()[0])
+
+    names = {}
+
+    def made(self, name, out):
+        key = next((word for word in out.split() if len(word) > 30), None)
+        self.names[key] = name
+        return key
+
     def key(self, dollars):
+        name = "k" + secrets.token_hex(4)
         out = docker(
             "exec", "vs-relayorb", "relayorb", "--db", "/data/gateway.db", "gateway", "key", "create",
-            "k" + secrets.token_hex(4), "--config", "/relayorb.json", "--rpm", 1_000_000, "--budget-usd", dollars,
-            check=False,
+            name, "--config", "/relayorb.json", "--rpm", 1_000_000, "--budget-usd", dollars, check=False,
         )
-        return next((word for word in out.split() if len(word) > 30), None)
+        return self.made(name, out)
 
 
 def start_postgres(database):
@@ -122,11 +139,12 @@ class Cluster(Relayorb):
 
     def key(self, dollars):
         # Any gateway will do, and the first one may have been killed.
+        name = "k" + secrets.token_hex(4)
         out = docker(
-            "exec", "vs-relayorb2", "relayorb", "gateway", "key", "create", "k" + secrets.token_hex(4),
+            "exec", "vs-relayorb2", "relayorb", "gateway", "key", "create", name,
             "--config", "/relayorb.json", "--rpm", 1_000_000, "--budget-usd", dollars, check=False,
         )
-        return next((word for word in out.split() if len(word) > 30), None)
+        return self.made(name, out)
 
 
 class Litellm:
@@ -153,6 +171,11 @@ class Litellm:
     def key(self, dollars):
         status, body = http("http://litellm:4000/key/generate", {"max_budget": dollars, "models": ["bench"]}, MASTER)
         return json.loads(body)["key"] if status == 200 else None
+
+    def recorded(self, key):
+        # It writes spending to the database once a minute.
+        time.sleep(75)
+        return json.loads(http(f"http://litellm:4000/key/info?key={key}", None, MASTER)[1])["info"]["spend"]
 
 
 def answers(gateway, key):
@@ -289,6 +312,8 @@ def test_budget(gateway):
             "unused_percent": round(max(0, budget - total) / budget * 100, 1),
             "statuses": found["statuses"],
         }
+        if "abandon_after_ms" in extra:
+            results[name]["recorded"] = round(gateway.recorded(key), 6)
         show(gateway, name, results[name])
     return results
 

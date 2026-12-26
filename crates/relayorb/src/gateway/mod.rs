@@ -121,7 +121,8 @@ enum Action {
     Usage {
         #[arg(long, default_value = "relayorb.json")]
         config: PathBuf,
-        #[arg(long)]
+        /// Only this key
+        #[arg(long, visible_alias = "key")]
         app: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: u32,
@@ -405,6 +406,7 @@ async fn serve(
 
 /// Everything that `relayorb start` and `relayorb gateway quickstart` take.
 #[derive(Args)]
+#[group(skip)] // The subcommand has the same name, and clap allows a group name once.
 pub struct Start {
     #[command(flatten)]
     address: Address,

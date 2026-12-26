@@ -117,6 +117,20 @@ fn key_files() -> Vec<(PathBuf, BTreeMap<String, String>)> {
     files
 }
 
+/// What the user's Claude Code settings give a variable, in this project or for all of them.
+pub fn claude_setting(name: &str) -> Option<String> {
+    let project = env::current_dir().unwrap_or_default().join(".claude");
+    let files = [
+        project.join("settings.local.json"),
+        project.join("settings.json"),
+        home().join(".claude").join("settings.json"),
+    ];
+    files.iter().find_map(|path| {
+        let settings: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+        Some(settings["env"][name].as_str()?.to_owned())
+    })
+}
+
 /// Where a source sends this provider's requests, if that isn't the provider itself. Its key is
 /// then for that server.
 fn elsewhere(provider: &str, value: impl Fn(&str) -> Option<String>) -> Option<String> {
@@ -125,8 +139,14 @@ fn elsewhere(provider: &str, value: impl Fn(&str) -> Option<String>) -> Option<S
         "anthropic" => &["ANTHROPIC_BASE_URL"],
         _ => &[],
     };
-    let url = names.iter().find_map(|name| value(name))?;
-    let host = reqwest::Url::parse(&url).ok()?.host_str()?.to_owned();
+    let url = names
+        .iter()
+        .find_map(|name| value(name).filter(|url| !url.is_empty()))?;
+    // What isn't a whole address, such as `localhost:4000`, isn't the provider's either.
+    let host = reqwest::Url::parse(&url)
+        .ok()
+        .and_then(|url| Some(url.host_str()?.to_owned()))
+        .unwrap_or(url);
     (providers::hosted_at(&host) != Some(provider)).then_some(host)
 }
 
@@ -148,7 +168,20 @@ fn find_keys() -> Vec<Found> {
         let found = set.or_else(|| {
             files.iter().find_map(|(path, variables)| {
                 let key = variables.get(variable).filter(|key| usable(key))?;
-                let host = elsewhere(provider, |name| variables.get(name).cloned());
+                // Tools read these files on top of each other and of the environment.
+                let is_env = |path: &Path| {
+                    let name = path.file_name().unwrap_or_default();
+                    name.to_string_lossy().starts_with(".env")
+                };
+                let host = elsewhere(provider, |name| {
+                    let own = variables.get(name).cloned();
+                    let beside = || {
+                        let mut others = files.iter().filter(|(other, _)| is_env(other));
+                        others.find_map(|(_, variables)| variables.get(name).cloned())
+                    };
+                    own.or_else(|| is_env(path).then(beside)?)
+                        .or_else(|| config::variable(name))
+                });
                 if !ours(host, &format!("in {}", path.display())) {
                     return None;
                 }
@@ -752,6 +785,8 @@ mod tests {
             Some("llm.corp.example")
         );
         assert_eq!(at("https://eu.api.openai.com/v1"), None);
+        // Without a scheme it isn't a whole address, but it still isn't OpenAI's.
+        assert!(at("localhost:4000").is_some() && at("proxy").is_some());
         assert_eq!(
             elsewhere("groq", |_| Some("https://x.example".into())),
             None

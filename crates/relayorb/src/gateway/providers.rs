@@ -337,13 +337,15 @@ impl Named {
 
 /// The name of any hosted provider, native ones too, that has this host or the one above it.
 pub fn hosted_at(host: &str) -> Option<&'static str> {
-    const NATIVE_HOSTS: [(&str, &str); 7] = [
+    const NATIVE_HOSTS: [(&str, &str); 9] = [
         ("openai.com", "openai"),
         ("anthropic.com", "anthropic"),
         ("claude.com", "anthropic"),
-        ("azure.com", "azure"),
-        ("azure.us", "azure"),
-        ("amazonaws.com", "bedrock"),
+        ("openai.azure.com", "azure"),
+        ("openai.azure.us", "azure"),
+        ("ai.azure.com", "azure"),
+        ("cognitiveservices.azure.com", "azure"),
+        ("cognitiveservices.azure.us", "azure"),
         ("googleapis.com", "vertex"),
     ];
     let host = host.trim_end_matches('.').to_ascii_lowercase();
@@ -358,7 +360,11 @@ pub fn hosted_at(host: &str) -> Option<&'static str> {
         .find_map(at_host);
     named.map(|named| named.name).or_else(|| {
         let native = NATIVE_HOSTS.iter().find(|(domain, _)| above(domain));
-        native.map(|(_, name)| *name)
+        // Any server of a customer's own can be under this domain too.
+        let is_bedrock = above("amazonaws.com") && host.starts_with("bedrock");
+        native
+            .map(|(_, name)| *name)
+            .or(is_bedrock.then_some("bedrock"))
     })
 }
 

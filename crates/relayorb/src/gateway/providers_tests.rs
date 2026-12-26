@@ -307,3 +307,19 @@ fn named_providers_refuse_what_they_would_bill_unseen() {
     assert!(responses.is_err());
     assert!(matches!(mistral.provider, Provider::Named(_)));
 }
+
+#[test]
+fn only_model_apis_belong_to_a_cloud() {
+    use super::providers::hosted_at;
+    for (host, provider) in [
+        ("my-resource.openai.azure.com", Some("azure")),
+        ("my-hub.services.ai.azure.com", Some("azure")),
+        ("bedrock-runtime.us-east-1.amazonaws.com", Some("bedrock")),
+        ("us-central1-aiplatform.googleapis.com", Some("vertex")),
+        ("generativelanguage.googleapis.com", Some("gemini")),
+        ("internal-llm-1.us-east-1.elb.amazonaws.com", None),
+        ("vm.westeurope.cloudapp.azure.com", None),
+    ] {
+        assert_eq!(hosted_at(host), provider, "{host}");
+    }
+}

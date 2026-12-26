@@ -30,8 +30,33 @@ pub fn needed(api: Api, route: &RouteSettings) -> bool {
 
 /// Whether chat completions for this route can go through OpenAI's own Responses API.
 pub fn is_openai(route: &RouteSettings) -> bool {
-    route.provider == Provider::Azure || route.provider == Provider::Openai && route.first_party()
+    match route.provider {
+        Provider::Openai => route.first_party(),
+        Provider::Azure => {
+            // Azure also hosts others' models, and not all of them have the Responses API.
+            let model = route.price_as.as_deref().unwrap_or(&route.model);
+            let model = model.to_ascii_lowercase();
+            !OTHERS_ON_AZURE.iter().any(|name| model.contains(name))
+        }
+        _ => false,
+    }
 }
+
+const OTHERS_ON_AZURE: [&str; 13] = [
+    "claude",
+    "cohere",
+    "command",
+    "deepseek",
+    "gemma",
+    "glm",
+    "grok",
+    "kimi",
+    "llama",
+    "ministral",
+    "mistral",
+    "phi-",
+    "qwen",
+];
 
 /// What to remember a refusal of tools by, if the request could go another way. Some models refuse
 /// tools only with some efforts.
@@ -239,9 +264,15 @@ impl Translation {
             return Some(completion.clone());
         }
         let choice = completion["choices"].get(0)?;
+        let mut message = choice["message"].clone();
+        // Only calls in a stream say which one they are, and not all providers give IDs.
+        let calls = message["tool_calls"].as_array_mut();
+        for (index, call) in calls.into_iter().flatten().enumerate() {
+            call["index"] = json!(index);
+        }
         let mut answer = Answer::new(self.clone());
         let chunk = json!({"model":completion["model"],"choices":[
-            {"delta":choice["message"],"finish_reason":choice["finish_reason"]}]});
+            {"delta":message,"finish_reason":choice["finish_reason"]}]});
         answer.read(&chunk);
         answer.finish(usage);
         Some(answer.writer.whole(&answer.blocks, &answer.end, usage))
@@ -804,6 +835,18 @@ fn effort(route: &Route, wanted: Option<&str>) -> Option<&'static str> {
         };
     }
     if let Some(version) = openai_version(route) {
+        // Chat models decide for themselves, and pro models know only the highest levels.
+        if model.contains("chat") {
+            return None;
+        }
+        if model.contains("-pro") {
+            let high = low_to_high.filter(|level| *level == "high");
+            return if is_high && version >= (5, 2) {
+                Some("xhigh")
+            } else {
+                high
+            };
+        }
         // Some always reason, and the least is what every one of them takes.
         return if is_high && version >= (5, 2) {
             Some("xhigh")
