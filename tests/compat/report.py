@@ -80,6 +80,8 @@ GATEWAY_TESTS = [
     ("RelayOrb 1.0.1", "the 16 budget tests, sign-on with Keycloak, and requests to OpenAI, Anthropic and Groq, one of them from Claude Code, again after its fixes", "pass"),
     ("Switching to RelayOrb 1.0.1", "three LiteLLM configs imported by the npm package, each used with the OpenAI and Anthropic SDKs, Claude Code and Codex against the real providers: 30 of 30", "pass"),
     ("Images, speech, transcription, rerank and batches on 1.0.1", "real requests to OpenAI, Anthropic, Groq and Cohere, with every cost equal to the reported usage at the listed price. Chat batches were still waiting at OpenAI", "pass"),
+    ("Budgets on 1.0.2", "all 16 budget tests again, on one gateway and on three that share PostgreSQL: 500 parallel requests, streaming, clients that hang up, kills and restarts. Nothing went over", "pass"),
+    ("First-time users on 1.0.2", "three AI agents with a clean container and only this website: Claude Code, an SDK app with a team, and a LiteLLM config each had a first answer in 13 to 22 seconds. What confused them was fixed", "pass"),
     ("Logging", "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver", "pass"),
     ("Datadog and Slack", "no account was available. Automated tests use stand-ins built from their documentation", "not live tested"),
     ("Claude on Vertex", "the test project had no quota for it", "not live tested"),
