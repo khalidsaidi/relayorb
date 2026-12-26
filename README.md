@@ -108,15 +108,15 @@ The gateway passed live tests with OpenAI, Anthropic, Azure OpenAI, Google Cloud
 
 ### MCP recorder
 
-RelayOrb 1.0.0 is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, crashes and kills, batches, unicode, and notification floods. They run on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64:
+RelayOrb 1.0.1 is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, crashes and kills, batches, unicode, and notification floods. They run on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64:
 
 | | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 1.0.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 1.0.1) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
-Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (170,980 calls) recorded every call with flat memory (16.6 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
+Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (172,615 calls) recorded every call with flat memory (15.4 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
 <!-- tested:end -->
 
 ## Install
