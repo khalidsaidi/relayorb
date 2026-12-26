@@ -125,10 +125,12 @@ class PriceScript(unittest.TestCase):
             listed("a/plain", image="0.000001"), listed("a/pictures", image_token="0.000002"),
             listed("a/thinker", internal_reasoning="0.000003"), listed("a/fee", request="0.01"),
             listed("a/novel", new_rate="0.01"), listed("perplexity/sonar", web_search="0.005"),
+            # The script expects a long list.
+            *(listed(f"b/{number}") for number in range(100)),
         ]
         with mock.patch.object(prices, "fetch", lambda url: json.dumps({"data": items})):
             models, _ = prices.openrouter()
-        self.assertEqual(list(models), ["a/plain"])
+        self.assertEqual([name for name in models if not name.startswith("b/")], ["a/plain"])
 
     def test_a_site_that_is_down_is_tried_once_for_all_its_pages(self):
         with (
