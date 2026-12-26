@@ -313,6 +313,15 @@ impl From<reqwest::Error> for SendError {
     }
 }
 
+impl SendError {
+    pub(super) fn reason(&self) -> &'static str {
+        match self {
+            Self::NotSent(reason) => reason,
+            Self::Lost { .. } => "The connection to the model provider was lost.",
+        }
+    }
+}
+
 /// Puts a request into the form its platform expects and sends it.
 async fn send(
     state: &Gateway,
@@ -412,7 +421,9 @@ pub async fn call(
     }
     let url = reqwest::Url::parse(url).map_err(|_| NOT_SENT)?;
     let authorized = state.credentials.authorize(route, &url, &[], &mut headers);
-    authorized.await.map_err(|_| NOT_SENT)?;
+    authorized
+        .await
+        .map_err(|_| SendError::NotSent("RelayOrb has no working key for this provider."))?;
     let request = state.patient_client.request(method, url).headers(headers);
     body(request).send().await.map_err(SendError::from)
 }

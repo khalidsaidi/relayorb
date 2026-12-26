@@ -728,10 +728,10 @@ async fn message_batches_settle_to_their_results() {
         json!({"custom_id":id,"params":{"model":"claude","max_tokens":20,
             "messages":[{"role":"user","content":"hi"}]}})
     };
-    let batch = json!({"requests":[request("a"), request("b")]});
+    let batch = json!({"requests":[request("a"), request("b"), request("c")]});
     let (status, body) = gateway.post("/v1/messages/batches", batch).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
-    assert_eq!(gateway.last_call().matches("claude-model").count(), 2);
+    assert_eq!(gateway.last_call().matches("claude-model").count(), 3);
     assert_eq!(gateway.last().outcome, "unresolved");
     let path = "/v1/messages/batches/msgbatch_1";
     assert_eq!(
@@ -744,17 +744,19 @@ async fn message_batches_settle_to_their_results() {
         StatusCode::NOT_FOUND
     );
 
-    let message = json!({"usage":{"input_tokens":1_000,"output_tokens":10}});
+    let message = json!({"usage":{"input_tokens":1_001,"output_tokens":10}});
     gateway.end(
         "ended",
         &[
             json!({"custom_id":"a","result":{"type":"succeeded","message":message}}),
+            json!({"custom_id":"c","result":{"type":"succeeded","message":message}}),
             json!({"custom_id":"b","result":{"type":"expired"}}),
         ],
     );
     let (_, batch) = gateway.get(path, "app-key").await;
     assert_eq!(batch["results_url"], results);
-    gateway.settled(520);
+    // 520.5 for each. Only the sum is rounded.
+    gateway.settled(1_041);
     assert_eq!(gateway.get(&results, "app-key").await.0, StatusCode::OK);
     let (_, list) = gateway.get("/v1/messages/batches", "app-key").await;
     assert_eq!(list["data"][0]["id"], "msgbatch_1");
