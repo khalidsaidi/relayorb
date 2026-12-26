@@ -1,7 +1,7 @@
 {
  "format": 1,
- "published": "2026-12-26T00:15:23Z",
- "revised": "2026-12-26T00:15:23Z",
+ "published": "2026-12-26T00:33:05Z",
+ "revised": "2026-12-26T00:33:05Z",
  "providers": {
   "openai": {
    "source": "https://developers.openai.com/api/docs/pricing",
@@ -3854,7 +3854,7 @@
       "input_micros_per_million": 100000,
       "output_micros_per_million": 400000,
       "cache_read_micros_per_million": 10000,
-      "cache_write_micros_per_million": 83334,
+      "cache_write_micros_per_million": 183334,
       "web_search_micros_per_call": 14000
      }
     },
@@ -3865,14 +3865,14 @@
       "input_micros_per_million": 1250000,
       "output_micros_per_million": 10000000,
       "cache_read_micros_per_million": 125000,
-      "cache_write_micros_per_million": 375000,
+      "cache_write_micros_per_million": 1625000,
       "web_search_micros_per_call": 14000,
       "long_context": {
        "above_input_tokens": 199999,
        "input_micros_per_million": 2500000,
        "output_micros_per_million": 15000000,
        "cache_read_micros_per_million": 250000,
-       "cache_write_micros_per_million": 375000
+       "cache_write_micros_per_million": 2875000
       }
      }
     },
@@ -3883,7 +3883,7 @@
       "input_micros_per_million": 500000,
       "output_micros_per_million": 3000000,
       "cache_read_micros_per_million": 50000,
-      "cache_write_micros_per_million": 83334,
+      "cache_write_micros_per_million": 583334,
       "web_search_micros_per_call": 14000
      }
     },
@@ -3894,7 +3894,7 @@
       "input_micros_per_million": 250000,
       "output_micros_per_million": 1500000,
       "cache_read_micros_per_million": 25000,
-      "cache_write_micros_per_million": 83334,
+      "cache_write_micros_per_million": 333334,
       "web_search_micros_per_call": 14000
      }
     },
@@ -3905,7 +3905,7 @@
       "input_micros_per_million": 250000,
       "output_micros_per_million": 1500000,
       "cache_read_micros_per_million": 25000,
-      "cache_write_micros_per_million": 83334,
+      "cache_write_micros_per_million": 333334,
       "web_search_micros_per_call": 14000
      }
     },
@@ -3916,14 +3916,14 @@
       "input_micros_per_million": 2000000,
       "output_micros_per_million": 12000000,
       "cache_read_micros_per_million": 200000,
-      "cache_write_micros_per_million": 375000,
+      "cache_write_micros_per_million": 2375000,
       "web_search_micros_per_call": 14000,
       "long_context": {
        "above_input_tokens": 199999,
        "input_micros_per_million": 4000000,
        "output_micros_per_million": 18000000,
        "cache_read_micros_per_million": 400000,
-       "cache_write_micros_per_million": 375000
+       "cache_write_micros_per_million": 4375000
       }
      }
     },
@@ -3934,14 +3934,14 @@
       "input_micros_per_million": 2000000,
       "output_micros_per_million": 12000000,
       "cache_read_micros_per_million": 200000,
-      "cache_write_micros_per_million": 375000,
+      "cache_write_micros_per_million": 2375000,
       "web_search_micros_per_call": 14000,
       "long_context": {
        "above_input_tokens": 199999,
        "input_micros_per_million": 4000000,
        "output_micros_per_million": 18000000,
        "cache_read_micros_per_million": 400000,
-       "cache_write_micros_per_million": 375000
+       "cache_write_micros_per_million": 4375000
       }
      }
     },
@@ -3952,7 +3952,7 @@
       "input_micros_per_million": 1500000,
       "output_micros_per_million": 9000000,
       "cache_read_micros_per_million": 150000,
-      "cache_write_micros_per_million": 83334,
+      "cache_write_micros_per_million": 1583334,
       "web_search_micros_per_call": 14000
      }
     },
@@ -3963,7 +3963,7 @@
       "input_micros_per_million": 300000,
       "output_micros_per_million": 2500000,
       "cache_read_micros_per_million": 30000,
-      "cache_write_micros_per_million": 83334,
+      "cache_write_micros_per_million": 383334,
       "web_search_micros_per_call": 14000
      }
     },
@@ -3974,7 +3974,7 @@
       "input_micros_per_million": 750000,
       "output_micros_per_million": 3750000,
       "cache_read_micros_per_million": 75000,
-      "cache_write_micros_per_million": 41667,
+      "cache_write_micros_per_million": 791667,
       "web_search_micros_per_call": 14000
      }
     },
@@ -3985,7 +3985,7 @@
       "input_micros_per_million": 750000,
       "output_micros_per_million": 3750000,
       "cache_read_micros_per_million": 75000,
-      "cache_write_micros_per_million": 41667,
+      "cache_write_micros_per_million": 791667,
       "web_search_micros_per_call": 14000
      }
     },
@@ -3996,7 +3996,7 @@
       "input_micros_per_million": 825000,
       "output_micros_per_million": 4125000,
       "cache_read_micros_per_million": 82500,
-      "cache_write_micros_per_million": 41667,
+      "cache_write_micros_per_million": 866667,
       "web_search_micros_per_call": 14000
      }
     },

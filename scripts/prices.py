@@ -87,7 +87,8 @@ def fetch(url):
             if error.code not in (429, 500, 502, 503, 504):
                 raise
             failure = error
-            wait = min(60, int(error.headers.get("Retry-After") or 5 * 2**attempt))
+            after = error.headers.get("Retry-After") or ""  # Seconds, or a date.
+            wait = min(60, int(after) if after.isdecimal() else 5 * 2**attempt)
         except (OSError, http.client.HTTPException) as error:  # Timeouts and lost connections.
             failure = error
             wait = 5 * 2**attempt
@@ -632,13 +633,17 @@ def openrouter():
         "cache_write": "input_cache_write", "cache_write_1h": "input_cache_write_1h",
     }
 
-    def rates(source):
+    def rates(name, source):
         table = {}
         for rate, field in fields.items():
             if source.get(field) is not None:
                 # OpenRouter quotes dollars per token. Round finer prices up.
                 value = Decimal(source[field]) * 1_000_000 * 1_000_000
                 table[rate] = int(value.to_integral_value("ROUND_CEILING"))
+        # For Gemini, OpenRouter's write price is only the storage. The input price comes on top:
+        # https://openrouter.ai/docs/guides/best-practices/prompt-caching
+        if name.startswith("google/gemini") and table.get("cache_write"):
+            table["cache_write"] += table["input"]
         return table
 
     for item in json.loads(fetch(OPENROUTER))["data"]:
@@ -661,11 +666,11 @@ def openrouter():
         context = item["context_length"]
         if not context:
             continue
-        long = {**rates(table), **rates(tiers[0])} if tiers else None
+        long = rates(item["id"], {**table, **tiers[0]}) if tiers else None
         search = table.get("web_search")
         models[item["id"]] = model(
             context, limits["max_completion_tokens"] or context,
-            prices(rates(table), long, tiers and tiers[0]["min_prompt_tokens"] - 1,
+            prices(rates(item["id"], table), long, tiers and tiers[0]["min_prompt_tokens"] - 1,
                    search and int(Decimal(search) * 1_000_000)),
         )
     need(len(models) >= 100, "OpenRouter lists too few models")
@@ -785,13 +790,16 @@ def live():
     """The providers in the list that is published now, for the dates its prices were confirmed.
     If it can't be downloaded, this fails and the site keeps it, because those dates would be lost."""
     try:
-        return json.loads(fetch(PUBLISHED))["providers"]
+        page = fetch(PUBLISHED)
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
+        return {}
+    try:
+        return json.loads(page)["providers"]
     except (ValueError, KeyError) as error:
         print(f"{PUBLISHED}: {error}", file=sys.stderr)
-    return {}
+        return {}
 
 
 def stamp(out):

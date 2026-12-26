@@ -125,12 +125,20 @@ class PriceScript(unittest.TestCase):
             listed("a/plain", image="0.000001"), listed("a/pictures", image_token="0.000002"),
             listed("a/thinker", internal_reasoning="0.000003"), listed("a/fee", request="0.01"),
             listed("a/novel", new_rate="0.01"), listed("perplexity/sonar", web_search="0.005"),
+            listed("google/gemini-x", input_cache_write="0.0000001", overrides=[
+                {"min_prompt_tokens": 201, "prompt": "0.000003", "completion": "0.000004"},
+            ]),
             # The script expects a long list.
             *(listed(f"b/{number}") for number in range(100)),
         ]
         with mock.patch.object(prices, "fetch", lambda url: json.dumps({"data": items})):
             models, _ = prices.openrouter()
-        self.assertEqual([name for name in models if not name.startswith("b/")], ["a/plain"])
+        names = [name for name in models if not name.startswith("b/")]
+        self.assertEqual(names, ["a/plain", "google/gemini-x"])
+        # Gemini's write price there is storage only, on top of the input price.
+        gemini = models["google/gemini-x"]["prices"]
+        self.assertEqual(gemini["cache_write_micros_per_million"], 1_100_000)
+        self.assertEqual(gemini["long_context"]["cache_write_micros_per_million"], 3_100_000)
 
     def test_the_published_dates_are_not_dropped_when_they_cannot_be_read(self):
         def failing(error):
@@ -144,7 +152,9 @@ class PriceScript(unittest.TestCase):
     def test_a_lost_connection_is_retried(self):
         whole = mock.MagicMock()
         whole.__enter__.return_value.read.return_value = b"page"
-        replies = [prices.http.client.IncompleteRead(b"pa"), whole]
+        dated = {"Retry-After": "Fri, 25 Dec 2026 23:59:59 GMT"}
+        busy = prices.urllib.error.HTTPError("u", 503, "busy", dated, None)
+        replies = [prices.http.client.IncompleteRead(b"pa"), busy, whole]
         with (
             mock.patch.object(prices.time, "sleep"),
             mock.patch.object(prices.urllib.request, "urlopen", side_effect=replies),

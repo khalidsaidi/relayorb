@@ -106,6 +106,15 @@ for name, route in config.get("routes", {}).items():
     found = prices["routes"].get(name, {})
     if "error" in found:
         continue
+    if "://openrouter.ai/" in route["base_url"] + "/":
+        # Some rules depend on this address. Prices that a 1-micro budget can't cover keep
+        # requests from it.
+        if not found.get("listing"):
+            for field in ("input_micros_per_million", "output_micros_per_million"):
+                route["prices"][field] = max(route["prices"][field], 1_000_000)
+            continue
+        if found["prices"]["input_micros_per_million"] < 1_000:
+            print(f"NOTE  {name}: this model is free, so the rules on files and nonstandard fields weren't checked")
     if route.get("provider") != "azure" and "prices" in found:
         # The list knows this server by its address. A 1-micro budget keeps requests from it,
         # except to a model that is nearly free.

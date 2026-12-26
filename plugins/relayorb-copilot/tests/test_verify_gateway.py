@@ -137,6 +137,25 @@ class VerifyGatewayTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("web search is off for this route", result.stdout)
 
+    def test_openrouter_rules_apply_to_prices_set_by_hand(self):
+        self.config["apps"]["my-app"]["allowed_routes"].append("router")
+        self.config["routes"]["router"] = {
+            "provider": "openai",
+            "base_url": "https://openrouter.ai/api/v1",
+            "model": "openai/gpt-6-luna",
+            "key_env": "OPENROUTER_API_KEY",
+            "prices": {"input_micros_per_million": 0, "output_micros_per_million": 0},
+        }
+        support.write_json(self.path, self.config)
+        body = {"model": "router", "input": "Hello"}
+        plain = "responses:" + self.request("plain.json", body)
+        result = self.verify("-r", plain, self.path, "RELAYORB_APP_KEY")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        plugins = "responses:" + self.request("plugins.json", {**body, "plugins": [{"id": "web"}]})
+        result = self.verify("-r", plugins, self.path, "RELAYORB_APP_KEY")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("plugins is not a standard field", result.stdout)
+
     def test_config_the_gateway_refuses_fails_at_start(self):
         self.config["routes"]["openai"]["prices"] = {
             "input_micros_per_million": 0,
