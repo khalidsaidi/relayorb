@@ -459,17 +459,13 @@ fn upgrade(db: &mut Db) -> Result<()> {
     // The gateway and its commands may open an older ledger at the same time.
     db.transaction(|db| {
         if db.is_postgres() {
-            let postgres = |sql: &str| {
-                sql.replace("INTEGER", "BIGINT")
-                    .replace("BLOB", "BYTEA")
-                    // The order of arrival, which SQLite has without asking.
-                    .replacen(
-                        "output_tokens BIGINT",
-                        "output_tokens BIGINT, rowid BIGSERIAL",
-                        1,
-                    )
-            };
-            db.batch(&postgres(SCHEMA))?;
+            let postgres = |sql: &str| sql.replace("INTEGER", "BIGINT").replace("BLOB", "BYTEA");
+            // The order of arrival, which SQLite has without asking.
+            db.batch(&postgres(SCHEMA).replacen(
+                "output_tokens BIGINT",
+                "output_tokens BIGINT, rowid BIGSERIAL",
+                1,
+            ))?;
             for (column, kind) in ADDED_COLUMNS {
                 db.batch(&postgres(&format!(
                     "ALTER TABLE gateway_requests ADD COLUMN IF NOT EXISTS {column} {kind}"
