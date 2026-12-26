@@ -136,10 +136,10 @@ struct Tool {
     /// The gateway's config [default: the one that `relayorb start` uses]
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Daily budget for the tool's key when it's made, in dollars [default: 20]
+    /// Daily budget for the tool's key, in dollars. It stays until you give another [default: 20]
     #[arg(long, value_parser = gateway::parse_usd)]
     daily_usd: Option<i64>,
-    /// Passed on to the tool
+    /// Passed on to the tool, such as --model NAME for any model of the gateway
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<String>,
 }

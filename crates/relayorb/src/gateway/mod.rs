@@ -132,8 +132,10 @@ enum Action {
     /// Explain the latest recorded request and show outstanding holds in the local ledger
     Diagnose {
         /// Inspect requests for this app instead of the most recent app
-        #[arg(long)]
+        #[arg(long, visible_alias = "key")]
         app: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Export one budget or rate denial as a shareable JSON receipt
     ExportDenial {
@@ -277,6 +279,60 @@ fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
         eprintln!("The last refresh failed, so the last good list is in use: {error}");
     }
     Ok(())
+}
+
+fn show_diagnosis(db: &Path, request: Option<ledger::RequestRow>, holds: &[ledger::RequestRow]) {
+    let Some(request) = request else {
+        println!("No request was recorded for this selection.");
+        return;
+    };
+    let mut line = format!("{}  key {}", request.id, request.app);
+    if let Some(team) = &request.team {
+        line += &format!("  team {team}");
+    }
+    if let (Some(provider), Some(model)) = (&request.provider, &request.model) {
+        line += &format!("  {provider} {model}");
+    }
+    println!("{line}  {}\n", request.outcome);
+    println!("{}", explain_outcome(&request.outcome));
+    let receipt = Ledger::admission_receipt(db, None, Some(&request.id))
+        .ok()
+        .and_then(|receipt| serde_json::from_str::<serde_json::Value>(&receipt).ok());
+    if let Some(receipt) = receipt.filter(|_| request.outcome == "over_budget") {
+        let amount = |name: &str| {
+            let micros = receipt[name].as_str().and_then(|text| text.parse().ok());
+            usd(micros.unwrap_or(0))
+        };
+        println!(
+            "  It could cost {}. The {} budget of {} is {}, with {} spent and {} held.",
+            amount("required_micros"),
+            receipt["period"].as_str().unwrap_or("lifetime"),
+            receipt["scope"].as_str().map_or_else(
+                || format!("key {}", request.app),
+                |scope| scope.replacen(':', " ", 1)
+            ),
+            amount("budget_micros"),
+            amount("spent_micros"),
+            amount("held_micros"),
+        );
+        println!(
+            "  Raise the budget, ask for less output with max_tokens, or send a shorter prompt."
+        );
+    }
+    if let Some(status) = request.provider_status {
+        println!("  Provider status  {status}");
+    }
+    if let Some(cost) = request.cost_micros {
+        println!("  Cost  {}", usd(cost));
+    }
+    if !holds.is_empty() {
+        let held = holds.iter().filter_map(|hold| hold.reserved_micros).sum();
+        println!(
+            "  Held now for {} running requests  {}",
+            holds.len(),
+            usd(held)
+        );
+    }
 }
 
 fn explain_outcome(outcome: &str) -> &str {
@@ -432,7 +488,14 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
     let mut new = !config.exists();
     if new {
         eprintln!("Looking for provider keys:\n");
-        start::set_up(&config, db, !no_price_updates, !no_key_check, daily_usd).await?;
+        start::set_up(
+            &config,
+            db,
+            !no_price_updates,
+            !no_key_check,
+            Some(daily_usd),
+        )
+        .await?;
     } else {
         new = start::make_admin_key(&config)?;
     }
@@ -588,8 +651,10 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                     .into_iter()
                     .filter_map(|(label, budget)| Some(format!("  {label} {}", usd(budget?))))
                     .collect();
+                    let team = row.settings.team.as_ref();
+                    let team = team.map_or(String::new(), |team| format!("  team {team}"));
                     println!(
-                        "{}{budgets}  spent {}  reserved {}  available {}",
+                        "{}{team}{budgets}  spent {}  reserved {}  available {}",
                         row.app,
                         usd(row.totals.spent_micros),
                         usd(row.reserved_micros),
@@ -654,8 +719,12 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             Ledger::open(&db)?.reconcile(TERMINAL.name(), &request_id, cost_micros)?;
             println!("Reconciled {request_id} at {}", usd(cost_micros));
         }
-        Action::Diagnose { app } => {
+        Action::Diagnose { app, json } => {
             let (request, holds) = Ledger::diagnose(&db, app.as_deref())?;
+            if !json {
+                show_diagnosis(&db, request, &holds);
+                return Ok(());
+            }
             let explanation = request
                 .as_ref()
                 .map(|request| explain_outcome(&request.outcome))

@@ -116,7 +116,7 @@ relayorb gateway usage
 
 The first command prints a key for Alice. The second shows what each key has spent and has left. Once a request could cost more than what is left, it is refused with status 402 before it reaches the provider. Read [how budgets hold](/docs/budgets).
 
-The dashboard at [127.0.0.1:8787/admin](http://127.0.0.1:8787/admin) does all of this too. Sign in with the admin key that `relayorb start` printed.
+The dashboard at [127.0.0.1:8787/admin](http://127.0.0.1:8787/admin) does all of this too. Sign in with the admin key that `relayorb start` printed. It is also in `~/.relayorb/relayorb.env`.
 
 ## Docker {#docker}
 

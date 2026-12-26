@@ -894,7 +894,16 @@ impl<'a> Converter<'a> {
             let mut routes: Vec<String> = Vec::new();
             for fallback in fallbacks.into_iter().filter(|fallback| *fallback != name) {
                 match self.groups.get(&fallback) {
-                    Some(members) => routes.extend(members.iter().map(|(route, _)| route.clone())),
+                    Some(members) => {
+                        if members.len() > 1 {
+                            self.notes.add(
+                                &format!("fallbacks to {fallback}"),
+                                &name,
+                                "try its deployments one after another, without balancing the load",
+                            );
+                        }
+                        routes.extend(members.iter().map(|(route, _)| route.clone()));
+                    }
                     None => self.notes.add(
                         "fallbacks",
                         &fallback,
@@ -941,7 +950,8 @@ impl<'a> Converter<'a> {
         self.notes.add(
             "litellm_settings.cache",
             "",
-            "became `cache_ttl_seconds` on these keys; each keeps its own answers, in memory",
+            "became `cache_ttl_seconds` on the converted keys. Each keeps its own answers, in memory. \
+             Set it in the dashboard for keys you add later",
         );
         keep.clamp(1.0, 86_400.0) as u32
     }
@@ -1980,7 +1990,10 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
     config.validate()?;
     for (name, settings) in &live::expand(config.clone(), &list).0.routes {
         if let Err(err) = list.resolve(settings, super::prices::today()) {
-            notes.add(&format!("{name} refuses requests"), "", format!("{err:#}"));
+            let reason = format!(
+                "{err:#}. Until then its requests go to its fallbacks, if it has any, or are refused"
+            );
+            notes.add(&format!("{name} isn't used yet"), "", reason);
         }
     }
     let mut people = match import.database {
@@ -2078,11 +2091,21 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         eprintln!("To bring keys, teams, users and spending too, add --database \"$DATABASE_URL\"");
     }
     if let Some(monthly) = converted.limits.monthly_budget_micros {
-        eprintln!("Everything together may spend {} a month. Change it with `relayorb gateway limits --monthly-usd 500`", short_usd(monthly));
+        eprintln!(
+            "Everything together may spend {} a month. Change it with `relayorb gateway limits \
+             --monthly-usd 500`",
+            short_usd(monthly)
+        );
+        if config.apps.contains_key("master") {
+            eprintln!(
+                "The master key has the same budget of its own, `monthly_budget_micros` in {}",
+                import.out.display()
+            );
+        }
     }
     notes.show();
     if !import.dry_run {
-        eprintln!("\nStart it with:\n  relayorb gateway serve --config {}\nIt listens on port 4000, as LiteLLM does.", import.out.display());
+        eprintln!("\nStart it with:\n  relayorb gateway serve --config {}\nIt listens on port 4000, as LiteLLM does. The dashboard is at http://127.0.0.1:4000/admin, with the RELAYORB_ADMIN_KEY in {}.", import.out.display(), secrets_path.display());
     }
     Ok(())
 }

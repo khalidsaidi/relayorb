@@ -1035,6 +1035,25 @@ fn to_claude_tool_use(call: &Value) -> Result<Value> {
     )
 }
 
+/// Claude 4.7 and later refuse `temperature` and `top_p`, so they are left out for them, like
+/// `seed`. A name without a version is taken for a new model.
+pub fn claude_takes_sampling(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    let Some((_, name)) = model.rsplit_once("claude-") else {
+        // Another maker's model behind Anthropic's API.
+        return true;
+    };
+    // Dates and Bedrock's v1:0 aren't versions.
+    let mut numbers = name
+        .split(['-', '.', '@', ':'])
+        .skip_while(|part| part.parse::<u32>().is_err())
+        .map_while(|part| part.parse::<u32>().ok().filter(|number| *number < 100));
+    match (numbers.next(), numbers.next()) {
+        (Some(major), minor) => (major, minor.unwrap_or(0)) < (4, 7),
+        (None, _) => false,
+    }
+}
+
 fn claude_body(
     data: &Map<String, Value>,
     route: &Route,
@@ -1137,9 +1156,11 @@ fn claude_body(
     if !output.is_empty() {
         body["output_config"] = Value::Object(output);
     }
-    for key in ["temperature", "top_p"] {
-        if let Some(setting) = data.get(key).filter(|value| !value.is_null()) {
-            body[key] = setting.clone();
+    if claude_takes_sampling(&route.model) {
+        for key in ["temperature", "top_p"] {
+            if let Some(setting) = data.get(key).filter(|value| !value.is_null()) {
+                body[key] = setting.clone();
+            }
         }
     }
     if let Some(stop) = data.get("stop").filter(|value| !value.is_null()) {

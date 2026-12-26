@@ -25,6 +25,7 @@ With a proxy on the same machine, leave out `--listen` and `--allow-remote`.
 ```sh
 relayorb gateway team set research --monthly-usd 500
 relayorb gateway user set ana@example.com --team research:lead --daily-usd 20
+relayorb gateway key create indexer --team research --daily-usd 5
 relayorb gateway user link ana@example.com --url https://ai.example.com
 ```
 

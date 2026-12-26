@@ -77,10 +77,9 @@ pub struct Launch {
 pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
     let tool = launch.tool;
     let path = start::config_path(launch.config);
-    let daily = launch.daily.unwrap_or(20_000_000);
     if !path.exists() {
         eprintln!("Setting up RelayOrb with the keys on this machine:\n");
-        start::set_up(&path, db, true, true, daily).await?;
+        start::set_up(&path, db, true, true, None).await?;
     }
     let config = Config::read_with(&path, None, false)?;
     let ledger = Ledger::open(db)?;
@@ -107,6 +106,14 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
                 "Started RelayOrb in the background. Stop it with: {} stop",
                 start::command()
             );
+            if config.admin_key_env.is_some() {
+                eprintln!(
+                    "Dashboard: http://{}/admin, with the {} in {}",
+                    start::reachable(address),
+                    start::ADMIN_KEY,
+                    path.with_extension("env").display()
+                );
+            }
         }
     }
     if let Some(line) = models.explain(tool) {
@@ -212,11 +219,15 @@ fn own_key(
     let (name, variable) = tool.key();
     if let Some(key) = config::variable(variable) {
         if ledger.authenticate(&config::digest(&key))?.is_some() {
-            if daily.is_some() {
+            if let Some(amount) = daily {
                 admin::update_key(config, ledger, &manage::TERMINAL, name, move |mut app| {
                     app.daily_budget_micros = daily;
                     Ok(app)
                 })?;
+                eprintln!(
+                    "The key {name} may now spend {} a day",
+                    super::short_usd(amount)
+                );
             }
             return Ok(key);
         }

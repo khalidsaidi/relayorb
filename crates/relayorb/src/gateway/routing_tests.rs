@@ -1327,6 +1327,32 @@ fn chat_options_translate_to_claude() {
 }
 
 #[test]
+fn sampling_goes_only_to_claude_models_that_take_it() {
+    for model in [
+        "claude-haiku-4-5-20251001",
+        "claude-sonnet-4-6",
+        "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "claude-3-5-sonnet@20241022",
+        "claude-opus-4-20250514",
+        "anthropic/claude-opus-4.6",
+        "MiniMax-M3",
+    ] {
+        assert!(provider::claude_takes_sampling(model), "{model}");
+    }
+    for model in [
+        "claude-opus-4-7",
+        "claude-haiku-5-5",
+        "anthropic.claude-opus-4-8-v1:0",
+        "anthropic/claude-opus-4.7",
+        "claude-fable-5",
+        "claude-sonnet-5@20260630",
+        "claude-mythos-preview",
+    ] {
+        assert!(!provider::claude_takes_sampling(model), "{model}");
+    }
+}
+
+#[test]
 fn ledgers_from_v0_4_0_gain_the_new_columns() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");

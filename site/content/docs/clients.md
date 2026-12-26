@@ -44,7 +44,7 @@ Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and C
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.
 
-A field that a provider doesn't have is left out when that is harmless, such as `top_k`, `cache_control`, or `seed`, `logit_bias` and the penalties on Claude. Anything that would change the answer or its price is refused with a message that says what to change.
+A field that a provider doesn't have is left out when that is harmless, such as `top_k`, `cache_control`, `seed`, `logit_bias` and the penalties on Claude, or `temperature` and `top_p` on Claude 4.7 and later, which refuse them. Anything that would change the answer or its price is refused with a message that says what to change.
 
 ## Images, speech and other media {#media}
 

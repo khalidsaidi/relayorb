@@ -409,9 +409,9 @@ pub async fn set_up(
     db: &Path,
     price_updates: bool,
     check_keys: bool,
-    daily: i64,
+    daily: Option<i64>,
 ) -> Result<()> {
-    ensure!(daily > 0, "--daily-usd must be more than 0");
+    ensure!(daily != Some(0), "--daily-usd must be more than 0");
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -481,11 +481,12 @@ pub async fn set_up(
     if config::variable(ADMIN_KEY).is_none() {
         variables.push((ADMIN_KEY, &admin));
     }
-    let first = if ledger.keys()?.is_empty() {
-        let config = super::live::config(&config, &ledger)?;
-        Some(new_key(&config, &ledger, "default", daily)?)
-    } else {
-        None
+    let first = match daily {
+        Some(daily) if ledger.keys()?.is_empty() => {
+            let config = super::live::config(&config, &ledger)?;
+            Some(new_key(&config, &ledger, "default", daily)?)
+        }
+        _ => None,
     };
     if let Some(key) = &first {
         variables.push((FIRST_KEY, key));
