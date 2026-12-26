@@ -612,8 +612,9 @@ async fn a_person_can_accept_a_large_change_but_not_a_broken_list() {
     server.publish(published(|list| {
         for provider in list["providers"].as_object_mut().unwrap().values_mut() {
             for model in provider["models"].as_object_mut().unwrap().values_mut() {
-                let input = &mut model["prices"]["input_micros_per_million"];
-                *input = json!((input.as_i64().unwrap() / 100).max(1));
+                if let Some(input) = model["prices"].get_mut("input_micros_per_million") {
+                    *input = json!((input.as_i64().unwrap() / 100).max(1));
+                }
             }
         }
         scale(list, "output_micros_per_million", 10.0);
@@ -1008,8 +1009,9 @@ async fn an_older_list_online_changes_nothing() {
         list["revised"] = json!("2020-01-01T00:00:00Z");
         for provider in list["providers"].as_object_mut().unwrap().values_mut() {
             for model in provider["models"].as_object_mut().unwrap().values_mut() {
-                let input = &mut model["prices"]["input_micros_per_million"];
-                *input = json!(input.as_i64().unwrap() * 10);
+                if let Some(input) = model["prices"].get_mut("input_micros_per_million") {
+                    *input = json!(input.as_i64().unwrap() * 10);
+                }
             }
         }
     }))
@@ -1384,6 +1386,8 @@ async fn one_large_change_on_a_short_list_does_not_stop_the_rest() {
             let groq = list["providers"]["groq"].clone();
             list["providers"] = json!({"groq": groq});
             let models = list["providers"]["groq"]["models"].as_object_mut().unwrap();
+            // Audio models have no input price.
+            models.retain(|_, model| model["prices"].get("input_micros_per_million").is_some());
             for (index, model) in models.values_mut().enumerate() {
                 let input = &mut model["prices"]["input_micros_per_million"];
                 let times = if index == 0 { factor } else { factor.min(2) };

@@ -3,13 +3,16 @@
 
   prices.py update [--summary FILE]   rewrite the committed list where a source changed
   prices.py stamp OUT                 write the committed list to OUT, dating the entries that
-                                      still match their source today
+                                      still match their source today. OUT ends in v1.json and gets
+                                      what gateways before 0.7 can read. All of it goes to v2.json
+                                      in the same folder.
 
 Neither command publishes a price that isn't in the committed list. Uses only the standard library.
 """
 
 import argparse
 import collections
+import copy
 import datetime
 import html
 import http.client
@@ -25,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 LIST = pathlib.Path(__file__).parent.parent / "crates/relayorb/src/gateway/prices.json"
-FORMAT = 1
+FORMAT = 2
 
 OPENAI = "https://developers.openai.com/api/docs/"
 ANTHROPIC = "https://platform.claude.com/docs/en/"
@@ -56,6 +59,8 @@ LISTINGS = {
     "sambanova": "https://api.sambanova.ai/v1/models",
     "vercel": "https://ai-gateway.vercel.sh/v1/models",
 }
+COHERE = "https://cohere.com/pricing"
+COHERE_MODELS = "https://docs.cohere.com/docs/rerank.md"
 
 # Where a person can check each provider's prices.
 SOURCES = {
@@ -69,7 +74,7 @@ SOURCES = {
     "baseten": "https://www.baseten.co/pricing/",
     "cerebras": LISTINGS["cerebras"],
     "cloudflare": CLOUDFLARE + "platform/pricing/",
-    "cohere": "https://cohere.com/pricing",
+    "cohere": COHERE,
     "dashscope": DASHSCOPE + "model-pricing",
     "deepinfra": LISTINGS["deepinfra"],
     "deepseek": "https://api-docs.deepseek.com/quick_start/pricing",
@@ -90,7 +95,7 @@ SOURCES = {
     "xai": XAI + "models",
     "zai": ZAI + "overview/pricing.md",
 }
-PUBLISHED = "https://relayorb.com/prices/v1.json"
+PUBLISHED = "https://relayorb.com/prices/v2.json"
 WEB_SEARCH = "web_search_micros_per_call"
 MONTHS = "January February March April May June July August September October November December".split()
 
@@ -241,6 +246,98 @@ def openai_limits(name):
     return number(context[1]), number(output[1]), bool(re.search(r"^\*\*Latest\*\*", page, re.M))
 
 
+def openai_rates(table):
+    """{model: (prices, long-context prices or None)}"""
+    rates = {}
+    order = ["input", "output", "cache_read", "cache_write", "cache_write_1h"]
+    for cells in markdown_rows(table):
+        name = cells[0].split(" (")[0]
+        values = [micros(cell) for cell in cells[1:]]
+        if not name.startswith(("gpt-", "o")) or values[0] is None:
+            continue
+        need(len(values) in (3, 10), "OpenAI's table has new columns")
+        long = dict(zip(order, values[5:])) if len(values) == 10 else None
+        rates[name] = (dict(zip(order, values[:5])), long)
+    return rates
+
+
+def media_model(media, text=None, output=None, limits=None, batch=None):
+    """An entry for a model that is priced by more than text tokens. All values are micros."""
+    table = {}
+    if text is not None:
+        table["input_micros_per_million"] = text
+    if output is not None:
+        table["output_micros_per_million"] = output
+    if media:
+        table["media"] = media
+    if batch:
+        table["batch"] = batch
+    entry = {"prices": table}
+    if limits:
+        entry = {"context_tokens": limits[0], "max_output_tokens": limits[1], **entry}
+    return entry
+
+
+def openai_images(page):
+    """The GPT Image models whose guide lists the output tokens of each quality."""
+    section = re.search(r"^Images$(.*?)<a id=\"audio\">", page, re.M | re.S)
+    need(section, "OpenAI's image prices moved")
+    standard, _, batch = section[1].partition("\nBatch\n")
+    sizes = collections.defaultdict(dict)
+    for cells in markdown_rows(fetch(OPENAI + "guides/image-generation.md")):
+        tokens = len(cells) == 4 and re.match(r"([0-9,]+) tokens", cells[2])
+        if tokens and cells[0].startswith("GPT-Image-"):
+            sizes[cells[0].lower()][cells[1]] = number(tokens[1])
+
+    def tables(text):
+        rates = collections.defaultdict(dict)
+        for cells in markdown_rows(text):
+            if cells[0].startswith("gpt-image-"):
+                rates[cells[0]][cells[1]] = (micros(cells[2]), micros(cells[3]))
+        for name, rate in rates.items():
+            tokens = sizes.get(re.sub("-(sunburst|flare)$", "", name))
+            if tokens and rate.keys() == {"Image", "Text"}:
+                yield name, rate["Text"][0], {
+                    "image_input_micros_per_million": rate["Image"][0],
+                    "image_output_micros_per_million": rate["Image"][1],
+                    "image_output_tokens": tokens,
+                }
+
+    half = {name: media_model(media, text)["prices"] for name, text, media in tables(batch)}
+    models = {name: media_model(media, text, batch=half.get(name)) for name, text, media in tables(standard)}
+    need(models, "OpenAI lists no image models")
+    return models
+
+
+def openai_audio(page):
+    """Transcription and speech."""
+    section = re.search(r"^Speech and transcription$(.*?)<a id=\"audio-perception\">", page, re.M | re.S)
+    need(section, "OpenAI's audio prices moved")
+    models = {}
+    speech = collections.defaultdict(dict)
+    for cells in markdown_rows(section[1]):
+        if len(cells) == 6 and cells[1].startswith("Transcription"):
+            name = {"Whisper": "whisper-1"}.get(cells[0], cells[0])
+            audio, text, output = map(micros, cells[2:5])
+            minute = re.fullmatch(r"(\$[0-9.]+) / minute", cells[5])
+            if audio is not None:
+                limits = openai_limits(name)
+                need(limits, f"no limits for {name}")
+                models[name] = media_model({"audio_input_micros_per_million": audio}, text, output, limits)
+            elif minute:
+                models[name] = media_model({"audio_micros_per_hour": micros(minute[1]) * 60})
+        elif len(cells) == 5 and "tts" in cells[0]:
+            speech[cells[0]][cells[1]] = cells[2:4]
+    for name, rates in speech.items():
+        text = rates["Text"][0]
+        if text.endswith("/ 1M characters"):
+            models[name] = media_model({"characters_micros_per_million": micros(text)})
+        else:
+            models[name] = media_model({"audio_output_micros_per_million": micros(rates["Audio"][1])}, micros(text))
+    need(len(models) >= 5, "OpenAI lists too few audio models")
+    return models
+
+
 def openai():
     page = fetch(OPENAI + "pricing.md")
     need("up to 272,000 input tokens" in page, "OpenAI's long-context threshold moved")
@@ -249,25 +346,24 @@ def openai():
     search = re.search(r"\| Web search \(incl[^|]*\| \$([0-9.]+) / 1k calls", page)
     need(search, "OpenAI's web search fee moved")
     fee = int(Decimal(search[1]) * 1000)
+    batch = re.search(r"#### Batch\n(.*?)#### Flex", page, re.S)
+    need(batch, "OpenAI's batch table moved")
+    in_batch = openai_rates(batch[1])
     rows = {}
-    for cells in markdown_rows(standard[1]):
-        name = cells[0].split(" (")[0]
-        values = [micros(cell) for cell in cells[1:]]
-        if not name.startswith(("gpt-", "o")) or values[0] is None:
-            continue
-        if len(values) == 10:
-            order = ["input", "output", "cache_read", "cache_write", "cache_write_1h"]
-            short, long = dict(zip(order, values[:5])), dict(zip(order, values[5:]))
-        else:
-            need(len(values) == 3, "OpenAI's table has new columns")
-            short, long = dict(zip(["input", "output", "cache_read"], values)), None
+    for name, (short, long) in openai_rates(standard[1]).items():
         rows[name] = prices(short, long, 272_000, fee)
+        if name in in_batch:
+            half, half_long = in_batch[name]
+            # Some rows leave out the long prices of a batch. The usual ones are the most it can be.
+            if long and half_long["input"] is None:
+                half_long = long
+            rows[name]["batch"] = prices(half, half_long, 272_000, fee)
     need(len(rows) >= 10, "OpenAI lists too few models")
     limits = dict(zip(rows, ThreadPoolExecutor(8).map(openai_limits, rows)))
     models = {name: model(*limits[name][:2], rows[name]) for name in rows if limits[name]}
     latest = [name for name in models if limits[name][2]]
     need(latest, "OpenAI's model pages no longer mark the latest models")
-    return models, latest
+    return {**models, **openai_images(page), **openai_audio(page)}, latest
 
 
 # Anthropic
@@ -328,19 +424,51 @@ def anthropic_tables():
     return short, long, int(Decimal(fee[1]) * 1000)
 
 
+def halved(table):
+    """The prices of a batch, which are half of all token prices."""
+    return {
+        name: halved(value) if name == "long_context"
+        else (value + 1) // 2 if name.endswith("_per_million")
+        else value
+        for name, value in table.items()
+    }
+
+
+def check_claude_batches(tables):
+    """Fails unless the batch prices on Anthropic's page are half of `tables`."""
+    page = fetch(ANTHROPIC + "about-claude/pricing.md")
+    section = re.search(r"^### Batch processing$(.*?)^### ", page, re.M | re.S)
+    need(section, "Anthropic's batch table moved")
+    seen = 0
+    for cells in markdown_rows(section[1]):
+        name = re.match(r"(Claude [A-Z][a-z]+ [0-9.]+)", cells[0])
+        if len(cells) != 3 or not name or name[1] not in tables or not cells[1].startswith("$"):
+            continue
+        table = tables[name[1]]["batch"]
+        table = table["long_context"] if "prompts over" in cells[0] else table
+        listed = [table["input_micros_per_million"], table["output_micros_per_million"]]
+        need(listed == [micros(cell) for cell in cells[1:]], f"the batch price of {name[1]} isn't half")
+        seen += 1
+    need(seen >= len(tables), "Anthropic's batch table moved")
+
+
 def anthropic():
     short, long, fee = anthropic_tables()
     limits, lineup = claude_limits()
     dated = claude_ids(*GOOGLE_IDS)
-    models = {}
+    models, tables = {}, {}
     for name, (rates, retired) in short.items():
         if retired:
             continue
         need(name in limits, f"no limits for {name}")
         above, high = long.get(name, (None, None))
-        entry = model(*limits[name], prices(rates, high, above, fee))
+        table = prices(rates, high, above, fee)
+        table["batch"] = halved(table)
+        tables[name] = table
+        entry = model(*limits[name], table)
         for name_id in {slug(name), dated.get(name, slug(name)).replace("@", "-")}:
             models[name_id] = entry
+    check_claude_batches(tables)
     lineup = [name for name in lineup if name in models]
     need(lineup, "Anthropic's lineup has no prices")
     return models, lineup
@@ -682,7 +810,7 @@ def vertex(today):
 
 
 def groq():
-    names = {}
+    names, in_batch = {}, groq_batches()
     for cells in markdown_rows(fetch(GROQ + "models.md")):
         found = re.search(r"\]\(/docs/model/([^)]+)\)", cells[0])
         if found and len(cells) == 7:
@@ -694,11 +822,63 @@ def groq():
     for name, page in zip(names, fetch_all([f"{GROQ}model/{name}.md" for name in names])):
         rates, context, output = names[name]
         cached = re.search(r"^Cached Input\s+(\$[0-9.]+)", page, re.M)
-        models[name] = model(context, output, prices({
+        table = prices({
             "input": micros(rates[1]), "output": micros(rates[2]),
             "cache_read": cached and micros(cached[1]),
-        }))
-    return models, []
+        })
+        if name in in_batch:
+            # Cached tokens cost as much as others in a batch.
+            table["batch"] = halved(prices({"input": micros(rates[1]), "output": micros(rates[2])}))
+        models[name] = model(context, output, table)
+    return {**models, **groq_audio()}, []
+
+
+def groq_batches():
+    """The models that Groq runs in batches, at half the price."""
+    page = fetch(GROQ + "batch.md")
+    need("Pricing is at a 50% cost discount" in page, "Groq's batch discount changed")
+    names = {cells[0] for cells in markdown_rows(page) if len(cells) == 2 and "/docs/model/" in cells[1]}
+    need(names, "Groq's batch models moved")
+    return names
+
+
+def groq_audio():
+    billed = re.search(r"^Minimum Billed Length\s+([0-9]+) seconds", fetch(GROQ + "speech-to-text.md"), re.M)
+    need(billed, "Groq's shortest billed audio moved")
+    models = {}
+    for cells in markdown_rows(fetch(GROQ + "models.md")):
+        found = re.search(r"\]\(/docs/model/([^)]+)\)", cells[0])
+        price = found and re.fullmatch(r"(\$[0-9.]+) per (hour|1M characters)", cells[2])
+        if not price:
+            continue
+        if price[2] == "hour":
+            media = {"audio_micros_per_hour": micros(price[1]), "minimum_audio_seconds": int(billed[1])}
+        else:
+            media = {"characters_micros_per_million": micros(price[1])}
+        models[found[1]] = media_model(media)
+    need(len(models) >= 2, "Groq lists too few audio models")
+    return models
+
+
+# Cohere
+
+
+def cohere_rerank():
+    """Rerank 5. Cohere publishes no prices for its earlier rerank models."""
+    page = fetch(COHERE).replace('\\"', '"')
+    context = {
+        cells[0].strip("`"): int(cells[3][:-1]) * 1024
+        for cells in markdown_rows(fetch(COHERE_MODELS))
+        if len(cells) >= 4 and cells[0].startswith("`rerank-") and re.fullmatch("[0-9]+k", cells[3])
+    }
+    models = {}
+    for kind in ("Pro", "Fast"):
+        name = f"rerank-v5.0-{kind.lower()}"
+        block = re.search(rf'"modelName":"Rerank 5 {kind}","per":"1M tokens"(.*?)"_type":"model"', page, re.S)
+        price = block and re.search(r'"inputPrice":"?\$?([0-9.]+)', block[1])
+        need(price and name in context, f"Cohere's price for {name} moved")
+        models[name] = {"context_tokens": context[name], "prices": {"input_micros_per_million": micros("$" + price[1])}}
+    return models
 
 
 # OpenRouter
@@ -1267,7 +1447,7 @@ def cohere():
         else:
             add(models, name, *limits[name], {"input": text, "output": reply})
     need(set(COHERE_NAMES.values()) <= models.keys(), "Cohere's prices or model table moved")
-    return models, []
+    return models | cohere_rerank(), []
 
 
 def gemini_prices(cell):
@@ -1393,7 +1573,14 @@ def describe(entry):
         text += f"; above {long['above_input_tokens']:,}: " + " / ".join(dollars(long, name) for name in RATES)
     if WEB_SEARCH in table:
         text += f"; search ${table[WEB_SEARCH] / 1_000_000:g}"
-    text += f"; {entry['context_tokens']:,} in, {entry['max_output_tokens']:,} out"
+    for name, value in table.get("media", {}).items():
+        text += f"; {name.replace('_', ' ')} {value}"
+    if "batch" in table:
+        text += f"; batch: {describe({'prices': table['batch']})}"
+    if "context_tokens" in entry:
+        text += f"; {entry['context_tokens']:,} in"
+    if "max_output_tokens" in entry:
+        text += f", {entry['max_output_tokens']:,} out"
     for change in entry.get("changes", []):
         text += f"; from {change['from']}: " + " / ".join(dollars(change["prices"], name) for name in RATES)
     return text
@@ -1503,7 +1690,25 @@ def content(providers):
     }
 
 
+def for_format_1(data):
+    """What gateways before 0.7 can read: text models, without the prices of batches."""
+    data = {**copy.deepcopy(data), "format": 1}
+    for provider, entry in list(data["providers"].items()):
+        models = {}
+        for name, listed in entry["models"].items():
+            for table in [listed["prices"], *(change["prices"] for change in listed.get("changes", []))]:
+                table.pop("batch", None)
+            if "media" not in listed["prices"] and "max_output_tokens" in listed:
+                models[name] = listed
+        entry["models"] = models
+        if not models:
+            del data["providers"][provider]
+    return data
+
+
 def stamp(out):
+    out = pathlib.Path(out)
+    need(out.name == "v1.json", "OUT must end in v1.json")
     moment = now().strftime("%Y-%m-%dT%H:%M:%SZ")
     today = moment[:10]
     data = json.loads(LIST.read_text())
@@ -1531,7 +1736,8 @@ def stamp(out):
             if date != entry["checked"]:
                 entry["models"][name]["checked"] = date
     data["published"] = moment
-    write(pathlib.Path(out), data)
+    write(out.with_name("v2.json"), data)
+    write(out, for_format_1(data))
     return 0
 
 

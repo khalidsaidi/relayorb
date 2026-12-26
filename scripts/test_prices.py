@@ -27,7 +27,7 @@ class PriceScript(unittest.TestCase):
         self.folder = pathlib.Path(folder.name)
         self.list = self.folder / "prices.json"
         self.committed = {
-            "format": 1,
+            "format": prices.FORMAT,
             "published": "2026-01-01T00:00:00Z",
             "revised": "2026-01-01T00:00:00Z",
             "providers": {
@@ -426,6 +426,52 @@ Standard
         listed = entry(100, changes=[{"from": "2027-01-01", "prices": later}])
         self.assertEqual(prices.current(listed, "2026-12-31"), listed)
         self.assertEqual(prices.current(listed, "2027-01-01"), entry(200))
+
+    def test_older_gateways_get_only_what_they_can_read(self):
+        models = self.committed["providers"]["openai"]["models"]
+        models["a"]["prices"]["batch"] = {"input_micros_per_million": 50, "output_micros_per_million": 250}
+        models["a"]["changes"] = [{"from": "2999-01-01", "prices": copy.deepcopy(models["a"]["prices"])}]
+        models["speech"] = prices.media_model({"characters_micros_per_million": 5})
+        reranker = {"context_tokens": 9, "prices": {"input_micros_per_million": 5}}
+        self.committed["providers"]["cohere"] = {
+            "source": prices.SOURCES["cohere"], "checked": "2026-01-01", "models": {"r": reranker},
+        }
+        self.list.write_text(json.dumps(self.committed))
+        old = self.stamp()
+        self.assertEqual(old.keys(), {"openai", "groq"})
+        self.assertEqual(old["openai"]["models"].keys(), {"a", "b"})
+        self.assertNotIn("batch", json.dumps(old))
+        new = json.loads((self.folder / "site/v2.json").read_text())
+        self.assertEqual(new["format"], 2)
+        self.assertEqual(json.loads((self.folder / "site/v1.json").read_text())["format"], 1)
+        self.assertIn("batch", new["providers"]["openai"]["models"]["a"]["prices"])
+        self.assertEqual(new["providers"]["cohere"]["models"]["r"], reranker)
+
+    def test_a_batch_costs_half_of_all_token_prices(self):
+        rates = {"input": 100, "output": 501}
+        table = prices.prices(rates, {"input": 200, "output": 900}, 1000, 10_000)
+        half = prices.halved(table)
+        self.assertEqual(half["output_micros_per_million"], 251)
+        self.assertEqual(half["web_search_micros_per_call"], 10_000)
+        self.assertEqual(half["long_context"], {
+            "above_input_tokens": 1000, "input_micros_per_million": 100, "output_micros_per_million": 450,
+        })
+
+    def test_image_prices_come_with_the_tokens_of_each_quality(self):
+        def table(image, output, text):
+            return f"""| gpt-image-9-flare | Image | {image} | {output} | - |
+| gpt-image-9-flare | Text | {text} | - | - |
+| gpt-image-8 | Image | {image} | {output} | - |
+"""
+        page = "Images\n" + table("$8.00", "$30.00", "$5.00") + "\nBatch\n" + table("$4.00", "$15.00", "$2.50") + '<a id="audio">'
+        guide = "| GPT-Image-9 | low | 1,196 tokens · $0.005 | 158 tokens |"
+        with mock.patch.object(prices, "fetch", lambda url: guide):
+            models = prices.openai_images(page)
+        self.assertEqual(models.keys(), {"gpt-image-9-flare"})
+        found = models["gpt-image-9-flare"]["prices"]
+        self.assertEqual(found["input_micros_per_million"], 5_000_000)
+        self.assertEqual(found["media"]["image_output_tokens"], {"low": 1196})
+        self.assertEqual(found["batch"]["media"]["image_output_micros_per_million"], 15_000_000)
 
     def test_dollars_become_exact_micros(self):
         self.assertEqual(prices.micros("$0.0055 / MTok"), 5_500)
