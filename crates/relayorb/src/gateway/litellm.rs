@@ -47,6 +47,8 @@ pub struct Import {
 }
 
 type Fields = Map<String, Value>;
+/// A route and what its deployment says about its share: `weight`, `rpm` and `tpm`.
+type Deployment = (Value, [Option<f64>; 3]);
 
 /// Settings that only matter to how LiteLLM itself runs.
 const NOT_NEEDED: &[&str] = &[
@@ -281,7 +283,20 @@ fn put_budget(limits: &mut Limits, amount: f64, duration: Option<&str>) -> Optio
     Some(name)
 }
 
-impl Converter<'_> {
+impl<'a> Converter<'a> {
+    fn new(list: &'a List) -> Self {
+        Self {
+            list,
+            notes: Notes::default(),
+            routes: BTreeMap::new(),
+            pools: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            access: BTreeMap::new(),
+            secrets: BTreeMap::new(),
+            unset: BTreeSet::new(),
+        }
+    }
+
     /// Follows `os.environ/NAME`, which most settings allow.
     fn resolve(&mut self, value: String) -> Option<String> {
         let Some(variable) = value.strip_prefix("os.environ/") else {
@@ -305,12 +320,11 @@ impl Converter<'_> {
         if let Some((name, _)) = self.secrets.iter().find(|(_, known)| **known == key) {
             return name.clone();
         }
-        let mut name = usual.to_owned();
-        let mut next = 2;
-        while self.secrets.contains_key(&name) {
-            name = format!("{usual}_{next}");
-            next += 1;
-        }
+        // A name of its own, because the usual one may already hold another key that would win.
+        let name = (1..)
+            .map(|number| format!("IMPORTED_{usual}_{number}"))
+            .find(|name| !self.secrets.contains_key(name))
+            .unwrap_or_default();
         self.secrets.insert(name.clone(), key);
         name
     }
@@ -533,7 +547,7 @@ impl Converter<'_> {
         let Value::Array(list) = list else {
             bail!("model_list isn't a list");
         };
-        let mut deployments: BTreeMap<String, Vec<(Value, [Option<f64>; 3])>> = BTreeMap::new();
+        let mut deployments: BTreeMap<String, Vec<Deployment>> = BTreeMap::new();
         for entry in list {
             let Value::Object(mut entry) = entry else {
                 bail!("model_list has an entry that isn't a mapping");
@@ -1187,11 +1201,13 @@ fn carry(
     user: Option<&String>,
     spent: i64,
 ) -> Result<()> {
-    db.execute(
+    if spent > 0 {
+        db.execute(
         "INSERT INTO gateway_requests (id, started_ms, app, team, member, provider, model, outcome)
          VALUES (?1,?2,?3,?4,?5,'litellm','before the switch',?6) ON CONFLICT (id) DO NOTHING",
         args![id, now_ms(), app, team, user, CARRIED],
     )?;
+    }
     db.execute(
         "UPDATE gateway_requests SET cost_micros=?2 WHERE id=?1",
         args![id, spent],
@@ -1238,15 +1254,11 @@ fn save(ledger: &Ledger, people: People, limits: Limits) -> Result<()> {
         // Keys that are gone left spending with their team and user.
         for (name, _, spent) in &people.teams {
             let rest = spent - in_teams.get(name).copied().unwrap_or_default();
-            if rest > 0 {
                 carry(db, &format!("litellm-team-{name}"), "(earlier keys)", Some(name), None, rest)?;
-            }
         }
         for (name, _, spent) in &people.users {
             let rest = spent - in_users.get(name).copied().unwrap_or_default();
-            if rest > 0 {
                 carry(db, &format!("litellm-user-{name}"), "(earlier keys)", None, Some(name), rest)?;
-            }
         }
         let detail = json!({"keys":people.keys.len(),"teams":people.teams.len(),"users":people.users.len()});
         record(db, TERMINAL.name(), "import", "litellm", &detail)
@@ -1275,16 +1287,7 @@ fn write_file(path: &Path, text: &str, replace: bool, private: bool) -> Result<(
 pub fn run(import: Import, db: &Path) -> Result<()> {
     let file = read_yaml(&import.file)?;
     let list = List::shipped();
-    let converter = Converter {
-        list: &list,
-        notes: Notes::default(),
-        routes: BTreeMap::new(),
-        pools: BTreeMap::new(),
-        groups: BTreeMap::new(),
-        access: BTreeMap::new(),
-        secrets: BTreeMap::new(),
-        unset: BTreeSet::new(),
-    };
+    let converter = Converter::new(&list);
     let (converted, mut notes) = converter.convert(file, import.monthly_usd)?;
     let config: Config = serde_json::from_value(converted.config.clone())?;
     config.validate()?;
@@ -1346,9 +1349,13 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         } else {
             "Brought"
         };
+        let count =
+            |number, thing| format!("{number} {thing}{}", if number == 1 { "" } else { "s" });
         eprintln!(
-            "{verb} {} keys, {} teams and {} users with their spending. Clients keep their keys",
-            counts.0, counts.1, counts.2
+            "{verb} {}, {} and {} with their spending. Clients keep their keys",
+            count(counts.0, "key"),
+            count(counts.1, "team"),
+            count(counts.2, "user")
         );
     } else if converted.has_database {
         eprintln!("To bring keys, teams, users and spending too, add --database \"$DATABASE_URL\"");
@@ -1361,4 +1368,176 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         eprintln!("\nStart it with:\n  relayorb gateway serve --config {}\nIt listens on port 4000, as LiteLLM does.", import.out.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::ledger::{test_path, Scope};
+
+    fn convert(yaml: &str) -> (Converted, Notes, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, yaml).unwrap();
+        let list = List::shipped();
+        let (converted, notes) = Converter::new(&list)
+            .convert(read_yaml(&path).unwrap(), 100_000_000)
+            .unwrap();
+        let config: Config = serde_json::from_value(converted.config.clone()).unwrap();
+        config.validate().unwrap();
+        (converted, notes, config)
+    }
+
+    #[test]
+    fn a_small_config_keeps_its_names_and_its_master_key() {
+        let (converted, notes, config) = convert(include_str!("../../tests/litellm/small.yaml"));
+        let names: Vec<_> = config.routes.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["claude-sonnet-5-6", "gpt-6-luna", "local-llama", "openai/*"]
+        );
+        let local = &config.routes["local-llama"];
+        assert_eq!(local.base_url.as_deref(), Some("http://localhost:11434/v1"));
+        assert_eq!((&local.key_env, local.retries), (&None, 3));
+        let master = config.apps["master"].key_env.as_ref().unwrap();
+        assert_eq!(converted.secrets[master], "sk-1234");
+        assert_eq!(converted.limits.monthly_budget_micros, Some(100_000_000));
+        assert!(notes.open.contains_key("litellm_settings.request_timeout"));
+        assert!(notes.not_needed.contains("drop_params"));
+    }
+
+    #[test]
+    fn balancing_fallbacks_aliases_and_budgets_convert() {
+        let (converted, notes, config) = convert(include_str!("../../tests/litellm/balanced.yaml"));
+        for name in ["chat", "gpt-4"] {
+            let pool = &config.pools[name];
+            let weights: Vec<_> = pool.routes.values().copied().collect();
+            assert_eq!(weights, [6000, 2000]);
+            assert_eq!(pool.fallbacks, ["backup"]);
+        }
+        let azure = &config.routes["chat-2"];
+        assert_eq!(azure.price_as.as_deref(), Some("gpt-6-luna"));
+        assert_eq!((azure.retries, azure.cooldown_seconds), (2, 45));
+        // The merge key brought the model along.
+        assert_eq!(config.routes["cheap"].model, "gpt-6-luna");
+        assert_eq!(converted.limits.monthly_budget_micros, Some(500_000_000));
+        assert_eq!(converted.access["everyone"], ["cheap"]);
+        assert!(converted.has_database);
+        for setting in [
+            "litellm_settings.context_window_fallbacks",
+            "litellm_params.temperature",
+            "router_settings.routing_strategy",
+        ] {
+            assert!(notes.open.contains_key(setting), "{setting}");
+        }
+    }
+
+    #[test]
+    fn keys_leave_the_config_and_unknown_things_are_listed() {
+        let (converted, notes, config) = convert(include_str!("../../tests/litellm/platform.yaml"));
+        assert_eq!(config.pools["claude"].routes.values().sum::<u32>(), 4);
+        assert_eq!(config.pools["claude"].fallbacks, ["claude-direct-1"]);
+        assert!(!converted.config.to_string().contains("sk-ant"));
+        let key = |route: &str| {
+            let variable = config.routes[route].key_env.as_ref().unwrap();
+            converted.secrets[variable].as_str()
+        };
+        assert_eq!(key("claude-direct-1"), "sk-ant-first");
+        assert_eq!(key("claude-second-account-1"), "sk-ant-second");
+        let prices = config.routes["in-house-1"].prices.as_ref().unwrap();
+        assert_eq!(prices.input_micros_per_million, 200_000);
+        assert_eq!(prices.output_micros_per_million, 600_000);
+        assert!(notes.open["provider petals"].1.contains("mystery"));
+        assert!(notes.open.contains_key("guardrails"));
+        assert!(notes.open.contains_key("litellm_settings.callbacks"));
+    }
+
+    fn rows(value: Value) -> Vec<Fields> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn keys_teams_users_and_spending_move_and_a_second_import_adds_nothing() {
+        let (converted, mut notes, config) =
+            convert(include_str!("../../tests/litellm/balanced.yaml"));
+        let token = |key: &str| hex::encode(super::super::config::digest(key));
+        let import = |spend: f64, notes: &mut Notes| {
+            let tables = Tables {
+                teams: rows(
+                    json!([{"team_id":"t1","team_alias":"Growth Team","max_budget":10,
+                    "budget_duration":"30d","spend":3.0,"models":["everyone","chat","left-long-ago"],
+                    "members_with_roles":[{"user_id":"u1","role":"admin"}]}]),
+                ),
+                users: rows(
+                    json!([{"user_id":"default_user_id"},{"user_id":"u1","spend":1.0,
+                    "user_email":"Ada@Example.com","user_role":"proxy_admin_viewer","models":[]}]),
+                ),
+                keys: rows(json!([
+                    {"token":token("sk-a"),"key_alias":"a","team_id":"t1","user_id":"u1","spend":spend,
+                        "models":["all-team-models"],"budget_id":"b1","expires":"2099-01-01T00:00:00"},
+                    {"token":token("sk-b"),"key_name":"sk-...wxyz","models":["left-long-ago"]},
+                    {"token":token("sk-c"),"key_alias":"c","expires":"2020-01-01T00:00:00.123"},
+                    {"token":token("sk-d"),"key_alias":"d","blocked":true}])),
+                budgets: [(
+                    "b1".to_owned(),
+                    serde_json::from_value(
+                        json!({"max_budget":2,"budget_duration":"12h","rpm_limit":7}),
+                    )
+                    .unwrap(),
+                )]
+                .into(),
+                models: rows(json!([{"model_name":"from-the-ui"}])),
+                member_budgets: 1,
+                organizations: 0,
+            };
+            let budgets = tables.budgets.clone();
+            PeopleConverter {
+                converted: &converted,
+                budgets: &budgets,
+                notes,
+            }
+            .run(tables)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&test_path(dir.path())).unwrap();
+        for spend in [0.5, 0.75] {
+            let people = import(spend, &mut notes);
+            save(&ledger, people, converted.limits.clone()).unwrap();
+        }
+
+        let caller = ledger
+            .authenticate(&super::super::config::digest("sk-a"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(caller.name, "a");
+        assert_eq!(caller.app.allowed_routes, ["chat", "cheap"]);
+        // Half a day's budget lasts a whole day, which is never more generous.
+        assert_eq!(caller.app.daily_budget_micros, Some(2_000_000));
+        assert_eq!(caller.app.requests_per_minute, Some(7));
+        let narrow = ledger
+            .authenticate(&super::super::config::digest("sk-b"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(narrow.name, "key-wxyz");
+        assert!(config.target(&narrow.app, "chat").is_none());
+        for gone in ["sk-c", "sk-d"] {
+            let found = ledger.authenticate(&super::super::config::digest(gone));
+            assert!(found.unwrap().is_none());
+        }
+        let spent = |scope| ledger.all_totals(vec![scope]).unwrap()[0].spent_this_month_micros;
+        assert_eq!(spent(Scope::Key("a".into())), 750_000);
+        assert_eq!(spent(Scope::User("ada@example.com".into())), 1_000_000);
+        // What the team spent through keys that are gone still counts.
+        assert_eq!(spent(Scope::Team("Growth-Team".into())), 3_000_000);
+        let user = &ledger.groups::<User>().unwrap()[0];
+        assert_eq!(user.settings.role, Role::Viewer);
+        assert_eq!(user.settings.teams["Growth-Team"], TeamRole::Lead);
+        for note in [
+            "budgets of members within a team",
+            "models added in LiteLLM's dashboard",
+            "blocked and expired keys",
+        ] {
+            assert!(notes.open.contains_key(note), "{note}");
+        }
+    }
 }

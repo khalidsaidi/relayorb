@@ -186,15 +186,19 @@ impl Gateway {
 
     pub fn shared_router(state: Arc<Self>) -> Router {
         let admin = state.admin_key.is_some() || state.config.sso.is_some();
+        let api = Router::new()
+            .route("/models", get(models))
+            .route("/chat/completions", post(complete))
+            .route("/responses", post(responses))
+            .route("/embeddings", post(embeddings))
+            .route("/alpha/search", post(search))
+            .route("/messages", post(messages))
+            .route("/messages/count_tokens", post(count_tokens));
+        // Clients of LiteLLM often leave /v1 out of their base URL.
         let router = Router::new()
             .route("/health", get(|| async { "ok" }))
-            .route("/v1/models", get(models))
-            .route("/v1/chat/completions", post(complete))
-            .route("/v1/responses", post(responses))
-            .route("/v1/embeddings", post(embeddings))
-            .route("/v1/alpha/search", post(search))
-            .route("/v1/messages", post(messages))
-            .route("/v1/messages/count_tokens", post(count_tokens));
+            .merge(api.clone())
+            .nest("/v1", api);
         let router = if admin {
             router.merge(admin::router(state.clone()))
         } else {
