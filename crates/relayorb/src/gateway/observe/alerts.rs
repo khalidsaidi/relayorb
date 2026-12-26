@@ -414,7 +414,7 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
                 let state = gateway.clone();
                 let only = (!everyone).then_some(scopes);
                 let found =
-                    database(move || budgets(&state.config, &state.ledger, only.as_ref())).await;
+                    database(move || budgets(&state.config(), &state.ledger, only.as_ref())).await;
                 match found {
                     Ok(found) => {
                         everyone = false;

@@ -114,9 +114,8 @@ impl Checker {
     }
 
     fn choose(&self, api: Api, model: &str) -> Result<(String, Route)> {
-        let target = self
-            .state
-            .config
+        let config = self.state.config();
+        let target = config
             .target(&self.app, model)
             .with_context(|| format!("this app cannot use the model or route {model}"))?;
         let mut refusal = None;
@@ -370,12 +369,12 @@ async fn create(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Byt
     if endpoint != batch.endpoint {
         return refused(&format!("The requests in this file are for {endpoint}."));
     }
-    let allowed = state
-        .config
+    let config = state.config();
+    let allowed = config
         .target(&caller.app, &route)
         .is_some_and(|target| target.is_primary(&route))
         || caller.app.allowed_routes.iter().any(|alias| {
-            let pool = state.config.pools.get(alias);
+            let pool = config.pools.get(alias);
             pool.is_some_and(|pool| pool.routes.contains_key(&route))
         });
     // The file was priced and rewritten for the route as it was then.

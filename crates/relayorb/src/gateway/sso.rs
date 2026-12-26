@@ -144,7 +144,7 @@ async fn discover(state: &Gateway, sso: &Sso) -> Result<Provider> {
 
 /// Sends the browser to the provider.
 pub async fn login(State(state): State<Arc<Gateway>>) -> Response {
-    let Some(sso) = &state.config.sso else {
+    let Some(sso) = &state.file.sso else {
         return back("Single sign-on isn't set up on this gateway.");
     };
     let provider = match discover(&state, sso).await {
@@ -196,7 +196,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(answer): Query<Answer>,
 ) -> Response {
-    let Some(sso) = &state.config.sso else {
+    let Some(sso) = &state.file.sso else {
         return back("Single sign-on isn't set up on this gateway.");
     };
     match finish(&state, sso, &headers, answer).await {
@@ -240,7 +240,7 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
         "The sign-in provider doesn't say that it verified {email}. If people there can't choose \
          their own address, set sso.trust_unverified_email."
     );
-    let (ledger, config) = (state.ledger.clone(), state.config.clone());
+    let (ledger, config) = (state.ledger.clone(), state.config());
     let settings = sso.clone();
     // Some providers leave groups out, which says nothing about them.
     let groups: Option<BTreeSet<String>> = claims[&sso.groups_claim].as_array().map(|groups| {
@@ -449,7 +449,7 @@ pub fn without_session(response: Response) -> Response {
 
 /// Checks the provider's address before anyone tries to sign in.
 pub async fn check(state: &Gateway) {
-    if let Some(sso) = &state.config.sso {
+    if let Some(sso) = &state.file.sso {
         if let Err(err) = discover(state, sso).await {
             eprintln!("Single sign-on won't work yet: {err:#}");
         }

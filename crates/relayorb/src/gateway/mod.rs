@@ -1,6 +1,7 @@
 //! Request broker for model routing, rate limits and token budgets.
 
 mod admin;
+mod admin_setup;
 mod audio;
 mod balance;
 mod batches;
@@ -13,6 +14,7 @@ mod http;
 mod keys;
 mod ledger;
 mod litellm;
+mod live;
 mod manage;
 mod media;
 mod media_requests;
@@ -218,6 +220,7 @@ fn usd(micros: i64) -> String {
 }
 
 fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
+    let config = &live::config(config, ledger)?;
     let priced = Priced::load(config, ledger)?;
     let state = ledger.price_state()?;
     if json {
@@ -357,17 +360,17 @@ async fn serve(
             eprintln!("Route {name}: {warning}");
         }
     }
-    let listener = tokio::net::TcpListener::bind(server.config.listen)
+    let listener = tokio::net::TcpListener::bind(server.file.listen)
         .await
-        .with_context(|| format!("listen on {}", server.config.listen))?;
+        .with_context(|| format!("listen on {}", server.file.listen))?;
     ledger.recover()?;
     let address = listener.local_addr()?;
-    if server.config.apps.is_empty() && server.admin_key.is_none() && ledger.keys()?.is_empty() {
+    if server.file.apps.is_empty() && server.admin_key.is_none() && ledger.keys()?.is_empty() {
         eprintln!(
             "No keys exist yet. Create one with: relayorb gateway key create NAME --daily-usd 5"
         );
     }
-    ready(&server.config, &ledger, address)?;
+    ready(&server.config(), &ledger, address)?;
     // An address that means "every interface" isn't one a browser can open.
     let shown = if address.ip().is_unspecified() {
         SocketAddr::from(([127, 0, 0, 1], address.port()))

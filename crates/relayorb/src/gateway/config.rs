@@ -1355,6 +1355,13 @@ pub fn includes(allowed: &[String], name: &str) -> bool {
     })
 }
 
+/// The part of a name that the `*` in a pattern stands for.
+pub fn matched<'a>(pattern: &str, name: &'a str) -> Option<&'a str> {
+    let (start, end) = pattern.split_once('*')?;
+    let part = name.strip_prefix(start)?.strip_suffix(end)?;
+    (!part.is_empty()).then_some(part)
+}
+
 /// The names that two such lists have in common.
 pub fn common(one: &[String], other: &[String]) -> Vec<String> {
     let both = one.iter().filter(|name| includes(other, name));
@@ -1411,7 +1418,10 @@ impl Config {
             self.listen.ip().is_loopback() || self.allow_remote,
             "listen must be a local loopback address unless allow_remote is true"
         );
-        ensure!(!self.routes.is_empty(), "configure at least one route");
+        ensure!(
+            !self.routes.is_empty() || self.admin_key_env.is_some() || self.sso.is_some(),
+            "configure at least one route, or set admin_key_env to add them in the dashboard"
+        );
         if let Some(sso) = &self.sso {
             sso.validate()?;
         }
@@ -1430,7 +1440,22 @@ impl Config {
                 "price_list_url must not contain a password or a query"
             );
         }
-        for (name, route) in &self.routes {
+        for name in self.routes.keys().chain(self.pools.keys()) {
+            self.check(name)?;
+        }
+        for (name, app) in &self.apps {
+            ensure!(
+                !name.trim().is_empty() && app.key_env.as_ref().is_some_and(|key| !key.is_empty()),
+                "app {name} needs key_env"
+            );
+            self.validate_app(name, app)?;
+        }
+        Ok(())
+    }
+
+    /// Checks the route or pool with this name.
+    pub fn check(&self, name: &String) -> Result<()> {
+        if let Some(route) = self.routes.get(name) {
             ensure!(
                 !name.trim().is_empty()
                     && !route.model.trim().is_empty()
@@ -1462,8 +1487,26 @@ impl Config {
             self.validate_fallbacks(&format!("route {name}"), &route.fallbacks, |fallback| {
                 fallback == name
             })?;
+            if name.contains('*') || route.model.contains('*') {
+                ensure!(
+                    name.matches('*').count() == 1 && route.model.matches('*').count() == 1,
+                    "route {name} needs one * in its name and one in its model"
+                );
+                ensure!(
+                    !route.is_local()
+                        && matches!(
+                            route.provider,
+                            Provider::Openai | Provider::Anthropic | Provider::Named(_)
+                        )
+                        && route.custom_host().is_none_or(|_| route.named().is_some())
+                        && route.prices.is_none()
+                        && route.price_as.is_none(),
+                    "route {name} stands for the models in the price list, which works only with \
+                     a provider's own servers and listed prices; add a route for each model instead"
+                );
+            }
         }
-        for (name, pool) in &self.pools {
+        if let Some(pool) = self.pools.get(name) {
             ensure!(
                 !name.trim().is_empty() && !self.routes.contains_key(name),
                 "pool {name} needs a name that no route uses"
@@ -1471,7 +1514,7 @@ impl Config {
             ensure!(
                 !pool.routes.is_empty()
                     && pool.routes.iter().all(|(route, weight)| {
-                        self.routes.contains_key(route) && (1..=1_000_000).contains(weight)
+                        self.has_route(route) && (1..=1_000_000).contains(weight)
                     }),
                 "pool {name} needs known routes with weights of at least 1"
             );
@@ -1479,14 +1522,19 @@ impl Config {
                 pool.routes.contains_key(fallback)
             })?;
         }
-        for (name, app) in &self.apps {
-            ensure!(
-                !name.trim().is_empty() && app.key_env.as_ref().is_some_and(|key| !key.is_empty()),
-                "app {name} needs key_env"
-            );
-            self.validate_app(name, app)?;
-        }
         Ok(())
+    }
+
+    /// Whether a route has this name, or a pattern such as `openai/*` that covers it.
+    pub fn has_route(&self, name: &str) -> bool {
+        if name.contains('*') {
+            return false;
+        }
+        self.routes.contains_key(name)
+            || self
+                .routes
+                .keys()
+                .any(|route| route.contains('*') && matched(route, name).is_some())
     }
 
     fn validate_fallbacks(
@@ -1498,7 +1546,7 @@ impl Config {
         for (index, fallback) in fallbacks.iter().enumerate() {
             ensure!(
                 !own(fallback)
-                    && self.routes.contains_key(fallback)
+                    && self.has_route(fallback)
                     && !fallbacks[..index].contains(fallback),
                 "{owner} has an unknown, repeated or self-referencing fallback {fallback}"
             );
@@ -1546,9 +1594,7 @@ impl Config {
     /// The first name that no route or pool has.
     pub fn unknown_route<'a>(&self, names: &'a [String]) -> Option<&'a String> {
         names.iter().find(|name| {
-            !name.ends_with('*')
-                && !self.routes.contains_key(*name)
-                && !self.pools.contains_key(*name)
+            !name.ends_with('*') && !self.has_route(name) && !self.pools.contains_key(*name)
         })
     }
 

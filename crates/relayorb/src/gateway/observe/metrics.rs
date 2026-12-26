@@ -219,7 +219,7 @@ pub async fn snapshot(gateway: &Arc<Gateway>, observer: &Observer) -> Snapshot {
     let registry = lock(&observer.metrics).clone();
     let state = gateway.clone();
     // Without the ledger, the other metrics still count.
-    let budgets = database(move || alerts::budgets(&state.config, &state.ledger, None))
+    let budgets = database(move || alerts::budgets(&state.config(), &state.ledger, None))
         .await
         .unwrap_or_default();
     let mut families = registry.families();

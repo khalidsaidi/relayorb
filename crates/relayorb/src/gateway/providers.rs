@@ -342,12 +342,22 @@ pub fn at_host(host: &str) -> Option<&'static Named> {
         .find(|named| !named.is_local() && named.has_host(host))
 }
 
-fn all() -> impl Iterator<Item = Provider> {
+pub fn all() -> impl Iterator<Item = Provider> {
     let native = NATIVE.iter().map(|(provider, ..)| *provider);
     native.chain(NAMED.iter().map(Provider::Named))
 }
 
 impl Provider {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Named(named) => named.title,
+            native => NATIVE
+                .iter()
+                .find(|(provider, ..)| *provider == native)
+                .map_or("", |(_, title, _)| title),
+        }
+    }
+
     /// The variable that holds the key for the provider's own servers, when a route names none.
     pub fn usual_key(self) -> Option<&'static str> {
         match self {

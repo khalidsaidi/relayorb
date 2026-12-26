@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use reqwest::Url;
+use serde::Serialize;
 
 use super::{
     alerts::Alert,
@@ -14,20 +15,42 @@ use super::{
 };
 use crate::gateway::config::Config;
 
+#[derive(Serialize)]
+pub struct Trial {
+    pub name: String,
+    pub what: &'static str,
+    pub passed: bool,
+    pub said: String,
+}
+
 pub async fn run(config: &Config, env: Env<'_>) -> Result<()> {
+    let trials = try_all(config, env).await?;
+    for trial in &trials {
+        let result = if trial.passed { "OK" } else { "FAILED" };
+        println!("{}  {}: {result}. {}", trial.name, trial.what, trial.said);
+    }
+    let failed = trials.iter().filter(|trial| !trial.passed).count();
+    if failed > 0 {
+        bail!("{failed} of the tests failed");
+    }
+    Ok(())
+}
+
+pub async fn try_all(config: &Config, env: Env<'_>) -> Result<Vec<Trial>> {
     let settings = config
         .logging
         .as_ref()
         .context("the config has no logging field, so there is nothing to test")?;
     let client = deliver::client()?;
     let destinations = Destinations::read(settings, env)?;
-    let mut failed = 0;
-    let mut report = |name: &str, what: &str, result: Result<String, String>| match result {
-        Ok(good) => println!("{name}  {what}: OK. {good}"),
-        Err(bad) => {
-            failed += 1;
-            println!("{name}  {what}: FAILED. {bad}");
-        }
+    let mut trials = Vec::new();
+    let mut report = |name: &str, what, result: Result<String, String>| {
+        trials.push(Trial {
+            name: name.to_owned(),
+            what,
+            passed: result.is_ok(),
+            said: result.unwrap_or_else(|bad| bad),
+        });
     };
     if let Some(prometheus) = &settings.prometheus {
         let result = scrape(&client, config, prometheus, env).await;
@@ -59,10 +82,7 @@ pub async fn run(config: &Config, env: Env<'_>) -> Result<()> {
             ask(&client, call, channel.advice).await,
         );
     }
-    if failed > 0 {
-        bail!("{failed} of the tests failed");
-    }
-    Ok(())
+    Ok(trials)
 }
 
 async fn ask(client: &reqwest::Client, call: Call, advice: Advice) -> Result<String, String> {

@@ -9,7 +9,7 @@ use super::{
     admin,
     config::{App, Config, Limits},
     ledger::{Ledger, Scope, Totals},
-    parse_usd,
+    live, parse_usd,
     people::{Actor, Role, Team, TeamRole, User, Whole},
     usd,
 };
@@ -219,7 +219,7 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
             cache,
             expires_days,
         } => {
-            let config = Config::read(config)?;
+            let config = live::config(&Config::read(config)?, &ledger)?;
             let mut app = App {
                 allowed_routes: if routes.is_empty() {
                     vec!["*".to_owned()]
@@ -244,7 +244,7 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
             limits,
             cache,
         } => {
-            let config = Config::read(config)?;
+            let config = live::config(&Config::read(config)?, &ledger)?;
             admin::update_key(&config, &ledger, &TERMINAL, &name, move |mut app| {
                 if !routes.is_empty() {
                     app.allowed_routes = routes;
@@ -303,7 +303,7 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
             routes,
             limits,
         } => {
-            let config = Config::read(config)?;
+            let config = live::config(&Config::read(config)?, &ledger)?;
             ledger.save_group::<Team>(TERMINAL.name(), &config, &name, move |team| {
                 let mut team = team.unwrap_or_default();
                 limits.apply(&mut team.limits);
@@ -351,7 +351,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
             access,
             limits,
         } => {
-            let config = Config::read(config)?;
+            let config = live::config(&Config::read(config)?, &ledger)?;
             let name = name.to_ascii_lowercase();
             let teams = teams
                 .iter()
@@ -378,7 +378,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
             println!("Saved user {name}");
         }
         UserAction::Link { name } => {
-            let config = Config::read(config)?;
+            let config = live::config(&Config::read(config)?, &ledger)?;
             let secret = ledger.sign_in_link(TERMINAL.name(), &name)?;
             let base = config.sso.as_ref().map_or_else(
                 || format!("http://127.0.0.1:{}", config.listen.port()),
@@ -423,7 +423,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
 pub fn whole(limits: LimitArgs, config: &Path, db: &Path) -> Result<()> {
     let ledger = Ledger::open(db)?;
     if limits.any() {
-        let config = Config::read(config)?;
+        let config = live::config(&Config::read(config)?, &ledger)?;
         ledger.save_group::<Whole>(TERMINAL.name(), &config, "", move |whole| {
             let mut whole = whole.unwrap_or_default();
             limits.apply(&mut whole.limits);

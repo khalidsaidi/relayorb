@@ -405,6 +405,13 @@ impl List {
         Ok(list)
     }
 
+    pub fn models(&self, provider: &str) -> impl Iterator<Item = &str> {
+        self.providers
+            .get(provider)
+            .into_iter()
+            .flat_map(|listed| listed.models.keys().map(String::as_str))
+    }
+
     /// The provider that lists this model, by the model's own name.
     pub fn provider_of(&self, model: &str) -> Option<&str> {
         self.providers
@@ -827,6 +834,13 @@ impl Priced {
             let (Err(reason), Some(Ok(last))) = (&*route, self.routes.get(name)) else {
                 continue;
             };
+            // Another model or server under the same name has nothing to do with the last one.
+            let same = |one: &RouteSettings, other: &RouteSettings| {
+                serde_json::to_value(one).ok() == serde_json::to_value(other).ok()
+            };
+            if !same(last.settings(), &config.routes[name]) {
+                continue;
+            }
             let mut kept = last.clone();
             kept.warning = Some(format!(
                 "The current price list would turn this route off, so its last settings stay, \

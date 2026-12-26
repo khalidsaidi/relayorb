@@ -887,6 +887,10 @@ impl Ledger {
         Ok(self.all_totals(vec![Scope::Key(app.to_owned())])?.remove(0))
     }
 
+    pub fn is_postgres(&self) -> bool {
+        postgres_url(&self.path).is_some()
+    }
+
     pub fn all_totals(&self, scopes: Vec<Scope>) -> Result<Vec<Totals>> {
         self.read(move |db| totals(db, &scopes))
     }

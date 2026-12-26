@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     io,
     pin::Pin,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -33,41 +34,43 @@ use super::{
     uploads::Upload,
 };
 
+#[derive(Clone)]
 pub struct Credentials {
     keys: BTreeMap<String, HeaderValue>,
-    aws: Option<AwsKeys>,
-    google: Option<GoogleTokens>,
+    aws: Option<Arc<AwsKeys>>,
+    google: Option<Arc<GoogleTokens>>,
 }
 
 impl Credentials {
     pub fn load(config: &Config, client: &reqwest::Client) -> Result<Self> {
-        let mut keys = BTreeMap::new();
-        for (alias, route) in &config.routes {
-            if let Some(name) = route.key_variable() {
-                let secret = config::secret(name).with_context(|| {
-                    let provider = route.provider.name();
-                    format!("route {alias} has no {provider} key")
-                })?;
-                let mut key = HeaderValue::from_str(&secret)?;
-                key.set_sensitive(true);
-                keys.insert(name.to_owned(), key);
-            }
-        }
-        let uses = |provider| {
-            config
-                .routes
-                .values()
-                .any(|route| route.provider == provider && route.key_env.is_none())
+        let mut all = Self {
+            keys: BTreeMap::new(),
+            aws: None,
+            google: None,
         };
-        Ok(Self {
-            keys,
-            aws: uses(Provider::Bedrock)
-                .then(AwsKeys::from_env)
-                .transpose()?,
-            google: uses(Provider::Vertex)
-                .then(|| GoogleTokens::from_env(client.clone()))
-                .transpose()?,
-        })
+        for (alias, route) in &config.routes {
+            all.add(route, client).with_context(|| {
+                let provider = route.provider.name();
+                format!("route {alias} has no {provider} key")
+            })?;
+        }
+        Ok(all)
+    }
+
+    /// Reads what a route needs, unless it's already there.
+    pub fn add(&mut self, route: &RouteSettings, client: &reqwest::Client) -> Result<()> {
+        if let Some(name) = route.key_variable() {
+            if !self.keys.contains_key(name) {
+                let mut key = HeaderValue::from_str(&config::secret(name)?)?;
+                key.set_sensitive(true);
+                self.keys.insert(name.to_owned(), key);
+            }
+        } else if route.provider == Provider::Bedrock && self.aws.is_none() {
+            self.aws = Some(Arc::new(AwsKeys::from_env()?));
+        } else if route.provider == Provider::Vertex && self.google.is_none() {
+            self.google = Some(Arc::new(GoogleTokens::from_env(client.clone())?));
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -400,6 +403,7 @@ async fn send(
         ));
     };
     if let Err(err) = state
+        .live()
         .credentials
         .authorize(route, &url, &bytes, &mut headers)
         .await
@@ -437,7 +441,8 @@ pub async fn call(
         anthropic_headers(client, &mut headers);
     }
     let url = reqwest::Url::parse(url).map_err(|_| NOT_SENT)?;
-    let authorized = state.credentials.authorize(route, &url, &[], &mut headers);
+    let authorized = state.live().credentials.clone();
+    let authorized = authorized.authorize(route, &url, &[], &mut headers);
     authorized.await.map_err(|_| NOT_SENT)?;
     let request = state.patient_client.request(method, url).headers(headers);
     body(request).send().await.map_err(SendError::from)

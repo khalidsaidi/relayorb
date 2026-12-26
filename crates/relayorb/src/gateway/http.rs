@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -26,20 +26,22 @@ use super::{
     config::{self, Api, Config, Provider, RouteSettings},
     files,
     ledger::{Admission, Caller, Claim, Finish, Ledger},
+    live::Live,
     media_requests,
     observe::{self, Observer, Watch},
     prices::{self, Priced},
     uploads::{self, Held, Refusal, Room, Upload, MIB},
-    upstream::{self, CacheSlot, Charge, Credentials},
+    upstream::{self, CacheSlot, Charge},
 };
 
 pub struct Gateway {
-    pub(super) config: Config,
-    /// Replaced as a whole when the price list changes.
-    priced: RwLock<Arc<Priced>>,
+    /// The config file. Routes from the dashboard are only in `live`.
+    pub(super) file: Config,
+    /// Replaced as a whole when routes or prices change.
+    live: RwLock<Arc<Live>>,
+    reloading: Mutex<()>,
     keys: BTreeMap<String, [u8; 32]>,
     pub(super) admin_key: Option<[u8; 32]>,
-    pub(super) credentials: Credentials,
     pub(super) ledger: Ledger,
     pub(super) client: reqwest::Client,
     /// For replies that aren't streamed, which send nothing until they are complete.
@@ -104,9 +106,12 @@ impl Gateway {
                 .build()
         };
         let (client, patient_client) = (client(300)?, client(600)?);
+        let live = Live::load(&config, &ledger, &client, None, None)?;
+        if let Some(observer) = &observer {
+            observer.know(&live.config);
+        }
         Ok(Self {
-            priced: RwLock::new(Arc::new(Priced::load(&config, &ledger)?)),
-            credentials: Credentials::load(&config, &client)?,
+            live: RwLock::new(Arc::new(live)),
             keys,
             admin_key,
             ledger,
@@ -116,7 +121,8 @@ impl Gateway {
             cache: Cache::default(),
             observer,
             uploads: Room::default(),
-            config,
+            reloading: Mutex::default(),
+            file: config,
             #[cfg(test)]
             endpoints: None,
         })
@@ -137,39 +143,68 @@ impl Gateway {
     ) -> Self {
         // Each variable that isn't standard holds its own name.
         let env = |name: &str| (!name.starts_with("OTEL_")).then(|| name.to_owned());
+        let known = upstream::Credentials::for_test(provider_keys);
+        let client = reqwest::Client::new();
+        let live = Live::load(&config, &ledger, &client, None, Some(&known)).unwrap();
+        let observer = Observer::start(&config, true, &env).unwrap();
+        if let Some(observer) = &observer {
+            observer.know(&live.config);
+        }
         Self {
-            priced: RwLock::new(Arc::new(Priced::load(&config, &ledger).unwrap())),
-            observer: Observer::start(&config, true, &env).unwrap(),
-            config,
+            live: RwLock::new(Arc::new(live)),
+            observer,
+            file: config,
             keys: app_keys,
             admin_key: None,
-            credentials: Credentials::for_test(provider_keys),
             ledger,
             client: reqwest::Client::new(),
             patient_client: reqwest::Client::new(),
             cooldowns: Cooldowns::default(),
             cache: Cache::default(),
             uploads: Room::default(),
+            reloading: Mutex::default(),
             endpoints: None,
         }
     }
 
-    /// The routes with the prices that apply now. Hold the result for a whole request.
-    pub(super) fn priced(&self) -> Arc<Priced> {
-        self.priced
+    /// The routes, prices and keys that apply now. Hold the result for a whole request.
+    pub(super) fn live(&self) -> Arc<Live> {
+        self.live
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    /// Adopts a list that was refreshed here or by the `prices update` command, and prices that
-    /// take effect on a new day.
-    pub(super) fn reload_prices(&self) -> Result<()> {
-        if self.priced().is_current(&self.ledger)? {
+    pub(super) fn config(&self) -> Arc<Config> {
+        self.live().config.clone()
+    }
+
+    pub(super) fn priced(&self) -> Arc<Priced> {
+        self.live().priced.clone()
+    }
+
+    /// Adopts what changed in the ledger: a new price list, routes that were added in the
+    /// dashboard here or on another gateway, and prices that take effect on a new day.
+    pub(super) fn reload(&self) -> Result<()> {
+        // Two at once could otherwise put back what the later one replaced.
+        let _turn = self
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let last = self.live();
+        if last.is_current(&self.ledger)? {
             return Ok(());
         }
-        let priced = Arc::new(self.priced().reload(&self.config, &self.ledger)?);
-        *self.priced.write().unwrap_or_else(PoisonError::into_inner) = priced;
+        let live = Live::load(&self.file, &self.ledger, &self.client, Some(&last), None)?;
+        for warning in &live.warnings {
+            if !last.warnings.contains(warning) {
+                eprintln!("{warning}");
+            }
+        }
+        if let Some(observer) = &self.observer {
+            observer.know(&live.config);
+        }
+        *self.live.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(live);
         Ok(())
     }
 
@@ -177,9 +212,9 @@ impl Gateway {
     pub async fn keep_prices_current(self: Arc<Self>) {
         loop {
             let state = self.clone();
-            let due = database(move || prices::due(&state.config, &state.ledger)).await;
+            let due = database(move || prices::due(&state.config(), &state.ledger)).await;
             if due.unwrap_or(false) {
-                match prices::refresh_unattended(&self.config, &self.ledger).await {
+                match prices::refresh_unattended(&self.config(), &self.ledger).await {
                     Ok(refreshed) => {
                         eprintln!("Checked prices against the list of {}", refreshed.published);
                     }
@@ -188,8 +223,8 @@ impl Gateway {
             }
             let state = self.clone();
             // A busy ledger only delays this until the next pass.
-            let _ = database(move || state.reload_prices()).await;
-            tokio::time::sleep(Duration::from_secs(20)).await;
+            let _ = database(move || state.reload()).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
 
@@ -199,7 +234,7 @@ impl Gateway {
     }
 
     pub fn shared_router(state: Arc<Self>) -> Router {
-        let admin = state.admin_key.is_some() || state.config.sso.is_some();
+        let admin = state.admin_key.is_some() || state.file.sso.is_some();
         let api = Router::new()
             .route("/models", get(models))
             .route("/chat/completions", post(complete))
@@ -253,7 +288,7 @@ impl Gateway {
         {
             return Ok(Some(Caller {
                 name: name.clone(),
-                app: self.config.apps[name].clone(),
+                app: self.file.apps[name].clone(),
                 stored: false,
             }));
         }
@@ -285,15 +320,16 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
         Ok(None) => return unauthorized(Api::Chat),
         Err(_) => return internal(Api::Chat),
     };
+    let config = state.config();
     let mut models = BTreeMap::new();
-    for alias in state.config.granted(&app.allowed_routes) {
-        let routes: BTreeSet<&String> = match state.config.pools.get(alias) {
+    for alias in config.granted(&app.allowed_routes) {
+        let routes: BTreeSet<&String> = match config.pools.get(alias) {
             Some(pool) => pool.routes.keys().collect(),
             None => [alias].into(),
         };
         for route in routes
             .into_iter()
-            .filter_map(|name| state.config.routes.get(name))
+            .filter_map(|name| config.routes.get(name))
         {
             for id in [alias, &route.model] {
                 models.entry(id).or_insert_with(|| {
@@ -477,9 +513,10 @@ async fn count_tokens(
             "Expected a JSON request body.",
         );
     };
+    let config = state.config();
     let Some(target) = value["model"]
         .as_str()
-        .and_then(|model| state.config.target(&app, model))
+        .and_then(|model| config.target(&app, model))
     else {
         return error(
             api,
@@ -491,7 +528,7 @@ async fn count_tokens(
     let route = target
         .primary
         .iter()
-        .filter_map(|(name, _)| state.config.routes.get(*name))
+        .filter_map(|(name, _)| config.routes.get(*name))
         .find(|route| route.provider == Provider::Anthropic);
     let Some(route) = route else {
         return error(
@@ -565,7 +602,10 @@ async fn run_request(
             ),
         );
     };
-    let Some(target) = state.config.target(&caller.app, model) else {
+    // Every attempt uses the routes and prices from when the request arrived.
+    let live = state.live();
+    let (config, priced) = (&live.config, &live.priced);
+    let Some(target) = config.target(&caller.app, model) else {
         return reject(
             &state.ledger,
             watch,
@@ -586,8 +626,6 @@ async fn run_request(
 
     let mut first_id: Option<String> = None;
     let mut failure: Option<Response> = None;
-    // Every attempt uses the prices from when the request arrived.
-    let priced = state.priced();
     let mut refusal: Option<(&str, &RouteSettings, &'static str, String)> = None;
     // A short budget moves a request to a cheaper route in its pool. Fallbacks are for provider
     // failures, so they wait until one happens. A denial is recorded only once no route fits.
@@ -598,7 +636,7 @@ async fn run_request(
         .cooldowns
         .order(&target)
         .into_iter()
-        .filter_map(|name| Some((name, state.config.routes.get(name)?)))
+        .filter_map(|name| Some((name, config.routes.get(name)?)))
         .collect::<VecDeque<_>>();
     loop {
         let Some((alias, settings)) = queue.pop_front() else {
@@ -788,7 +826,8 @@ async fn serve_cached(
     caller: &Caller,
     entry: cache::Entry,
 ) -> Response {
-    let Some(route) = state.config.routes.get(&entry.route) else {
+    let config = state.config();
+    let Some(route) = config.routes.get(&entry.route) else {
         return internal(api);
     };
     let claim = Claim {

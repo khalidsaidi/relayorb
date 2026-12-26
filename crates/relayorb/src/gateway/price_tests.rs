@@ -374,10 +374,10 @@ async fn a_refresh_replaces_prices_and_reveals_nothing() {
     let (before, old) = (shipped_input(), input("old"));
     assert_eq!((input("luna"), input("nova")), (Some(before), None));
 
-    prices::refresh(&gateway.config, &ledger, false)
+    prices::refresh(&gateway.config(), &ledger, false)
         .await
         .unwrap();
-    gateway.reload_prices().unwrap();
+    gateway.reload().unwrap();
     let after = Some(before * 3 / 2);
     assert_eq!((input("luna"), input("nova")), (after, after));
     // A model that left the published list keeps its last price and that price's date.
@@ -388,7 +388,7 @@ async fn a_refresh_replaces_prices_and_reveals_nothing() {
     assert!(left.warning.as_ref().unwrap().contains("no longer on"));
     let listing = left.listing.clone().unwrap();
     assert_eq!(listing.checked, shipped()["providers"]["openai"]["checked"]);
-    assert!(!prices::due(&gateway.config, &ledger).unwrap());
+    assert!(!prices::due(&gateway.config(), &ledger).unwrap());
 
     let requests = server.requests.lock().unwrap();
     let mut names: Vec<_> = requests[0].keys().map(|name| name.as_str()).collect();
@@ -700,10 +700,10 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
         for round in 0..12 {
             let output = if round % 2 == 0 { 1_000_000 } else { 500_000 };
             server.publish(priced_at(output));
-            prices::refresh(&gateway.config, &ledger, false)
+            prices::refresh(&gateway.config(), &ledger, false)
                 .await
                 .unwrap();
-            gateway.reload_prices().unwrap();
+            gateway.reload().unwrap();
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
     };
@@ -1054,17 +1054,17 @@ async fn a_running_route_that_no_longer_works_still_gets_new_prices() {
     });
     let gateway = gateway(config, &ledger, String::new());
     // A price that would turn off the route waits, and the higher one counts.
-    prices::refresh(&gateway.config, &ledger, false)
+    prices::refresh(&gateway.config(), &ledger, false)
         .await
         .unwrap();
-    let priced = prices::Priced::load(&gateway.config, &ledger).unwrap();
+    let priced = prices::Priced::load(&gateway.config(), &ledger).unwrap();
     let route = priced.route("luna").unwrap();
     assert!(route.warning.is_some());
     assert_eq!(route.prices.input_micros_per_million, was * 2);
-    prices::refresh(&gateway.config, &ledger, true)
+    prices::refresh(&gateway.config(), &ledger, true)
         .await
         .unwrap();
-    gateway.reload_prices().unwrap();
+    gateway.reload().unwrap();
     let priced = gateway.priced();
     let route = priced.route("luna").unwrap();
     assert!(route.warning.is_some());
@@ -1553,7 +1553,7 @@ async fn an_update_with_another_config_cannot_turn_off_a_running_route() {
     let gateway = gateway(mine, &ledger, String::new());
     let other = config(dir.path(), &server.url, |_| {});
     prices::refresh(&other, &ledger, false).await.unwrap();
-    gateway.reload_prices().unwrap();
+    gateway.reload().unwrap();
     let priced = gateway.priced();
     assert!(priced.unpriced().next().is_none());
     let route = priced.route("luna").unwrap();

@@ -17,11 +17,12 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
+    admin_setup,
     config::{self, App, Config},
     http::{database, sent_key, Gateway},
     ledger::{Ledger, RequestFilter, Scope, Totals, UsageFilter},
     people::{self, Actor, Group, Team, TeamRole, User, Whole},
-    prices, sso,
+    sso,
 };
 use crate::store::now_ms;
 
@@ -172,6 +173,7 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
         .route("/admin/api/users/{name}/link", post(link))
         .route("/admin/api/limits", get(limits).put(put_limits))
         .route("/admin/api/audit", get(audit))
+        .merge(admin_setup::router())
         .route_layer(middleware::from_fn_with_state(state, identify));
     Router::new()
         .route("/admin", get(page))
@@ -281,7 +283,7 @@ fn unreadable() -> Response {
 }
 
 /// Runs a read. Its errors are the gateway's own, so clients get no details.
-async fn read<T: Serialize + Send + 'static>(
+pub async fn read<T: Serialize + Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Response {
     match database(work).await {
@@ -291,13 +293,13 @@ async fn read<T: Serialize + Send + 'static>(
 }
 
 /// Runs a change. Whoever makes it can act on what's wrong, so unlike reads this says.
-async fn change<T: Serialize + Send + 'static>(
+pub async fn change<T: Serialize + Send + 'static>(
     status: StatusCode,
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Response {
     match tokio::task::spawn_blocking(work).await {
         Ok(Ok(value)) => (status, Json(value)).into_response(),
-        Ok(Err(err)) => failure(StatusCode::BAD_REQUEST, &err.to_string()),
+        Ok(Err(err)) => failure(StatusCode::BAD_REQUEST, &format!("{err:#}")),
         Err(_) => failure(StatusCode::INTERNAL_SERVER_ERROR, "The change failed."),
     }
 }
@@ -307,14 +309,14 @@ fn parse<T: DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
         .map_err(|err| Box::new(failure(StatusCode::BAD_REQUEST, &err.to_string())))
 }
 
-fn forbidden() -> Response {
+pub fn forbidden() -> Response {
     failure(StatusCode::FORBIDDEN, "Your role doesn't allow this.")
 }
 
 async fn ways_to_sign_in(State(state): State<Arc<Gateway>>) -> Response {
     Json(json!({
         "admin_key": state.admin_key.is_some(),
-        "sso": state.config.sso.as_ref().map(|sso| &sso.name),
+        "sso": state.file.sso.as_ref().map(|sso| &sso.name),
     }))
     .into_response()
 }
@@ -342,7 +344,7 @@ async fn sign_in(State(state): State<Arc<Gateway>>, body: Bytes) -> Response {
         Ok(Some(secret)) => sso::with_session(
             Json(json!({})).into_response(),
             &secret,
-            state.config.sso.as_ref(),
+            state.file.sso.as_ref(),
         ),
         Ok(None) => failure(
             StatusCode::UNAUTHORIZED,
@@ -385,7 +387,7 @@ async fn overview(
     Extension(actor): Extension<Actor>,
 ) -> Response {
     read(move || {
-        let apps = summaries(&state.config, &state.ledger, &actor)?;
+        let apps = summaries(&state.config(), &state.ledger, &actor)?;
         let shown: BTreeSet<&str> = apps.iter().map(|app| app.app.as_str()).collect();
         let daily: Vec<_> = state
             .ledger
@@ -394,32 +396,19 @@ async fn overview(
             .filter(|(_, app, _)| shown.contains(app.as_str()))
             .map(|(day, app, spent)| json!({"day":day,"app":app,"spent_micros":spent}))
             .collect();
-        let prices = prices::overview(&state.config, &state.priced(), &state.ledger.price_state()?);
-        let routes: Vec<_> = state
-            .config
-            .routes
-            .iter()
-            .map(|(name, route)| {
-                json!({"name":name,"provider":route.provider,"model":route.model,
-                    "cooling":state.cooldowns.active(name)})
-            })
-            .collect();
+        let mut shown = admin_setup::models(&state, &actor)?;
         let whole = if actor.sees_everything() {
             let (whole, totals) = state.ledger.whole()?;
             json!({"limits":whole.limits,"totals":totals})
         } else {
             Value::Null
         };
-        Ok(json!({
-            "version":env!("CARGO_PKG_VERSION"),
-            "now_ms":now_ms(),
-            "apps":apps,
-            "daily":daily,
-            "routes":routes,
-            "prices":prices,
-            "pools":state.config.pools,
-            "whole":whole,
-        }))
+        shown["version"] = env!("CARGO_PKG_VERSION").into();
+        shown["now_ms"] = now_ms().into();
+        shown["apps"] = json!(apps);
+        shown["daily"] = json!(daily);
+        shown["whole"] = whole;
+        Ok(shown)
     })
     .await
 }
@@ -491,7 +480,7 @@ async fn create(
             "expires_ms is in the past"
         );
         let key = create_key(
-            &state.config,
+            &state.config(),
             &state.ledger,
             &actor,
             &new.name,
@@ -515,7 +504,7 @@ async fn update(
         Err(refused) => return *refused,
     };
     change(StatusCode::OK, move || {
-        update_key(&state.config, &state.ledger, &actor, &name, |app| {
+        update_key(&state.config(), &state.ledger, &actor, &name, |app| {
             let mut settings = json!(app);
             for (field, value) in fields {
                 settings[field] = value;
@@ -608,7 +597,7 @@ async fn put_group<G: Group>(
     change(StatusCode::OK, move || {
         state
             .ledger
-            .save_group(actor.name(), &state.config, &name, |_| Ok(settings))?;
+            .save_group(actor.name(), &state.config(), &name, |_| Ok(settings))?;
         Ok(json!({"name":name}))
     })
     .await
@@ -699,7 +688,7 @@ async fn member(
         let changed = name.clone();
         state
             .ledger
-            .save_user(actor.name(), &state.config, &name, move |user| {
+            .save_user(actor.name(), &state.config(), &name, move |user| {
                 let mut user = user.with_context(|| {
                     format!("no user is named {changed}; an admin can add them")
                 })?;
@@ -739,7 +728,7 @@ async fn put_user(
     change(StatusCode::OK, move || {
         state
             .ledger
-            .save_user(actor.name(), &state.config, &name, |_| Ok(user))?;
+            .save_user(actor.name(), &state.config(), &name, |_| Ok(user))?;
         Ok(json!({"name":name}))
     })
     .await

@@ -20,7 +20,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicI64, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -37,7 +37,7 @@ use super::{
 use content::{Content, Transcript};
 use deliver::Queue;
 use settings::Logging;
-pub use trial::run as test_destinations;
+pub use trial::{run as test_destinations, try_all as try_destinations};
 
 /// Clients turn content logging off for one request with `x-relayorb-log-content: false`.
 const CONTENT_HEADER: &str = "x-relayorb-log-content";
@@ -45,7 +45,7 @@ const CONTENT_HEADER: &str = "x-relayorb-log-content";
 const LAST_CALL: Duration = Duration::from_secs(5);
 
 /// Looks up an environment variable.
-type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+type Env<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
 
 fn secret(env: Env, name: &str) -> Result<String> {
     let value = env(name).with_context(|| format!("set the {name} environment variable"))?;
@@ -373,7 +373,7 @@ struct Spender {
 /// Watches all requests for the destinations in the config.
 pub struct Observer {
     settings: Logging,
-    routes: HashMap<String, Arc<RouteInfo>>,
+    routes: RwLock<HashMap<String, Arc<RouteInfo>>>,
     metrics: Mutex<metrics::Registry>,
     open: AtomicI64,
     queues: Vec<Queue<Event>>,
@@ -414,11 +414,7 @@ impl Observer {
         );
         let client = deliver::client()?;
         Ok(Some(Arc::new(Self {
-            routes: config
-                .routes
-                .iter()
-                .map(|(alias, route)| (alias.clone(), Arc::new(RouteInfo::new(alias, route))))
-                .collect(),
+            routes: RwLock::default(),
             metrics: Mutex::default(),
             open: AtomicI64::new(0),
             queues: destinations
@@ -433,6 +429,21 @@ impl Observer {
             client,
             settings,
         })))
+    }
+
+    /// Takes note of the routes, which can change while the gateway runs.
+    pub fn know(&self, config: &Config) {
+        let mut routes = self.routes.write().unwrap_or_else(PoisonError::into_inner);
+        *routes = config
+            .routes
+            .iter()
+            .map(|(alias, route)| (alias.clone(), Arc::new(RouteInfo::new(alias, route))))
+            .collect();
+    }
+
+    fn route(&self, name: &str) -> Option<Arc<RouteInfo>> {
+        let routes = self.routes.read().unwrap_or_else(PoisonError::into_inner);
+        routes.get(name).cloned()
     }
 
     fn record(&self, event: Event) {
@@ -462,8 +473,12 @@ impl Observer {
         self.settings.prometheus.is_some()
     }
 
+    pub fn alert_channels(&self) -> impl Iterator<Item = &str> {
+        self.alerts.iter().map(|channel| channel.name.as_str())
+    }
+
     /// How many events each destination got, lost and still has waiting.
-    fn deliveries(&self) -> Vec<(&str, deliver::Counts)> {
+    pub fn deliveries(&self) -> Vec<(&str, deliver::Counts)> {
         self.queues
             .iter()
             .map(|queue| (queue.name(), queue.counts()))
@@ -654,7 +669,7 @@ impl Watch {
             state.refusal = Some(Refusal {
                 code,
                 id: id.to_owned(),
-                route: route.and_then(|route| open.observer.routes.get(route).cloned()),
+                route: route.and_then(|route| open.observer.route(route)),
             });
         });
     }
@@ -668,7 +683,7 @@ impl Watch {
     pub fn attempt(&self, id: &str, route: &str, reserved: i64) -> Try {
         let mut index = 0;
         self.change(|open, state| {
-            let Some(route) = open.observer.routes.get(route) else {
+            let Some(route) = open.observer.route(route) else {
                 return;
             };
             index = state.attempts.len();
