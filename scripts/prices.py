@@ -787,7 +787,7 @@ def update(summary):
 
 
 def live():
-    """The providers in the list that is published now, for the dates its prices were confirmed.
+    """The list that is published now, for the dates its prices were confirmed.
     If it can't be downloaded, this fails and the site keeps it, because those dates would be lost."""
     try:
         page = fetch(PUBLISHED)
@@ -796,16 +796,35 @@ def live():
             raise
         return {}
     try:
-        return json.loads(page)["providers"]
+        data = json.loads(page)
+        data["providers"], data["revised"]
+        return data
     except (ValueError, KeyError) as error:
         print(f"{PUBLISHED}: {error}", file=sys.stderr)
         return {}
 
 
+def content(providers):
+    """Everything in a list except its dates."""
+    def undated(entry):
+        return {field: value for field, value in entry.items() if field != "checked"}
+
+    return {
+        name: {**undated(entry), "models": {model: undated(of) for model, of in entry["models"].items()}}
+        for name, entry in providers.items()
+    }
+
+
 def stamp(out):
-    today = now().date().isoformat()
+    moment = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    today = moment[:10]
     data = json.loads(LIST.read_text())
-    published = live()
+    last = live()
+    published = last.get("providers", {})
+    if published:
+        # Gateways keep the list that was revised last. Undoing a change is a revision too.
+        same = content(published) == content(data["providers"])
+        data["revised"] = last["revised"] if same else moment
     found, _ = collect(today)
     for provider, entry in data["providers"].items():
         models, _ = found.get(provider, ({}, []))
@@ -823,7 +842,7 @@ def stamp(out):
         for name, date in dates.items():
             if date != entry["checked"]:
                 entry["models"][name]["checked"] = date
-    data["published"] = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    data["published"] = moment
     write(pathlib.Path(out), data)
     return 0
 

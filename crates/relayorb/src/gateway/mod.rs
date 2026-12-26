@@ -513,6 +513,13 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                 let published = prices::refresh(&config, &ledger, accept).await?;
                 let changed = List::current(&ledger)?.changes_from(&before);
                 eprintln!("Prices are current with the list of {published}: {changed} changed");
+                let held = List::current(&ledger)?.held();
+                if !held.is_empty() {
+                    eprintln!(
+                        "These changed more than 3-fold and wait for `prices update --accept`: {}",
+                        held.join(", ")
+                    );
+                }
             }
             show_prices(&config, &ledger, json)?;
         }

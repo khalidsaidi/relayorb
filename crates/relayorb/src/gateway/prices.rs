@@ -170,6 +170,14 @@ impl ProviderList {
     }
 }
 
+/// A model that a new list moves further than providers usually do.
+struct FarMove {
+    provider: String,
+    id: String,
+    price: bool,
+    limits: bool,
+}
+
 impl List {
     pub fn parse(text: &str) -> Result<Self> {
         let list: Self = serde_json::from_str(text).map_err(|err| {
@@ -246,25 +254,47 @@ impl List {
         self
     }
 
-    /// Keeps the prices in `older` of the models that moved too far, until someone accepts the
-    /// new ones. No route uses them now, but one added later would.
-    fn holding(mut self, older: &Self, moved: &[(String, String)]) -> Self {
-        for (name, id) in moved {
-            let (Some(new), Some(old)) = (self.providers.get_mut(name), older.providers.get(name))
-            else {
+    /// Keeps what moved too far as it was in `older`, until someone accepts the new list. A route
+    /// added for such a model is refused until then.
+    fn holding(mut self, older: &Self, moves: Vec<FarMove>) -> Self {
+        for FarMove {
+            provider,
+            id,
+            price,
+            limits,
+        } in moves
+        {
+            let Some(old) = older.providers.get(&provider) else {
                 continue;
             };
-            if let Some(model) = old.models.get(id) {
-                let checked = model.checked.as_ref().unwrap_or(&old.checked);
-                let model = Model {
-                    checked: Some(checked.clone()),
-                    held: true,
-                    ..model.clone()
-                };
-                new.models.insert(id.clone(), model);
+            let new = self.providers.get_mut(&provider);
+            let (Some(new), Some(model)) = (
+                new.and_then(|new| new.models.get_mut(&id)),
+                old.models.get(&id),
+            ) else {
+                continue;
+            };
+            if price {
+                new.prices = model.prices.clone();
+                new.changes = model.changes.clone();
             }
+            if limits {
+                new.context_tokens = model.context_tokens;
+                new.max_output_tokens = model.max_output_tokens;
+            }
+            new.checked = Some(model.checked.as_ref().unwrap_or(&old.checked).clone());
+            new.held = true;
         }
         self
+    }
+
+    /// The models whose new prices wait for approval.
+    pub fn held(&self) -> Vec<String> {
+        let models = self.providers.iter().flat_map(|(name, provider)| {
+            let held = provider.models.iter().filter(|(_, model)| model.held);
+            held.map(move |(id, _)| format!("{name} {id}"))
+        });
+        models.collect()
     }
 
     /// The newest list this gateway has, from its ledger or its binary.
@@ -310,6 +340,14 @@ impl List {
             None
         };
         let model = found.as_ref().map(|(_, _, model)| *model);
+        if let Some((entry, list, _)) = found.as_ref().filter(|(_, _, model)| model.held) {
+            ensure!(
+                settings.prices.is_some(),
+                "the published price or limits of {entry} changed more than {BIGGEST_MOVE}-fold. \
+                 Check {} and run `relayorb gateway prices update --accept`",
+                list.source
+            );
+        }
         let known = "a complete route or a listed model";
         let context_tokens = settings
             .context_tokens
@@ -368,12 +406,7 @@ impl List {
 
     /// Refuses a list that would move prices further than providers usually do, and returns the
     /// models without a route that moved that far. `self` is in use.
-    fn check_successor(
-        &self,
-        new: &Self,
-        config: &Config,
-        day: i64,
-    ) -> Result<Vec<(String, String)>> {
+    fn check_successor(&self, new: &Self, config: &Config, day: i64) -> Result<Vec<FarMove>> {
         let used: Vec<_> = config
             .routes
             .values()
@@ -412,11 +445,17 @@ impl List {
                 if far || context || output {
                     // One that was held before isn't news.
                     moved += usize::from(!old.held);
-                    far_moves.push((name.clone(), id.clone()));
+                    far_moves.push(FarMove {
+                        provider: name.clone(),
+                        id: id.clone(),
+                        price: far,
+                        limits: context || output,
+                    });
                     ensure!(
                         !used.iter().any(|((provider, entry), route)| {
                             // What a route sets by hand doesn't come from the list.
-                            let affected = far && route.prices.is_none()
+                            // One that needs a held price is refused already.
+                            let affected = far && route.prices.is_none() && !old.held
                                 || context && route.context_tokens.is_none()
                                 || output && route.max_output_tokens.is_none();
                             provider == name && entry == id && affected
@@ -617,7 +656,7 @@ fn adopt(text: &str, config: &Config, ledger: &Ledger, accept: bool) -> Result<S
     } else {
         current.check_successor(&new, config, today())?
     };
-    let new = new.with_models_from(&current).holding(&current, &moved);
+    let new = new.with_models_from(&current).holding(&current, moved);
     if !accept {
         // Today and once every announced change has started.
         for day in [today(), today() + 36_500] {

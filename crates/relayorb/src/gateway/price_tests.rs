@@ -1037,6 +1037,7 @@ async fn a_large_move_of_an_unused_model_waits_for_approval() {
     let server = ListServer::start(published(|list| {
         let model = &mut list["providers"]["groq"]["models"][unused.as_str()];
         model["prices"]["input_micros_per_million"] = json!(right * 100);
+        model["context_tokens"] = json!(9_000_000);
     }))
     .await;
     let config = config(dir.path(), &server.url, |_| {});
@@ -1046,6 +1047,25 @@ async fn a_large_move_of_an_unused_model_waits_for_approval() {
         prices::refresh(&config, &ledger, false).await.unwrap();
         assert_eq!(input(&saved()), right);
     }
-    prices::refresh(&config, &ledger, true).await.unwrap();
+    // A route added now is refused, and doesn't stop refreshes for the others.
+    let mut added = json!({"provider":"openai","base_url":"https://api.groq.com/openai/v1",
+        "model":unused,"key_env":"K"});
+    let list = List::current(&ledger).unwrap();
+    let refused = list
+        .resolve(&settings(added.clone()), prices::today())
+        .err()
+        .unwrap();
+    assert!(refused.to_string().contains("--accept"), "{refused}");
+    let grown = self::config(dir.path(), &server.url, |config| {
+        config["routes"]["added"] = added.clone();
+    });
+    prices::refresh(&grown, &ledger, false).await.unwrap();
+    // With a price of its own, it gets the new limits.
+    added["prices"] = json!({"input_micros_per_million":5,"output_micros_per_million":5});
+    let own = list.resolve(&settings(added), prices::today()).unwrap();
+    assert_eq!(own.context_tokens, 9_000_000);
+
+    prices::refresh(&grown, &ledger, true).await.unwrap();
     assert_eq!(input(&saved()), right * 100);
+    assert!(List::current(&ledger).unwrap().held().is_empty());
 }

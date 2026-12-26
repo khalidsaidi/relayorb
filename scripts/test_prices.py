@@ -56,7 +56,10 @@ class PriceScript(unittest.TestCase):
     def run_command(self, command, *args):
         with (
             mock.patch.object(prices, "LIST", self.list),
-            mock.patch.object(prices, "live", lambda: self.published),
+            mock.patch.object(
+                prices, "live",
+                lambda: self.published and {"revised": "2026-02-02T00:00:00Z", "providers": self.published},
+            ),
             mock.patch.object(prices, "collect", lambda today: (self.found, self.errors)),
             redirect_stdout(io.StringIO()) as output,
             redirect_stderr(io.StringIO()),
@@ -67,7 +70,7 @@ class PriceScript(unittest.TestCase):
         out = self.folder / "site/v1.json"
         self.run_command(prices.stamp, out)
         stamped = json.loads(out.read_text())
-        self.assertEqual(stamped["revised"], self.committed["revised"])
+        self.revised = stamped["revised"]
         self.assertGreater(stamped["published"], self.committed["published"])
         return stamped["providers"]
 
@@ -79,6 +82,18 @@ class PriceScript(unittest.TestCase):
         self.assertNotIn("checked", openai["models"]["a"])
         self.assertEqual(openai["models"]["b"], entry(200, checked="2026-01-01"))
         self.assertNotIn("new", openai["models"])
+
+    def test_a_list_that_differs_from_the_published_one_is_a_revision(self):
+        self.stamp()
+        self.assertEqual(self.revised, self.committed["revised"])
+        self.published = copy.deepcopy(self.committed["providers"])
+        self.published["groq"]["checked"] = "2026-02-02"
+        self.stamp()
+        self.assertEqual(self.revised, "2026-02-02T00:00:00Z")
+        # Such as when a wrong price is taken back.
+        self.published["groq"]["models"]["c"] = entry(1)
+        self.stamp()
+        self.assertEqual(self.revised[:10], self.today)
 
     def test_stamp_keeps_the_date_of_a_source_it_could_not_read(self):
         del self.found["groq"]
