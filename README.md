@@ -76,7 +76,7 @@ Both on the same 4 virtual cores with the same fake provider, LiteLLM v1.115.1 w
 | Added delay, one client | 0.8 ms | 19.5 ms |
 | Most requests per second | 19,168 | 135 |
 | Budget, 500 parallel clients | held | 0.3% over |
-| Budget, clients that hang up | held | 12 times the budget |
+| Budget, clients that hang up | held | 30.4% over |
 <!-- litellm:end -->
 
 LiteLLM is the better choice for guardrails, an MCP gateway, video or realtime audio, routing by latency or cost, budgets for your own customers, or a provider that RelayOrb doesn't have. It has also been around longer. [The full comparison](https://relayorb.com/litellm), and [the test](tests/vs-litellm) to run yourself.

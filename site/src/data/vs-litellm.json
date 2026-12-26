@@ -100,7 +100,7 @@
         "unused_percent": 0.5,
         "statuses": {
           "200": 290,
-          "402": 750
+          "402": 794
         }
       },
       "50 clients, streaming": {
@@ -110,7 +110,7 @@
         "unused_percent": 0.5,
         "statuses": {
           "200": 290,
-          "402": 750
+          "402": 816
         }
       },
       "500 clients": {
@@ -120,7 +120,7 @@
         "unused_percent": 0.2,
         "statuses": {
           "200": 970,
-          "402": 7608
+          "402": 7897
         }
       },
       "500 clients, streaming": {
@@ -130,28 +130,28 @@
         "unused_percent": 0.2,
         "statuses": {
           "200": 970,
-          "402": 7836
+          "402": 8641
         }
       },
       "50 clients that hang up": {
         "budget": 0.6,
-        "billed": 0.203136,
+        "billed": 0.142746,
         "over_percent": 0.0,
-        "unused_percent": 66.1,
+        "unused_percent": 76.2,
         "statuses": {
           "402": 750,
-          "abandoned": 192
+          "abandoned": 137
         },
-        "recorded": 0.59808
+        "recorded": 0.599786
       },
       "50 clients, gateway killed": {
         "budget": 0.6,
-        "billed": 0.48363,
+        "billed": 0.59682,
         "over_percent": 0.0,
-        "unused_percent": 19.4,
+        "unused_percent": 0.5,
         "statuses": {
-          "200": 35,
-          "402": 750
+          "200": 290,
+          "402": 788
         }
       },
       "50 clients, gateway restarted": {
@@ -160,17 +160,18 @@
         "over_percent": 0.0,
         "unused_percent": 0.5,
         "statuses": {
-          "200": 90,
-          "402": 750
+          "200": 290,
+          "402": 813
         }
       },
       "500 clients, gateway killed": {
         "budget": 2,
-        "billed": 1.843968,
+        "billed": 1.99626,
         "over_percent": 0.0,
-        "unused_percent": 7.8,
+        "unused_percent": 0.2,
         "statuses": {
-          "402": 7500
+          "200": 970,
+          "402": 8275
         }
       }
     }
@@ -291,7 +292,7 @@
         "unused_percent": 0.5,
         "statuses": {
           "200": 290,
-          "402": 774
+          "402": 781
         }
       },
       "50 clients, streaming": {
@@ -301,7 +302,7 @@
         "unused_percent": 0.5,
         "statuses": {
           "200": 290,
-          "402": 755
+          "402": 804
         }
       },
       "500 clients": {
@@ -311,7 +312,7 @@
         "unused_percent": 0.2,
         "statuses": {
           "200": 970,
-          "402": 8130
+          "402": 8185
         }
       },
       "500 clients, streaming": {
@@ -321,28 +322,28 @@
         "unused_percent": 0.2,
         "statuses": {
           "200": 970,
-          "402": 8541
+          "402": 8125
         }
       },
       "50 clients that hang up": {
         "budget": 0.6,
-        "billed": 0.203136,
+        "billed": 0.132546,
         "over_percent": 0.0,
-        "unused_percent": 66.1,
+        "unused_percent": 77.9,
         "statuses": {
           "402": 750,
-          "abandoned": 192
+          "abandoned": 137
         },
-        "recorded": 0.597276
+        "recorded": 0.599786
       },
       "50 clients, gateway killed": {
         "budget": 0.6,
-        "billed": 0.557718,
+        "billed": 0.57624,
         "over_percent": 0.0,
-        "unused_percent": 7.0,
+        "unused_percent": 4.0,
         "statuses": {
-          "200": 88,
-          "402": 764
+          "200": 170,
+          "402": 789
         }
       },
       "50 clients, gateway restarted": {
@@ -351,18 +352,18 @@
         "over_percent": 0.0,
         "unused_percent": 0.5,
         "statuses": {
-          "200": 90,
-          "402": 755
+          "200": 158,
+          "402": 798
         }
       },
       "500 clients, gateway killed": {
         "budget": 2,
-        "billed": 1.899534,
+        "billed": 1.99626,
         "over_percent": 0.0,
-        "unused_percent": 5.0,
+        "unused_percent": 0.2,
         "statuses": {
-          "200": 47,
-          "402": 7589
+          "200": 155,
+          "402": 7647
         }
       }
     }
@@ -502,24 +503,24 @@
       },
       "500 clients, streaming": {
         "budget": 2,
-        "billed": 2.002434,
-        "over_percent": 0.1,
+        "billed": 2.004492,
+        "over_percent": 0.2,
         "unused_percent": 0.0,
         "statuses": {
-          "200": 973,
+          "200": 974,
           "422": 7500
         }
       },
       "50 clients that hang up": {
         "budget": 0.6,
-        "billed": 7.102606,
-        "over_percent": 1083.8,
+        "billed": 0.7824,
+        "over_percent": 30.4,
         "unused_percent": 0.0,
         "statuses": {
-          "422": 2961,
-          "abandoned": 7707
+          "422": 885,
+          "abandoned": 800
         },
-        "recorded": 0.599228
+        "recorded": 0.6006
       },
       "50 clients, gateway killed": {
         "budget": 0.6,
@@ -527,27 +528,27 @@
         "over_percent": 0.2,
         "unused_percent": 0.0,
         "statuses": {
-          "200": 141,
+          "200": 292,
           "422": 750
         }
       },
       "50 clients, gateway restarted": {
         "budget": 0.6,
-        "billed": 0.600936,
-        "over_percent": 0.2,
+        "billed": 0.615342,
+        "over_percent": 2.6,
         "unused_percent": 0.0,
         "statuses": {
-          "200": 146,
+          "200": 200,
           "422": 750
         }
       },
       "500 clients, gateway killed": {
         "budget": 2,
-        "billed": 1.93452,
+        "billed": 1.94481,
         "over_percent": 0.0,
-        "unused_percent": 3.3,
+        "unused_percent": 2.8,
         "statuses": {
-          "200": 596,
+          "200": 652,
           "422": 7500
         }
       }

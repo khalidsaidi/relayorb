@@ -103,6 +103,11 @@ export default function LitellmPage() {
         Money left is what no longer covered the most that one more request could cost. RelayOrb counts a high estimate for a
         request that a client drops, so that case leaves the most unused. After a kill, it counts what was running in full.
       </p>
+      <p className="mt-3 max-w-2xl text-sm text-slate-400">
+        Correction, December 26, 2026: this page said that LiteLLM spent 12 times the budget when clients hang up. Our fake
+        provider was wrong. It billed for more text than it sent, so LiteLLM couldn&apos;t see the cost. We fixed it and ran all
+        budget tests again.
+      </p>
 
       <h3 className="mt-12 text-lg font-semibold text-white">How each was set up</h3>
       <ul className="mt-3 max-w-2xl list-disc space-y-1.5 pl-5">
