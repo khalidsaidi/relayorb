@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compares RelayOrb with LiteLLM Proxy on this machine. Needs Docker and nothing else.
 
-    python3 tests/vs-litellm/run.py [--only relayorb|litellm] [--part start|speed|budget] [--out results.json]
+    python3 tests/vs-litellm/run.py [--only relayorb|cluster|litellm] [--part start|speed|budget] [--out results.json]
 
-Both gateways get the same CPUs, talk to the same fake provider and use the same prices. LiteLLM runs
-with PostgreSQL, Redis and one worker per CPU, as its production guide says for a single machine. The
+All gateways get the same CPUs, talk to the same fake provider and use the same prices. `cluster` is
+three RelayOrb gateways that share one PostgreSQL ledger. LiteLLM runs with PostgreSQL, Redis and one worker per CPU, as its production guide says for a single machine. The
 fake provider keeps the bill, so overspending is what a provider would really have charged.
 """
 import argparse
@@ -96,16 +96,47 @@ class Relayorb:
         return next((word for word in out.split() if len(word) > 30), None)
 
 
+def start_postgres(database):
+    start("postgres", "-e", "POSTGRES_PASSWORD=pw", "-e", f"POSTGRES_DB={database}", "postgres:16-alpine")
+    while "accepting" not in docker("exec", "vs-postgres", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", check=False):
+        time.sleep(0.2)
+
+
+class Cluster(Relayorb):
+    name = "cluster"
+    members = ["relayorb", "relayorb2", "relayorb3"]
+    url = " ".join(f"http://{member}:8787/v1/chat/completions" for member in members)
+    containers = [*members, "postgres"]
+    database = "postgres://postgres:pw@postgres:5432/relayorb"
+
+    def start(self):
+        start_postgres("relayorb")
+        for member in self.members:
+            start(
+                member, "-v", f"{HERE}/relayorb.json:/relayorb.json:ro", "-e", f"RELAYORB_DB={self.database}",
+                "vs-relayorb", "gateway", "serve", "--config", "/relayorb.json", cpus=GATEWAY_CPUS,
+            )
+
+    def stop(self):
+        remove(*self.containers)
+
+    def key(self, dollars):
+        # Any gateway will do, and the first one may have been killed.
+        out = docker(
+            "exec", "vs-relayorb2", "relayorb", "gateway", "key", "create", "k" + secrets.token_hex(4),
+            "--config", "/relayorb.json", "--rpm", 1_000_000, "--budget-usd", dollars, check=False,
+        )
+        return next((word for word in out.split() if len(word) > 30), None)
+
+
 class Litellm:
     name = "litellm"
     url = "http://litellm:4000/v1/chat/completions"
     containers = ["litellm", "postgres", "redis"]
 
     def start(self):
-        start("postgres", "-e", "POSTGRES_PASSWORD=pw", "-e", "POSTGRES_DB=litellm", "postgres:16-alpine")
         start("redis", "redis:7-alpine")
-        while "accepting" not in docker("exec", "vs-postgres", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", check=False):
-            time.sleep(0.2)
+        start_postgres("litellm")
         start(
             "litellm", "-v", f"{HERE}/litellm.yaml:/app/config.yaml:ro",
             "-e", f"LITELLM_MASTER_KEY={MASTER}", "-e", f"LITELLM_SALT_KEY={MASTER}",
@@ -126,7 +157,7 @@ class Litellm:
 
 def answers(gateway, key):
     body = {"model": "bench", "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}
-    return key and http(gateway.url, body, key)[0] == 200
+    return key and all(http(url, body, key)[0] == 200 for url in gateway.url.split())
 
 
 def ready(gateway, limit=300):
@@ -137,7 +168,7 @@ def ready(gateway, limit=300):
         if answers(gateway, key):
             return key
         time.sleep(0.1)
-    sys.exit(f"{gateway.name} didn't start\n{docker('logs', '--tail', 40, f'vs-{gateway.name}', check=False)}")
+    sys.exit(f"{gateway.name} didn't start\n{docker('logs', '--tail', 40, f'vs-{gateway.containers[0]}', check=False)}")
 
 
 def megabytes(gateway):
@@ -230,6 +261,7 @@ def test_budget(gateway):
         ("50 clients that hang up", {"clients": 50, "stream": True, "abandon_after_ms": 250}, None),
         ("50 clients, gateway killed", {"clients": 50}, "kill"),
         ("50 clients, gateway restarted", {"clients": 50}, "stop"),
+        ("500 clients, gateway killed", {"clients": 500}, "kill"),
     ]
     for name, extra, crash in cases:
         # Enough for about 1,000 requests, or 300 where the clients are few.
@@ -241,10 +273,10 @@ def test_budget(gateway):
             worker = threading.Thread(target=load, kwargs={"url": gateway.url, "key": key, **options, **extra, "seconds": 2})
             worker.start()
             time.sleep(1.8)
-            docker(*(["kill", "-s", "KILL"] if crash == "kill" else ["stop", "-t", "30"]), f"vs-{gateway.name}")
+            docker(*(["kill", "-s", "KILL"] if crash == "kill" else ["stop", "-t", "30"]), f"vs-{gateway.containers[0]}")
             worker.join()
             before = billed()
-            docker("start", f"vs-{gateway.name}")
+            docker("start", f"vs-{gateway.containers[0]}")
             ready(gateway)
             # Making sure it's ready was billed too, and has nothing to do with this key.
             reset(500)
@@ -267,7 +299,7 @@ def show(gateway, name, result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--only", choices=["relayorb", "litellm"])
+    parser.add_argument("--only", choices=["relayorb", "cluster", "litellm"])
     parser.add_argument("--part", choices=["start", "speed", "budget"], action="append")
     parser.add_argument("--out", type=pathlib.Path)
     args = parser.parse_args()
@@ -281,11 +313,15 @@ def main():
     results = {"date": time.strftime("%Y-%m-%d"), "litellm_image": LITELLM}
     results["cpu"] = next(line.split(":")[1].strip() for line in open("/proc/cpuinfo") if line.startswith("model name"))
     try:
-        for gateway in (Relayorb(), Litellm()):
+        for gateway in (Relayorb(), Cluster(), Litellm()):
             if args.only and gateway.name != args.only:
                 continue
             found = results[gateway.name] = {}
-            images = [LITELLM, "postgres:16-alpine", "redis:7-alpine"] if gateway.name == "litellm" else ["vs-relayorb"]
+            images = {
+                "relayorb": ["vs-relayorb"],
+                "cluster": ["vs-relayorb", "postgres:16-alpine"],
+                "litellm": [LITELLM, "postgres:16-alpine", "redis:7-alpine"],
+            }[gateway.name]
             try:
                 if "start" in parts:
                     found["start"] = test_start(gateway) | {"image_megabytes": image_megabytes(*images)}

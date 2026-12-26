@@ -467,9 +467,16 @@ fn upgrade(db: &mut Db) -> Result<()> {
 impl Ledger {
     /// Opens a file, or a PostgreSQL database when `path` is its address.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut db = Db::open(path)?;
-        upgrade(&mut db)?;
         let path = Arc::new(path.to_owned());
+        // A PostgreSQL connection has a runtime of its own, which can't start inside another.
+        let opened = path.clone();
+        let db = std::thread::spawn(move || {
+            let mut db = Db::open(&opened)?;
+            upgrade(&mut db)?;
+            anyhow::Ok(db)
+        })
+        .join()
+        .map_err(|_| anyhow!("could not open the ledger"))??;
         let unsaved = Arc::new(AtomicU64::new(0));
         let (writer, jobs) = mpsc::channel();
         let state = Writer {

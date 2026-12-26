@@ -151,7 +151,8 @@ async fn load(options: Value) {
         "messages": [{"role": "user", "content": "word ".repeat(number("words", 40) as usize)}],
     });
     let body = Bytes::from(body.to_string());
-    let url = options["url"].as_str().unwrap().to_owned();
+    // Clients take turns when there are several gateways.
+    let urls: Vec<&str> = options["url"].as_str().unwrap().split(' ').collect();
     let key = format!("Bearer {}", options["key"].as_str().unwrap_or("none"));
     let http = reqwest::Client::builder()
         .pool_max_idle_per_host(clients as usize)
@@ -163,8 +164,9 @@ async fn load(options: Value) {
     let done = Arc::new(AtomicBool::new(false));
     let begun = Instant::now();
     let mut tasks = Vec::new();
-    for _ in 0..clients {
-        let (http, url, key, body) = (http.clone(), url.clone(), key.clone(), body.clone());
+    for client in 0..clients as usize {
+        let url = urls[client % urls.len()].to_owned();
+        let (http, key, body) = (http.clone(), key.clone(), body.clone());
         let (seen, done) = (seen.clone(), done.clone());
         tasks.push(tokio::spawn(async move {
             let mut refused = 0;
