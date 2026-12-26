@@ -21,8 +21,10 @@ use tokio::sync::oneshot;
 use super::{
     admin,
     balance::Cooldowns,
+    batches,
     cache::{self, Cache},
     config::{self, Api, Config, Provider, RouteSettings},
+    files,
     ledger::{Admission, Caller, Claim, Finish, Ledger},
     media_requests,
     prices::{self, Priced},
@@ -205,7 +207,9 @@ impl Gateway {
             .route("/v1/audio/transcriptions", unlimited(post(transcriptions)))
             .route("/v1/audio/translations", unlimited(post(translations)))
             .route("/v1/rerank", post(rerank))
-            .route("/v2/rerank", post(rerank_v2));
+            .route("/v2/rerank", post(rerank_v2))
+            .merge(files::router())
+            .merge(batches::router());
         let router = if admin {
             router.merge(admin::router(state.clone()))
         } else {
@@ -755,7 +759,7 @@ async fn serve_cached(state: &Gateway, api: Api, caller: &Caller, entry: cache::
     with_route(with_request_id(response, &id), &entry.route)
 }
 
-fn with_request_id(response: Response, id: &str) -> Response {
+pub(super) fn with_request_id(response: Response, id: &str) -> Response {
     with_header(response, "x-relayorb-request-id", id)
 }
 

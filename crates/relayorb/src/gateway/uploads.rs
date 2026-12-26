@@ -45,7 +45,7 @@ impl Room {
 }
 
 impl Held {
-    fn grow(&mut self, bytes: usize) -> Result<(), Refusal> {
+    pub fn grow(&mut self, bytes: usize) -> Result<(), Refusal> {
         let mut used = self.room.0.lock().unwrap_or_else(PoisonError::into_inner);
         let all: usize = used.values().sum();
         let own = used.entry(self.key.clone()).or_default();

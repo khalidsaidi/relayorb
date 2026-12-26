@@ -3,10 +3,12 @@
 mod admin;
 mod audio;
 mod balance;
+mod batches;
 mod cache;
 mod cloud;
 mod config;
 mod db;
+mod files;
 mod http;
 mod keys;
 mod ledger;
@@ -291,8 +293,10 @@ fn explain_outcome(outcome: &str) -> &str {
         "interrupted_estimate" => "The request ended before the provider reported its usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
         "completed_estimate" => "The provider reported no usable usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
         "cached" => "RelayOrb answered from its response cache at no cost.",
-        "unresolved" => "RelayOrb could not settle the request. Its reservation remains held until reconciliation.",
+        "unresolved" => "This is a batch that the provider hasn't finished. Its reservation is held until RelayOrb settles it to the usage in the results.",
         "pending" => "The request is awaiting settlement and its reservation is held.",
+        "batch_file" => "RelayOrb checked a batch file against the budget before it uploaded it. Nothing was charged.",
+        "batch_failed" | "batch_cancelled" | "batch_expired" => "The batch ended early. RelayOrb charged the requests that had finished.",
         "completed" => "RelayOrb recorded this request as completed and settled its usage.",
         "over_reservation" => "The estimated charge exceeded the reservation. RelayOrb recorded the reported usage.",
         "reconciled" => "The owner reconciled this request and released its reservation.",
@@ -385,6 +389,7 @@ async fn serve(
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
     }
     tokio::spawn(server.clone().keep_prices_current());
+    tokio::spawn(batches::follow(server.clone()));
     axum::serve(listener, http::Gateway::shared_router(server))
         .with_graceful_shutdown(stop_signal())
         .await?;
@@ -612,11 +617,17 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                         if usage.web_searches > 0 {
                             println!("  Web searches  {}", usage.web_searches);
                         }
+                        if !usage.media.is_empty() {
+                            println!("  Media  {}", usage.media);
+                        }
                     }
                     if let Some(cost) = request.cost_micros {
                         println!("  Cost  {}", usd(cost));
                     } else if let Some(reserve) = request.reserved_micros {
                         println!("  Reserved  {}", usd(reserve));
+                    }
+                    if let Some(batch) = request.batch {
+                        println!("  Batch  {batch}");
                     }
                     if let Some(first) = request.retry_of {
                         println!("  Retry of  {first}");

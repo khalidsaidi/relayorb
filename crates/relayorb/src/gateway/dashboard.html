@@ -268,7 +268,9 @@ function drawRoutes() {
     const lines = [];
     if (price.prices[extra] !== undefined) lines.push(`${usd(price.prices[extra])} ${label}`);
     if (long) lines.push(`${usd(long[name])} above ${count(long.above_input_tokens)}`);
-    return [usd(price.prices[name]), ...lines.map((textContent) => el("small", { textContent }))];
+    // Images and audio have prices of their own.
+    const main = price.prices[name] === undefined ? "–" : usd(price.prices[name]);
+    return [main, ...lines.map((textContent) => el("small", { textContent }))];
   };
   const source = ({ listing }) => {
     if (!listing) return "Set by hand";
@@ -284,6 +286,11 @@ function drawRoutes() {
       rate(price, "output_micros_per_million"), source(price)];
   }), "");
 }
+// Images, seconds of audio and whatever else isn't text.
+function media(usage) {
+  const amounts = Object.entries((usage && usage.media) || {});
+  return amounts.length ? el("small", { textContent: amounts.map(([name, amount]) => `${count(amount)} ${name.replaceAll("_", " ")}`).join(", ") }) : null;
+}
 function drawRequests(rows) {
   table("#requests", [["Time"], ["App"], ["Route"], ["Result"], ["Input", true], ["Output", true], ["Cost", true]], rows.map((row) => {
     const usage = row.usage;
@@ -291,7 +298,7 @@ function drawRequests(rows) {
     return [time(row.started_ms), row.app, [row.route || "–", el("small", { textContent: row.model || "" })],
       [row.outcome.replaceAll("_", " "), row.retry_of ? el("small", { textContent: "retry" }) : null],
       [usage ? count(usage.input + usage.cache_read + usage.cache_write + usage.cache_write_1h) : "–", cached ? el("small", { textContent: count(cached) + " cached" }) : null],
-      usage ? count(usage.output) : "–",
+      [usage ? count(usage.output) : "–", media(usage)],
       row.cost_micros !== null ? usd(row.cost_micros) : row.reserved_micros !== null ? usd(row.reserved_micros) + " held" : "–"];
   }), "No requests yet.");
 }

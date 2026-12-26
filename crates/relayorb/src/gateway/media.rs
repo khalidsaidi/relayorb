@@ -96,6 +96,27 @@ impl MediaUnits {
     }
 }
 
+/// Lists what isn't zero, for people.
+impl std::fmt::Display for MediaUnits {
+    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let shown: Vec<String> = [
+            (self.images, "images"),
+            (self.image_input_tokens, "image input tokens"),
+            (self.image_output_tokens, "image output tokens"),
+            (self.audio_seconds, "seconds of audio"),
+            (self.audio_input_tokens, "audio input tokens"),
+            (self.audio_output_tokens, "audio output tokens"),
+            (self.characters, "characters"),
+            (self.reranks, "rerank searches"),
+        ]
+        .iter()
+        .filter(|(amount, _)| *amount > 0)
+        .map(|(amount, what)| format!("{amount} {what}"))
+        .collect();
+        out.write_str(&shown.join("  "))
+    }
+}
+
 /// Pixels of the largest image that the GPT Image models make.
 const MAX_PIXELS: u64 = 8_294_400;
 

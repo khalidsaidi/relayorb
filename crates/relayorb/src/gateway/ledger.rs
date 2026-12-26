@@ -268,6 +268,9 @@ pub struct RequestRow {
     pub usage: Option<Usage>,
     /// The first attempt's request ID when this row is a retry or fallback.
     pub retry_of: Option<String>,
+    /// The provider's ID of the batch that this row pays for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
 }
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
@@ -320,7 +323,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
     );";
 
 /// Columns introduced after v0.4.0. Existing ledgers gain them on open.
-const ADDED_COLUMNS: [(&str, &str); 14] = [
+const ADDED_COLUMNS: [(&str, &str); 15] = [
     ("cache_write_1h_tokens", "INTEGER"),
     ("web_searches", "INTEGER"),
     ("retry_of", "TEXT"),
@@ -335,6 +338,7 @@ const ADDED_COLUMNS: [(&str, &str); 14] = [
     ("characters", "INTEGER"),
     ("audio_seconds", "INTEGER"),
     ("reranks", "INTEGER"),
+    ("batch", "TEXT"),
 ];
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
@@ -366,7 +370,35 @@ const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
     CREATE TABLE IF NOT EXISTS gateway_instances (
         id TEXT PRIMARY KEY,
         seen_ms INTEGER NOT NULL
-    );";
+    );
+    CREATE TABLE IF NOT EXISTS gateway_files (
+        id TEXT PRIMARY KEY,
+        app TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        route TEXT NOT NULL,
+        settings TEXT NOT NULL,
+        endpoint TEXT,
+        reserved_micros INTEGER,
+        object TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS gateway_files_app ON gateway_files(app, created_ms DESC);
+    CREATE TABLE IF NOT EXISTS gateway_batches (
+        id TEXT PRIMARY KEY,
+        app TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        route TEXT NOT NULL,
+        settings TEXT NOT NULL,
+        endpoint TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        reserved_micros INTEGER NOT NULL,
+        input_file TEXT,
+        object TEXT NOT NULL,
+        checked_ms INTEGER NOT NULL,
+        settled_ms INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS gateway_batches_app ON gateway_batches(app, created_ms DESC);
+    CREATE INDEX IF NOT EXISTS gateway_batches_open ON gateway_batches(checked_ms)
+        WHERE settled_ms IS NULL;";
 
 /// Triggers keep daily sums, so they can't drift from the rows, whatever writes to the ledger.
 const SQLITE_TRIGGERS: &str = "CREATE TRIGGER IF NOT EXISTS gateway_spend_update
@@ -679,7 +711,8 @@ impl Ledger {
         let id = id.to_owned();
         self.write(move |db| {
             let changed = db.execute(
-                "UPDATE gateway_requests SET outcome='reconciled', cost_micros=?2 WHERE id=?1
+                "UPDATE gateway_requests SET outcome='reconciled', cost_micros=?2, instance=NULL
+                 WHERE id=?1
                  AND outcome IN ('unresolved','interrupted_estimate','completed_estimate')",
                 args![&id, cost],
             )?;
@@ -1055,6 +1088,61 @@ struct Balance {
     new_calls: u32,
 }
 
+/// Settles a row that is pending, or that `?10` says is still open.
+const FINISH: &str = "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, input_tokens=?4,
+        cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7, cache_write_1h_tokens=?8,
+        web_searches=?9, instance=NULL, image_input_tokens=?11, image_output_tokens=?12,
+        audio_input_tokens=?13, audio_output_tokens=?14, images=?15, characters=?16,
+        audio_seconds=?17, reranks=?18
+    WHERE id=?1 AND (outcome='pending' OR instance=?10)";
+
+fn finish_args(finish: &Finish, open_as: &str) -> Args {
+    let usage = finish.usage;
+    // Text requests leave the columns for media empty.
+    let media = usage
+        .map(|usage| usage.media)
+        .filter(|media| !media.is_empty());
+    args![
+        &finish.id,
+        finish.outcome,
+        finish.cost,
+        usage.map(|usage| usage.input),
+        usage.map(|usage| usage.cache_read),
+        usage.map(|usage| usage.cache_write),
+        usage.map(|usage| usage.output),
+        usage.map(|usage| usage.cache_write_1h),
+        usage.map(|usage| usage.web_searches),
+        open_as,
+        media.map(|media| media.image_input_tokens),
+        media.map(|media| media.image_output_tokens),
+        media.map(|media| media.audio_input_tokens),
+        media.map(|media| media.audio_output_tokens),
+        media.map(|media| media.images),
+        media.map(|media| media.characters),
+        media.map(|media| media.audio_seconds),
+        media.map(|media| media.reranks),
+    ]
+}
+
+/// The instance of rows whose batch is still running at a provider.
+const BATCH_ROW: &str = "batch";
+
+/// Keeps a reservation until its batch ends. Recovery charges pending rows and leaves
+/// unresolved ones alone, and both count as held.
+pub fn hold_for_batch(db: &mut Db, id: &str, batch: &str) -> Result<()> {
+    db.execute(
+        "UPDATE gateway_requests SET batch=?2, instance=?3, outcome='unresolved'
+         WHERE id=?1 AND outcome='pending'",
+        args![id, batch, BATCH_ROW],
+    )?;
+    Ok(())
+}
+
+pub fn settle_batch(db: &mut Db, finish: &Finish) -> Result<()> {
+    db.execute(FINISH, finish_args(finish, BATCH_ROW))?;
+    Ok(())
+}
+
 /// Applies jobs in order inside a transaction. Returns an answer for each reservation.
 fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Result<Admission>>> {
     let second = now / 1000;
@@ -1066,30 +1154,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         match job {
             Job::Finish(finish) => {
                 let usage = finish.usage;
-                // Text requests leave the columns for media empty.
-                let media = usage
-                    .map(|usage| usage.media)
-                    .filter(|media| !media.is_empty());
-                finished.push(args![
-                    &finish.id,
-                    finish.outcome,
-                    finish.cost,
-                    usage.map(|usage| usage.input),
-                    usage.map(|usage| usage.cache_read),
-                    usage.map(|usage| usage.cache_write),
-                    usage.map(|usage| usage.output),
-                    usage.map(|usage| usage.cache_write_1h),
-                    usage.map(|usage| usage.web_searches),
-                    format!("lost:{instance}"),
-                    media.map(|media| media.image_input_tokens),
-                    media.map(|media| media.image_output_tokens),
-                    media.map(|media| media.audio_input_tokens),
-                    media.map(|media| media.audio_output_tokens),
-                    media.map(|media| media.images),
-                    media.map(|media| media.characters),
-                    media.map(|media| media.audio_seconds),
-                    media.map(|media| media.reranks),
-                ]);
+                finished.push(finish_args(finish, &format!("lost:{instance}")));
                 for scope in &finish.counts_for {
                     minutes.entry(scope.code()).or_default().1 +=
                         usage.map_or(0, Usage::total_tokens);
@@ -1109,15 +1174,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         notes,
     )?;
     // Settling again changes nothing, so it's safe to retry after a commit whose answer was lost.
-    db.execute_many(
-        "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, input_tokens=?4,
-            cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7,
-            cache_write_1h_tokens=?8, web_searches=?9, instance=NULL, image_input_tokens=?11,
-            image_output_tokens=?12, audio_input_tokens=?13, audio_output_tokens=?14, images=?15,
-            characters=?16, audio_seconds=?17, reranks=?18
-         WHERE id=?1 AND (outcome='pending' OR instance=?10)",
-        finished,
-    )?;
+    db.execute_many(FINISH, finished)?;
     db.execute_many(
         "DELETE FROM gateway_requests WHERE id=?1 AND outcome='pending'",
         forgotten,
@@ -1586,6 +1643,7 @@ fn request_row(row: &Row) -> Result<RequestRow> {
         retry_of: row.get(17)?,
         team: row.get(18)?,
         user: row.get(19)?,
+        batch: row.get(29)?,
     })
 }
 

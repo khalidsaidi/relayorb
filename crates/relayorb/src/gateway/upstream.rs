@@ -7,10 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::{
     body::{Body, Bytes},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{sse::Event, IntoResponse, Response, Sse},
     Json,
 };
@@ -81,7 +81,11 @@ impl Credentials {
         body: &[u8],
         headers: &mut HeaderMap,
     ) -> Result<()> {
-        let key = route.key_env.as_ref().map(|name| &self.keys[name]);
+        let key = route
+            .key_env
+            .as_ref()
+            .map(|name| self.keys.get(name).context("the route's key isn't loaded"))
+            .transpose()?;
         let bearer = |key: &HeaderValue| {
             let mut value = HeaderValue::from_bytes(&[b"Bearer ", key.as_bytes()].concat())?;
             value.set_sensitive(true);
@@ -290,11 +294,23 @@ fn endpoint(state: &Gateway, route: &RouteSettings, api: Api, stream: bool) -> S
     route.endpoint(api, stream)
 }
 
-enum SendError {
+pub(super) enum SendError {
     /// The provider can't have seen the request.
     NotSent(&'static str),
     /// The connection failed after the request may have arrived.
     Lost { timed_out: bool },
+}
+
+impl From<reqwest::Error> for SendError {
+    fn from(err: reqwest::Error) -> Self {
+        if err.is_connect() {
+            Self::NotSent("RelayOrb could not complete the connection to the model provider.")
+        } else {
+            Self::Lost {
+                timed_out: err.is_timeout(),
+            }
+        }
+    }
 }
 
 /// Puts a request into the form its platform expects and sends it.
@@ -348,14 +364,7 @@ async fn send(
                 if !beta.is_empty() {
                     url.push_str("?beta=true");
                 }
-                for (name, value) in client {
-                    if name.as_str().starts_with("anthropic-") {
-                        headers.append(name, value.clone());
-                    }
-                }
-                headers
-                    .entry("anthropic-version")
-                    .or_insert(HeaderValue::from_static("2023-06-01"));
+                anthropic_headers(client, &mut headers);
             }
         }
     }
@@ -383,15 +392,40 @@ async fn send(
         headers.remove(header::CONTENT_TYPE);
         http.post(url).headers(headers).multipart(form(body, files))
     };
-    request.send().await.map_err(|err| {
-        if err.is_connect() {
-            SendError::NotSent("RelayOrb could not complete the connection to the model provider.")
-        } else {
-            SendError::Lost {
-                timed_out: err.is_timeout(),
-            }
+    request.send().await.map_err(SendError::from)
+}
+
+/// Calls another endpoint of a route's provider, such as the ones for files and batches.
+pub async fn call(
+    state: &Gateway,
+    route: &RouteSettings,
+    method: Method,
+    url: &str,
+    client: &HeaderMap,
+    body: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, SendError> {
+    const NOT_SENT: SendError =
+        SendError::NotSent("RelayOrb could not build the provider request.");
+    let mut headers = HeaderMap::new();
+    if route.wire() == Wire::Anthropic {
+        anthropic_headers(client, &mut headers);
+    }
+    let url = reqwest::Url::parse(url).map_err(|_| NOT_SENT)?;
+    let authorized = state.credentials.authorize(route, &url, &[], &mut headers);
+    authorized.await.map_err(|_| NOT_SENT)?;
+    let request = state.patient_client.request(method, url).headers(headers);
+    body(request).send().await.map_err(SendError::from)
+}
+
+fn anthropic_headers(client: &HeaderMap, headers: &mut HeaderMap) {
+    for (name, value) in client {
+        if name.as_str().starts_with("anthropic-") {
+            headers.append(name, value.clone());
         }
-    })
+    }
+    headers
+        .entry("anthropic-version")
+        .or_insert(HeaderValue::from_static("2023-06-01"));
 }
 
 /// Writes a request's fields and files as a form.
