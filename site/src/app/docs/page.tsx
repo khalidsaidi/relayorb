@@ -168,8 +168,8 @@ export default function DocsPage() {
             </p>
             <CodeBlock title="See or refresh prices" code={priceCommands} snippetId="docs_gateway_prices" />
             <p>
-              If a refresh fails or the list is damaged, the last good list stays in use. A price that moves more than
-              threefold keeps its earlier value, with a warning. After checking a large change yourself, accept it with <code>prices update --accept</code>.
+              If a refresh fails or the list is damaged, the last good list stays in use. When a price moves more
+              than threefold, the higher of the two counts and you get a warning. After checking a large change yourself, accept it with <code>prices update --accept</code>.
               Prices not checked for two weeks get a warning. The refresh downloads one public file and sends nothing about
               you. Turn it off with <code>&quot;price_updates&quot;: false</code> or <code>--no-price-updates</code>.
             </p>

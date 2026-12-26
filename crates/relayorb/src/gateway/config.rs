@@ -700,6 +700,89 @@ impl Prices {
             })
     }
 
+    /// The higher of each rate in the two tables, counting what unset rates cost.
+    pub fn higher(&self, other: &Self) -> Self {
+        // Input, output, cache read, cache write and one-hour cache write.
+        type Table = (i64, i64, [Option<i64>; 3]);
+        let short = |prices: &Self| -> Table {
+            let cached = [
+                prices.cache_read_micros_per_million,
+                prices.cache_write_micros_per_million,
+                prices.cache_write_1h_micros_per_million,
+            ];
+            (
+                prices.input_micros_per_million,
+                prices.output_micros_per_million,
+                cached,
+            )
+        };
+        let long = |long: &LongContext| -> Table {
+            let cached = [
+                long.cache_read_micros_per_million,
+                long.cache_write_micros_per_million,
+                long.cache_write_1h_micros_per_million,
+            ];
+            (
+                long.input_micros_per_million,
+                long.output_micros_per_million,
+                cached,
+            )
+        };
+        let highest = |tables: &[Table]| -> Table {
+            let mut most = (0, 0, [0; 3]);
+            let mut set = [false; 3];
+            for (input, output, cached) in tables {
+                let rates = Rates::new(*input, *output, cached[0], cached[1], cached[2]);
+                most.0 = most.0.max(*input);
+                most.1 = most.1.max(*output);
+                let charged = [rates.cache_read, rates.cache_write, rates.cache_write_1h];
+                for (index, rate) in charged.into_iter().enumerate() {
+                    most.2[index] = most.2[index].max(i64::try_from(rate).unwrap_or(i64::MAX));
+                    set[index] |= cached[index].is_some();
+                }
+            }
+            let cached = [0, 1, 2].map(|index| set[index].then_some(most.2[index]));
+            (most.0, most.1, cached)
+        };
+        let standard = [short(self), short(other)];
+        let above: Vec<_> = [self, other]
+            .into_iter()
+            .filter_map(|prices| prices.long_context.as_deref())
+            .collect();
+        let long_context = above
+            .iter()
+            .map(|long| long.above_input_tokens)
+            .min()
+            .map(|start| {
+                // One table's standard rates can still apply above the other's threshold.
+                let tables: Vec<_> = standard
+                    .into_iter()
+                    .chain(above.iter().map(|table| long(table)))
+                    .collect();
+                let (input, output, [read, write, hour]) = highest(&tables);
+                Box::new(LongContext {
+                    above_input_tokens: start,
+                    input_micros_per_million: input,
+                    output_micros_per_million: output,
+                    cache_read_micros_per_million: read,
+                    cache_write_micros_per_million: write,
+                    cache_write_1h_micros_per_million: hour,
+                })
+            });
+        let (input, output, [read, write, hour]) = highest(&standard);
+        Self {
+            input_micros_per_million: input,
+            output_micros_per_million: output,
+            cache_read_micros_per_million: read,
+            cache_write_micros_per_million: write,
+            cache_write_1h_micros_per_million: hour,
+            web_search_micros_per_call: self
+                .web_search_micros_per_call
+                .max(other.web_search_micros_per_call),
+            long_context,
+        }
+    }
+
     /// Names the rates that differ in `now`, with both values.
     pub fn differences(&self, now: &Self) -> Vec<String> {
         let rates = |prices: &Self| {

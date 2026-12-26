@@ -6,7 +6,7 @@
 
 - A [price list](https://relayorb.com/prices) for text models from OpenAI, Anthropic, Azure OpenAI, Bedrock, Vertex, Groq and OpenRouter, with cache, long-context and web search rates, limits, sources and dates. It ships in the binary.
 - Routes can leave out `prices`, `context_tokens` and `max_output_tokens`. Anything set by hand still wins. `price_as` names the list entry for an Azure deployment or a Bedrock application inference profile.
-- The gateway refreshes the list daily without a restart. It keeps the last good list if a refresh fails or the list is damaged. A price that moves more than threefold keeps its earlier value until you run `prices update --accept`. `"price_updates": false` or `--no-price-updates` turns it off.
+- The gateway refreshes the list daily without a restart. It keeps the last good list if a refresh fails or the list is damaged. When a price moves more than threefold, the higher of the two counts until you run `prices update --accept`. `"price_updates": false` or `--no-price-updates` turns it off.
 - `relayorb gateway prices` shows each route's price, source and age. `prices update` refreshes now.
 - The dashboard shows the same, and warns about old prices, failed refreshes and routes with no known price.
 - The dashboard shows which routes a pool allows when you create or edit a key.

@@ -62,9 +62,10 @@ struct Model {
     /// Set by a gateway on a model that has left the published list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     retired: bool,
-    /// Set by a gateway on a model whose published values moved too far to use unchecked.
+    /// Set by a gateway on a model whose published values moved too far to use unchecked. The
+    /// values above are then the safer of the two for a budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    published: Option<Box<Published>>,
+    waiting: Option<Box<Waiting>>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -74,10 +75,17 @@ struct Change {
     prices: Prices,
 }
 
-/// What the list says about a model while a gateway still uses its earlier values.
+/// A large change that nobody has accepted yet.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Waiting {
+    earlier: Values,
+    published: Values,
+}
+
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Published {
+struct Values {
     context_tokens: u32,
     max_output_tokens: u32,
     prices: Prices,
@@ -149,11 +157,15 @@ fn prices_on<'a>(prices: &'a Prices, changes: &'a [Change], day: i64) -> &'a Pri
         .map_or(prices, |change| &change.prices)
 }
 
-impl Model {
-    /// Says what a large change moves, with the old and new values.
-    fn describe_move(&self, name: &str, published: &Published, day: i64) -> String {
+impl Values {
+    fn prices_on(&self, day: i64) -> &Prices {
+        prices_on(&self.prices, &self.changes, day)
+    }
+
+    /// Says what a large change to `published` moves, with both values.
+    fn describe_move(&self, name: &str, published: &Self, day: i64) -> String {
         let was = self.prices_on(day);
-        let mut parts = was.differences(prices_on(&published.prices, &published.changes, day));
+        let mut parts = was.differences(published.prices_on(day));
         for change in &published.changes {
             if !self.changes.contains(change) && day_number(&change.from) > Some(day) {
                 let later = was.differences(&change.prices).join(", ");
@@ -173,6 +185,60 @@ impl Model {
             }
         }
         format!("{name} changed its {}", parts.join(", "))
+    }
+
+    /// The values that can't let a budget be overspent, whichever of the two is right.
+    fn safer(&self, other: &Self) -> Self {
+        let mut days: Vec<&String> = self
+            .changes
+            .iter()
+            .chain(&other.changes)
+            .map(|change| &change.from)
+            .collect();
+        days.sort();
+        days.dedup();
+        let on = |from: &str| {
+            let day = day_number(from).unwrap_or(i64::MAX);
+            self.prices_on(day).higher(other.prices_on(day))
+        };
+        Self {
+            // The context bounds what a prompt can cost, and the output limit is enforced.
+            context_tokens: self.context_tokens.max(other.context_tokens),
+            max_output_tokens: self.max_output_tokens.min(other.max_output_tokens),
+            prices: self.prices.higher(&other.prices),
+            changes: days
+                .into_iter()
+                .map(|from| Change {
+                    from: from.clone(),
+                    prices: on(from),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Model {
+    fn values(&self) -> Values {
+        Values {
+            context_tokens: self.context_tokens,
+            max_output_tokens: self.max_output_tokens,
+            prices: self.prices.clone(),
+            changes: self.changes.clone(),
+        }
+    }
+
+    fn set(&mut self, values: Values) {
+        self.context_tokens = values.context_tokens;
+        self.max_output_tokens = values.max_output_tokens;
+        self.prices = values.prices;
+        self.changes = values.changes;
+    }
+
+    /// The last values that didn't need approval.
+    fn accepted(&self) -> Values {
+        self.waiting
+            .as_ref()
+            .map_or_else(|| self.values(), |waiting| waiting.earlier.clone())
     }
 
     fn prices_on(&self, day: i64) -> &Prices {
@@ -225,7 +291,7 @@ struct FarMove {
 #[derive(Debug)]
 pub struct Refreshed {
     pub published: String,
-    /// Changes larger than providers usually make. Without approval they aren't in use.
+    /// Changes larger than providers usually make.
     pub large: Vec<String>,
 }
 
@@ -305,8 +371,8 @@ impl List {
         self
     }
 
-    /// Keeps what moved too far as it was in `older`, next to the published values, until someone
-    /// accepts them.
+    /// Uses the safer of the earlier and the new values where they moved too far, until someone
+    /// accepts the new ones.
     fn holding(mut self, older: &Self, moves: &[FarMove]) -> Self {
         for moved in moves {
             let Some(old) = older.providers.get(&moved.provider) else {
@@ -319,20 +385,19 @@ impl List {
             ) else {
                 continue;
             };
-            new.published = Some(Box::new(Published {
-                context_tokens: new.context_tokens,
-                max_output_tokens: new.max_output_tokens,
-                prices: new.prices.clone(),
-                changes: new.changes.clone(),
-            }));
-            if moved.price {
-                new.prices = model.prices.clone();
-                new.changes = model.changes.clone();
+            let published = new.values();
+            let mut earlier = model.accepted();
+            // Only what moved too far has to wait.
+            if !moved.price {
+                earlier.prices = published.prices.clone();
+                earlier.changes = published.changes.clone();
             }
-            if moved.limits {
-                new.context_tokens = model.context_tokens;
-                new.max_output_tokens = model.max_output_tokens;
+            if !moved.limits {
+                earlier.context_tokens = published.context_tokens;
+                earlier.max_output_tokens = published.max_output_tokens;
             }
+            new.set(earlier.safer(&published));
+            new.waiting = Some(Box::new(Waiting { earlier, published }));
             new.checked = Some(model.checked.as_ref().unwrap_or(&old.checked).clone());
         }
         self
@@ -342,11 +407,8 @@ impl List {
     fn accepting(mut self) -> Self {
         for provider in self.providers.values_mut() {
             for model in provider.models.values_mut() {
-                if let Some(published) = model.published.take() {
-                    model.context_tokens = published.context_tokens;
-                    model.max_output_tokens = published.max_output_tokens;
-                    model.prices = published.prices;
-                    model.changes = published.changes;
+                if let Some(waiting) = model.waiting.take() {
+                    model.set(waiting.published);
                 }
             }
         }
@@ -355,13 +417,14 @@ impl List {
 
     /// The newest list this gateway has, from its ledger or its binary.
     pub fn current(ledger: &Ledger) -> Result<Self> {
+        Ok(Self::newest(ledger.price_state()?.list.as_deref()))
+    }
+
+    fn newest(saved: Option<&str>) -> Self {
         let shipped = Self::shipped();
         // A list from a later version may be unreadable here, and the shipped one still works.
-        let saved = ledger
-            .price_state()?
-            .list
-            .and_then(|text| Self::parse(&text).ok());
-        Ok(match saved {
+        let saved = saved.and_then(|text| Self::parse(text).ok());
+        match saved {
             // Old prices can be published later than new ones that were still being reviewed.
             Some(saved)
                 if (&saved.revised, &saved.published) >= (&shipped.revised, &shipped.published) =>
@@ -370,7 +433,7 @@ impl List {
             }
             Some(saved) => shipped.with_models_from(&saved),
             None => shipped,
-        })
+        }
     }
 
     fn find(&self, settings: &RouteSettings) -> Result<(String, &ProviderList, &Model)> {
@@ -397,18 +460,24 @@ impl List {
         };
         let model = found.as_ref().map(|(_, _, model)| *model);
         let warning = found.as_ref().and_then(|(entry, list, model)| {
-            let published = model.published.as_ref()?;
+            let waiting = model.waiting.as_ref()?;
+            let (earlier, published) = (&waiting.earlier, &waiting.published);
             let price = settings.prices.is_none()
-                && (&model.prices, &model.changes) != (&published.prices, &published.changes);
+                && (&earlier.prices, &earlier.changes) != (&published.prices, &published.changes);
             let limits = settings.context_tokens.is_none()
-                && model.context_tokens != published.context_tokens
+                && earlier.context_tokens != published.context_tokens
                 || settings.max_output_tokens.is_none()
-                    && model.max_output_tokens != published.max_output_tokens;
+                    && earlier.max_output_tokens != published.max_output_tokens;
             (price || limits).then(|| {
                 format!(
-                    "{}. The earlier values stay in use. Check {} and run `relayorb gateway \
-                     prices update --accept`",
-                    model.describe_move(entry, published, day),
+                    "{}. Until you accept this large change, {}. Check {} and run `relayorb \
+                     gateway prices update --accept`",
+                    earlier.describe_move(entry, published, day),
+                    if price {
+                        "the higher price counts"
+                    } else {
+                        "the safer limits apply"
+                    },
                     list.source
                 )
             })
@@ -490,33 +559,32 @@ impl List {
                     missing += 1;
                     continue;
                 };
-                let was = old.prices_on(day);
-                let mut next = vec![new.prices_on(day)];
+                let (accepted, published) = (old.accepted(), new.values());
+                let was = accepted.prices_on(day);
+                let mut next = vec![published.prices_on(day)];
                 // An announcement in the list in use was accepted with it.
-                let announced = new
+                let announced = published
                     .changes
                     .iter()
-                    .filter(|change| !old.changes.contains(change));
+                    .filter(|change| !accepted.changes.contains(change));
                 next.extend(announced.map(|change| &change.prices));
                 let price = next.iter().any(|now| was.moved_beyond(now, BIGGEST_MOVE));
-                let shrank = |was: u32, now: u32| was / BIGGEST_MOVE as u32 > now;
-                let limits = shrank(old.context_tokens, new.context_tokens)
-                    || shrank(old.max_output_tokens, new.max_output_tokens);
+                let far = |was: u32, now: u32| {
+                    let factor = BIGGEST_MOVE as u64;
+                    let (was, now) = (u64::from(was), u64::from(now));
+                    was > now * factor || now > was * factor
+                };
+                let limits = far(accepted.context_tokens, published.context_tokens)
+                    || far(accepted.max_output_tokens, published.max_output_tokens);
                 if price || limits {
                     // One that waits for approval already isn't news.
-                    moved += usize::from(old.published.is_none());
-                    let published = Published {
-                        context_tokens: new.context_tokens,
-                        max_output_tokens: new.max_output_tokens,
-                        prices: new.prices.clone(),
-                        changes: new.changes.clone(),
-                    };
+                    moved += usize::from(old.waiting.is_none());
                     moves.push(FarMove {
                         provider: name.clone(),
                         id: id.clone(),
                         price,
                         limits,
-                        shown: old.describe_move(&format!("{name} {id}"), &published, day),
+                        shown: accepted.describe_move(&format!("{name} {id}"), &published, day),
                     });
                 }
             }
@@ -692,8 +760,30 @@ pub async fn refresh(config: &Config, ledger: &Ledger, accept: bool) -> Result<R
 }
 
 fn adopt(text: &str, config: &Config, ledger: &Ledger, accept: bool) -> Result<Refreshed> {
+    // Another process can save a list at the same time, such as one that a person accepted.
+    for _ in 0..10 {
+        let saved = ledger.price_state()?.list;
+        let (new, refreshed) = merge(text, saved.as_deref(), config, accept)?;
+        if ledger.save_prices(
+            &serde_json::to_string(&new)?,
+            &new.published,
+            saved.as_deref(),
+        )? {
+            return Ok(refreshed);
+        }
+    }
+    bail!("the saved price list keeps changing")
+}
+
+/// Checks a new list against the saved one and combines them.
+fn merge(
+    text: &str,
+    saved: Option<&str>,
+    config: &Config,
+    accept: bool,
+) -> Result<(List, Refreshed)> {
     let new = List::parse(text)?;
-    let current = List::current(ledger)?;
+    let current = List::newest(saved);
     ensure!(
         new.published >= current.published,
         "the published list ({}) is older than the one in use ({})",
@@ -728,16 +818,11 @@ fn adopt(text: &str, config: &Config, ledger: &Ledger, accept: bool) -> Result<R
             }
         }
     }
-    // A later version may have saved a list this one can't read.
-    let unreadable = ledger
-        .price_state()?
-        .list
-        .is_some_and(|saved| List::parse(&saved).is_err());
-    ledger.save_prices(&serde_json::to_string(&new)?, &new.published, unreadable)?;
-    Ok(Refreshed {
-        published: new.published,
+    let refreshed = Refreshed {
+        published: new.published.clone(),
         large: moves.into_iter().map(|moved| moved.shown).collect(),
-    })
+    };
+    Ok((new, refreshed))
 }
 
 /// The entry for every endpoint of a model except the global one.

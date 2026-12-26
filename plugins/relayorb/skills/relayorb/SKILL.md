@@ -69,8 +69,8 @@ front. The dashboard at `/admin` needs its own admin key.
 - 400 with `unpriced_request` means the route has no known price. Run
   `relayorb gateway prices update`, or set `context_tokens`, `max_output_tokens` and
   `prices` on the route.
-- If the dashboard or `relayorb gateway prices` says a price changed and its earlier value
-  stays in use, have the user check the provider's page before `prices update --accept`.
+- If the dashboard or `relayorb gateway prices` warns about a large price change, the
+  higher price counts until someone accepts it. Have the user check the provider's page before `prices update --accept`.
 - 400 with `unsupported_request` means the request asks for something the gateway can't
   price, such as a hosted tool other than web search.
 - Cancelled requests settle themselves. An outcome ending in `_estimate` is a high

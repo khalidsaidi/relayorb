@@ -19,7 +19,7 @@ use futures_util::future::join_all;
 use serde_json::{json, Value};
 
 use super::{
-    config::{digest, Api, Config, Prices, Route, RouteSettings},
+    config::{digest, Api, Config, Prices, Route, RouteSettings, Usage},
     http::Gateway,
     ledger::Ledger,
     prices::{self, List},
@@ -520,11 +520,22 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
             route.warning.as_ref().unwrap().contains("--accept"),
             "{case}"
         );
-        assert_eq!(route.context_tokens, before.context_tokens, "{case}");
+        assert!(route.context_tokens >= before.context_tokens, "{case}");
         for day in [prices::today(), prices::today() + 36_500] {
             let list = List::current(&ledger).unwrap();
             let route = list.resolve(&config.routes["luna"], day).unwrap();
-            assert!(!route.prices.moved_beyond(&before.prices, 3), "{case}");
+            if case == 3 {
+                continue; // Its price change is small.
+            }
+            let (now, was) = (&route.prices, &before.prices);
+            assert!(
+                now.input_micros_per_million >= was.input_micros_per_million,
+                "{case}"
+            );
+            assert!(
+                now.output_micros_per_million >= was.output_micros_per_million,
+                "{case}"
+            );
         }
     }
     server.publish(good.clone());
@@ -579,7 +590,8 @@ async fn a_person_can_accept_a_large_change_but_not_a_broken_list() {
     };
     let was = output().0;
     prices::refresh(&config, &ledger, false).await.unwrap();
-    assert_eq!(output(), (was, true));
+    // Until then the higher price counts, so no budget can be overspent.
+    assert_eq!(output(), (was * 10, true));
     let accepted = prices::refresh(&config, &ledger, true).await.unwrap();
     assert_eq!(output(), (was * 10, false));
     // Everything that was accepted is named, with the old and new price.
@@ -837,7 +849,7 @@ async fn a_list_from_a_later_version_is_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
     ledger
-        .save_prices(r#"{"format":2}"#, "2098-01-01T00:00:00Z", false)
+        .save_prices(r#"{"format":2}"#, "2098-01-01T00:00:00Z", None)
         .unwrap();
     let server = ListServer::start(published(|list| {
         scale(list, "input_micros_per_million", 1.5);
@@ -853,13 +865,12 @@ async fn a_list_from_a_later_version_is_replaced() {
         .input_micros_per_million;
     assert_eq!(input, shipped_input() * 3 / 2);
 
-    // One that loses to a newer list still counts as an attempt.
-    ledger.note_price_failure("offline").unwrap();
-    ledger
-        .save_prices("{}", "2020-01-01T00:00:00Z", false)
-        .unwrap();
-    let state = ledger.price_state().unwrap();
-    assert!(state.error.is_none() && state.list.unwrap().len() > 100);
+    // One that was checked against an older list than the saved one isn't saved.
+    let accepted = ledger.price_state().unwrap().list;
+    assert!(!ledger
+        .save_prices("{}", "2099-01-01T00:00:00Z", None)
+        .unwrap());
+    assert_eq!(ledger.price_state().unwrap().list, accepted);
 }
 
 #[test]
@@ -872,7 +883,7 @@ fn an_upgrade_brings_its_newer_prices() {
         scale(list, "input_micros_per_million", 0.5);
     });
     ledger
-        .save_prices(&old, "2097-01-01T00:00:00Z", true)
+        .save_prices(&old, "2097-01-01T00:00:00Z", None)
         .unwrap();
     let route = settings(json!({"model":model()}));
     let list = List::current(&ledger).unwrap();
@@ -1034,7 +1045,10 @@ fn a_long_prompt_lowers_the_default_output_limit() {
     };
     assert_eq!(limit(1, Value::Null), 90_000);
     let long = limit(15_000, Value::Null);
-    assert!((50_000..70_000).contains(&long), "{long}");
+    assert!((65_000..80_000).contains(&long), "{long}");
+    // Even when its bytes alone pass the window.
+    let longer = limit(45_000, Value::Null);
+    assert!((15_000..30_000).contains(&longer), "{longer}");
     assert_eq!(limit(15_000, json!(90_000)), 90_000);
 }
 
@@ -1051,6 +1065,7 @@ async fn large_changes_wait_without_stopping_anything() {
     let was = models[&id].clone();
     let input = was["prices"]["input_micros_per_million"].as_i64().unwrap();
     let context = was["context_tokens"].as_i64().unwrap();
+    let output = was["max_output_tokens"].as_i64().unwrap();
     let own = json!({"input_micros_per_million":5,"output_micros_per_million":5});
     let sets = [
         vec![],
@@ -1059,28 +1074,23 @@ async fn large_changes_wait_without_stopping_anything() {
         vec!["context_tokens", "max_output_tokens"],
         vec!["prices", "context_tokens"],
     ];
-    for (price, limits) in [(true, false), (false, true), (true, true)] {
+    // Fivefold up or down waits, and a smaller move doesn't.
+    let moves = [(5, 1, false), (1, 5, false), (2, 1, true)];
+    let cases = moves
+        .into_iter()
+        .flat_map(|price| moves.map(|limits| (price, limits)));
+    for ((up, down, price_ok), (grow, shrink, limits_ok)) in cases {
         for set in &sets {
             // Whether the route is there from the start, and whether the model leaves the list.
-            for (early, leaves) in [(true, false), (true, true), (false, false), (false, true)] {
-                let case = format!("{price} {limits} {set:?} {early} {leaves}");
+            for (early, leaves) in [(true, false), (false, true)] {
+                let case = format!("{up}/{down} {grow}/{shrink} {set:?} {early} {leaves}");
                 let dir = tempfile::tempdir().unwrap();
                 let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
                 let server = ListServer::start(published(|list| {
                     let model = &mut list["providers"]["groq"]["models"][id.as_str()];
-                    if price {
-                        model["prices"]["input_micros_per_million"] = json!(input * 5);
-                    } else {
-                        // Smaller changes to the rest don't wait.
-                        model["prices"]["input_micros_per_million"] = json!(input * 2);
-                    }
-                    if limits {
-                        for field in ["context_tokens", "max_output_tokens"] {
-                            model[field] = json!(was[field].as_i64().unwrap() / 5);
-                        }
-                    } else {
-                        model["context_tokens"] = json!(context * 2);
-                    }
+                    model["prices"]["input_micros_per_million"] = json!(input * up / down);
+                    model["context_tokens"] = json!(context * grow / shrink);
+                    model["max_output_tokens"] = json!(output * grow / shrink);
                 }))
                 .await;
                 let without = config(dir.path(), &server.url, |_| {});
@@ -1096,11 +1106,29 @@ async fn large_changes_wait_without_stopping_anything() {
                     }
                     config["routes"]["added"] = route;
                 });
-                let (new_input, new_context) = (
-                    if price { input } else { input * 2 },
-                    if limits { context } else { context * 2 },
+                let accepted = (
+                    input * up / down,
+                    context * grow / shrink,
+                    output * grow / shrink,
                 );
-                let check = |input: i64, context: i64, waiting: bool| {
+                let safer = (
+                    if price_ok {
+                        accepted.0
+                    } else {
+                        input.max(accepted.0)
+                    },
+                    if limits_ok {
+                        accepted.1
+                    } else {
+                        context.max(accepted.1)
+                    },
+                    if limits_ok {
+                        accepted.2
+                    } else {
+                        output.min(accepted.2)
+                    },
+                );
+                let check = |(input, context, output): (i64, i64, i64), waiting: bool| {
                     let priced = prices::Priced::load(&with, &ledger).unwrap();
                     let route = priced.routes["added"]
                         .as_ref()
@@ -1112,15 +1140,23 @@ async fn large_changes_wait_without_stopping_anything() {
                     } else {
                         context
                     };
+                    let output = if by_hand("max_output_tokens") {
+                        1000
+                    } else {
+                        output
+                    };
                     assert_eq!(route.prices.input_micros_per_million, input, "{case}");
                     assert_eq!(i64::from(route.context_tokens), context, "{case}");
-                    let taken = price && !by_hand("prices")
-                        || limits && !(by_hand("context_tokens") && by_hand("max_output_tokens"));
+                    let output = output.min(context);
+                    assert_eq!(i64::from(route.max_output_tokens), output, "{case}");
+                    let taken = !price_ok && !by_hand("prices")
+                        || !(limits_ok
+                            || by_hand("context_tokens") && by_hand("max_output_tokens"));
                     assert_eq!(route.warning.is_some(), waiting && taken, "{case}");
                 };
                 let first = if early { &with } else { &without };
                 prices::refresh(first, &ledger, false).await.expect(&case);
-                check(new_input, new_context, true);
+                check(safer, true);
                 if leaves {
                     server.publish(published(|list| {
                         let models = &mut list["providers"]["groq"]["models"];
@@ -1129,17 +1165,13 @@ async fn large_changes_wait_without_stopping_anything() {
                 }
                 for _ in 0..2 {
                     prices::refresh(&with, &ledger, false).await.expect(&case);
-                    check(new_input, new_context, true);
+                    check(safer, true);
                 }
                 prices::refresh(&with, &ledger, true).await.expect(&case);
-                let accepted = (
-                    if price { input * 5 } else { input * 2 },
-                    if limits { context / 5 } else { context * 2 },
-                );
-                check(accepted.0, accepted.1, false);
+                check(accepted, false);
                 let after = prices::refresh(&with, &ledger, false).await.expect(&case);
                 assert!(after.large.is_empty(), "{case}");
-                check(accepted.0, accepted.1, false);
+                check(accepted, false);
             }
         }
     }
@@ -1168,4 +1200,52 @@ async fn an_update_with_another_config_cannot_turn_off_a_running_route() {
     let priced = gateway.priced();
     assert!(priced.unpriced().next().is_none());
     assert!(priced.route("luna").unwrap().warning.is_some());
+}
+
+#[test]
+fn the_higher_of_two_prices_covers_both() {
+    let prices = |value: Value| serde_json::from_value::<Prices>(value).unwrap();
+    let tables = [
+        json!({"input_micros_per_million":0,"output_micros_per_million":0}),
+        json!({"input_micros_per_million":800,"output_micros_per_million":900}),
+        json!({"input_micros_per_million":400,"output_micros_per_million":4000,
+            "cache_read_micros_per_million":40,"cache_write_micros_per_million":3000,
+            "web_search_micros_per_call":14_000}),
+        json!({"input_micros_per_million":500,"output_micros_per_million":600,
+            "cache_read_micros_per_million":600,"cache_write_1h_micros_per_million":100,
+            "long_context":{"above_input_tokens":200_000,"input_micros_per_million":5000,
+            "output_micros_per_million":100}}),
+        json!({"input_micros_per_million":700,"output_micros_per_million":100,
+            "long_context":{"above_input_tokens":100_000,"input_micros_per_million":900,
+            "output_micros_per_million":9000,"cache_read_micros_per_million":2}}),
+    ]
+    .map(prices);
+    for (a, b) in tables
+        .iter()
+        .flat_map(|a| tables.iter().map(move |b| (a, b)))
+    {
+        let both = a.higher(b);
+        assert!(both == b.higher(a));
+        for large in [90_000, 150_000, 1_000_000] {
+            for kind in 0..5 {
+                let mut usage = Usage {
+                    input: large,
+                    ..Usage::default()
+                };
+                let field = [
+                    &mut usage.input,
+                    &mut usage.cache_read,
+                    &mut usage.cache_write,
+                    &mut usage.cache_write_1h,
+                    &mut usage.output,
+                ]
+                .into_iter()
+                .nth(kind)
+                .unwrap();
+                *field += large;
+                let cost = |prices: &Prices| prices.cost(usage).unwrap();
+                assert!(cost(&both) >= cost(a).max(cost(b)), "{kind} {large}");
+            }
+        }
+    }
 }

@@ -22,6 +22,14 @@ const REASONING_FIELDS: [&str; 3] = ["reasoning", "reasoning_content", "reasonin
 /// byte, and the allowances cover the prompt text providers add for tools. Media whose token
 /// count isn't bounded that way reserves the whole context window.
 fn input_ceiling(body: &Value, route: &Route) -> u32 {
+    input_bound(body, route)
+        .and_then(|bound| u32::try_from(bound).ok())
+        .unwrap_or(u32::MAX)
+        .min(route.context_tokens)
+}
+
+/// The most input tokens a request can have, if its size says so.
+fn input_bound(body: &Value, route: &Route) -> Option<u64> {
     const REQUEST_ALLOWANCE: u64 = 2_048;
     const BUILT_IN_TOOLS_ALLOWANCE: u64 = 8_192;
     const CLAUDE_IMAGE_TOKENS: u64 = 4_784;
@@ -59,7 +67,7 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
     // Claude is the same model on every cloud, but a compatible server can run anything.
     let claude = route.wire() == Wire::Anthropic && route.base_url.is_none();
     if unbounded || (images > 0 && !claude) {
-        return route.context_tokens;
+        return None;
     }
     let built_in = body["tools"].as_array().is_some_and(|tools| {
         tools
@@ -74,9 +82,7 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
         } else {
             0
         };
-    u32::try_from(bound)
-        .unwrap_or(u32::MAX)
-        .min(route.context_tokens)
+    Some(bound)
 }
 
 /// Which files a route with listed prices takes. The list has text prices only.
@@ -126,12 +132,15 @@ impl Files {
 }
 
 /// The output limit for a request that sets none. A server can refuse a request whose prompt and
-/// limit together pass the context window, so a long prompt leaves less. Text has at least two
-/// bytes per token in practice.
+/// limit together pass the context window, so a long prompt leaves less. Text and code have about
+/// three to four bytes per token.
 fn default_output(body: &Value, route: &Route) -> u32 {
-    let input = input_ceiling(body, route) / 2;
-    let left = route.context_tokens.saturating_sub(input).max(4_096);
-    route.max_output_tokens.min(left)
+    let context = u64::from(route.context_tokens);
+    let input = input_bound(body, route).map_or(context / 2, |bound| bound / 3);
+    let left = context.saturating_sub(input).max(4_096);
+    route
+        .max_output_tokens
+        .min(u32::try_from(left).unwrap_or(u32::MAX))
 }
 
 /// Whether a request carries a file that may cost more than the listed text price.

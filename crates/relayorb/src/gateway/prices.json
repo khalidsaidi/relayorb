@@ -1,7 +1,7 @@
 {
  "format": 1,
- "published": "2026-12-26T00:33:05Z",
- "revised": "2026-12-26T00:33:05Z",
+ "published": "2026-12-26T01:52:56Z",
+ "revised": "2026-12-26T01:52:56Z",
  "providers": {
   "openai": {
    "source": "https://developers.openai.com/api/docs/pricing",
@@ -3813,11 +3813,11 @@
     },
     "deepseek/deepseek-v4.1-flash-1214": {
      "context_tokens": 1048576,
-     "max_output_tokens": 943718,
+     "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 20000,
-      "output_micros_per_million": 100000,
-      "cache_read_micros_per_million": 18000
+      "input_micros_per_million": 13000,
+      "output_micros_per_million": 210000,
+      "cache_read_micros_per_million": 6000
      }
     },
     "deepseek/deepseek-v4.1-flash-1214:tee": {

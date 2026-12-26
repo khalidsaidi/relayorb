@@ -121,7 +121,7 @@ relayorb gateway prices --config relayorb.json          # each route's price, so
 relayorb gateway prices update --config relayorb.json   # refresh now
 ```
 
-The gateway refreshes the list every day without a restart. New prices apply to new requests only: a request already reserved settles at the price it was reserved at. If a refresh fails or the new list is damaged, the last good list stays. If a price or limit moves more than threefold, the earlier value stays in use with a warning, and the rest of the list is updated. After checking a large change yourself, accept it with `prices update --accept`. Prices that haven't been checked for two weeks get a warning.
+The gateway refreshes the list every day without a restart. New prices apply to new requests only: a request already reserved settles at the price it was reserved at. If a refresh fails or the new list is damaged, the last good list stays. If a price moves more than threefold, the higher of the two counts until you accept the new one, so a budget can't be overspent either way. Limits work the same way, and the rest of the list is updated. After checking a large change yourself, accept it with `prices update --accept`. Prices that haven't been checked for two weeks get a warning.
 
 The refresh downloads one public file and sends nothing about you. Turn it off with `"price_updates": false` in the config or `--no-price-updates`.
 
