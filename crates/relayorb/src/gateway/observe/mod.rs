@@ -622,11 +622,19 @@ impl Watch {
     }
 
     pub fn caller(&self, caller: &Caller) {
+        self.payer(
+            &caller.name,
+            caller.app.team.clone(),
+            caller.app.user.clone(),
+        );
+    }
+
+    pub fn payer(&self, key: &str, team: Option<String>, user: Option<String>) {
         self.change(|_, state| {
             state.who = Some(Spender {
-                key: caller.name.clone(),
-                team: caller.app.team.clone(),
-                user: caller.app.user.clone(),
+                key: key.to_owned(),
+                team,
+                user,
             });
         });
     }

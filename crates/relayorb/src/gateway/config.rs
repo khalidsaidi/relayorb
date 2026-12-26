@@ -5,7 +5,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::{observe::settings::Logging, prices::Listing, sso::Sso};
+use super::{
+    media::{MediaPrices, MediaUnits},
+    observe::settings::Logging,
+    prices::Listing,
+    sso::Sso,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +50,32 @@ pub enum Api {
     Messages,
     /// The search endpoint Codex calls outside a model response. OpenAI doesn't document it.
     Search,
+    Images,
+    ImageEdits,
+    Speech,
+    Transcriptions,
+    Translations,
+    /// Cohere's first version of the endpoint, which Jina and others copied.
+    Rerank,
+    RerankV2,
+}
+
+impl Api {
+    /// Whether requests are priced by `media` rather than as text.
+    pub fn is_media(self) -> bool {
+        match self {
+            Self::Chat | Self::Responses | Self::Embeddings | Self::Messages | Self::Search => {
+                false
+            }
+            Self::Images
+            | Self::ImageEdits
+            | Self::Speech
+            | Self::Transcriptions
+            | Self::Translations
+            | Self::Rerank
+            | Self::RerankV2 => true,
+        }
+    }
 }
 
 impl Api {
@@ -55,6 +86,12 @@ impl Api {
             Self::Embeddings => "embeddings",
             Self::Messages => "messages",
             Self::Search => "search",
+            Self::Images => "images",
+            Self::ImageEdits => "image_edits",
+            Self::Speech => "speech",
+            Self::Transcriptions => "transcriptions",
+            Self::Translations => "translations",
+            Self::Rerank | Self::RerankV2 => "rerank",
         }
     }
 }
@@ -235,10 +272,9 @@ impl Route {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.context_tokens > 0
-                && self.max_output_tokens > 0
-                && self.max_output_tokens <= self.context_tokens,
-            "invalid token limits"
+            self.prices
+                .allow_limits(self.context_tokens, self.max_output_tokens),
+            "invalid token limits, or a missing price for text input or output"
         );
         ensure!(
             !self.cache_prompt
@@ -250,12 +286,14 @@ impl Route {
         let compatible = matches!(self.provider, Provider::Openai | Provider::Anthropic)
             && self.base_url.is_some();
         self.prices.validate(compatible)?;
-        self.prices.reserve(Demand {
+        let most = Demand {
             input_tokens: self.context_tokens,
             output_tokens: self.max_output_tokens,
             cache: CacheWrites::OneHour,
             web_searches: self.max_web_searches,
-        })?;
+            media: MediaUnits::default(),
+        };
+        self.prices.reserve(most.priced_by(&self.prices))?;
         Ok(())
     }
 
@@ -319,10 +357,44 @@ impl RouteSettings {
             Api::Chat => true,
             Api::Messages => self.wire() == Wire::Anthropic,
             Api::Search => self.provider == Provider::Openai && self.first_party(),
-            Api::Responses | Api::Embeddings => {
+            Api::Responses
+            | Api::Embeddings
+            | Api::Images
+            | Api::ImageEdits
+            | Api::Speech
+            | Api::Transcriptions
+            | Api::Translations => {
                 matches!(self.provider, Provider::Openai | Provider::Azure)
             }
+            // OpenAI and Azure OpenAI have no such endpoint.
+            Api::Rerank | Api::RerankV2 => self.provider == Provider::Openai && !self.first_party(),
         }
+    }
+
+    /// Where the OpenAI-style paths of this route start.
+    pub fn openai_root(&self) -> String {
+        let base = self.base_url.as_deref().unwrap_or(match self.provider {
+            Provider::Azure => "",
+            _ => "https://api.openai.com/v1",
+        });
+        let base = base.trim_end_matches('/');
+        if self.provider == Provider::Azure && !base.ends_with("/v1") {
+            format!("{base}/openai/v1")
+        } else {
+            base.to_owned()
+        }
+    }
+
+    /// Cohere has its own path for each version, next to the one for OpenAI's SDKs.
+    fn rerank_endpoint(&self, version: &str) -> String {
+        let root = self.openai_root();
+        let cohere = reqwest::Url::parse(&root).ok().and_then(|url| {
+            let host = url.host_str()?;
+            ["api.cohere.com", "api.cohere.ai"]
+                .contains(&host)
+                .then(|| format!("https://{host}/{version}/rerank"))
+        });
+        cohere.unwrap_or_else(|| format!("{root}/rerank"))
     }
 
     pub fn endpoint(&self, api: Api, stream: bool) -> String {
@@ -334,30 +406,23 @@ impl RouteSettings {
             Api::Responses => "/responses",
             Api::Embeddings => "/embeddings",
             Api::Search => "/alpha/search",
+            Api::Images => "/images/generations",
+            Api::ImageEdits => "/images/edits",
+            Api::Speech => "/audio/speech",
+            Api::Transcriptions => "/audio/transcriptions",
+            Api::Translations => "/audio/translations",
+            Api::Rerank => return self.rerank_endpoint("v1"),
+            Api::RerankV2 => return self.rerank_endpoint("v2"),
             Api::Chat | Api::Messages => "/chat/completions",
         };
         let region = self.region.as_deref().unwrap_or("global");
         match self.provider {
-            Provider::Openai => {
-                format!(
-                    "{}{openai_path}",
-                    base.unwrap_or("https://api.openai.com/v1")
-                )
-            }
+            Provider::Openai | Provider::Azure => format!("{}{openai_path}", self.openai_root()),
             Provider::Anthropic => {
                 format!(
                     "{}/v1/messages",
                     base.unwrap_or("https://api.anthropic.com")
                 )
-            }
-            Provider::Azure => {
-                let base = base.unwrap_or_default();
-                let version = if base.ends_with("/v1") {
-                    ""
-                } else {
-                    "/openai/v1"
-                };
-                format!("{base}{version}{openai_path}")
             }
             Provider::Bedrock => {
                 let host = format!("https://bedrock-runtime.{region}.amazonaws.com");
@@ -504,6 +569,8 @@ pub struct Demand {
     pub output_tokens: u32,
     pub cache: CacheWrites,
     pub web_searches: u32,
+    /// The most of everything that isn't text.
+    pub media: MediaUnits,
 }
 
 /// Input tokens to allow for the results of one hosted search.
@@ -521,12 +588,36 @@ impl Demand {
         u64::from(self.input_tokens) * (searches + 1)
             + SEARCH_RESULT_TOKENS * searches * (searches + 1) / 2
     }
+
+    /// Without the text that `prices` has no rate for, which requests are refused for.
+    pub fn priced_by(self, prices: &Prices) -> Self {
+        let kept = |tokens, rate| if rate == UNSET { 0 } else { tokens };
+        Self {
+            input_tokens: kept(self.input_tokens, prices.input_micros_per_million),
+            output_tokens: kept(self.output_tokens, prices.output_micros_per_million),
+            ..self
+        }
+    }
+}
+
+/// Stands for a text price that was left out. Nothing it would apply to is ever admitted.
+const UNSET: i64 = i64::MIN;
+
+fn unset() -> i64 {
+    UNSET
+}
+
+fn is_unset(price: &i64) -> bool {
+    *price == UNSET
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prices {
+    /// Models that take or make no text leave out the price of what they don't have.
+    #[serde(default = "unset", skip_serializing_if = "is_unset")]
     pub input_micros_per_million: i64,
+    #[serde(default = "unset", skip_serializing_if = "is_unset")]
     pub output_micros_per_million: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_micros_per_million: Option<i64>,
@@ -540,6 +631,12 @@ pub struct Prices {
     /// Rates for the whole request once its input passes a threshold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_context: Option<Box<LongContext>>,
+    /// Images, audio and reranking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<Box<MediaPrices>>,
+    /// What requests in a batch cost instead. Without it they cost the same as others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<Box<Prices>>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -565,6 +662,8 @@ pub struct Usage {
     pub cache_write_1h: u64,
     pub output: u64,
     pub web_searches: u64,
+    #[serde(skip_serializing_if = "MediaUnits::is_empty")]
+    pub media: MediaUnits,
 }
 
 /// What a key, a user, a team or the whole gateway may use. Unset means unlimited.
@@ -636,7 +735,21 @@ impl App {
 
 impl Usage {
     pub fn total_tokens(self) -> u64 {
-        self.total_input().saturating_add(self.output)
+        self.total_input()
+            .saturating_add(self.output)
+            .saturating_add(self.media.tokens())
+    }
+
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            input: self.input.saturating_add(other.input),
+            cache_read: self.cache_read.saturating_add(other.cache_read),
+            cache_write: self.cache_write.saturating_add(other.cache_write),
+            cache_write_1h: self.cache_write_1h.saturating_add(other.cache_write_1h),
+            output: self.output.saturating_add(other.output),
+            web_searches: self.web_searches.saturating_add(other.web_searches),
+            media: self.media.plus(other.media),
+        }
     }
 
     pub fn total_input(&self) -> u64 {
@@ -667,11 +780,11 @@ impl Rates {
         write: Option<i64>,
         write_1h: Option<i64>,
     ) -> Self {
-        let input = i128::from(input);
+        let input = i128::from(input.max(0));
         let cache_write = write.map_or((input * 5 + 3) / 4, i128::from);
         Self {
             input,
-            output: output.into(),
+            output: output.max(0).into(),
             cache_read: read.map_or(input, i128::from),
             cache_write,
             cache_write_1h: write_1h.map_or((input * 2).max(cache_write), i128::from),
@@ -698,7 +811,7 @@ impl Rates {
     }
 }
 
-fn dollars(micros: i64) -> String {
+pub fn dollars(micros: i64) -> String {
     let text = format!("{:.6}", micros as f64 / 1_000_000.0);
     let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
     format!("${whole}.{:0<2}", fraction.trim_end_matches('0'))
@@ -715,6 +828,8 @@ impl Prices {
             cache_write_1h_micros_per_million: Some(micros_per_million),
             web_search_micros_per_call: None,
             long_context: None,
+            media: None,
+            batch: None,
         }
     }
 
@@ -755,6 +870,11 @@ impl Prices {
                 })
                 .collect::<Vec<_>>()
         };
+        let nothing = MediaPrices::default();
+        let media = |prices: &Self| prices.media.as_deref().unwrap_or(&nothing).clone();
+        let others = media(self).moved_beyond(&media(other), factor)
+            || (self.batch.is_some() || other.batch.is_some())
+                && self.in_batch().moved_beyond(other.in_batch(), factor);
         let factor = i128::from(factor);
         let far = |was: i128, now: i128| now > was * factor;
         // A first cache price is usually far below the input price, so only a rise counts then.
@@ -773,7 +893,12 @@ impl Prices {
         });
         let (was, now) = (self.search_fee(), other.search_fee());
         let search = far(was.into(), now.into()) || far(now.into(), was.into());
-        tokens || threshold || search
+        tokens || threshold || search || others
+    }
+
+    /// What the same request costs in a batch.
+    pub fn in_batch(&self) -> &Self {
+        self.batch.as_deref().unwrap_or(self)
     }
 
     fn standard(&self) -> Rates {
@@ -831,7 +956,7 @@ impl Prices {
             )
         };
         let highest = |tables: &[Table]| -> Table {
-            let mut most = (0, 0, [0; 3]);
+            let mut most = (UNSET, UNSET, [0; 3]);
             let mut set = [false; 3];
             for (input, output, cached) in tables {
                 let rates = Rates::new(*input, *output, cached[0], cached[1], cached[2]);
@@ -883,6 +1008,12 @@ impl Prices {
                 .or(other.web_search_micros_per_call)
                 .map(|_| self.search_fee().max(other.search_fee())),
             long_context,
+            media: match (&self.media, &other.media) {
+                (Some(one), Some(two)) => Some(Box::new(one.higher(two))),
+                (one, two) => one.clone().or_else(|| two.clone()),
+            },
+            batch: (self.batch.is_some() || other.batch.is_some())
+                .then(|| Box::new(self.in_batch().higher(other.in_batch()))),
         }
     }
 
@@ -891,8 +1022,8 @@ impl Prices {
         let rates = |prices: &Self| {
             let long = prices.long_context.as_deref();
             [
-                ("input", Some(prices.input_micros_per_million)),
-                ("output", Some(prices.output_micros_per_million)),
+                ("input", prices.input_rate()),
+                ("output", prices.output_rate()),
                 ("cache read", prices.cache_read_micros_per_million),
                 ("cache write", prices.cache_write_micros_per_million),
                 ("long cache write", prices.cache_write_1h_micros_per_million),
@@ -941,14 +1072,56 @@ impl Prices {
                 ));
             }
         }
+        let nothing = MediaPrices::default();
+        let media = |prices: &Self| prices.media.as_deref().unwrap_or(&nothing).labeled();
+        let (before, after) = (media(self), media(now));
+        for label in before
+            .keys()
+            .chain(after.keys().filter(|label| !before.contains_key(*label)))
+        {
+            let (was, now) = (before.get(label), after.get(label));
+            if was != now {
+                let shown =
+                    |value: Option<&String>| value.map_or("none", String::as_str).to_owned();
+                changed.push(format!("{label} from {} to {}", shown(was), shown(now)));
+            }
+        }
+        if self.batch.is_some() || now.batch.is_some() {
+            let batch = self.in_batch().differences(now.in_batch());
+            changed.extend(batch.into_iter().map(|change| format!("batch {change}")));
+        }
         changed
+    }
+
+    /// Whether token limits suit these prices. Only text requests need them, and only text output
+    /// needs the second.
+    pub fn allow_limits(&self, context: u32, output: u32) -> bool {
+        output <= context
+            && context > 0
+            && self.input_rate().is_some()
+            && (output > 0) == self.need_output_limit()
+            || self.media.is_some() && output <= context
+    }
+
+    pub fn need_output_limit(&self) -> bool {
+        self.media.is_none() && self.output_rate().is_some()
+    }
+
+    fn input_rate(&self) -> Option<i64> {
+        Some(self.input_micros_per_million).filter(|rate| *rate != UNSET)
+    }
+
+    fn output_rate(&self) -> Option<i64> {
+        Some(self.output_micros_per_million).filter(|rate| *rate != UNSET)
     }
 
     /// The token prices in dollars per million, for people.
     pub fn describe(&self) -> String {
-        let table = |input, output, read: Option<i64>, write: Option<i64>, hour: Option<i64>| {
-            let mut text = format!("{} input  {} output", dollars(input), dollars(output));
+        let table = |input: Option<i64>, output: Option<i64>, read, write, hour| {
+            let mut text = String::new();
             for (rate, label) in [
+                (input, "input"),
+                (output, "output"),
                 (read, "cache read"),
                 (write, "cache write"),
                 (hour, "long cache write"),
@@ -957,20 +1130,24 @@ impl Prices {
                     text += &format!("  {} {label}", dollars(rate));
                 }
             }
-            text
+            text.trim_start().to_owned()
         };
+        let mut lines = Vec::new();
         let mut text = table(
-            self.input_micros_per_million,
-            self.output_micros_per_million,
+            self.input_rate(),
+            self.output_rate(),
             self.cache_read_micros_per_million,
             self.cache_write_micros_per_million,
             self.cache_write_1h_micros_per_million,
-        ) + "  per million tokens";
+        );
+        if !text.is_empty() {
+            text += "  per million tokens";
+        }
         if let Some(long) = &self.long_context {
             text += &format!("\n  Above {} input tokens  ", long.above_input_tokens);
             text += &table(
-                long.input_micros_per_million,
-                long.output_micros_per_million,
+                Some(long.input_micros_per_million),
+                Some(long.output_micros_per_million),
                 long.cache_read_micros_per_million,
                 long.cache_write_micros_per_million,
                 long.cache_write_1h_micros_per_million,
@@ -979,7 +1156,15 @@ impl Prices {
         if let Some(fee) = self.web_search_micros_per_call {
             text += &format!("\n  {} per web search", dollars(fee));
         }
-        text
+        lines.extend(Some(text).filter(|text| !text.is_empty()));
+        if let Some(media) = &self.media {
+            let labeled = media.labeled().into_iter();
+            lines.extend(labeled.map(|(label, value)| format!("{value} {label}")));
+        }
+        if let Some(batch) = &self.batch {
+            lines.push(format!("In a batch  {}", batch.describe()));
+        }
+        lines.join("\n  ")
     }
 
     /// What a search costs, also when the price isn't set.
@@ -989,8 +1174,38 @@ impl Prices {
 
     pub fn validate(&self, allow_free: bool) -> Result<()> {
         let floor = i128::from(!allow_free);
+        let set = |price: i64| price != UNSET;
+        let short = Rates {
+            input: if set(self.input_micros_per_million) {
+                self.input_micros_per_million.into()
+            } else {
+                floor
+            },
+            output: if set(self.output_micros_per_million) {
+                self.output_micros_per_million.into()
+            } else {
+                floor
+            },
+            ..self.standard()
+        };
         ensure!(
-            self.standard().valid(floor)
+            set(self.input_micros_per_million)
+                || set(self.output_micros_per_million)
+                || self.media.is_some(),
+            "set the price of at least one thing"
+        );
+        if let Some(media) = &self.media {
+            media.validate(allow_free)?;
+        }
+        if let Some(batch) = &self.batch {
+            ensure!(
+                batch.batch.is_none(),
+                "batch prices can't have batch prices"
+            );
+            batch.validate(allow_free).context("batch prices")?;
+        }
+        ensure!(
+            short.valid(floor)
                 && self.long(u64::MAX).is_none_or(|rates| rates.valid(floor))
                 && self.search_fee() >= 0,
             "token prices must be positive for input and output and nonnegative for cache"
@@ -1001,18 +1216,44 @@ impl Prices {
     /// The highest cost of a request.
     pub fn reserve(&self, demand: Demand) -> Result<i64> {
         let input = demand.total_input();
+        self.covers(input, demand.output_tokens.into())?;
+        let media = self.media_cost(demand.media)?;
         let price = |rates: Rates| {
             i128::from(input) * rates.input_ceiling(demand.cache)
                 + i128::from(demand.output_tokens) * rates.output
         };
         let tokens = price(self.standard()).max(self.long(input).map_or(0, price));
         micros(
-            tokens,
+            tokens + media,
             i128::from(demand.web_searches) * i128::from(self.search_fee()),
         )
     }
 
+    /// Refuses text that has no price here.
+    fn covers(&self, input: u64, output: u64) -> Result<()> {
+        ensure!(
+            input == 0 || self.input_rate().is_some(),
+            "this route has no price for text input"
+        );
+        ensure!(
+            output == 0 || self.output_rate().is_some(),
+            "this route has no price for text output"
+        );
+        Ok(())
+    }
+
+    /// In millionths of a micro.
+    fn media_cost(&self, units: MediaUnits) -> Result<i128> {
+        match &self.media {
+            Some(media) => media.cost(units),
+            None if units.is_empty() => Ok(0),
+            None => MediaPrices::default().cost(units),
+        }
+    }
+
     pub fn cost(&self, usage: Usage) -> Result<i64> {
+        self.covers(usage.total_input(), usage.output)?;
+        let media = self.media_cost(usage.media)?;
         let rates = self
             .long(usage.total_input())
             .unwrap_or_else(|| self.standard());
@@ -1021,7 +1262,8 @@ impl Prices {
                 + i128::from(usage.output) * rates.output
                 + i128::from(usage.cache_read) * rates.cache_read
                 + i128::from(usage.cache_write) * rates.cache_write
-                + i128::from(usage.cache_write_1h) * rates.cache_write_1h,
+                + i128::from(usage.cache_write_1h) * rates.cache_write_1h
+                + media,
             i128::from(usage.web_searches) * i128::from(self.search_fee()),
         )
     }
@@ -1134,11 +1376,13 @@ impl Config {
             );
             // Mistakes in values set by hand stop the gateway from starting. A model without a
             // known price only turns off its own route.
+            let prices = route.prices.clone().unwrap_or_else(|| Prices::flat(1));
+            let output = u32::from(prices.need_output_limit());
             let hand_set = Route::new(
                 route.clone(),
                 route.context_tokens.unwrap_or(u32::MAX),
-                route.max_output_tokens.unwrap_or(1),
-                route.prices.clone().unwrap_or_else(|| Prices::flat(1)),
+                route.max_output_tokens.unwrap_or(output),
+                prices,
                 None,
             );
             hand_set

@@ -7,16 +7,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::{
     body::{Body, Bytes},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{sse::Event, IntoResponse, Response, Sse},
     Json,
 };
 use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
-use serde_json::{json, Value};
+use reqwest::multipart::{Form, Part};
+use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -26,8 +27,10 @@ use super::{
     config::{self, Api, Config, Demand, Provider, Route, RouteSettings, Usage, Wire},
     http::{error, internal, Gateway},
     ledger::{Finish, Grant, Ledger},
+    media_requests,
     observe::{self, Listener},
     provider::{self, Estimate, Step},
+    uploads::Upload,
 };
 
 pub struct Credentials {
@@ -79,7 +82,11 @@ impl Credentials {
         body: &[u8],
         headers: &mut HeaderMap,
     ) -> Result<()> {
-        let key = route.key_env.as_ref().map(|name| &self.keys[name]);
+        let key = route
+            .key_env
+            .as_ref()
+            .map(|name| self.keys.get(name).context("the route's key isn't loaded"))
+            .transpose()?;
         let bearer = |key: &HeaderValue| {
             let mut value = HeaderValue::from_bytes(&[b"Bearer ", key.as_bytes()].concat())?;
             value.set_sensitive(true);
@@ -139,10 +146,10 @@ impl CacheSlot {
 pub struct Charge {
     ledger: Ledger,
     grant: Grant,
-    route: Route,
+    pub(super) route: Route,
     reserve: i64,
-    demand: Demand,
-    started: Instant,
+    pub(super) demand: Demand,
+    pub(super) started: Instant,
     observed: observe::Try,
 }
 
@@ -167,7 +174,7 @@ impl Charge {
     }
 
     /// Records the reported usage, or a high estimate when the provider reported none.
-    fn settle(
+    pub(super) fn settle(
         &self,
         outcome: &'static str,
         usage: Option<Usage>,
@@ -310,11 +317,23 @@ fn endpoint(state: &Gateway, route: &RouteSettings, api: Api, stream: bool) -> S
     route.endpoint(api, stream)
 }
 
-enum SendError {
+pub(super) enum SendError {
     /// The provider can't have seen the request.
     NotSent(&'static str),
     /// The connection failed after the request may have arrived.
     Lost { timed_out: bool },
+}
+
+impl From<reqwest::Error> for SendError {
+    fn from(err: reqwest::Error) -> Self {
+        if err.is_connect() {
+            Self::NotSent("RelayOrb could not complete the connection to the model provider.")
+        } else {
+            Self::Lost {
+                timed_out: err.is_timeout(),
+            }
+        }
+    }
 }
 
 /// Puts a request into the form its platform expects and sends it.
@@ -323,6 +342,7 @@ async fn send(
     route: &RouteSettings,
     mut url: String,
     mut body: Value,
+    files: &[Upload],
     client: &HeaderMap,
     waits_for_whole_reply: bool,
 ) -> Result<reqwest::Response, SendError> {
@@ -367,14 +387,7 @@ async fn send(
                 if !beta.is_empty() {
                     url.push_str("?beta=true");
                 }
-                for (name, value) in client {
-                    if name.as_str().starts_with("anthropic-") {
-                        headers.append(name, value.clone());
-                    }
-                }
-                headers
-                    .entry("anthropic-version")
-                    .or_insert(HeaderValue::from_static("2023-06-01"));
+                anthropic_headers(client, &mut headers);
             }
         }
     }
@@ -396,16 +409,81 @@ async fn send(
     } else {
         &state.client
     };
-    let request = http.post(url).headers(headers).body(bytes);
-    request.send().await.map_err(|err| {
-        if err.is_connect() {
-            SendError::NotSent("RelayOrb could not complete the connection to the model provider.")
-        } else {
-            SendError::Lost {
-                timed_out: err.is_timeout(),
-            }
+    let request = if files.is_empty() {
+        http.post(url).headers(headers).body(bytes)
+    } else {
+        headers.remove(header::CONTENT_TYPE);
+        http.post(url).headers(headers).multipart(form(body, files))
+    };
+    request.send().await.map_err(SendError::from)
+}
+
+/// Calls another endpoint of a route's provider, such as the ones for files and batches.
+pub async fn call(
+    state: &Gateway,
+    route: &RouteSettings,
+    method: Method,
+    url: &str,
+    client: &HeaderMap,
+    body: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, SendError> {
+    const NOT_SENT: SendError =
+        SendError::NotSent("RelayOrb could not build the provider request.");
+    let mut headers = HeaderMap::new();
+    if route.wire() == Wire::Anthropic {
+        anthropic_headers(client, &mut headers);
+    }
+    let url = reqwest::Url::parse(url).map_err(|_| NOT_SENT)?;
+    let authorized = state.credentials.authorize(route, &url, &[], &mut headers);
+    authorized.await.map_err(|_| NOT_SENT)?;
+    let request = state.patient_client.request(method, url).headers(headers);
+    body(request).send().await.map_err(SendError::from)
+}
+
+fn anthropic_headers(client: &HeaderMap, headers: &mut HeaderMap) {
+    for (name, value) in client {
+        if name.as_str().starts_with("anthropic-") {
+            headers.append(name, value.clone());
         }
-    })
+    }
+    headers
+        .entry("anthropic-version")
+        .or_insert(HeaderValue::from_static("2023-06-01"));
+}
+
+/// Writes a request's fields and files as a form.
+fn form(body: Value, files: &[Upload]) -> Form {
+    let mut form = Form::new();
+    let fields = match body {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    };
+    for (name, value) in fields {
+        let values = match value {
+            Value::Null => continue,
+            Value::Array(values) => values,
+            value => vec![value],
+        };
+        for value in values {
+            let text = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            form = form.text(name.clone(), text);
+        }
+    }
+    for file in files {
+        let length = file.data.len() as u64;
+        let part = |name: &str| {
+            Part::stream_with_length(file.data.clone(), length).file_name(name.to_owned())
+        };
+        let typed = file
+            .content_type
+            .as_deref()
+            .and_then(|kind| part(&file.filename).mime_str(kind).ok());
+        let part = typed.unwrap_or_else(|| part(&file.filename));
+        form = form.part(file.field.clone(), part);
+    }
+    form
 }
 
 pub async fn count_tokens(
@@ -420,7 +498,9 @@ pub async fn count_tokens(
         endpoint(state, route, Api::Messages, false)
     );
     let counted = async {
-        let response = send(state, route, url, body, client, false).await.ok()?;
+        let response = send(state, route, url, body, &[], client, false)
+            .await
+            .ok()?;
         Some((response.status(), response.bytes().await.ok()?))
     };
     tokio::time::timeout(Duration::from_secs(60), counted)
@@ -433,6 +513,7 @@ pub async fn attempt(
     client: &HeaderMap,
     api: Api,
     prepared: &provider::Request,
+    files: &[Upload],
     charge: Charge,
     slot: Option<CacheSlot>,
 ) -> Attempt {
@@ -446,7 +527,16 @@ pub async fn attempt(
     };
     let url = endpoint(state, &charge.route, api, prepared.stream);
     let body = prepared.body.clone();
-    let sent = send(state, &charge.route, url, body, client, !prepared.stream).await;
+    let sent = send(
+        state,
+        &charge.route,
+        url,
+        body,
+        files,
+        client,
+        !prepared.stream,
+    )
+    .await;
     let response = match sent {
         Ok(response) => response,
         Err(failure) => {
@@ -475,6 +565,11 @@ pub async fn attempt(
     let status = response.status();
     if charge.annotate(status, response.headers()).is_err() {
         return internal(api).into();
+    }
+    if status.is_success() && api.is_media() {
+        return media_requests::respond(response, charge, prepared, api)
+            .await
+            .into();
     }
     let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
     let failed = retryable(status, response.headers());
@@ -651,10 +746,10 @@ pub async fn attempt(
     }
 }
 
-type Events = Pin<Box<dyn Stream<Item = Result<(String, String)>> + Send>>;
+pub(super) type Events = Pin<Box<dyn Stream<Item = Result<(String, String)>> + Send>>;
 
 /// Reads (event name, data) pairs from server-sent events or Bedrock's binary framing.
-fn events(response: reqwest::Response, provider: Provider) -> Events {
+pub(super) fn events(response: reqwest::Response, provider: Provider) -> Events {
     if provider != Provider::Bedrock {
         return response
             .bytes_stream()

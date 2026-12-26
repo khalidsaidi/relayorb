@@ -92,7 +92,8 @@ fn span(event: &Event) -> Value {
     let kind = match event.api {
         Api::Embeddings => "embedding",
         Api::Search => "tool",
-        Api::Chat | Api::Responses | Api::Messages => "llm",
+        Api::Rerank | Api::RerankV2 => "retrieval",
+        _ => "llm",
     };
     let (retries, fallbacks) = event.retries_and_fallbacks();
     let mut tags = vec![

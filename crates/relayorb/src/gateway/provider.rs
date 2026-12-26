@@ -3,7 +3,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::config::{Api, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire};
+use super::{
+    config::{Api, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire},
+    media::MediaUnits,
+};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
 
@@ -254,8 +257,12 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
             Api::Responses => "/v1/responses requires an openai or azure route",
             Api::Embeddings => "/v1/embeddings requires an openai or azure route",
             Api::Search => "standalone search requires a route to OpenAI's own API",
-            Api::Chat => "unsupported route",
+            _ => "unsupported route",
         }
+    );
+    ensure!(
+        route.context_tokens > 0 || api == Api::Search,
+        "this route has no context_tokens, so it takes no text requests"
     );
     if route.listing.is_some() {
         ensure!(
@@ -281,6 +288,7 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
         Api::Responses => prepare_responses(body, route),
         Api::Embeddings => prepare_embeddings(body, route),
         Api::Messages => prepare_messages(body, route),
+        _ => bail!("unsupported request"),
     }?;
     if route.listing.is_some() && route.on_openrouter() {
         // Hosts of one model can charge different prices. This skips the ones above the listed
@@ -449,6 +457,7 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
                 .context("max_output_tokens is out of range")?,
             cache: openai_cache(route),
             web_searches,
+            media: MediaUnits::default(),
         },
         body,
         stream,
@@ -475,6 +484,7 @@ fn prepare_search(mut body: Value, route: &Route) -> Result<Request> {
             output_tokens: 0,
             cache: CacheWrites::Unspecified,
             web_searches: u32::try_from(queries).context("too many searches")?,
+            media: MediaUnits::default(),
         },
         body,
         stream: false,
@@ -538,6 +548,7 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
             output_tokens: 0,
             cache: CacheWrites::Unspecified,
             web_searches: 0,
+            media: MediaUnits::default(),
         },
         body,
         stream: false,
@@ -652,6 +663,7 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
             output_tokens: max_output,
             cache: cache_writes(&body),
             web_searches,
+            media: MediaUnits::default(),
         },
         body,
         stream,
@@ -835,6 +847,7 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
                 Wire::Anthropic => cache_writes(&wire),
             },
             web_searches: 0,
+            media: MediaUnits::default(),
         },
         body: wire,
         stream,
@@ -1141,6 +1154,7 @@ pub fn reported_usage(wire: Wire, api: Api, response: &Value) -> Option<Usage> {
                             })
                             .count() as u64
                     }),
+                media: MediaUnits::default(),
             })
         }
         Wire::Anthropic => {
@@ -1157,6 +1171,7 @@ pub fn reported_usage(wire: Wire, api: Api, response: &Value) -> Option<Usage> {
                 web_searches: raw["server_tool_use"]["web_search_requests"]
                     .as_u64()
                     .unwrap_or(0),
+                media: MediaUnits::default(),
             })
         }
     }

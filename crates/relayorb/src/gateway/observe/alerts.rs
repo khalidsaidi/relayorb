@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 
 use super::{
@@ -24,6 +24,7 @@ use crate::{
         db::args,
         http::{database, Gateway},
         ledger::{month_start, scopes, totals, week_start, Ledger, Scope},
+        people::{self, Team, User, Whole},
         prices::{today, Priced},
     },
     store::now_ms,
@@ -227,26 +228,20 @@ pub fn budgets(
     limited.retain(wanted);
     let only_groups = only.cloned();
     ledger.read(move |db| {
-        let rows = db.query("SELECT kind, name, settings FROM gateway_groups", args![])?;
-        let mut all = Vec::new();
-        for row in rows {
-            let (kind, name): (String, String) = (row.get(0)?, row.get(1)?);
-            let scope = match kind.as_str() {
-                "user" => Scope::User(name),
-                "team" => Scope::Team(name),
-                "all" => Scope::Everything,
-                _ => continue,
-            };
-            let limits: Limits = serde_json::from_str(&row.get::<String>(2)?)
-                .context("read the limits of a group")?;
-            if limits.budgets().iter().any(Option::is_some)
-                && only_groups
-                    .as_ref()
-                    .is_none_or(|only| only.contains(&scope))
-            {
-                all.push((scope, limits));
-            }
+        let mut all: Vec<(Scope, Limits)> = Vec::new();
+        for (name, team, _) in people::groups::<Team>(db)? {
+            all.push((Scope::Team(name), team.limits));
         }
+        for (name, user, _) in people::groups::<User>(db)? {
+            all.push((Scope::User(name), user.limits));
+        }
+        for (_, whole, _) in people::groups::<Whole>(db)? {
+            all.push((Scope::Everything, whole.limits));
+        }
+        all.retain(|(scope, limits)| {
+            limits.budgets().iter().any(Option::is_some)
+                && only_groups.as_ref().is_none_or(|only| only.contains(scope))
+        });
         all.append(&mut limited);
         all.truncate(MOST_BUDGETS);
         let day = today();

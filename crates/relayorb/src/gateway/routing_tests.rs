@@ -950,6 +950,7 @@ fn long_context_rates_cover_the_whole_request() {
         output_tokens: 100,
         cache: CacheWrites::Unspecified,
         web_searches: 0,
+        media: Default::default(),
     };
     assert_eq!(prices.reserve(demand).unwrap(), 6004);
 }
@@ -1182,6 +1183,7 @@ fn reservations_follow_the_prompt_size() {
                 output_tokens: 0,
                 cache: cached.demand.cache,
                 web_searches: 0,
+                media: Default::default(),
             })
             .unwrap(),
         4_000_000

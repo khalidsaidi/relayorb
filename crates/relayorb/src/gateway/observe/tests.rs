@@ -1,5 +1,6 @@
 //! The whole gateway against fake destinations.
 
+use crate::gateway::db::args;
 use std::{
     collections::BTreeMap,
     sync::{atomic::AtomicU16, Arc, Mutex},
@@ -155,7 +156,7 @@ impl Setup {
         logging: Value,
         app: Value,
     ) -> Self {
-        let mut settings = json!({"key_env":"APP","requests_per_minute":10_000,
+        let mut settings = json!({"requests_per_minute":10_000,
             "weekly_budget_micros":100_000_000,"team":"ml",
             "user":"ana","allowed_routes":["main","busy","backed","hang"]});
         for (name, value) in app.as_object().unwrap() {
@@ -170,14 +171,29 @@ impl Setup {
         let mut backed = route("busy");
         backed["fallbacks"] = json!(["main"]);
         backed["retries"] = json!(1);
-        let config = json!({"apps":{"app":settings},"logging":logging,"routes":{
+        let config = json!({"apps":{},"logging":logging,"routes":{
             "main":route("good"),"busy":route("busy"),"hang":route("hang"),"backed":backed}});
         let config: Config = serde_json::from_value(config).unwrap();
         config.validate().unwrap();
+        ledger
+            .write(move |db| {
+                db.batch(
+                    "INSERT INTO gateway_groups (kind, name, settings, created_ms)
+                     VALUES ('team','ml','{\"limits\":{\"monthly_budget_micros\":500000000}}',1), ('user','ana','{\"teams\":{\"ml\":\"member\"}}',1)
+                     ON CONFLICT (kind, name) DO NOTHING",
+                )?;
+                db.execute(
+                    "INSERT INTO gateway_keys (name, digest, settings, created_ms)
+                     VALUES ('app',?1,?2,1)
+                     ON CONFLICT (name) DO UPDATE SET settings=excluded.settings",
+                    args![&digest("app-key"), settings.to_string()],
+                )
+            })
+            .unwrap();
         let gateway = Gateway::for_test(
             config,
             ledger.clone(),
-            BTreeMap::from([("app".to_owned(), digest("app-key"))]),
+            BTreeMap::new(),
             BTreeMap::from([(
                 "PROVIDER".to_owned(),
                 HeaderValue::from_static("provider-key"),

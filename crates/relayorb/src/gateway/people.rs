@@ -579,7 +579,7 @@ fn end_sessions(db: &mut Db, member: &str) -> Result<()> {
     Ok(())
 }
 
-fn groups<G: Group>(db: &mut Db) -> Result<Vec<(String, G, i64)>> {
+pub fn groups<G: Group>(db: &mut Db) -> Result<Vec<(String, G, i64)>> {
     db.query(
         "SELECT name, settings, created_ms FROM gateway_groups
          WHERE kind=?1 AND removed_ms IS NULL ORDER BY name",

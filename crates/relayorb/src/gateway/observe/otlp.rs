@@ -367,6 +367,10 @@ fn operation(api: Api) -> &'static str {
         Api::Chat | Api::Responses | Api::Messages => "chat",
         Api::Embeddings => "embeddings",
         Api::Search => "web_search",
+        Api::Images | Api::ImageEdits => "image_generation",
+        Api::Speech => "text_to_speech",
+        Api::Transcriptions | Api::Translations => "speech_to_text",
+        Api::Rerank | Api::RerankV2 => "rerank",
     }
 }
 
@@ -492,7 +496,8 @@ fn langfuse_attributes(event: &Event) -> Attributes {
     let kind = match event.api {
         Api::Embeddings => "embedding",
         Api::Search => "tool",
-        Api::Chat | Api::Responses | Api::Messages => "generation",
+        Api::Rerank | Api::RerankV2 => "retriever",
+        _ => "generation",
     };
     let name = match route {
         Some(route) => format!("{} {}", event.api.name(), route.alias),
