@@ -75,7 +75,7 @@ jobs:
           RELAYORB_TEST_POSTGRES: postgres://postgres:pw@127.0.0.1:5432/postgres
 
   dashboard:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -126,7 +126,8 @@ jobs:
           key="$(docker exec gateway relayorb gateway key create ci --daily-usd 1)"
           curl -fs -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models | grep '"gpt-'
           docker exec gateway relayorb gateway key revoke ci
-          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+            -d '{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}]}' http://127.0.0.1:8787/v1/chat/completions)" = 401
           time docker stop gateway
           docker start gateway
           timeout 30 sh -c 'until curl -fs http://127.0.0.1:8787/health; do sleep 1; done'

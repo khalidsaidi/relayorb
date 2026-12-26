@@ -213,7 +213,7 @@ fn flac(file: &[u8]) -> Result<f64> {
             _ => return None,
         };
         let valid = rate > 0 && checksum(bytes.get(..at)?) == *bytes.get(at)?;
-        valid.then(|| samples as f64 / rate as f64)
+        valid.then_some(samples as f64 / rate as f64)
     };
     Ok((42..file.len()).filter_map(|at| frame(&file[at..])).sum())
 }
@@ -491,7 +491,7 @@ fn boxes(data: &[u8], tracks: &mut Vec<Mp4Track>, fragment: &mut u64, depth: usi
                         b"stsd" if track.sound => track.rate = aac_rate(content),
                         b"stsz" | b"stz2" => track.packets = track.packets.max(word(8, 4)?),
                         b"stts" => {
-                            let entries = content.get(8..).context(DAMAGED)?.chunks_exact(8);
+                            let entries = content.get(8..).context(DAMAGED)?.as_chunks::<8>().0;
                             for entry in entries {
                                 let time = be(&entry[..4]) * be(&entry[4..]);
                                 track.claimed = track.claimed.saturating_add(time);

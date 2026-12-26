@@ -576,10 +576,8 @@ impl<'a> Converter<'a> {
                 _ => base.to_owned(),
             });
         } else if provider == "azure" {
-            match self.resolve("os.environ/AZURE_API_BASE".to_owned()) {
-                Some(base) => route["base_url"] = json!(base.trim_end_matches('/')),
-                None => return None,
-            }
+            let base = self.resolve("os.environ/AZURE_API_BASE".to_owned())?;
+            route["base_url"] = json!(base.trim_end_matches('/'));
         }
         match provider {
             "azure" => {
