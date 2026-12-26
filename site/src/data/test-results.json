@@ -44,6 +44,21 @@
         "result": "pass"
       },
       {
+        "test": "RelayOrb 1.0.1",
+        "detail": "the 16 budget tests, sign-on with Keycloak, and requests to OpenAI, Anthropic and Groq, one of them from Claude Code, again after its fixes",
+        "result": "pass"
+      },
+      {
+        "test": "Switching to RelayOrb 1.0.1",
+        "detail": "three LiteLLM configs imported by the npm package, each used with the OpenAI and Anthropic SDKs, Claude Code and Codex against the real providers: 30 of 30",
+        "result": "pass"
+      },
+      {
+        "test": "Images, speech, transcription, rerank and batches on 1.0.1",
+        "detail": "real requests to OpenAI, Anthropic, Groq and Cohere, with every cost equal to the reported usage at the listed price. Chat batches were still waiting at OpenAI",
+        "result": "pass"
+      },
+      {
         "test": "Logging",
         "detail": "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver",
         "result": "pass"
@@ -90,9 +105,9 @@
       }
     ]
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "date": "2026-12-26",
-  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51931890699",
+  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51954997453",
   "platforms": [
     "Linux x64",
     "Linux arm64",
@@ -115,7 +130,7 @@
       "macOS x64 (Rosetta)": "10/10",
       "Windows x64": "9/9 (1 skipped)"
     },
-    "npm package (npx, 1.0.0)": {
+    "npm package (npx, 1.0.1)": {
       "Linux x64": "2/2",
       "Linux arm64": "2/2",
       "macOS arm64": "2/2",
@@ -235,7 +250,7 @@
   "stress": [
     {
       "test": "large_payload",
-      "detail": "5 MB response relayed, recorded, and replayed intact (0.15s through the proxy)",
+      "detail": "5 MB response relayed, recorded, and replayed intact (0.07s through the proxy)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -244,7 +259,7 @@
     },
     {
       "test": "long_session",
-      "detail": "2,000 sequential calls, all recorded (0.38 ms per round trip incl. client)",
+      "detail": "2,000 sequential calls, all recorded (0.20 ms per round trip incl. client)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -369,258 +384,258 @@
     }
   ],
   "soak": {
-    "relayorb": "relayorb 1.0.0",
+    "relayorb": "relayorb 1.0.1",
     "os": "Linux 7.0.0-1024-azure x86_64",
     "date": "2026-12-26",
     "minutes": 60.0,
-    "calls": 170980,
-    "recorded_calls": 170980,
-    "large_responses": 3420,
-    "notifications": 86350,
-    "rss_mb_after_warmup": 16.6,
-    "rss_mb_end": 16.6,
-    "rss_growth_mb": 0.0,
-    "db_mb": 793.9,
+    "calls": 172615,
+    "recorded_calls": 172615,
+    "large_responses": 3453,
+    "notifications": 87200,
+    "rss_mb_after_warmup": 15.4,
+    "rss_mb_end": 15.4,
+    "rss_growth_mb": -0.0,
+    "db_mb": 801.6,
     "rss_samples": [
       [
         0.0,
-        12.5
+        11.8
       ],
       [
         1.0,
-        16.2
+        15.3
       ],
       [
         2.0,
-        16.2
+        15.4
       ],
       [
         3.0,
-        16.6
+        15.4
       ],
       [
         4.0,
-        16.6
+        15.4
       ],
       [
         5.0,
-        16.6
+        15.4
       ],
       [
         6.0,
-        16.6
+        15.4
       ],
       [
         7.0,
-        16.6
+        15.4
       ],
       [
         8.0,
-        16.6
+        15.4
       ],
       [
         9.0,
-        16.6
+        15.4
       ],
       [
         10.0,
-        16.6
+        15.4
       ],
       [
         11.0,
-        16.6
+        15.4
       ],
       [
         12.0,
-        16.6
+        15.4
       ],
       [
         13.0,
-        16.6
+        15.4
       ],
       [
         14.0,
-        16.6
+        15.4
       ],
       [
         15.0,
-        16.6
+        15.4
       ],
       [
         16.0,
-        16.6
+        15.4
       ],
       [
         17.0,
-        16.6
+        15.4
       ],
       [
         18.0,
-        16.6
+        15.4
       ],
       [
         19.0,
-        16.6
+        15.4
       ],
       [
         20.0,
-        16.6
+        15.4
       ],
       [
         21.0,
-        16.6
+        15.4
       ],
       [
         22.0,
-        16.6
+        15.4
       ],
       [
         23.0,
-        16.6
+        15.4
       ],
       [
         24.0,
-        16.6
+        15.4
       ],
       [
         25.0,
-        16.6
+        15.4
       ],
       [
         26.0,
-        16.6
+        15.4
       ],
       [
         27.0,
-        16.6
+        15.4
       ],
       [
         28.0,
-        16.6
+        15.4
       ],
       [
         29.0,
-        16.6
+        15.4
       ],
       [
         30.0,
-        16.6
+        15.4
       ],
       [
         31.0,
-        16.6
+        15.4
       ],
       [
         32.0,
-        16.6
+        15.4
       ],
       [
         33.0,
-        16.6
+        15.4
       ],
       [
         34.0,
-        16.6
+        15.4
       ],
       [
         35.0,
-        16.6
+        15.4
       ],
       [
         36.0,
-        16.6
+        15.4
       ],
       [
         37.0,
-        16.6
+        15.4
       ],
       [
         38.0,
-        16.6
+        15.4
       ],
       [
         39.0,
-        16.6
+        15.4
       ],
       [
         40.0,
-        16.6
+        15.4
       ],
       [
         41.0,
-        16.6
+        15.4
       ],
       [
         42.0,
-        16.6
+        15.4
       ],
       [
         43.0,
-        16.6
+        15.4
       ],
       [
         44.0,
-        16.6
+        15.4
       ],
       [
         45.0,
-        16.6
+        15.4
       ],
       [
         46.0,
-        16.6
+        15.4
       ],
       [
         47.0,
-        16.6
+        15.4
       ],
       [
         48.0,
-        16.6
+        15.4
       ],
       [
         49.0,
-        16.6
+        15.4
       ],
       [
         50.0,
-        16.6
+        15.4
       ],
       [
         51.0,
-        16.6
+        15.4
       ],
       [
         52.0,
-        16.6
+        15.4
       ],
       [
         53.0,
-        16.6
+        15.4
       ],
       [
         54.0,
-        16.6
+        15.4
       ],
       [
         55.0,
-        16.6
+        15.4
       ],
       [
         56.0,
-        16.6
+        15.4
       ],
       [
         57.0,
-        16.6
+        15.4
       ],
       [
         58.0,
-        16.6
+        15.4
       ],
       [
         59.0,
-        16.6
+        15.4
       ]
     ],
     "passed": true

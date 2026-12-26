@@ -1,6 +1,6 @@
 # Test results
 
-RelayOrb **1.0.0**, tested 2026-12-26 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51931890699).
+RelayOrb **1.0.1**, tested 2026-12-26 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51954997453).
 
 ## LLM gateway
 
@@ -18,6 +18,9 @@ stand-ins for the providers, run on Linux, macOS and Windows for every change. T
 | Killed with requests in flight | the restarted gateway counted all of them against the budget | pass |
 | Upgrade from v0.5 and v0.6 | opened their configurations and ledgers, and the old versions could open them again | pass |
 | Single sign-on | a real Keycloak server in a browser: a verified user got the right role, team and budget, and leaving the group ended the team, and an unknown domain, an unverified address and a removed user were refused | pass |
+| RelayOrb 1.0.1 | the 16 budget tests, sign-on with Keycloak, and requests to OpenAI, Anthropic and Groq, one of them from Claude Code, again after its fixes | pass |
+| Switching to RelayOrb 1.0.1 | three LiteLLM configs imported by the npm package, each used with the OpenAI and Anthropic SDKs, Claude Code and Codex against the real providers: 30 of 30 | pass |
+| Images, speech, transcription, rerank and batches on 1.0.1 | real requests to OpenAI, Anthropic, Groq and Cohere, with every cost equal to the reported usage at the listed price. Chat batches were still waiting at OpenAI | pass |
 | Logging | real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver | pass |
 | Datadog and Slack | no account was available. Automated tests use stand-ins built from their documentation | not live tested |
 | Claude on Vertex | the test project had no quota for it | not live tested |
@@ -40,7 +43,7 @@ Run it yourself with `python3 tests/compat/harness.py --relayorb target/release/
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 1.0.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 1.0.1) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
 ### Real MCP servers
 
@@ -72,8 +75,8 @@ The GitHub server runs in Docker, so it is tested on Linux only.
 
 | Test | What happened | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|---|
-| large_payload | 5 MB response relayed, recorded, and replayed intact (0.15s through the proxy) | pass | pass | pass | pass | pass |
-| long_session | 2,000 sequential calls, all recorded (0.38 ms per round trip incl. client) | pass | pass | pass | pass | pass |
+| large_payload | 5 MB response relayed, recorded, and replayed intact (0.07s through the proxy) | pass | pass | pass | pass | pass |
+| long_session | 2,000 sequential calls, all recorded (0.20 ms per round trip incl. client) | pass | pass | pass | pass | pass |
 | concurrent | 5 recordings started at the same instant on a new database, 200 calls each, nothing lost | pass | pass | pass | pass | pass |
 | server_crash | server died mid-call: agent sees end-of-stream, relayorb exits with the server's code (3), session saved with the unanswered call | pass | pass | pass | pass | pass |
 | sigterm | SIGTERM to relayorb: server stopped, session saved (relayorb exit 1) | pass | pass | pass | pass | skipped |
@@ -99,7 +102,7 @@ SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped ther
 
 ### Soak test
 
-One recording (relayorb 1.0.0) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 170,980 calls (3,420 with 200 KB responses, 86,350 notifications). Recorded: 170,980 of 170,980. Memory: 16.6 MB after warm-up, 16.6 MB at the end. Recordings database: 793.9 MB. Result: pass.
+One recording (relayorb 1.0.1) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 172,615 calls (3,453 with 200 KB responses, 87,200 notifications). Recorded: 172,615 of 172,615. Memory: 15.4 MB after warm-up, 15.4 MB at the end. Recordings database: 801.6 MB. Result: pass.
 
 ### Compatibility notes (not RelayOrb bugs)
 
