@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 
 use super::{
-    admin, all_routes,
+    admin,
     config::{App, Config, Limits},
     ledger::{Ledger, Scope, Totals},
     parse_usd,
@@ -222,11 +222,11 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
             let config = Config::read(config)?;
             let mut app = App {
                 allowed_routes: if routes.is_empty() {
-                    all_routes(&config)
+                    vec!["*".to_owned()]
                 } else {
                     routes
                 },
-                requests_per_minute: 60,
+                requests_per_minute: Some(60),
                 cache_ttl_seconds: cache.cache_ttl.unwrap_or(0),
                 team,
                 user,
@@ -251,7 +251,7 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
                 }
                 app.cache_ttl_seconds = cache.cache_ttl.unwrap_or(app.cache_ttl_seconds);
                 limits.apply_to_key(&mut app);
-                app
+                Ok(app)
             })?;
             println!("Updated {name}");
         }

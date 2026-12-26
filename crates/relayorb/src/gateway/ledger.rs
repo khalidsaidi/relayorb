@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    config::{App, Limits, RouteSettings, Usage},
+    config::{common, App, Limits, RouteSettings, Usage},
     db::{args, postgres_url, Args, Db, Row},
     people::{self, Actor, Team, User},
     prices::PriceState,
@@ -94,6 +94,8 @@ pub struct Finish {
     pub id: String,
     pub outcome: &'static str,
     pub usage: Option<Usage>,
+    /// What counts toward tokens per minute. An estimate if the provider reported no usage.
+    pub tokens: u64,
     pub cost: i64,
     /// Whose tokens per minute this counts toward.
     pub counts_for: Vec<Scope>,
@@ -173,7 +175,14 @@ struct AdmissionReceipt {
     /// Whose limits these are, when they aren't the app's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
-    requests_per_minute: u32,
+    /// Whose rate limit this is, when it isn't the budget's owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate_scope: Option<String>,
+    /// The limit that was reached, when it isn't requests per minute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requests_per_minute: Option<u32>,
     requests_in_window: u32,
     budget_micros: String,
     spent_micros: String,
@@ -194,6 +203,9 @@ struct ReceiptBudget {
     period: &'static str,
     budget_micros: String,
     spent_micros: String,
+    /// Left out when this budget shares the holds above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held_micros: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -918,30 +930,29 @@ impl Ledger {
                 // The key may use what its team and its user may use as well.
                 let mut narrow = |allowed: Vec<String>| {
                     if !allowed.is_empty() {
-                        app.allowed_routes.retain(|route| allowed.contains(route));
+                        app.allowed_routes = common(&app.allowed_routes, &allowed);
                     }
                 };
                 if let Some(team) = &app.team {
-                    narrow(
-                        people::group::<Team>(db, team)?
-                            .unwrap_or_default()
-                            .allowed_routes,
-                    );
+                    match people::group::<Team>(db, team)? {
+                        Some(team) => narrow(team.allowed_routes),
+                        None => return Ok(None),
+                    }
                 }
                 if let Some(user) = &app.user {
-                    narrow(
-                        people::group::<User>(db, user)?
-                            .unwrap_or_default()
-                            .allowed_routes,
-                    );
+                    match people::group::<User>(db, user)?.filter(|user| !user.disabled) {
+                        Some(user) => narrow(user.allowed_routes),
+                        None => return Ok(None),
+                    }
                 }
-                Ok(Caller {
+                Ok(Some(Caller {
                     name: row.get(0)?,
                     app,
                     stored: true,
-                })
+                }))
             })
             .transpose()
+            .map(Option::flatten)
         })?;
         if let Some(caller) = &found {
             let mut keys = self
@@ -978,10 +989,17 @@ fn look<T: Send + 'static>(
 
 /// Runs a reader thread.
 fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
-    let mut db = None;
+    let mut db: Option<Db> = None;
+    let mut used = Instant::now();
     loop {
         let next = work.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok(next) = next else { return };
+        if let Some(db) = db
+            .as_mut()
+            .filter(|_| used.elapsed() > Duration::from_secs(1))
+        {
+            db.probe();
+        }
         if db.as_ref().is_none_or(Db::is_lost) {
             db = Db::open(path)
                 .inspect_err(|err| eprintln!("relayorb gateway: {err:#}"))
@@ -990,6 +1008,7 @@ fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
         // Dropping the work without a connection tells whoever waits for it.
         if let Some(db) = &mut db {
             next(db);
+            used = Instant::now();
         }
     }
 }
@@ -1238,8 +1257,8 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                     format!("lost:{instance}"),
                 ]);
                 for scope in &finish.counts_for {
-                    *tokens.entry(scope.code()).or_default() +=
-                        usage.map_or(0, Usage::total_tokens);
+                    let used = tokens.entry(scope.code()).or_default();
+                    *used = used.saturating_add(finish.tokens);
                 }
             }
             Job::Forget(id) => forgotten.push(args![id]),
@@ -1313,7 +1332,6 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
             .collect();
         let tightest = budgets
             .iter()
-            .filter(|(scope, ..)| limited.as_ref().is_none_or(|(reached, _)| scope == reached))
             .min_by_key(|(_, totals, _, budget, spent)| totals.remaining(*budget, *spent));
         let exhausted = tightest
             .filter(|(_, totals, _, budget, spent)| !totals.fits(*budget, *spent, claim.reserve));
@@ -1327,6 +1345,12 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                 continue;
             }
             (Admission::OverBudget(id.clone(), whose), "over_budget")
+        } else if budgets.is_empty() && claim.reserve > 0 {
+            // The team's or user's budget that the key relied on was removed.
+            let message = "This app has no budget, and neither does its team, its user or the \
+                           gateway. Nothing"
+                .to_owned();
+            (Admission::OverBudget(id.clone(), message), "over_budget")
         } else {
             let grant = Grant {
                 id: id.clone(),
@@ -1349,15 +1373,22 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
             claim.retry_of.as_deref(),
         ));
         if let Some((scope, totals, period, budget, spent)) = tightest.filter(|_| !accepted) {
-            let calls = balances.get(scope);
+            // A rate limit can belong to someone else than the tightest budget.
+            let rate_scope = limited.as_ref().map_or(*scope, |(scope, _)| *scope);
+            let calls = balances.get(rate_scope);
             let named = |scope: &Scope| (!matches!(scope, Scope::Key(_))).then(|| scope.code());
             let receipt = AdmissionReceipt {
                 schema: "relayorb.admission.v1",
                 outcome,
                 scope: named(scope),
-                requests_per_minute: calls
-                    .and_then(|balance| balance.limits.requests_per_minute)
-                    .unwrap_or(0),
+                rate_scope: Some(rate_scope)
+                    .filter(|rate_scope| rate_scope != scope)
+                    .map(Scope::code),
+                limit: limited
+                    .as_ref()
+                    .map(|(_, limit)| *limit)
+                    .filter(|limit| *limit != REQUESTS_PER_MINUTE),
+                requests_per_minute: calls.and_then(|balance| balance.limits.requests_per_minute),
                 requests_in_window: calls.map_or(0, |balance| balance.calls),
                 budget_micros: budget.to_string(),
                 spent_micros: spent.to_string(),
@@ -1367,8 +1398,9 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                 other_budgets: budgets
                     .iter()
                     .filter(|(other, _, name, ..)| (other, name) != (scope, period))
-                    .map(|(scope, _, period, budget, spent)| ReceiptBudget {
-                        scope: named(scope),
+                    .map(|(other, totals, period, budget, spent)| ReceiptBudget {
+                        scope: named(other),
+                        held_micros: (other != scope).then(|| totals.held_micros.to_string()),
                         period,
                         budget_micros: budget.to_string(),
                         spent_micros: spent.to_string(),
@@ -1438,6 +1470,8 @@ fn count(db: &mut Db, second: i64, used: impl Iterator<Item = (String, u32, u64)
     Ok(())
 }
 
+const REQUESTS_PER_MINUTE: &str = "requests-per-minute";
+
 impl Balance {
     /// The rate limit that leaves no room for another request.
     fn reached(&self) -> Option<&'static str> {
@@ -1448,7 +1482,7 @@ impl Balance {
             ..
         } = self.limits;
         if requests_per_minute.is_some_and(|most| self.calls >= most) {
-            Some("requests-per-minute")
+            Some(REQUESTS_PER_MINUTE)
         } else if tokens_per_minute.is_some_and(|most| self.tokens >= most) {
             Some("tokens-per-minute")
         } else if parallel_requests.is_some_and(|most| self.totals.open_requests >= most) {

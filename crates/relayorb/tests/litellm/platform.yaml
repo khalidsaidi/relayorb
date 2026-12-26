@@ -1,0 +1,47 @@
+# A company's proxy: several clouds, keys written into the file and custom prices.
+model_list:
+  - model_name: claude
+    litellm_params:
+      model: bedrock/us.anthropic.claude-sonnet-5-6-v1:0
+      aws_region_name: us-east-1
+      weight: 3
+  - model_name: claude
+    litellm_params:
+      model: vertex_ai/claude-sonnet-5-6
+      vertex_project: example-project
+      vertex_location: global
+      weight: 1
+  - model_name: claude-direct
+    litellm_params:
+      model: anthropic/claude-sonnet-5-6
+      api_key: sk-ant-first
+  - model_name: claude-second-account
+    litellm_params:
+      model: anthropic/claude-sonnet-5-6
+      api_key: sk-ant-second
+  - model_name: in-house
+    litellm_params:
+      model: hosted_vllm/acme/large-1
+      api_base: http://127.0.0.1:8000/v1
+      input_cost_per_token: 0.0000002
+      output_cost_per_token: 0.0000006
+    model_info:
+      max_input_tokens: 65536
+      max_output_tokens: 4096
+  - model_name: embed
+    litellm_params:
+      model: text-embedding-3-small
+  - model_name: mystery
+    litellm_params:
+      model: petals/petals-team/StableBeluga2
+
+litellm_settings:
+  default_fallbacks: ["claude-direct"]
+  callbacks: ["my_module.my_handler"]
+
+guardrails:
+  - guardrail_name: pii
+    litellm_params: {guardrail: presidio, mode: pre_call}
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

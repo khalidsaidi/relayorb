@@ -168,23 +168,33 @@ impl Charge {
             Some((usage, cost)) if cost > self.reserve => ("over_reservation", Some(usage), cost),
             Some((usage, cost)) => (outcome, Some(usage), cost),
             None => {
+                let output = estimate.output_tokens.min(self.demand.output_tokens.into());
+                let tokens = u64::from(self.demand.input_tokens) + output;
                 let (usage, cost) = self.estimate(estimate);
                 let outcome = if outcome == "completed" {
                     "completed_estimate"
                 } else {
                     "interrupted_estimate"
                 };
-                (outcome, usage, cost)
+                let tokens = usage.map_or(tokens, Usage::total_tokens);
+                return self.finish(outcome, usage, tokens, cost);
             }
         };
-        self.finish(outcome, usage, cost)
+        self.finish(outcome, usage, usage.map_or(0, Usage::total_tokens), cost)
     }
 
-    fn finish(&self, outcome: &'static str, usage: Option<Usage>, cost: i64) -> Result<()> {
+    fn finish(
+        &self,
+        outcome: &'static str,
+        usage: Option<Usage>,
+        tokens: u64,
+        cost: i64,
+    ) -> Result<()> {
         self.ledger.finish(Finish {
             id: self.grant.id.clone(),
             outcome,
             usage,
+            tokens,
             cost,
             counts_for: self.grant.counts_for.clone(),
         })
@@ -208,7 +218,7 @@ impl Charge {
     }
 
     fn not_charged(&self, outcome: &'static str) -> Result<()> {
-        self.finish(outcome, None, 0)
+        self.finish(outcome, None, 0, 0)
     }
 
     fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {

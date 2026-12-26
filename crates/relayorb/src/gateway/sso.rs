@@ -22,7 +22,7 @@ use super::{
     config::{self, digest, Limits},
     http::Gateway,
     keys::generate,
-    people::{Role, TeamRole, User},
+    people::{Role, Team, TeamRole, User},
 };
 use crate::store::now_ms;
 
@@ -54,6 +54,10 @@ pub struct Sso {
     /// Puts members of a group at the provider in a team here, and takes them out again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub team_groups: BTreeMap<String, String>,
+    /// Accepts addresses that the provider doesn't say it verified. Only for providers where
+    /// people can't choose their own address, such as a Microsoft Entra tenant you manage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust_unverified_email: bool,
     /// Limits for people who sign in for the first time.
     #[serde(default, skip_serializing_if = "is_unlimited")]
     pub new_user_limits: Limits,
@@ -79,6 +83,10 @@ impl Sso {
             ensure!(
                 url.scheme() == "https" || (url.scheme() == "http" && config::is_loopback(&url)),
                 "sso.{field} must use https"
+            );
+            ensure!(
+                field == "issuer" || url.path() == "/",
+                "sso.public_url can't have a path; give the gateway a host name of its own"
             );
         }
         ensure!(
@@ -226,19 +234,31 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
         .context("The sign-in provider didn't share an email address. Allow the email scope.")?
         .to_ascii_lowercase();
     ensure!(
-        claims["email_verified"] != false && claims["email_verified"] != "false",
-        "Your sign-in provider hasn't verified {email}."
+        sso.trust_unverified_email
+            || claims["email_verified"] == true
+            || claims["email_verified"] == "true",
+        "The sign-in provider doesn't say that it verified {email}. If people there can't choose \
+         their own address, set sso.trust_unverified_email."
     );
     let (ledger, config) = (state.ledger.clone(), state.config.clone());
     let settings = sso.clone();
-    let groups: BTreeSet<String> = claims[&sso.groups_claim]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|group| group.as_str().map(str::to_owned))
-        .collect();
+    // Some providers leave groups out, which says nothing about them.
+    let groups: Option<BTreeSet<String>> = claims[&sso.groups_claim].as_array().map(|groups| {
+        let names = groups.iter().filter_map(Value::as_str);
+        names.map(str::to_owned).collect()
+    });
     tokio::task::spawn_blocking(move || {
         let name = email.clone();
+        let mut mapped = BTreeMap::new();
+        for (group, team) in &settings.team_groups {
+            if ledger.has_group::<Team>(team)? {
+                mapped.insert(group.clone(), team.clone());
+            } else {
+                eprintln!(
+                    "relayorb gateway: sso.team_groups names team {team}, which doesn't exist"
+                );
+            }
+        }
         ledger.save_user("single sign-on", &config, &email, move |user| {
             let mut user = match user {
                 Some(user) => user,
@@ -256,19 +276,18 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
             {
                 user.role = Role::Admin;
             }
-            let teams: BTreeSet<&String> = settings
-                .team_groups
-                .iter()
-                .filter(|(group, _)| groups.contains(*group))
-                .map(|(_, team)| team)
-                .collect();
-            for team in settings.team_groups.values() {
-                if !teams.contains(team) {
+            if let Some(groups) = groups {
+                let teams: BTreeSet<&String> = mapped
+                    .iter()
+                    .filter(|(group, _)| groups.contains(*group))
+                    .map(|(_, team)| team)
+                    .collect();
+                for team in mapped.values().filter(|team| !teams.contains(team)) {
                     user.teams.remove(team);
                 }
-            }
-            for team in teams {
-                user.teams.entry(team.clone()).or_insert(TeamRole::Member);
+                for team in teams {
+                    user.teams.entry(team.clone()).or_insert(TeamRole::Member);
+                }
             }
             Ok(user)
         })?;
@@ -352,19 +371,19 @@ async fn claims(
                 .is_some_and(|exp| exp * 1000 > now_ms() - 60_000),
         "The sign-in provider's answer isn't meant for this sign-in. Try again."
     );
-    if claims["email"].is_null() {
+    let wants_groups = !sso.team_groups.is_empty() && claims[&sso.groups_claim].is_null();
+    if claims["email"].is_null()
+        || (claims["email_verified"].is_null() && !sso.trust_unverified_email)
+        || wants_groups
+    {
         if let (Some(url), Some(token)) =
             (&provider.userinfo_endpoint, tokens["access_token"].as_str())
         {
-            let more: Value = state
-                .client
-                .get(url)
-                .bearer_auth(token)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let answer = state.client.get(url).bearer_auth(token).send().await;
+            let more: Value = match answer.and_then(reqwest::Response::error_for_status) {
+                Ok(answer) => answer.json().await?,
+                Err(_) => return Ok(claims),
+            };
             ensure!(
                 more["sub"] == claims["sub"],
                 "The sign-in provider answered for someone else."

@@ -121,7 +121,7 @@ impl Listing {
 }
 
 /// Days since 1970 for a `YYYY-MM-DD` date.
-fn day_number(date: &str) -> Option<i64> {
+pub fn day_number(date: &str) -> Option<i64> {
     let bytes = date.as_bytes();
     let shaped = bytes.len() == 10
         && bytes.iter().enumerate().all(|(index, byte)| match index {
@@ -388,6 +388,14 @@ impl List {
         }
         ensure!(!list.providers.is_empty(), "the price list is empty");
         Ok(list)
+    }
+
+    /// The provider that lists this model, by the model's own name.
+    pub fn provider_of(&self, model: &str) -> Option<&str> {
+        self.providers
+            .iter()
+            .find(|(_, listed)| listed.models.contains_key(model))
+            .map(|(provider, _)| provider.as_str())
     }
 
     pub fn shipped() -> Self {

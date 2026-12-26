@@ -163,7 +163,7 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
             App {
                 key_env: Some(name.to_owned()),
                 allowed_routes: aliases.into_iter().map(str::to_owned).collect(),
-                requests_per_minute: rate,
+                requests_per_minute: Some(rate),
                 budget_micros: Some(budget),
                 ..App::default()
             },

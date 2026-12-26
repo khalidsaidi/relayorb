@@ -66,6 +66,7 @@ def reserve_micros(route, prompt_bytes=None, searches=0):
 BUDGETS = {
     "budget_micros": "lifetime",
     "daily_budget_micros": "daily",
+    "weekly_budget_micros": "weekly",
     "monthly_budget_micros": "monthly",
 }
 
@@ -151,11 +152,23 @@ def size(config, concurrency, usage=None, prompt_bytes=None, searches=0):
         allowed = app.get("allowed_routes") if isinstance(app, dict) else None
         if not limits or not all(_positive_int(limit) for limit in limits.values()):
             raise ConfigError(
-                f"app {name}: set budget_micros, daily_budget_micros or "
-                "monthly_budget_micros to a positive integer"
+                f"app {name}: set budget_micros, daily_budget_micros, "
+                "weekly_budget_micros or monthly_budget_micros to a positive integer"
             )
         if not isinstance(allowed, list) or not allowed:
             raise ConfigError(f"app {name}: allowed_routes must list at least one route")
+        # A name may end in * to allow every route that starts the same.
+        allowed = [
+            route
+            for name_or_start in allowed
+            for route in (
+                [route for route in reserves if route.startswith(name_or_start[:-1])]
+                if str(name_or_start).endswith("*")
+                else [name_or_start]
+            )
+        ]
+        if not allowed:
+            raise ConfigError(f"app {name}: no route matches its allowed_routes")
         unknown = [route for route in allowed if route not in reserves]
         if unknown:
             raise ConfigError(f"app {name}: unknown route {unknown[0]}")
@@ -165,6 +178,7 @@ def size(config, concurrency, usage=None, prompt_bytes=None, searches=0):
         spending = {
             "budget_micros": used.get("spent_micros", 0),
             "daily_budget_micros": used.get("spent_today_micros", 0),
+            "weekly_budget_micros": used.get("spent_this_week_micros", 0),
             "monthly_budget_micros": used.get("spent_this_month_micros", 0),
         }
         # The budget with the least left is the one that refuses requests.

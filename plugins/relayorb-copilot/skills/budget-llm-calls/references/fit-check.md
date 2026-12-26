@@ -90,8 +90,8 @@ share one gateway, each service with its own app key.
 Settle these with the developer before step 3:
 
 - `budget_micros` is a lifetime total for the app name in the ledger
-  (`~/.relayorb/gateway.db`). `daily_budget_micros` and `monthly_budget_micros` start
-  again each UTC day and month. A request must fit every budget that is set.
+  (`~/.relayorb/gateway.db`). `daily_budget_micros`, `weekly_budget_micros` and `monthly_budget_micros` start
+  again each UTC day, week and month. A request must fit every budget that is set.
 - Every in-flight request holds the cost of its prompt at one token per byte, plus its
   whole output cap. See [config and sizing](config-and-sizing.md).
 - The gateway reads the config once, at startup. Keys made with `relayorb gateway key

@@ -17,7 +17,7 @@ cannot carry notes.
 | `apps.<name>.allowed_routes` | Route aliases this app may use. Each must exist under `routes` |
 | `apps.<name>.requests_per_minute` | Admitted requests allowed in any 60 seconds. Greater than 0 |
 | `apps.<name>.budget_micros` | Lifetime budget in USD micros. 1 dollar is 1,000,000. At least one budget is required |
-| `apps.<name>.daily_budget_micros`, `monthly_budget_micros` | Optional budgets for each UTC day and month |
+| `apps.<name>.daily_budget_micros`, `weekly_budget_micros`, `monthly_budget_micros` | Optional budgets for each UTC day, week from Monday, and month |
 | `apps.<name>.cache_ttl_seconds` | Optional. Answers identical requests from memory for this long |
 | `routes.<alias>.provider` | `openai`, `anthropic`, `azure`, `bedrock` or `vertex` |
 | `routes.<alias>.model` | The provider's model ID, or the Azure deployment name |

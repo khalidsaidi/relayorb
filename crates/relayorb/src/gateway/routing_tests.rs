@@ -900,7 +900,7 @@ fn budgets_reset_with_the_calendar_and_restarts_release_holds() {
     let config = config(|_| {}).unwrap();
     let route = &priced(&config, "one");
     let app = App {
-        requests_per_minute: 100,
+        requests_per_minute: Some(100),
         daily_budget_micros: Some(100),
         monthly_budget_micros: Some(150),
         ..App::default()
@@ -1067,6 +1067,7 @@ fn completed(grant: &Grant, cost: i64) -> Finish {
         id: grant.id.clone(),
         outcome: "completed",
         usage: None,
+        tokens: 0,
         cost,
         counts_for: grant.counts_for.clone(),
     }

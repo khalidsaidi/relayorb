@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, env, fs, net::SocketAddr, path::Path};
+use std::{collections::BTreeMap, env, fs, net::SocketAddr, path::Path, sync::OnceLock};
 
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -89,8 +89,10 @@ pub fn local_address() -> SocketAddr {
 pub struct App {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_env: Option<String>,
+    /// Names of routes and pools. A name may end in `*` to allow all that start the same.
     pub allowed_routes: Vec<String>,
-    pub requests_per_minute: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_per_minute: Option<u32>,
     /// Lifetime budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_micros: Option<i64>,
@@ -599,7 +601,7 @@ impl App {
         self.daily_budget_micros = limits.daily_budget_micros;
         self.weekly_budget_micros = limits.weekly_budget_micros;
         self.monthly_budget_micros = limits.monthly_budget_micros;
-        self.requests_per_minute = limits.requests_per_minute.unwrap_or(0);
+        self.requests_per_minute = limits.requests_per_minute;
         self.tokens_per_minute = limits.tokens_per_minute;
         self.parallel_requests = limits.parallel_requests;
     }
@@ -610,7 +612,7 @@ impl App {
             daily_budget_micros: self.daily_budget_micros,
             weekly_budget_micros: self.weekly_budget_micros,
             monthly_budget_micros: self.monthly_budget_micros,
-            requests_per_minute: Some(self.requests_per_minute),
+            requests_per_minute: self.requests_per_minute,
             tokens_per_minute: self.tokens_per_minute,
             parallel_requests: self.parallel_requests,
         }
@@ -1015,6 +1017,25 @@ fn micros(token_total: i128, fees: i128) -> Result<i64> {
         .context("token prices exceed the ledger range")
 }
 
+/// Whether a list of names, some of which may end in `*`, includes this one.
+pub fn includes(allowed: &[String], name: &str) -> bool {
+    allowed.iter().any(|allowed| {
+        allowed == name
+            || allowed
+                .strip_suffix('*')
+                .is_some_and(|start| name.starts_with(start))
+    })
+}
+
+/// The names that two such lists have in common.
+pub fn common(one: &[String], other: &[String]) -> Vec<String> {
+    let both = one.iter().filter(|name| includes(other, name));
+    let narrower = other
+        .iter()
+        .filter(|name| !one.contains(name) && includes(one, name));
+    both.chain(narrower).cloned().collect()
+}
+
 /// The routes that may serve a request, before cooldowns are considered.
 pub struct Target<'a> {
     /// Interchangeable routes with their weights.
@@ -1036,17 +1057,21 @@ impl Config {
     fn parse(path: &Path) -> Result<Self> {
         let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
         serde_json::from_slice(&bytes).map_err(|err| {
-            anyhow!(
-                "invalid gateway config at line {}, column {}",
-                err.line(),
-                err.column()
-            )
+            // A value of the wrong type is left out, because it could be a key.
+            let (line, column, text) = (err.line(), err.column(), err.to_string());
+            let reason = if text.starts_with("invalid") && err.is_data() {
+                "a value has the wrong type"
+            } else {
+                text.split(" at line ").next().unwrap_or_default()
+            };
+            anyhow!("{} line {line}, column {column}: {reason}", path.display())
         })
     }
 
     /// Reads a config with the command line's address in place of its own.
     pub fn read_with(path: &Path, listen: Option<SocketAddr>, allow_remote: bool) -> Result<Self> {
         let mut config = Self::parse(path)?;
+        load_variables(path)?;
         config.listen = listen.unwrap_or(config.listen);
         config.allow_remote |= allow_remote;
         config.validate()?;
@@ -1154,9 +1179,7 @@ impl Config {
         ensure!(
             limits.are_valid()
                 && !app.allowed_routes.is_empty()
-                && app.allowed_routes.iter().all(|route| {
-                    self.routes.contains_key(route) || self.pools.contains_key(route)
-                }),
+                && self.unknown_route(&app.allowed_routes).is_none(),
             "app {name} has invalid limits or unknown allowed routes"
         );
         // A key made at runtime may lean on the budget of its team or user instead.
@@ -1179,7 +1202,7 @@ impl Config {
             };
             for fallback in &route.fallbacks {
                 ensure!(
-                    app.allowed_routes.contains(fallback),
+                    includes(&app.allowed_routes, fallback),
                     "app {name} allows route {route_name} but not its fallback {fallback}"
                 );
             }
@@ -1187,11 +1210,41 @@ impl Config {
         Ok(())
     }
 
+    /// The first name that no route or pool has.
+    pub fn unknown_route<'a>(&self, names: &'a [String]) -> Option<&'a String> {
+        names.iter().find(|name| {
+            !name.ends_with('*')
+                && !self.routes.contains_key(*name)
+                && !self.pools.contains_key(*name)
+        })
+    }
+
+    /// The pools and routes that these names stand for, in order.
+    pub fn granted<'a>(&'a self, allowed: &'a [String]) -> impl Iterator<Item = &'a String> {
+        allowed.iter().flat_map(|name| {
+            let start = name.strip_suffix('*');
+            let matching = start.into_iter().flat_map(|start| {
+                self.pools
+                    .keys()
+                    .chain(self.routes.keys())
+                    .filter(move |name| name.starts_with(start))
+            });
+            start.is_none().then_some(name).into_iter().chain(matching)
+        })
+    }
+
     /// Finds an allowed pool or route by alias, or else by model name. The first listed match
     /// wins a shared model name, and a model name never stands in for a route that isn't allowed.
     pub fn target<'a>(&'a self, app: &'a App, name: &str) -> Option<Target<'a>> {
-        let by_alias = app.allowed_routes.iter().find(|alias| *alias == name);
-        if by_alias.is_none() && self.routes.contains_key(name) {
+        let (pool, route) = (
+            self.pools.get_key_value(name),
+            self.routes.get_key_value(name),
+        );
+        let by_alias = pool
+            .map(|(name, _)| name)
+            .or(route.map(|(name, _)| name))
+            .filter(|_| includes(&app.allowed_routes, name));
+        if by_alias.is_none() && route.is_some() {
             return None;
         }
         let serves = |alias: &&String| {
@@ -1206,7 +1259,7 @@ impl Config {
                     .get(*alias)
                     .is_some_and(|pool| pool.routes.keys().any(model))
         };
-        let alias = by_alias.or_else(|| app.allowed_routes.iter().find(serves))?;
+        let alias = by_alias.or_else(|| self.granted(&app.allowed_routes).find(serves))?;
         if let Some(pool) = self.pools.get(alias) {
             return Some(Target {
                 primary: pool
@@ -1226,19 +1279,61 @@ impl Config {
             fallbacks: route
                 .fallbacks
                 .iter()
-                .filter(|fallback| app.allowed_routes.contains(fallback))
+                .filter(|fallback| includes(&app.allowed_routes, fallback))
                 .map(String::as_str)
                 .collect(),
         })
     }
 }
 
-pub fn secret(variable: &str) -> Result<String> {
-    let value =
-        env::var(variable).with_context(|| format!("set the {variable} environment variable"))?;
+/// Variables from the file next to the config, such as `relayorb.env` for `relayorb.json`.
+static FROM_FILE: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+
+fn load_variables(config: &Path) -> Result<()> {
+    let path = config.with_extension("env");
+    let text = match fs::read_to_string(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        text => text.with_context(|| format!("read {}", path.display()))?,
+    };
+    let _ = FROM_FILE.set(parse_variables(&text).with_context(|| path.display().to_string())?);
+    Ok(())
+}
+
+fn parse_variables(text: &str) -> Result<BTreeMap<String, String>> {
+    let mut variables = BTreeMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let (name, value) = line
+            .split_once('=')
+            .with_context(|| format!("line {} isn't NAME=value", index + 1))?;
+        let value = value.trim();
+        let unquoted = ['"', '\'']
+            .iter()
+            .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote));
+        variables.insert(name.trim().to_owned(), unquoted.unwrap_or(value).to_owned());
+    }
+    Ok(variables)
+}
+
+/// A variable from the environment, or else from the file next to the config.
+pub fn variable(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .or_else(|| FROM_FILE.get()?.get(name).cloned())
+        .filter(|value| !value.is_empty())
+}
+
+pub fn secret(name: &str) -> Result<String> {
+    let value = variable(name).with_context(|| {
+        format!("{name} isn't set. Export it, or add {name}=… to the .env file next to the config")
+    })?;
     ensure!(
-        !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_graphic()),
-        "{variable} must contain a nonempty ASCII key without spaces"
+        value.bytes().all(|byte| byte.is_ascii_graphic()),
+        "{name} must contain an ASCII key without spaces"
     );
     Ok(value)
 }

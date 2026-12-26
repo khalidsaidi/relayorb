@@ -214,13 +214,25 @@ impl Db {
             if postgres.client.is_closed() || postgres.abandoned.get())
     }
 
+    /// Notices a connection that was lost while nobody used it.
+    pub fn probe(&mut self) {
+        if self.is_postgres() {
+            // The failure shows in `is_lost`.
+            let _ = self.batch("SELECT 1");
+        }
+    }
+
     /// Runs `work` in one transaction. Only one writing transaction runs at a time, over all
     /// processes and machines that use the ledger. That is what keeps budgets exact.
     pub fn transaction<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         match self {
             Self::Sqlite(_) => self.batch("BEGIN IMMEDIATE")?,
             Self::Postgres(_) => {
-                self.batch(&format!("BEGIN; SELECT pg_advisory_xact_lock({LOCK})"))?;
+                self.batch("BEGIN")?;
+                return self.end(|db| {
+                    db.batch(&format!("SELECT pg_advisory_xact_lock({LOCK})"))?;
+                    work(db)
+                });
             }
         }
         self.end(work)

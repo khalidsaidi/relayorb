@@ -9,6 +9,7 @@ mod db;
 mod http;
 mod keys;
 mod ledger;
+mod litellm;
 mod manage;
 mod people;
 mod prices;
@@ -18,7 +19,7 @@ mod sso;
 mod upstream;
 
 use std::{
-    env, fs,
+    fs,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -134,12 +135,23 @@ enum Action {
         #[arg(long)]
         request_id: Option<String>,
     },
+    /// Convert another gateway's setup
+    Import {
+        #[command(subcommand)]
+        from: ImportFrom,
+    },
     /// Correct an estimated or unresolved request to the provider's charge in USD micros
     Reconcile {
         request_id: String,
         #[arg(long)]
         cost_micros: i64,
     },
+}
+
+#[derive(Subcommand)]
+enum ImportFrom {
+    /// Turn LiteLLM Proxy's config.yaml into a RelayOrb config, and list what can't be converted
+    Litellm(litellm::Import),
 }
 
 #[derive(Subcommand)]
@@ -176,15 +188,6 @@ fn parse_usd(text: &str) -> Result<i64> {
         .checked_mul(1_000_000)
         .and_then(|micros| micros.checked_add(format!("{fraction:0<6}").parse().ok()?))
         .context("amount is too large")
-}
-
-fn all_routes(config: &Config) -> Vec<String> {
-    config
-        .pools
-        .keys()
-        .chain(config.routes.keys())
-        .cloned()
-        .collect()
 }
 
 fn usd(micros: i64) -> String {
@@ -259,6 +262,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "pending" => "The request is awaiting settlement and its reservation is held.",
         "completed" => "RelayOrb recorded this request as completed and settled its usage.",
         "over_reservation" => "The estimated charge exceeded the reservation. RelayOrb recorded the reported usage.",
+        "imported" => "This is spending from before the switch to RelayOrb.",
         "reconciled" => "The owner reconciled this request and released its reservation.",
         _ => "The ledger contains an outcome this build does not recognize.",
     }
@@ -362,8 +366,8 @@ fn first_key(config: &Config, ledger: &Ledger, daily: i64, address: SocketAddr) 
         return Ok(());
     }
     let app = App {
-        allowed_routes: all_routes(config),
-        requests_per_minute: 120,
+        allowed_routes: vec!["*".to_owned()],
+        requests_per_minute: Some(120),
         daily_budget_micros: Some(daily),
         ..App::default()
     };
@@ -402,9 +406,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             let mut config = Config::read_with(&config, address.listen, address.allow_remote)?;
             config.price_updates &= !no_price_updates;
             // Without a chosen admin key, make one that lasts until the gateway stops.
-            let chosen = env::var("RELAYORB_ADMIN_KEY")
-                .ok()
-                .filter(|key| !key.is_empty());
+            let chosen = config::variable("RELAYORB_ADMIN_KEY");
             let generated =
                 (chosen.is_none() && config.admin_key_env.is_none()).then(keys::generate);
             let shown = generated.clone();
@@ -536,6 +538,9 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                 }
             }
         }
+        Action::Import {
+            from: ImportFrom::Litellm(import),
+        } => litellm::run(import, &db)?,
         Action::Reconcile {
             request_id,
             cost_micros,

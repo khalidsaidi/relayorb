@@ -117,7 +117,7 @@ pub fn create_key(
     check_key(config, name, app)?;
     let (checked, owner) = (app.clone(), actor.clone());
     ledger.create_key(actor.name(), name, app, expires_ms, move |db| {
-        people::check_grant(db, &owner, &checked)
+        people::check_grant(db, &owner, None, &checked)
     })
 }
 
@@ -134,7 +134,7 @@ pub fn update_key(
     ledger: &Ledger,
     actor: &Actor,
     name: &str,
-    change: impl FnOnce(App) -> App + Send + 'static,
+    change: impl FnOnce(App) -> Result<App> + Send + 'static,
 ) -> Result<()> {
     let (config, actor_name, actor, key) = (
         config.clone(),
@@ -144,9 +144,9 @@ pub fn update_key(
     );
     ledger.update_key(&actor_name, name, move |db, before| {
         ensure!(actor.manages_key(&before), "no active key is named {key}");
-        let after = change(before);
+        let after = change(before.clone())?;
         check_key(&config, &key, &after)?;
-        people::check_grant(db, &actor, &after)?;
+        people::check_grant(db, &actor, Some(&before), &after)?;
         Ok(after)
     })
 }
@@ -484,23 +484,30 @@ async fn update(
     Path(name): Path<String>,
     body: Bytes,
 ) -> Response {
-    let settings: App = match parse(&body) {
-        Ok(settings) => settings,
+    // Fields that are left out stay as they are. Null clears one.
+    let fields: serde_json::Map<String, Value> = match parse(&body) {
+        Ok(fields) => fields,
         Err(refused) => return *refused,
     };
     change(StatusCode::OK, move || {
-        update_key(&state.config, &state.ledger, &actor, &name, |_| settings)?;
+        update_key(&state.config, &state.ledger, &actor, &name, |app| {
+            let mut settings = json!(app);
+            for (field, value) in fields {
+                settings[field] = value;
+            }
+            Ok(serde_json::from_value(settings)?)
+        })?;
         Ok(json!({"name":name}))
     })
     .await
 }
 
 /// Refuses a key that the actor doesn't manage as if it didn't exist.
-fn managed(ledger: &Ledger, actor: &Actor, name: &str) -> Result<()> {
+fn managed(ledger: &Ledger, actor: &Actor, name: &str) -> Result<App> {
     ledger
         .key(name)?
         .filter(|key| actor.manages_key(&key.settings))
-        .map(drop)
+        .map(|key| key.settings)
         .with_context(|| format!("no active key is named {name}"))
 }
 
@@ -510,7 +517,12 @@ async fn rotate(
     Path(name): Path<String>,
 ) -> Response {
     change(StatusCode::OK, move || {
-        managed(&state.ledger, &actor, &name)?;
+        let key = managed(&state.ledger, &actor, &name)?;
+        // Whoever rotates a key gets to use it.
+        ensure!(
+            actor.is_admin() || key.user.as_ref().is_none_or(|user| actor.is(user)),
+            "only an admin or its user can rotate this key; you can revoke it"
+        );
         let key = state.ledger.rotate_key(actor.name(), &name)?;
         Ok(json!({"name":name,"key":key}))
     })

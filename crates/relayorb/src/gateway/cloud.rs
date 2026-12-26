@@ -38,7 +38,7 @@ pub struct AwsKeys {
 
 impl AwsKeys {
     pub fn from_env() -> Result<Self> {
-        let read = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
+        let read = |name: &str| super::config::variable(name);
         Ok(Self {
             id: read("AWS_ACCESS_KEY_ID").context(
                 "bedrock routes need key_env, or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY",

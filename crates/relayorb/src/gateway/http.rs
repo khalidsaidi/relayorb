@@ -250,7 +250,7 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
         Err(_) => return internal(Api::Chat),
     };
     let mut models = BTreeMap::new();
-    for alias in &app.allowed_routes {
+    for alias in state.config.granted(&app.allowed_routes) {
         let routes: BTreeSet<&String> = match state.config.pools.get(alias) {
             Some(pool) => pool.routes.keys().collect(),
             None => [alias].into(),
@@ -624,6 +624,7 @@ async fn serve_cached(state: &Gateway, api: Api, caller: &Caller, entry: cache::
         id: id.clone(),
         outcome: "cached",
         usage: None,
+        tokens: 0,
         cost: 0,
         counts_for: Vec::new(),
     };

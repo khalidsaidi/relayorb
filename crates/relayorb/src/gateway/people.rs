@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::{
@@ -99,17 +99,20 @@ pub trait Group:
 {
     const KIND: &'static str;
     fn scope(name: &str) -> Scope;
-    fn check(&self, name: &str, config: &Config) -> Result<()>;
+    /// Checks a change. Routes that were there before may have left the config since.
+    fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()>;
 }
 
-fn check_routes(routes: &[String], config: &Config) -> Result<()> {
-    for route in routes {
-        ensure!(
-            config.routes.contains_key(route) || config.pools.contains_key(route),
-            "no route or pool is named {route}"
-        );
+fn check_routes(routes: &[String], known: &[String], config: &Config) -> Result<()> {
+    let added: Vec<String> = routes
+        .iter()
+        .filter(|route| !known.contains(route))
+        .cloned()
+        .collect();
+    match config.unknown_route(&added) {
+        Some(route) => bail!("no route or pool is named {route}"),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn check_limits(limits: &Limits) -> Result<()> {
@@ -125,13 +128,14 @@ impl Group for Team {
     fn scope(name: &str) -> Scope {
         Scope::Team(name.to_owned())
     }
-    fn check(&self, name: &str, config: &Config) -> Result<()> {
+    fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()> {
         ensure!(
             super::keys::valid_name(name),
             "a team name needs 1 to 64 letters, digits, dots, dashes or underscores"
         );
         check_limits(&self.limits)?;
-        check_routes(&self.allowed_routes, config)
+        let known = before.map_or(&[][..], |before| &before.allowed_routes);
+        check_routes(&self.allowed_routes, known, config)
     }
 }
 
@@ -140,13 +144,14 @@ impl Group for User {
     fn scope(name: &str) -> Scope {
         Scope::User(name.to_owned())
     }
-    fn check(&self, name: &str, config: &Config) -> Result<()> {
+    fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()> {
         ensure!(
             valid_user(name),
             "a user needs an email address or a name of up to 128 letters, digits and . _ - + @"
         );
         check_limits(&self.limits)?;
-        check_routes(&self.allowed_routes, config)
+        let known = before.map_or(&[][..], |before| &before.allowed_routes);
+        check_routes(&self.allowed_routes, known, config)
     }
 }
 
@@ -155,7 +160,7 @@ impl Group for Whole {
     fn scope(_: &str) -> Scope {
         Scope::Everything
     }
-    fn check(&self, _: &str, _: &Config) -> Result<()> {
+    fn check(&self, _: &str, _: Option<&Self>, _: &Config) -> Result<()> {
         check_limits(&self.limits)
     }
 }
@@ -276,13 +281,19 @@ pub fn check_owner(db: &mut Db, name: &str, app: &App) -> Result<()> {
 
 /// Checks that an actor may hand out a key with these settings. Members can't grant themselves
 /// money: their keys must draw on a budget that an admin gave them or their team.
-pub fn check_grant(db: &mut Db, actor: &Actor, app: &App) -> Result<()> {
+pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) -> Result<()> {
     if actor.is_admin() {
         return Ok(());
     }
     ensure!(
         actor.manages_key(app),
         "you can make keys for yourself and for teams you lead"
+    );
+    // Someone else's name on a key would spend that person's budget.
+    ensure!(
+        app.user.as_ref().is_none_or(|user| actor.is(user))
+            || before.is_some_and(|before| before.user == app.user && before.team == app.team),
+        "only an admin can make keys for another person; leave the user out"
     );
     let mut budgets = Vec::new();
     if let Some(team) = &app.team {
@@ -315,7 +326,7 @@ impl Ledger {
             let before: Option<G> = group(db, &name)?;
             let is_new = before.is_none();
             let after = change(before.clone())?;
-            after.check(&name, &config)?;
+            after.check(&name, before.as_ref(), &config)?;
             if before.as_ref() == Some(&after) {
                 return Ok(());
             }
@@ -348,7 +359,7 @@ impl Ledger {
             let before: Option<User> = group(db, &name)?;
             let is_new = before.is_none();
             let after = change(before.clone())?;
-            after.check(&name, &config)?;
+            after.check(&name, before.as_ref(), &config)?;
             for team in after.teams.keys() {
                 ensure!(
                     group::<Team>(db, team)?.is_some(),
@@ -377,6 +388,11 @@ impl Ledger {
                 &serde_json::json!({"before":before,"after":after,"revoked_keys":revoked}),
             )
         })
+    }
+
+    pub fn has_group<G: Group>(&self, name: &str) -> Result<bool> {
+        let name = name.to_owned();
+        self.read(move |db| Ok(group::<G>(db, &name)?.is_some()))
     }
 
     /// Removes a team or user and revokes its keys. What it spent stays in the ledger.
