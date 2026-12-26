@@ -23,13 +23,14 @@ use super::{
     balance::Cooldowns,
     batches,
     cache::{self, Cache},
-    config::{self, Api, Config, Provider, RouteSettings},
+    config::{self, Api, App, Config, Provider, RouteSettings},
     files,
     ledger::{Admission, Caller, Claim, Finish, Ledger},
     live::Live,
     media_requests,
     observe::{self, Observer, Watch},
     prices::{self, Priced},
+    providers,
     uploads::{self, Held, Refusal, Room, Upload, MIB},
     upstream::{self, CacheSlot, Charge},
 };
@@ -613,7 +614,7 @@ async fn run_request(
             &caller,
             None,
             StatusCode::FORBIDDEN,
-            ("route_denied", "This app cannot use that model or route."),
+            ("route_denied", &cannot_use(config, &caller.app, model)),
         );
     };
 
@@ -771,13 +772,8 @@ pub(super) fn denial(watch: &Watch, api: Api, alias: &str, admission: Admission)
     watch.refused(code, id, Some(alias));
     match admission {
         Admission::Revoked | Admission::Accepted(_) => unauthorized(api),
-        Admission::OverBudget(id, whose) => with_request_id(
-            error(
-                api,
-                StatusCode::PAYMENT_REQUIRED,
-                "over_budget",
-                &format!("{whose} cannot cover the request and its outstanding reservations."),
-            ),
+        Admission::OverBudget(id, message) => with_request_id(
+            error(api, StatusCode::PAYMENT_REQUIRED, "over_budget", &message),
             &id,
         ),
         Admission::RateLimited(id, message) => {
@@ -816,6 +812,29 @@ fn cache_slot(
         ttl: Duration::from_secs(app.cache_ttl_seconds.into()),
         route: String::new(),
     })
+}
+
+/// Says which models an app can use instead of the one it asked for.
+fn cannot_use(config: &Config, app: &App, model: &str) -> String {
+    const MOST: usize = 10;
+    let names: BTreeSet<&str> = config
+        .granted(&app.allowed_routes)
+        .map(String::as_str)
+        .collect();
+    let mut text = format!("This app cannot use the model or route {model}.");
+    let near = providers::nearest(model, names.iter().copied());
+    if names.is_empty() {
+        text += " No model is set up for it.";
+    } else if names.len() <= MOST {
+        let names: Vec<&str> = names.into_iter().collect();
+        text += &format!(" It can use: {}.", names.join(", "));
+    } else {
+        if !near.is_empty() {
+            text += &format!(" Did you mean {}?", near.join(" or "));
+        }
+        text += &format!(" GET /v1/models lists the {} it can use.", names.len());
+    }
+    text
 }
 
 /// Answers from memory. The request still counts toward the rate limit, and costs nothing.

@@ -219,6 +219,14 @@ fn usd(micros: i64) -> String {
     format!("${:.6}", micros as f64 / 1_000_000.0)
 }
 
+/// Dollars with as few decimals as say it exactly, but at least two.
+fn short_usd(micros: i64) -> String {
+    let text = usd(micros);
+    let short = text.trim_end_matches('0');
+    let decimals = short.len() - text.find('.').unwrap_or(0) - 1;
+    format!("{short}{}", "0".repeat(2_usize.saturating_sub(decimals)))
+}
+
 fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
     let config = &live::config(config, ledger)?;
     let priced = Priced::load(config, ledger)?;
@@ -623,6 +631,8 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]

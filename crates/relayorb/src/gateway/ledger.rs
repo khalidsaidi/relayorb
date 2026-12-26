@@ -25,6 +25,7 @@ use super::{
     media::MediaUnits,
     people::{self, Actor, Team, User},
     prices::PriceState,
+    short_usd,
 };
 use crate::store::now_ms;
 
@@ -119,7 +120,7 @@ pub enum Admission {
     Accepted(Grant),
     /// Names the limit that was reached.
     RateLimited(String, String),
-    /// Says whose budget ran out, such as "This app's remaining daily budget".
+    /// Says whose budget ran out, and by how much.
     OverBudget(String, String),
     /// The key stopped working after the request arrived.
     Revoked,
@@ -1438,17 +1439,32 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         let (answer, outcome) = if let Some((scope, limit)) = &limited {
             let message = format!("{} has reached its {limit} limit.", scope.owner());
             (Admission::RateLimited(id.clone(), message), "rate_limited")
-        } else if let Some((scope, _, period, ..)) = exhausted {
-            let whose = format!("{}'s remaining {period} budget", scope.owner());
+        } else if let Some((scope, totals, period, budget, spent)) = exhausted {
+            let mut message = format!(
+                "{}'s remaining {period} budget cannot cover the request and its outstanding \
+                 reservations.",
+                scope.owner()
+            );
+            // What the whole gateway spends isn't every app's business.
+            if **scope != Scope::Everything {
+                message += &format!(
+                    " It could cost up to {}, and {} of {} is left.",
+                    short_usd(claim.reserve),
+                    short_usd(
+                        i64::try_from(totals.remaining(*budget, *spent).max(0)).unwrap_or(i64::MAX)
+                    ),
+                    short_usd(*budget)
+                );
+            }
             if !claim.record_shortfall {
-                answers.push(Ok(Admission::OverBudget(id.clone(), whose)));
+                answers.push(Ok(Admission::OverBudget(id.clone(), message)));
                 continue;
             }
-            (Admission::OverBudget(id.clone(), whose), "over_budget")
+            (Admission::OverBudget(id.clone(), message), "over_budget")
         } else if budgets.is_empty() && claim.reserve > 0 {
             // The team's or user's budget that the key relied on was removed.
             let message = "This app has no budget, and neither does its team, its user or the \
-                           gateway. Nothing"
+                           gateway. Give one of them a budget."
                 .to_owned();
             (Admission::OverBudget(id.clone(), message), "over_budget")
         } else {

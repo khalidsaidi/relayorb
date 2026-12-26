@@ -189,6 +189,7 @@ async fn upstream(
 
 pub struct Harness {
     pub url: String,
+    upstream_url: String,
     calls: Calls,
     pub ledger: Ledger,
     pub client: reqwest::Client,
@@ -251,6 +252,7 @@ impl Harness {
         tokio::spawn(async move { axum::serve(socket, gateway.router()).await });
         Self {
             url,
+            upstream_url,
             calls,
             ledger,
             client: reqwest::Client::new(),
@@ -258,7 +260,7 @@ impl Harness {
         }
     }
 
-    async fn chat(&self, model: &str) -> reqwest::Response {
+    pub async fn chat(&self, model: &str) -> reqwest::Response {
         self.client
             .post(format!("{}/v1/chat/completions", self.url))
             .bearer_auth("app-key")
@@ -277,6 +279,19 @@ impl Harness {
             .send()
             .await
             .unwrap()
+    }
+
+    /// The address of one of the fake provider's servers.
+    pub fn provider(&self, server: &str) -> String {
+        format!("{}/{server}", self.upstream_url)
+    }
+
+    /// A second gateway with the same config and ledger.
+    pub fn another(&self) -> Gateway {
+        let config = Config::read(&self._dir.path().join("relayorb.json")).unwrap();
+        let key = HeaderValue::from_static("provider-key");
+        let keys = BTreeMap::from([("PROVIDER".to_owned(), key)]);
+        Gateway::for_test(config, self.ledger.clone(), BTreeMap::new(), keys)
     }
 
     pub async fn admin(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -1474,7 +1489,14 @@ fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
     let Admission::OverBudget(id, whose) = admit(50, 1) else {
         panic!("over the daily budget")
     };
-    assert_eq!(whose, "This app's remaining daily budget");
+    assert!(
+        whose.starts_with("This app's remaining daily budget"),
+        "{whose}"
+    );
+    assert!(
+        whose.ends_with("up to $0.000001, and $0.00 of $0.00005 is left."),
+        "{whose}"
+    );
     let receipt = Ledger::admission_receipt(&path, None, Some(&id)).unwrap();
     let receipt: Value = serde_json::from_str(&receipt).unwrap();
     assert_eq!(receipt["period"], "daily");
