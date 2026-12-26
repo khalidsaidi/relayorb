@@ -304,12 +304,15 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
     .await?
 }
 
+fn too_many_groups(sso: &Sso, claims: &Value) -> bool {
+    !claims["_claim_names"][&sso.groups_claim].is_null()
+        || claims["hasgroups"] == true
+        || claims["hasgroups"] == "true"
+}
+
 /// The groups that the provider says someone is in. Many leave the claim out when there are none.
 /// None if it says that there are too many to list.
 fn groups(sso: &Sso, claims: &Value) -> Option<BTreeSet<String>> {
-    let elsewhere = !claims["_claim_names"][&sso.groups_claim].is_null()
-        || claims["hasgroups"] == true
-        || claims["hasgroups"] == "true";
     match &claims[&sso.groups_claim] {
         Value::Array(groups) => Some(
             groups
@@ -319,7 +322,7 @@ fn groups(sso: &Sso, claims: &Value) -> Option<BTreeSet<String>> {
                 .collect(),
         ),
         Value::String(group) => Some([group.clone()].into()),
-        _ if elsewhere => {
+        _ if too_many_groups(sso, claims) => {
             if !sso.team_groups.is_empty() {
                 eprintln!(
                     "relayorb gateway: single sign-on: the provider says someone is in too many \
@@ -418,7 +421,7 @@ async fn claims(
             let answer = state.client.get(url).bearer_auth(token).send().await;
             let more: Value = match answer.and_then(reqwest::Response::error_for_status) {
                 Ok(answer) => answer.json().await?,
-                Err(_) if wants_groups => {
+                Err(_) if wants_groups && !too_many_groups(sso, &claims) => {
                     bail!("The sign-in provider didn't say which groups you are in. Try again.")
                 }
                 Err(_) => return Ok(claims),

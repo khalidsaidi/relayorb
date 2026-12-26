@@ -804,6 +804,7 @@ async fn refresh(state: &Gateway, batch: &mut Batch) -> Result<()> {
         cost,
         counts_for: Vec::new(),
     };
+    let unclear = tally.unclear;
     let files = tally.files.into_iter().map(|(id, bytes)| StoredFile {
         route: batch.route.clone(),
         settings: batch.settings.clone(),
@@ -819,7 +820,7 @@ async fn refresh(state: &Gateway, batch: &mut Batch) -> Result<()> {
     let payer = database(move || {
         ledger.write(move |db| {
             // Another gateway or request may have settled it first. Then this changes nothing.
-            let payer = ledger::settle_batch(db, &finish)?;
+            let payer = ledger::settle_batch(db, &finish, unclear)?;
             for file in &files {
                 files::save(db, &app, file)?;
             }

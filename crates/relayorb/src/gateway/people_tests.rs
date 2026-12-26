@@ -756,10 +756,51 @@ async fn a_members_own_budget_only_narrows_what_an_admin_gave() {
     let (status, body) = gateway.chat_as(key, "main").await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
     assert!(body.to_string().contains("not set by an admin"), "{body}");
-    // An admin's budget on the key itself is enough.
-    let given = json!({"budget_micros":2_000_000});
-    gateway.ok("PATCH", "keys/own", given).await;
+    // Nor can she draw on what the whole gateway may spend.
+    gateway.ok("PUT", "limits", budget.clone()).await;
+    assert_eq!(
+        gateway.chat_as(key, "main").await.0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    gateway.ok("PUT", "limits", json!({})).await;
+    // An admin's budget on the key itself is enough, also when it's the one she chose.
+    let models = json!({"allowed_routes":["main","other"]});
+    gateway.ok("PATCH", "keys/own", models.clone()).await;
+    assert_eq!(
+        gateway.chat_as(key, "main").await.0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    let same = json!({"budget_micros":1_000_000_000_000_i64});
+    gateway.ok("PATCH", "keys/own", same).await;
     assert_eq!(gateway.chat_as(key, "main").await.0, StatusCode::OK);
+    // She can narrow it and keep it, and not raise it.
+    gateway.ok("PUT", "teams/a", budget).await;
+    let less = json!({"budget_micros":500_000,"daily_budget_micros":400_000});
+    assert_eq!(
+        gateway.as_user(&ada, "PATCH", "keys/own", less).await.0,
+        StatusCode::OK
+    );
+    gateway.ok("PUT", "teams/a", json!({})).await;
+    assert_eq!(gateway.chat_as(key, "main").await.0, StatusCode::OK);
+
+    // For a ledger of v1.0.0, the audit log says what an admin gave.
+    gateway
+        .ok("PUT", "teams/a", json!({"limits":{"budget_micros":5}}))
+        .await;
+    let given = json!({"team":"a","user":"ada","budget_micros":50});
+    gateway.key("given", given).await;
+    let (status, _) = gateway.as_user(&ada, "PATCH", "keys/given", models).await;
+    assert_eq!(status, StatusCode::OK);
+    let granted = gateway.ledger.write(|db| {
+        db.batch("UPDATE gateway_keys SET granted=NULL")?;
+        super::keys::fill_grants(db)?;
+        let sql = "SELECT granted FROM gateway_keys ORDER BY name";
+        let rows = db.query(sql, Vec::new())?;
+        rows.iter()
+            .map(|row| row.get::<String>(0))
+            .collect::<anyhow::Result<Vec<_>>>()
+    });
+    assert_eq!(granted.unwrap(), ["[50,null,null,null]", "null"]);
 }
 
 #[tokio::test]

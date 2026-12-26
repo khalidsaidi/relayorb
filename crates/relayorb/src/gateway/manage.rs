@@ -174,18 +174,22 @@ impl LimitArgs {
         app.set_limits(&limits);
     }
 
+    fn sets_budget(&self) -> bool {
+        [
+            self.budget_usd,
+            self.daily_usd,
+            self.weekly_usd,
+            self.monthly_usd,
+        ]
+        .iter()
+        .any(Option::is_some)
+    }
+
     fn any(&self) -> bool {
         let mut limits = Limits::default();
         self.apply(&mut limits);
         limits.any()
-            || [
-                self.budget_usd,
-                self.daily_usd,
-                self.weekly_usd,
-                self.monthly_usd,
-            ]
-            .iter()
-            .any(Option::is_some)
+            || self.sets_budget()
             || self.rpm.is_some()
             || self.tpm.is_some()
             || self.parallel.is_some()
@@ -263,14 +267,22 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
             cache,
         } => {
             let config = live::config(&Config::read(config)?, &ledger)?;
-            admin::update_key(&config, &ledger, &TERMINAL, &name, move |mut app| {
-                if !routes.is_empty() {
-                    app.allowed_routes = routes;
-                }
-                app.cache_ttl_seconds = cache.cache_ttl.unwrap_or(app.cache_ttl_seconds);
-                limits.apply_to_key(&mut app);
-                Ok(app)
-            })?;
+            let sets_budget = limits.sets_budget();
+            admin::update_key(
+                &config,
+                &ledger,
+                &TERMINAL,
+                &name,
+                sets_budget,
+                move |mut app| {
+                    if !routes.is_empty() {
+                        app.allowed_routes = routes;
+                    }
+                    app.cache_ttl_seconds = cache.cache_ttl.unwrap_or(app.cache_ttl_seconds);
+                    limits.apply_to_key(&mut app);
+                    Ok(app)
+                },
+            )?;
             println!("Updated {name}");
         }
         KeyAction::Rotate { name } => {

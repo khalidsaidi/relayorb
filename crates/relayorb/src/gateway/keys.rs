@@ -1,14 +1,17 @@
 //! Keys created while the gateway runs. The ledger keeps only their digests.
 
+use std::collections::BTreeSet;
+
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    config::{digest, App},
+    config::{digest, App, Limits},
     db::{args, Db},
     ledger::Ledger,
-    people::{check_owner, record, Actor},
+    people::{check_owner, record, Actor, Role, User},
 };
 use crate::store::now_ms;
 
@@ -75,7 +78,7 @@ impl Ledger {
             check(db)?;
             check_owner(db, &name, &app)?;
             let added = db.execute(
-                "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms, by_member)
+                "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms, granted)
                  VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT (name) DO NOTHING",
                 args![
                     &name,
@@ -83,7 +86,7 @@ impl Ledger {
                     serde_json::to_string(&app)?,
                     now_ms(),
                     expires_ms,
-                    by_member(actor)
+                    grant(actor.is_admin().then(|| app.limits()))?
                 ],
             )?;
             // Names stay taken after revocation, so a new key can't inherit old spending.
@@ -94,11 +97,13 @@ impl Ledger {
         Ok(key)
     }
 
-    /// Changes a key's settings. `change` gets the current ones.
+    /// Changes a key's settings. `change` gets the current ones. An admin who `sets_budget`
+    /// stands by the key's budget, also if it stays the same.
     pub fn update_key(
         &self,
         actor: &Actor,
         name: &str,
+        sets_budget: bool,
         change: impl FnOnce(&mut Db, App) -> Result<App> + Send + 'static,
     ) -> Result<()> {
         let name = name.to_owned();
@@ -110,10 +115,11 @@ impl Ledger {
                 "UPDATE gateway_keys SET settings=?2 WHERE name=?1",
                 args![&name, serde_json::to_string(&after)?],
             )?;
-            if before.limits().budgets() != after.limits().budgets() {
+            let differs = before.limits().budgets() != after.limits().budgets();
+            if actor.is_admin() && (sets_budget || differs) {
                 db.execute(
-                    "UPDATE gateway_keys SET by_member=?2 WHERE name=?1",
-                    args![&name, by_member(actor)],
+                    "UPDATE gateway_keys SET granted=?2 WHERE name=?1",
+                    args![&name, grant(Some(after.limits()))?],
                 )?;
             }
             let detail = serde_json::json!({"before":before,"after":after});
@@ -171,9 +177,77 @@ impl Ledger {
     }
 }
 
-/// What to remember about whoever sets a key's own budget.
-fn by_member(actor: &Actor) -> Option<i64> {
-    (!actor.is_admin()).then_some(1)
+/// The budgets of its own that an admin gave a key, as stored. None if a member made the key.
+pub fn grant(limits: Option<Limits>) -> Result<String> {
+    Ok(serde_json::to_string(
+        &limits.map(|limits| limits.budgets()),
+    )?)
+}
+
+/// Whether a key's budgets are no more than what was granted, and whether that was any budget.
+pub fn compare(granted: &str, limits: &Limits) -> Result<(bool, bool)> {
+    let granted: Option<[Option<i64>; 4]> = serde_json::from_str(granted)?;
+    let Some(granted) = granted else {
+        return Ok((false, false));
+    };
+    let within = granted
+        .iter()
+        .zip(limits.budgets())
+        .all(|(most, now)| most.is_none_or(|most| now.is_some_and(|now| now <= most)));
+    Ok((within, granted.iter().any(Option::is_some)))
+}
+
+/// Works out from the audit log what admins gave the keys that an earlier version made.
+pub fn fill_grants(db: &mut Db) -> Result<()> {
+    let open = db.query(
+        "SELECT name, settings FROM gateway_keys WHERE granted IS NULL AND revoked_ms IS NULL",
+        args![],
+    )?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    let mut members = BTreeSet::new();
+    for row in db.query(
+        "SELECT name, settings FROM gateway_groups WHERE kind='user'",
+        args![],
+    )? {
+        let user: User = serde_json::from_str(&row.get::<String>(1)?)?;
+        if user.role != Role::Admin {
+            members.insert(row.get::<String>(0)?);
+        }
+    }
+    for row in open {
+        let name: String = row.get(0)?;
+        let now: App = serde_json::from_str(&row.get::<String>(1)?)?;
+        let changes = db.query(
+            "SELECT actor, detail FROM gateway_audit
+             WHERE target=?1 AND action IN ('key.add','key.change') ORDER BY id",
+            args![&name],
+        )?;
+        // An imported key has no entry of its own. An operator made it.
+        let mut granted = Some(now.limits());
+        for (place, change) in changes.iter().enumerate() {
+            let detail: Value = serde_json::from_str(&change.get::<String>(1)?)?;
+            let limits = |side: &str| -> Result<Option<Limits>> {
+                let app: Option<App> = serde_json::from_value(detail[side].clone())?;
+                Ok(app.map(|app| app.limits()))
+            };
+            let (before, after) = (limits("before")?, limits("after")?);
+            if place == 0 {
+                granted = before.clone();
+            }
+            let differs = before.map(|limits| limits.budgets())
+                != after.as_ref().map(|limits| limits.budgets());
+            if differs && !members.contains(&change.get::<String>(0)?) {
+                granted = after;
+            }
+        }
+        db.execute(
+            "UPDATE gateway_keys SET granted=?2 WHERE name=?1",
+            args![&name, grant(granted)?],
+        )?;
+    }
+    Ok(())
 }
 
 /// Refuses a key that the actor doesn't manage as if it didn't exist.

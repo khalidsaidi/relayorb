@@ -142,10 +142,11 @@ pub fn update_key(
     ledger: &Ledger,
     actor: &Actor,
     name: &str,
+    sets_budget: bool,
     change: impl FnOnce(App) -> Result<App> + Send + 'static,
 ) -> Result<()> {
     let (config, owner, key) = (config.clone(), actor.clone(), name.to_owned());
-    ledger.update_key(actor, name, move |db, before| {
+    ledger.update_key(actor, name, sets_budget, move |db, before| {
         ensure!(owner.manages_key(&before), "no active key is named {key}");
         let after = change(before.clone())?;
         check_key(&config, &key, Some(&before), &after)?;
@@ -500,7 +501,9 @@ async fn update(
         Err(refused) => return *refused,
     };
     change(StatusCode::OK, move || {
-        update_key(&state.config(), &state.ledger, &actor, &name, |app| {
+        let sets_budget = fields.keys().any(|field| field.ends_with("budget_micros"));
+        let config = state.config();
+        update_key(&config, &state.ledger, &actor, &name, sets_budget, |app| {
             let mut settings = json!(app);
             for (field, value) in fields {
                 settings[field] = value;

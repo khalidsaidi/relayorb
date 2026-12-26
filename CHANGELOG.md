@@ -13,7 +13,7 @@ A second review of teams, sign-on and the shared ledger found these. Update gate
 - Money that was held for a batch file comes back when the client hangs up at that moment.
 - The cost of a running batch can't be corrected before the batch ends, which used to lose the real cost.
 - A change in the dashboard is refused if the role or teams of whoever sent it changed meanwhile.
-- A budget that members give their own keys no longer counts when their team or user loses the budget that an admin gave.
+- A key's own budget counts only as far as an admin gave it once its team and user have none. Before, a member could go on with a budget they had chosen themselves.
 - Single sign-on: a verified address counts only for itself, all of the provider's addresses need https, people who leave their last group leave its team, and people whom an admin removed stay out.
 - Someone listed in `sso.admins` can't be demoted in the dashboard, because their next sign-in would undo it.
 - A key's limits can be changed after one of its routes has left the config.

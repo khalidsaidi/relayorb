@@ -151,13 +151,13 @@ impl Group for User {
         );
         check_limits(&self.limits)?;
         // The next sign-in would make them an admin again.
-        let demoted = before.is_some_and(|before| before.role == Role::Admin)
+        let demoted = before.is_none_or(|before| before.role == Role::Admin)
             && self.role != Role::Admin
             && config.sso.as_ref().is_some_and(|sso| sso.makes_admin(name));
         ensure!(
             !demoted,
-            "{name} is an admin because sso.admins in the config file lists them; take them out \
-             there first"
+            "{name} is an admin because sso.admins in the config file lists them; keep that role, or \
+             take them out there first"
         );
         let known = before.map_or(&[][..], |before| &before.allowed_routes);
         check_routes(&self.allowed_routes, known, config)

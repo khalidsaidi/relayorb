@@ -22,6 +22,7 @@ use uuid::Uuid;
 use super::{
     config::{common, App, Limits, RouteSettings, Usage},
     db::{args, postgres_url, refuses_the_data, Args, Db, Row},
+    keys,
     media::MediaUnits,
     people::{self, Actor, Team, User},
     prices::PriceState,
@@ -564,28 +565,6 @@ fn has_trigger(db: &mut Db, name: &str) -> Result<bool> {
     .get(0)
 }
 
-/// Remembers which keys got their own budget from someone who isn't an admin. Such a budget only
-/// narrows what an admin granted.
-fn add_grants(db: &mut Db) -> Result<()> {
-    if has_column(db, "gateway_keys", "by_member")? {
-        return Ok(());
-    }
-    let kind = if db.is_postgres() {
-        "BIGINT"
-    } else {
-        "INTEGER"
-    };
-    db.batch(&format!(
-        "ALTER TABLE gateway_keys ADD COLUMN by_member {kind};
-         UPDATE gateway_keys SET by_member=1 WHERE EXISTS (
-            SELECT 1 FROM gateway_audit AS audit
-            JOIN gateway_groups AS people ON people.kind='user' AND people.name=audit.actor
-            WHERE audit.id=(SELECT MAX(id) FROM gateway_audit
-                WHERE target=gateway_keys.name AND action IN ('key.add','key.change'))
-            AND people.settings NOT LIKE '%\"role\":\"admin\"%')"
-    ))
-}
-
 /// A mark on a PostgreSQL ledger that has everything this version needs.
 fn schema_mark() -> String {
     let parts = [
@@ -593,7 +572,7 @@ fn schema_mark() -> String {
         SCHEMA_V1,
         people::SCHEMA,
         POSTGRES_TRIGGERS,
-        "by_member",
+        "granted",
     ];
     let columns = ADDED_COLUMNS.map(|(column, kind)| format!("{column} {kind}"));
     let all = format!("{}{}", parts.concat(), columns.concat());
@@ -620,7 +599,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
                 )?
                 .get(0)?;
             if found.as_deref() == Some(mark.as_str()) {
-                return Ok(());
+                return keys::fill_grants(db);
             }
             let postgres = |sql: &str| sql.replace("INTEGER", "BIGINT").replace("BLOB", "BYTEA");
             // The order of arrival, which SQLite has without asking.
@@ -638,7 +617,10 @@ fn upgrade(db: &mut Db) -> Result<()> {
             }
             db.batch(&postgres(SCHEMA_V1))?;
             db.batch(&postgres(people::SCHEMA))?;
-            add_grants(db)?;
+            if !has_column(db, "gateway_keys", "granted")? {
+                db.batch("ALTER TABLE gateway_keys ADD COLUMN granted TEXT")?;
+            }
+            keys::fill_grants(db)?;
             db.batch(POSTGRES_TRIGGERS)?;
             return db.batch(&format!("COMMENT ON TABLE gateway_requests IS '{mark}'"));
         }
@@ -652,7 +634,10 @@ fn upgrade(db: &mut Db) -> Result<()> {
         }
         db.batch(SCHEMA_V1)?;
         db.batch(people::SCHEMA)?;
-        add_grants(db)?;
+        if !has_column(db, "gateway_keys", "granted")? {
+            db.batch("ALTER TABLE gateway_keys ADD COLUMN granted TEXT")?;
+        }
+        keys::fill_grants(db)?;
         // Sums start from the rows that are there when their trigger is first added.
         if !has_trigger(db, "gateway_spend_update")? {
             db.batch(
@@ -1471,7 +1456,15 @@ pub fn hold_for_batch(db: &mut Db, id: &str, batch: &str) -> Result<()> {
 pub fn settle_batch(
     db: &mut Db,
     finish: &Finish,
+    estimated: bool,
 ) -> Result<Option<(Option<String>, Option<String>)>> {
+    if estimated {
+        // What a person entered is better than an estimate.
+        db.execute(
+            "UPDATE gateway_requests SET instance=NULL WHERE id=?1 AND outcome='reconciled'",
+            args![&finish.id],
+        )?;
+    }
     if db.execute(FINISH, finish_args(finish, BATCH_ROW))? == 0 {
         return Ok(None);
     }
@@ -1570,10 +1563,12 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         let tightest = budgets
             .iter()
             .min_by_key(|(_, totals, _, budget, spent)| totals.remaining(*budget, *spent));
-        // A budget that a member gave their own key can't stand in for one from an admin.
-        let covered = budgets
-            .iter()
-            .any(|(scope, ..)| !(current.by_member && matches!(scope, Scope::Key(_))));
+        // A key that a member made or gave more than an admin did lives off its team or user.
+        let covered = budgets.iter().any(|(scope, ..)| match scope {
+            Scope::Team(_) | Scope::User(_) => true,
+            Scope::Everything => current.within_grant,
+            Scope::Key(_) => current.within_grant && current.has_grant,
+        });
         let exhausted = tightest
             .filter(|(_, totals, _, budget, spent)| !totals.fits(*budget, *spent, claim.reserve));
         let (answer, outcome) = if let Some((scope, limit)) = &limited {
@@ -1610,7 +1605,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                  one of them a budget."
             } else {
                 "This key's team or user no longer has a budget, and the key's own was not set by \
-                 an admin. Ask an admin for a budget."
+                 an admin. Ask an admin to give one of them a budget."
             }
             .to_owned();
             (
@@ -1810,8 +1805,10 @@ struct Current {
     limits: Limits,
     /// Every scope that its requests must fit.
     scopes: Vec<Scope>,
-    /// Whether someone who isn't an admin set the key's own budget.
-    by_member: bool,
+    /// Whether its own budgets are no more than what an admin gave it.
+    within_grant: bool,
+    /// Whether an admin gave it a budget of its own.
+    has_grant: bool,
 }
 
 /// Each key as it is now. None if it stopped working.
@@ -1829,7 +1826,8 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
             Some(Current {
                 limits: caller.app.limits(),
                 scopes: scopes(&caller.name, &caller.app),
-                by_member: false,
+                within_grant: true,
+                has_grant: true,
             }),
         );
         if caller.stored {
@@ -1837,17 +1835,24 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
         }
     }
     let found = db.query_many(
-        "SELECT settings, by_member FROM gateway_keys WHERE name=?1 AND revoked_ms IS NULL
+        "SELECT settings, granted FROM gateway_keys WHERE name=?1 AND revoked_ms IS NULL
          AND (expires_ms IS NULL OR expires_ms > ?2)",
         stored.iter().map(|name| args![name, now]).collect(),
     )?;
     for (name, rows) in stored.into_iter().zip(found) {
         let current = rows.first().and_then(|row| {
             let app: App = serde_json::from_str(&row.get::<String>(0).ok()?).ok()?;
+            let limits = app.limits();
+            let (within_grant, has_grant) = match row.get::<Option<String>>(1).ok()? {
+                Some(granted) => keys::compare(&granted, &limits).ok()?,
+                // An older gateway on the same ledger made this key.
+                None => (true, true),
+            };
             Some(Current {
-                limits: app.limits(),
                 scopes: scopes(&name, &app),
-                by_member: row.get::<Option<i64>>(1).ok()? == Some(1),
+                limits,
+                within_grant,
+                has_grant,
             })
         });
         callers.insert(name, current);
