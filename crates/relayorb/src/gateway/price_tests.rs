@@ -483,7 +483,10 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         ),
         (
             StatusCode::OK,
-            edited(|list| list["published"] = json!("2020-01-01T00:00:00Z")),
+            edited(|list| {
+                list["published"] = json!("2020-01-01T00:00:00Z");
+                list["revised"] = json!("2020-01-01T00:00:00Z");
+            }),
             "older than",
         ),
         (
