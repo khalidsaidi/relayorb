@@ -25,6 +25,9 @@ const WAITING_BYTES: usize = 64 * 1024 * 1024;
 const BATCH: usize = 500;
 /// Datadog takes 5 MB at once, and JSON can be larger than what it holds.
 const BATCH_BYTES: usize = 2 * 1024 * 1024;
+/// Batches that are written as JSON at the same time, for all destinations together. Requests come
+/// first, so a gateway that is too busy to write every event drops some.
+static WRITERS: Semaphore = Semaphore::const_new(1);
 /// How long the first event of a batch waits for others.
 const LINGER: Duration = Duration::from_secs(1);
 /// Batches that are sent at the same time.
@@ -79,6 +82,23 @@ pub enum Reply {
         /// The start of what the destination said.
         said: String,
     },
+}
+
+/// Writes items as JSON one after the other, so that memory holds little besides the result.
+pub fn batch(
+    before: &str,
+    items: impl Iterator<Item = impl serde::Serialize>,
+    after: &str,
+) -> Result<Vec<u8>> {
+    let mut body = before.as_bytes().to_vec();
+    for (index, item) in items.enumerate() {
+        if index > 0 {
+            body.push(b',');
+        }
+        serde_json::to_writer(&mut body, &item)?;
+    }
+    body.extend_from_slice(after.as_bytes());
+    Ok(body)
 }
 
 pub fn client() -> Result<reqwest::Client> {
@@ -222,8 +242,10 @@ impl<T: Item> Shared<T> {
         while let Some(batch) = parts.pop() {
             let render = self.sink.render.clone();
             let items = batch.clone();
+            let writer = WRITERS.acquire().await;
             // Writing hundreds of events as JSON would hold up requests on this thread.
             let call = tokio::task::spawn_blocking(move || render(&items)).await;
+            drop(writer);
             let Ok(Ok(call)) = call else {
                 self.drop_items(batch.len());
                 continue;

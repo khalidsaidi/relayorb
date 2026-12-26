@@ -437,7 +437,7 @@ impl Observer {
 
     fn record(&self, event: Event) {
         lock(&self.metrics).record(&event);
-        if !self.alerts.is_empty() {
+        if !self.alerts.is_empty() && !self.settings.alerts.budget_percent.is_empty() {
             let spender = Spender {
                 key: event.key.clone(),
                 team: event.team.clone(),
