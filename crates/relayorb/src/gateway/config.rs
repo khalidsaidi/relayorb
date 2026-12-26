@@ -1577,7 +1577,8 @@ impl Config {
             app.cache_ttl_seconds <= 86_400,
             "app {name} can cache responses for at most a day"
         );
-        for route_name in &app.allowed_routes {
+        // A key made at runtime simply doesn't use a fallback that it isn't allowed.
+        for route_name in app.allowed_routes.iter().filter(|_| app.key_env.is_some()) {
             let Some(route) = self.routes.get(route_name) else {
                 continue;
             };

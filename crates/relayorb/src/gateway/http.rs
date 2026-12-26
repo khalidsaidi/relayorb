@@ -607,12 +607,14 @@ async fn run_request(
     let live = state.live();
     let (config, priced) = (&live.config, &live.priced);
     let Some(target) = config.target(&caller.app, model) else {
+        // Clients choose this text, so the ledger keeps only so much of it.
+        let asked: String = model.chars().take(200).collect();
         return reject(
             &state.ledger,
             watch,
             api,
             &caller,
-            None,
+            Some((&asked, None)),
             StatusCode::FORBIDDEN,
             ("route_denied", &cannot_use(config, &caller.app, model)),
         );
@@ -749,7 +751,7 @@ async fn run_request(
             watch,
             api,
             &caller,
-            Some((alias, route)),
+            Some((alias, Some(route))),
             StatusCode::BAD_REQUEST,
             (code, &message),
         ),
@@ -934,7 +936,7 @@ pub(super) fn reject(
     watch: &Watch,
     api: Api,
     caller: &Caller,
-    selection: Option<(&str, &RouteSettings)>,
+    selection: Option<(&str, Option<&RouteSettings>)>,
     status: StatusCode,
     (code, message): (&'static str, &str),
 ) -> Response {

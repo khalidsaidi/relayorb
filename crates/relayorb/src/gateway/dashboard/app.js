@@ -1,4 +1,3 @@
-"use strict";
 const $ = (selector, root = document) => root.querySelector(selector);
 const DAY = 86400000;
 const path = (...parts) => parts.map(encodeURIComponent).join("/");
@@ -74,8 +73,10 @@ function table(columns, rows, empty) {
       : el("th", {}, text("span", "Actions", "visually-hidden"))))),
     el("tbody", {}, rows.map((cells) => el("tr", {}, cells.map((cell, index) => {
       const [name, kind] = columns[index];
-      const className = index === 0 ? "first" : kind || "";
-      return el("td", { className, "data-label": name || undefined }, cell);
+      const className = index === 0 ? "first" : name ? kind || "" : "act";
+      const value = el("div", {}, cell);
+      const none = !value.hasChildNodes() || value.textContent === "–";
+      return el("td", { className: none ? className + " none" : className, "data-label": name || undefined }, value);
     }))))));
 }
 
@@ -164,13 +165,19 @@ function form(title, fields, label, save, danger = false) {
 function confirm(title, explanation, label, act) {
   form(title, [text("p", explanation)], label, act, true);
 }
+let hints = 0;
 function field(label, name, props = {}, hint = "") {
   const control = el(props.options ? "select" : "input", { name, ...props, options: undefined });
   if (props.options) {
     control.append(...props.options.map(([value, shown]) => el("option", { value, textContent: shown })));
     control.value = props.value ?? "";
   }
-  return el("label", { className: "field" }, label, control, hint ? text("span", hint, "hint") : null);
+  // Without this, screen readers add the hint, and every choice in a list, to the name.
+  control.setAttribute("aria-label", label);
+  if (!hint) return el("label", { className: "field" }, label, control);
+  const id = `hint-${++hints}`;
+  control.setAttribute("aria-describedby", id);
+  return el("label", { className: "field" }, label, control, el("span", { id, className: "hint", textContent: hint }));
 }
 const dollars = (micros) => (micros ? micros / 1e6 : "");
 const micros = (input) => (Number(input.value) > 0 ? Math.round(Number(input.value) * 1e6) : null);
@@ -355,7 +362,7 @@ const active = (key) => key.source === "config" || (!key.revoked_ms && !(key.exp
 const top = (title, ...actions) => el("div", { className: "top" }, text("h1", title), el("div", { className: "actions" }, actions));
 const admin = () => me.role === "admin";
 const seesAll = () => me.role !== "member";
-const leads = (team) => admin() || me.teams[team] === "lead";
+const leads = (team) => admin() || me.teams?.[team] === "lead";
 const canMakeKeys = () => me.role !== "viewer";
 
 function warnings() {
@@ -557,7 +564,7 @@ async function teamsPage() {
   return [
     top("Teams", admin() ? button("New team", () => teamForm(null), "primary") : null),
     el("section", { className: "panel" }, table([["Name"], ["Budget"], ["Limits"], ["Members"], [""]], teams.map(({ team, members }) => [
-      [text("span", team.name, "name"), team.allowed_routes.length ? small(team.allowed_routes.join(", ")) : null],
+      [text("span", team.name, "name"), team.allowed_routes?.length ? small(team.allowed_routes.join(", ")) : null],
       gauges(team), rates(team).map((line) => text("div", line)),
       members.length ? members.map((member) => text("div", member.name + (member.role === "lead" ? " (lead)" : ""))) : "Nobody",
       [leads(team.name) ? button("Members", () => membersForm(team.name), "plain") : null, admin() ? [button("Edit", () => teamForm(team), "plain"),
@@ -604,7 +611,7 @@ async function usersPage() {
     el("section", { className: "panel" }, table([["Name"], ["Role"], ["Budget"], ["Teams"], [""]], users.map((user) => [
       [text("span", user.name, "name"), user.disabled ? el("small", { textContent: "Access is off", className: "bad" }) : null], ROLES[user.role],
       [gauges(user), rates(user).map((line) => small(line))],
-      Object.entries(user.teams).map(([team, role]) => text("div", team + (role === "lead" ? " (lead)" : ""))),
+      Object.entries(user.teams || {}).map(([team, role]) => text("div", team + (role === "lead" ? " (lead)" : ""))),
       admin() ? [button("Edit", () => userForm(user), "plain"), user.disabled ? null : button("Sign-in link", () => linkFor(user.name), "plain"),
         button("Remove", () => confirm(`Remove ${user.name}?`, "Their keys and sessions stop working for good. Their spending stays in the records.", "Remove user",
           async () => { await api(`users/${path(user.name)}`, "DELETE"); say(`Removed ${user.name}`); }), "plain danger")] : null,
@@ -653,11 +660,12 @@ async function modelsPage() {
   return [
     top("Models", admin() ? [button("New group", () => poolForm(null)), button("Add model", () => routeForm(null), "primary")] : null),
     el("section", { className: "panel" }, table([["Name"], ["Provider"], ["In, per million", "num"], ["Out, per million", "num"], ["Price"], [""]], routes.map((route) => {
-      const price = priced[route.name] || { error: "Not loaded yet" };
+      const price = priced[route.name] || {};
       const actions = admin() ? (route.managed ? change("routes", route.name, () => routeForm(route)) : text("span", "In the config file", "hint")) : null;
       const name = [text("span", route.name, "name"), route.model === route.name ? null : small(route.model),
         route.fallbacks?.length ? small(`then ${route.fallbacks.join(", ")}`) : null, route.cooling ? el("small", { className: "warn", textContent: "Failed just now" }) : null];
-      if (price.error) return [name, route.provider, "–", "–", text("span", price.error, "bad"), actions];
+      if (route.stands_for !== null) return [name, route.provider, "–", "–", `${plural(route.stands_for, "model")} from the price list`, actions];
+      if (!price.prices) return [name, route.provider, "–", "–", text("span", price.error || "Not loaded yet", "bad"), actions];
       return [name, route.provider, perMillion(price, "input_micros_per_million", "cache_read_micros_per_million"), perMillion(price, "output_micros_per_million"), from(price), actions];
     }), "No models yet."),
     text("p", list.refreshes ? `Prices update every day. This list is from ${list.published.slice(0, 10)}.` : "Daily price updates are off.", "hint")),
@@ -739,21 +747,30 @@ async function settingsPage() {
         async (fields) => { await api("limits", "PUT", { limits: readLimits(fields) }); say("Limits saved"); })) : null),
       budgets(whole).length ? budgets(whole).map((budget) => gauge(budget, true)) : text("p", `No budget for everything together. ${usd(whole.spent_micros)} spent so far.`),
       rates(whole).map((line) => text("p", line)), budgets(whole).length ? gaugeKey() : null),
-    el("section", { className: "panel" }, text("h2", "Logging and alerts"),
-      table([["Goes to"], ["Status"], [""]], settings.logging.map((sink) => [text("span", sink.name, "name"),
-        text("span", sink.problem || "Working", sink.problem ? "bad" : "good"),
-        admin() && sink.testable ? button("Send a test", async (event) => {
-          event.target.disabled = true;
-          try { await api("logging/test", "POST"); say("Test sent"); } catch (error) { problem(error.message); }
-          show();
-        }, "plain") : null]), "Nothing is sent anywhere. Add logging to the config file for Prometheus, OpenTelemetry, Langfuse, Datadog, webhooks or Slack."),
-      text("p", settings.prompts_logged ? "Prompts and answers are sent to the services that ask for them in the config file." : "Prompts and answers are never logged.", "hint")),
+    el("section", { className: "panel" },
+      el("div", { className: "top" }, text("h2", "Logging and alerts"), admin() && settings.logging.length ? button("Send a test", testLogging) : null),
+      table([["Goes to"], ["Delivered", "num"], ["Waiting", "num"], ["Lost", "num"]], settings.logging.map((sink) => [
+        [text("span", sink.name, "name"), sink.serves ? small(`Read from ${sink.serves}`) : sink.alerts ? small("Alerts") : small("Requests")],
+        sink.sent === undefined ? "–" : count(sink.sent), sink.waiting === undefined ? "–" : count(sink.waiting),
+        sink.lost === undefined ? "–" : text("span", count(sink.lost), sink.lost ? "bad" : "")]),
+      "Nothing is sent anywhere. Set logging in the config file for Prometheus, OpenTelemetry, Langfuse, Datadog, webhooks or Slack."),
+      text("p", settings.prompts_logged ? "Prompts and answers go to the services that can hold them." : "Prompts and answers are never logged.", "hint")),
     el("section", { className: "panel" }, text("h2", "This gateway"), facts([
-      ["Version", data.version], ["Records", settings.database], ["Gateways sharing them", settings.gateways > 1 ? count(settings.gateways) : null],
+      ["Version", data.version], ["Records", settings.database],
       ["Sign-in", settings.sso ? `${settings.sso.name}, ${settings.sso.issuer}` : "Admin key and sign-in links"],
-      ["Config file", settings.config],
+      ["Models", `${count(data.routes.length)} set up`],
     ])),
   ];
+}
+async function testLogging(event) {
+  event.target.disabled = true;
+  try {
+    const trials = await api("logging/test", "POST");
+    const box = dialog("Test results", table([["Goes to"], ["Result"]], trials.map((trial) => [
+      [text("span", trial.name, "name"), small(trial.what)], text("span", trial.said, trial.passed ? "good" : "bad")]), "Nothing to test."),
+      el("div", { className: "end" }, button("Done", () => box.close(), "primary")));
+  } catch (error) { problem(error.message); }
+  event.target.disabled = false;
 }
 
 const ACTIONS = { add: "added", change: "changed", remove: "removed", revoke: "revoked", rotate: "made a new secret for", link: "made a sign-in link for", start: "signed in", end: "signed out", reconcile: "corrected the cost of" };
@@ -766,7 +783,8 @@ async function auditPage() {
     if (kind === "session") return ACTIONS[action];
     if (kind === "limits") return "changed the limits on the whole gateway";
     if (kind === "import") return `imported ${row.target}`;
-    return `${ACTIONS[action] || action} ${kind} ${row.target}`;
+    const what = { route: "model", pool: "group" }[kind] || kind;
+    return `${ACTIONS[action] || action} ${what} ${row.target}`;
   };
   return [
     top("Audit log"),
@@ -790,22 +808,32 @@ const current = () => {
   return PAGES[name] && (!PAGES[name][2] || PAGES[name][2]()) ? name : "overview";
 };
 let turn = 0;
+// Redraws part of the page, and keeps the focus on the same field, link or button.
+function redraw(part, content) {
+  const alike = (one) => [...part.querySelectorAll("a, button, input, select, summary")].filter((other) => other.tagName === one.tagName
+    && (one.name || one.textContent) === (other.name || other.textContent));
+  const held = part.contains(document.activeElement) ? document.activeElement : null;
+  const place = held && alike(held).indexOf(held);
+  part.replaceChildren(...content);
+  if (held) alike(held)[place]?.focus({ preventScroll: true });
+}
 async function show() {
   if (!me) return;
   const mine = ++turn, name = current();
-  $("#nav").replaceChildren(...Object.entries(PAGES).filter(([, page]) => !page[2] || page[2]()).map(([page, [title]]) =>
+  redraw($("#nav"), Object.entries(PAGES).filter(([, page]) => !page[2] || page[2]()).map(([page, [title]]) =>
     el("a", { href: "#/" + page, textContent: title, "aria-current": page === name ? "page" : undefined })));
   document.title = `${PAGES[name][0]} – RelayOrb`;
   try {
     data = await api("overview");
     const content = await PAGES[name][1]();
     if (mine !== turn) return;
-    const typing = $("#view").contains(document.activeElement) ? document.activeElement.name : null;
-    $("#view").replaceChildren(...content.flat().filter(Boolean));
-    if (typing) $(`#view [name="${typing}"]`)?.focus();
+    redraw($("#view"), content.flat().filter(Boolean));
+    $("#view").dataset.page = name;
     problem("");
   } catch (error) {
-    if (mine === turn && me) problem(error.message);
+    if (mine !== turn || !me) return;
+    if ($("#view").dataset.page !== name) $("#view").replaceChildren(text("h1", PAGES[name][0]));
+    problem(error.message);
   }
 }
 
@@ -862,6 +890,8 @@ $("#signin-key").addEventListener("submit", (event) => {
   open("That admin key isn't right.");
 });
 addEventListener("hashchange", () => {
+  // Someone opened a sign-in link in a tab that already showed the dashboard.
+  if (/^#(link|error)=/.test(location.hash)) return start();
   $("#app > header").classList.remove("open");
   $("#menu").setAttribute("aria-expanded", "false");
   $("#content").focus({ preventScroll: true });

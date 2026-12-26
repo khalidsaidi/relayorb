@@ -113,7 +113,8 @@ struct Rejection {
     id: String,
     caller: Caller,
     outcome: &'static str,
-    selection: Option<(String, RouteSettings)>,
+    /// The route, or just the name that was asked for.
+    selection: Option<(String, Option<RouteSettings>)>,
 }
 
 pub enum Admission {
@@ -768,14 +769,14 @@ impl Ledger {
         &self,
         caller: &Caller,
         outcome: &'static str,
-        selection: Option<(&str, &RouteSettings)>,
+        selection: Option<(&str, Option<&RouteSettings>)>,
     ) -> Result<String> {
         let id = Uuid::now_v7().to_string();
         self.send(Job::Reject(Box::new(Rejection {
             id: id.clone(),
             caller: caller.clone(),
             outcome,
-            selection: selection.map(|(name, route)| (name.to_owned(), route.clone())),
+            selection: selection.map(|(name, route)| (name.to_owned(), route.cloned())),
         })))?;
         Ok(id)
     }
@@ -1484,7 +1485,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
             now,
             caller,
             outcome,
-            Some((&claim.alias, &claim.route)),
+            Some((&claim.alias, Some(&claim.route))),
             accepted.then_some((claim.reserve, instance)),
             claim.retry_of.as_deref(),
         ));
@@ -1549,7 +1550,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
             rejection
                 .selection
                 .as_ref()
-                .map(|(alias, route)| (alias, route)),
+                .map(|(alias, route)| (alias, route.as_ref())),
             None,
             None,
         ));
@@ -1614,7 +1615,7 @@ fn row(
     now: i64,
     caller: &Caller,
     outcome: &str,
-    selection: Option<(&String, &RouteSettings)>,
+    selection: Option<(&String, Option<&RouteSettings>)>,
     held: Option<(i64, &str)>,
     retry_of: Option<&str>,
 ) -> Args {
@@ -1626,8 +1627,8 @@ fn row(
         caller.app.user.clone(),
         outcome,
         selection.map(|(alias, _)| alias),
-        selection.map(|(_, route)| route.provider.name()),
-        selection.map(|(_, route)| &route.model),
+        selection.and_then(|(_, route)| Some(route?.provider.name())),
+        selection.and_then(|(_, route)| Some(&route?.model)),
         held.map(|(reserve, _)| reserve),
         held.map(|(_, instance)| instance),
         retry_of,

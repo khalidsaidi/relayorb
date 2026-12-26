@@ -153,9 +153,12 @@ dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
   tr:last-child { border-bottom: 0; }
   td, td.num, td.act { border: 0; padding: 4px 0; display: flex; justify-content: space-between; gap: 16px; text-align: right; white-space: normal; }
   td::before { content: attr(data-label); color: var(--muted); text-align: left; flex: none; }
-  td.first, td.act { justify-content: flex-start; text-align: left; flex-wrap: wrap; }
+  td.first { display: block; text-align: left; }
+  td.act { padding-top: 10px; }
+  td.act > div { display: flex; flex-wrap: wrap; gap: 8px; }
+  td.none { display: none; }
   td.first::before, td.act::before, td:not([data-label])::before { content: none; }
-  td .gauge { flex: 1; max-width: 240px; }
+  td > div:has(> .gauge) { flex: 1; max-width: 240px; }
   button.plain { border-color: var(--line); min-height: 40px; padding: 6px 12px; }
 }
 @media (prefers-reduced-motion: no-preference) {
