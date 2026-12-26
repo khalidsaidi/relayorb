@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use super::{
     config::{digest, Api, App, CacheWrites, Config, Demand, Route, RouteSettings, Usage},
     http::Gateway,
-    ledger::{Admission, Claim, Ledger},
+    ledger::{Admission, Caller, Claim, Finish, Grant, Ledger},
     prices::List,
     provider,
 };
@@ -901,12 +901,13 @@ fn budgets_reset_with_the_calendar_and_restarts_release_holds() {
         monthly_budget_micros: Some(150),
         ..App::default()
     };
-    let admit = |reserve| ledger.admit("a", &app, &claim(route, reserve)).unwrap();
-    let Admission::Accepted(id) = admit(100) else {
+    let admit = |reserve| admit(&ledger, "a", &app, claim(route, reserve));
+    let Admission::Accepted(grant) = admit(100) else {
         panic!("a fresh budget should admit")
     };
-    assert!(matches!(admit(1), Admission::OverBudget(_, "daily")));
-    ledger.finish(&id, "completed", None, Some(90)).unwrap();
+    assert!(matches!(admit(1), Admission::OverBudget(_, whose) if whose.contains("daily")));
+    ledger.finish(completed(&grant, 90)).unwrap();
+    assert_eq!(ledger.totals("a").unwrap().spent_micros, 90);
 
     // Move that spending to an earlier month.
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -1041,6 +1042,30 @@ async fn responses_and_embeddings_settle_and_refuse_unpriced_work() {
     let body = json!({"input":"hi","previous_response_id":"r"});
     let prepared = provider::prepare_for(Api::Responses, body, &route).unwrap();
     assert_eq!(prepared.demand.input_tokens, 1_000_000);
+}
+
+/// Asks for a reservation from outside an async runtime.
+fn admit(ledger: &Ledger, name: &str, app: &App, claim: Claim) -> Admission {
+    let caller = Caller {
+        name: name.to_owned(),
+        app: app.clone(),
+        stored: false,
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(ledger.admit(&caller, claim))
+        .unwrap()
+}
+
+fn completed(grant: &Grant, cost: i64) -> Finish {
+    Finish {
+        id: grant.id.clone(),
+        outcome: "completed",
+        usage: None,
+        cost,
+        counts_for: grant.counts_for.clone(),
+    }
 }
 
 fn claim(route: &Route, reserve: i64) -> Claim {
@@ -1393,20 +1418,17 @@ fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
             "daily_budget_micros":daily,"monthly_budget_micros":500}))
         .unwrap()
     };
-    let admit = |daily, reserve| {
-        ledger
-            .admit("app", &app(daily), &claim(route, reserve))
-            .unwrap()
-    };
-    let Admission::Accepted(id) = admit(400, 100) else {
+    let admit = |daily, reserve| admit(&ledger, "app", &app(daily), claim(route, reserve));
+    let Admission::Accepted(grant) = admit(400, 100) else {
         panic!("fits")
     };
-    ledger.finish(&id, "completed", None, Some(100)).unwrap();
+    ledger.finish(completed(&grant, 100)).unwrap();
     // The daily budget is now below what was spent.
     assert!(matches!(admit(50, 0), Admission::Accepted(_)));
-    let Admission::OverBudget(id, "daily") = admit(50, 1) else {
+    let Admission::OverBudget(id, whose) = admit(50, 1) else {
         panic!("over the daily budget")
     };
+    assert_eq!(whose, "This app's remaining daily budget");
     let receipt = Ledger::admission_receipt(&path, None, Some(&id)).unwrap();
     let receipt: Value = serde_json::from_str(&receipt).unwrap();
     assert_eq!(receipt["period"], "daily");

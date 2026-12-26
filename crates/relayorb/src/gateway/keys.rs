@@ -1,12 +1,12 @@
 //! Keys created while the gateway runs. The ledger keeps only their digests.
 
 use anyhow::{ensure, Result};
-use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
     config::{digest, App},
+    db::args,
     ledger::Ledger,
 };
 use crate::store::now_ms;
@@ -40,79 +40,67 @@ impl Ledger {
             "a key name needs 1 to 64 letters, digits, dots, dashes or underscores"
         );
         let key = generate();
-        let added = self.connection().execute(
-            "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms)
-             VALUES (?1,?2,?3,?4,?5) ON CONFLICT (name) DO NOTHING",
-            params![
-                name,
-                digest(&key),
-                serde_json::to_string(app)?,
-                now_ms(),
-                expires_ms
-            ],
-        )?;
+        let args = args![
+            name,
+            &digest(&key),
+            serde_json::to_string(app)?,
+            now_ms(),
+            expires_ms
+        ];
+        let added = self.write(|db| {
+            db.execute(
+                "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms)
+                 VALUES (?1,?2,?3,?4,?5) ON CONFLICT (name) DO NOTHING",
+                args,
+            )
+        })?;
         // Names stay taken after revocation, so a new key can't inherit old spending.
         ensure!(added == 1, "the key name {name} was already used");
         Ok(key)
     }
 
     pub fn update_key(&self, name: &str, app: &App) -> Result<()> {
-        let changed = self.connection().execute(
-            "UPDATE gateway_keys SET settings=?2 WHERE name=?1 AND revoked_ms IS NULL",
-            params![name, serde_json::to_string(app)?],
-        )?;
+        let args = args![name, serde_json::to_string(app)?];
+        let changed = self.write(|db| {
+            db.execute(
+                "UPDATE gateway_keys SET settings=?2 WHERE name=?1 AND revoked_ms IS NULL",
+                args,
+            )
+        })?;
         ensure!(changed == 1, "no active key named {name}");
         Ok(())
     }
 
     pub fn revoke_key(&self, name: &str) -> Result<()> {
-        let changed = self.connection().execute(
-            "UPDATE gateway_keys SET revoked_ms=?2 WHERE name=?1 AND revoked_ms IS NULL",
-            params![name, now_ms()],
-        )?;
+        let args = args![name, now_ms()];
+        let changed = self.write(|db| {
+            db.execute(
+                "UPDATE gateway_keys SET revoked_ms=?2 WHERE name=?1 AND revoked_ms IS NULL",
+                args,
+            )
+        })?;
         ensure!(changed == 1, "no active key named {name}");
         Ok(())
     }
 
     pub fn keys(&self) -> Result<Vec<KeyRecord>> {
-        let conn = self.connection();
-        let mut statement = conn.prepare(
-            "SELECT name, settings, created_ms, expires_ms, revoked_ms
-             FROM gateway_keys ORDER BY created_ms, name",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(1)?,
-                KeyRecord {
+        self.read(|db| {
+            db.query(
+                "SELECT name, settings, created_ms, expires_ms, revoked_ms
+                 FROM gateway_keys ORDER BY created_ms, name",
+                args![],
+            )?
+            .iter()
+            .map(|row| {
+                Ok(KeyRecord {
                     name: row.get(0)?,
-                    settings: App::default(),
+                    settings: serde_json::from_str(&row.get::<String>(1)?)?,
                     created_ms: row.get(2)?,
                     expires_ms: row.get(3)?,
                     revoked_ms: row.get(4)?,
-                },
-            ))
-        })?;
-        rows.map(|row| {
-            let (settings, mut record) = row?;
-            record.settings = serde_json::from_str(&settings)?;
-            Ok(record)
+                })
+            })
+            .collect()
         })
-        .collect()
-    }
-
-    /// Looks up an active key by the digest of what the client sent.
-    pub fn authenticate(&self, digest: &[u8; 32]) -> Result<Option<(String, App)>> {
-        let found: Option<(String, String)> = self
-            .connection()
-            .query_row(
-                "SELECT name, settings FROM gateway_keys WHERE digest=?1 AND revoked_ms IS NULL
-                 AND (expires_ms IS NULL OR expires_ms > ?2)",
-                params![digest, now_ms()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        found
-            .map(|(name, settings)| Ok((name, serde_json::from_str(&settings)?)))
-            .transpose()
     }
 }

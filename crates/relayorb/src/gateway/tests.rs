@@ -389,6 +389,8 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .await
         .unwrap()
         .contains("provider rejected"));
+    // Diagnosis reads the file, which gets the settlement a moment after the client's answer.
+    ledger.flush(Duration::from_secs(5)).unwrap();
     let (latest, holds) = Ledger::diagnose(&path, Some("client")).unwrap();
     let latest = latest.unwrap();
     assert_eq!(latest.outcome, "provider_rejected");

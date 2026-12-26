@@ -53,7 +53,7 @@ impl AppSummary {
     fn new(ledger: &Ledger, app: String, source: &'static str, settings: App) -> Result<Self> {
         let totals: Totals = ledger.totals(&app)?;
         let remaining = totals
-            .budgets(&settings)
+            .budgets(&settings.limits())
             .map(|(_, budget, spent)| {
                 budget
                     .saturating_sub(spent)

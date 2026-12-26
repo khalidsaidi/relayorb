@@ -24,8 +24,8 @@ use super::{
     cache,
     cloud::{AwsKeys, EventStream, GoogleTokens},
     config::{self, Api, Config, Demand, Provider, Route, RouteSettings, Usage, Wire},
-    http::{database, error, internal, Gateway},
-    ledger::Ledger,
+    http::{error, internal, Gateway},
+    ledger::{Finish, Grant, Ledger},
     provider::{self, Estimate, Step},
 };
 
@@ -137,7 +137,7 @@ impl CacheSlot {
 #[derive(Clone)]
 pub struct Charge {
     ledger: Ledger,
-    id: String,
+    grant: Grant,
     route: Route,
     reserve: i64,
     demand: Demand,
@@ -145,10 +145,10 @@ pub struct Charge {
 }
 
 impl Charge {
-    pub fn new(ledger: Ledger, id: String, route: Route, reserve: i64, demand: Demand) -> Self {
+    pub fn new(ledger: Ledger, grant: Grant, route: Route, reserve: i64, demand: Demand) -> Self {
         Self {
             ledger,
-            id,
+            grant,
             route,
             reserve,
             demand,
@@ -157,7 +157,7 @@ impl Charge {
     }
 
     /// Records the reported usage, or a high estimate when the provider reported none.
-    async fn settle(
+    fn settle(
         &self,
         outcome: &'static str,
         usage: Option<Usage>,
@@ -177,8 +177,17 @@ impl Charge {
                 (outcome, usage, cost)
             }
         };
-        let (ledger, id) = (self.ledger.clone(), self.id.clone());
-        database(move || ledger.finish(&id, outcome, usage, Some(cost))).await
+        self.finish(outcome, usage, cost)
+    }
+
+    fn finish(&self, outcome: &'static str, usage: Option<Usage>, cost: i64) -> Result<()> {
+        self.ledger.finish(Finish {
+            id: self.grant.id.clone(),
+            outcome,
+            usage,
+            cost,
+            counts_for: self.grant.counts_for.clone(),
+        })
     }
 
     fn estimate(&self, seen: Estimate) -> (Option<Usage>, i64) {
@@ -198,12 +207,11 @@ impl Charge {
         (None, cost.unwrap_or(self.reserve).min(self.reserve))
     }
 
-    async fn not_charged(&self, outcome: &'static str) -> Result<()> {
-        let (ledger, id) = (self.ledger.clone(), self.id.clone());
-        database(move || ledger.finish(&id, outcome, None, Some(0))).await
+    fn not_charged(&self, outcome: &'static str) -> Result<()> {
+        self.finish(outcome, None, 0)
     }
 
-    async fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {
+    fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {
         let field = match self.route.provider {
             Provider::Anthropic => "request-id",
             Provider::Bedrock => "x-amzn-requestid",
@@ -219,13 +227,8 @@ impl Charge {
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
             })
             .map(str::to_owned);
-        let charge = self.clone();
-        database(move || {
-            charge
-                .ledger
-                .note_provider(&charge.id, status.as_u16(), upstream_id.as_deref())
-        })
-        .await
+        self.ledger
+            .note_provider(&self.grant.id, status.as_u16(), upstream_id)
     }
 }
 
@@ -427,17 +430,13 @@ pub async fn attempt(
             // A request that already ran out of time would only run out, and be charged, again.
             let same_route = !matches!(failure, SendError::Lost { timed_out: true });
             let (settled, message) = match failure {
-                SendError::NotSent(message) => {
-                    (charge.not_charged("upstream_error").await, message)
-                }
+                SendError::NotSent(message) => (charge.not_charged("upstream_error"), message),
                 SendError::Lost { .. } => (
-                    charge
-                        .settle(
-                            "interrupted",
-                            None,
-                            Estimate::hidden(&charge.route, started, prepared.demand),
-                        )
-                        .await,
+                    charge.settle(
+                        "interrupted",
+                        None,
+                        Estimate::hidden(&charge.route, started, prepared.demand),
+                    ),
                     "RelayOrb lost the connection to the model provider.",
                 ),
             };
@@ -451,7 +450,7 @@ pub async fn attempt(
         }
     };
     let status = response.status();
-    if charge.annotate(status, response.headers()).await.is_err() {
+    if charge.annotate(status, response.headers()).is_err() {
         return internal(api).into();
     }
     let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
@@ -478,13 +477,11 @@ pub async fn attempt(
     let bytes = match response.bytes().await {
         Ok(bytes) => bytes,
         Err(_) => {
-            let settled = charge
-                .settle(
-                    "interrupted",
-                    None,
-                    Estimate::hidden(&charge.route, started, prepared.demand),
-                )
-                .await;
+            let settled = charge.settle(
+                "interrupted",
+                None,
+                Estimate::hidden(&charge.route, started, prepared.demand),
+            );
             if settled.is_err() {
                 return internal(api).into();
             }
@@ -525,32 +522,28 @@ pub async fn attempt(
     let settlement = if status.is_success() {
         let mut estimate = Estimate::hidden(&charge.route, started, prepared.demand);
         estimate.output_tokens = estimate.output_tokens.max(bytes.len() as u64);
-        charge.settle("completed", usage, estimate).await
+        charge.settle("completed", usage, estimate)
     } else if usage.is_some() {
-        charge
-            .settle(
-                "provider_error",
-                usage,
-                Estimate::hidden(&charge.route, started, prepared.demand),
-            )
-            .await
+        charge.settle(
+            "provider_error",
+            usage,
+            Estimate::hidden(&charge.route, started, prepared.demand),
+        )
     } else if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT
         || status.as_u16() == 529
     {
         // The provider refused the request before running the model.
-        charge.not_charged("provider_rejected").await
+        charge.not_charged("provider_rejected")
     } else if json.is_some() && status != StatusCode::GATEWAY_TIMEOUT {
         // The provider's own error reply, with no usage to bill.
-        charge.not_charged("provider_error").await
+        charge.not_charged("provider_error")
     } else {
         // A timeout, or a proxy's error page: the model may have run.
-        charge
-            .settle(
-                "interrupted",
-                None,
-                Estimate::hidden(&charge.route, started, prepared.demand),
-            )
-            .await
+        charge.settle(
+            "interrupted",
+            None,
+            Estimate::hidden(&charge.route, started, prepared.demand),
+        )
     };
     if settlement.is_err() {
         return internal(api).into();
@@ -712,9 +705,11 @@ fn stream(
                 Ok(Step::Data(events)) => {
                     for event in events {
                         if send.send(Ok(emit(event))).await.is_err() {
-                            let _ = charge
-                                .settle("interrupted", codec.usage(), codec.estimate(&charge.route))
-                                .await;
+                            let _ = charge.settle(
+                                "interrupted",
+                                codec.usage(),
+                                codec.estimate(&charge.route),
+                            );
                             return;
                         }
                     }
@@ -722,7 +717,6 @@ fn stream(
                 Ok(Step::Done(events)) => {
                     if charge
                         .settle("completed", codec.usage(), codec.estimate(&charge.route))
-                        .await
                         .is_err()
                     {
                         let _ = send
@@ -747,13 +741,11 @@ fn stream(
                     return;
                 }
                 Ok(Step::UpstreamError(event)) => {
-                    let _ = charge
-                        .settle(
-                            "provider_error",
-                            codec.usage(),
-                            codec.estimate(&charge.route),
-                        )
-                        .await;
+                    let _ = charge.settle(
+                        "provider_error",
+                        codec.usage(),
+                        codec.estimate(&charge.route),
+                    );
                     let _ = send
                         .send(Ok(Event::default()
                             .event(if named { name.as_str() } else { "error" })
@@ -764,9 +756,7 @@ fn stream(
                 Err(_) => break,
             }
         }
-        let _ = charge
-            .settle("interrupted", codec.usage(), codec.estimate(&charge.route))
-            .await;
+        let _ = charge.settle("interrupted", codec.usage(), codec.estimate(&charge.route));
         let _ = send
             .send(Err(io::Error::other("upstream stream interrupted")))
             .await;

@@ -1,0 +1,24 @@
+# LiteLLM's own advice for one machine: https://docs.litellm.ai/docs/proxy/prod
+model_list:
+  - model_name: bench
+    litellm_params:
+      model: openai/bench
+      api_base: http://provider:9000/v1
+      api_key: none
+      input_cost_per_token: 0.000001
+      output_cost_per_token: 0.000004
+    model_info:
+      max_input_tokens: 100000
+      max_output_tokens: 32000
+
+general_settings:
+  proxy_batch_write_at: 60
+  database_connection_pool_limit: 10
+  disable_error_logs: true
+  coordination_redis:
+    host: os.environ/REDIS_HOST
+    port: os.environ/REDIS_PORT
+
+litellm_settings:
+  request_timeout: 600
+  json_logs: true

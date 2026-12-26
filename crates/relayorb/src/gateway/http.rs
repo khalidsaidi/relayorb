@@ -22,8 +22,8 @@ use super::{
     admin,
     balance::Cooldowns,
     cache::{self, Cache},
-    config::{self, Api, App, Config, Provider, RouteSettings},
-    ledger::{Admission, Claim, Ledger},
+    config::{self, Api, Config, Provider, RouteSettings},
+    ledger::{Admission, Caller, Claim, Finish, Ledger},
     prices::{self, Priced},
     provider,
     upstream::{self, CacheSlot, Charge, Credentials},
@@ -206,7 +206,7 @@ impl Gateway {
     }
 
     /// Finds the app that a request's key belongs to.
-    async fn app(&self, headers: &HeaderMap) -> Result<Option<(String, App)>> {
+    async fn app(&self, headers: &HeaderMap) -> Result<Option<Caller>> {
         let Some(actual) = sent_key(headers) else {
             return Ok(None);
         };
@@ -215,7 +215,14 @@ impl Gateway {
             .iter()
             .find(|(_, key)| config::matches_key(key, &actual))
         {
-            return Ok(Some((name.clone(), self.config.apps[name].clone())));
+            return Ok(Some(Caller {
+                name: name.clone(),
+                app: self.config.apps[name].clone(),
+                stored: false,
+            }));
+        }
+        if let Some(caller) = self.ledger.known_key(&actual) {
+            return Ok(Some(caller));
         }
         let ledger = self.ledger.clone();
         database(move || ledger.authenticate(&actual)).await
@@ -238,7 +245,7 @@ const MAX_COOLDOWN: Duration = Duration::from_secs(600);
 
 async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
     let app = match state.app(&headers).await {
-        Ok(Some((_, app))) => app,
+        Ok(Some(caller)) => caller.app,
         Ok(None) => return unauthorized(Api::Chat),
         Err(_) => return internal(Api::Chat),
     };
@@ -303,7 +310,7 @@ async fn count_tokens(
 ) -> Response {
     let api = Api::Messages;
     let app = match state.app(&headers).await {
-        Ok(Some((_, app))) => app,
+        Ok(Some(caller)) => caller.app,
         Ok(None) => return unauthorized(api),
         Err(_) => return internal(api),
     };
@@ -362,8 +369,8 @@ async fn run_request(
     api: Api,
     mut client: oneshot::Sender<()>,
 ) -> Response {
-    let (app_name, app) = match state.app(&headers).await {
-        Ok(Some(app)) => app,
+    let caller = match state.app(&headers).await {
+        Ok(Some(caller)) => caller,
         Ok(None) => return unauthorized(api),
         Err(_) => return internal(api),
     };
@@ -371,43 +378,40 @@ async fn run_request(
         return reject(
             &state.ledger,
             api,
-            &app_name,
+            &caller,
             None,
             StatusCode::BAD_REQUEST,
             "invalid_json",
             "Expected a JSON request body.",
-        )
-        .await;
+        );
     };
     let Some(model) = value["model"].as_str().filter(|name| !name.is_empty()) else {
         return reject(
             &state.ledger,
             api,
-            &app_name,
+            &caller,
             None,
             StatusCode::BAD_REQUEST,
             "missing_model",
             "Choose a model or route in the model field.",
-        )
-        .await;
+        );
     };
-    let Some(target) = state.config.target(&app, model) else {
+    let Some(target) = state.config.target(&caller.app, model) else {
         return reject(
             &state.ledger,
             api,
-            &app_name,
+            &caller,
             None,
             StatusCode::FORBIDDEN,
             "route_denied",
             "This app cannot use that model or route.",
-        )
-        .await;
+        );
     };
 
-    let cache_slot = cache_slot(&app_name, &app, api, &headers, &value);
+    let cache_slot = cache_slot(&caller, api, &headers, &value);
     if let Some(slot) = &cache_slot {
         if let Some(entry) = state.cache.get(&slot.key) {
-            return serve_cached(&state, api, &app_name, &app, entry).await;
+            return serve_cached(&state, api, &caller, entry).await;
         }
     }
 
@@ -481,9 +485,8 @@ async fn run_request(
                 reserve,
                 record_shortfall: last_chance && failure.is_none(),
             };
-            let admission = admit(&state.ledger, &app_name, &app, claim).await;
-            let id = match admission {
-                Ok(Admission::Accepted(id)) => id,
+            let grant = match admit(&state.ledger, &caller, claim).await {
+                Ok(Admission::Accepted(grant)) => grant,
                 // A cheaper fallback may still fit, so keep the provider's error and move on.
                 Ok(Admission::OverBudget(..)) if failure.is_some() => break,
                 Ok(Admission::OverBudget(..)) if !last_chance => {
@@ -495,10 +498,11 @@ async fn run_request(
                 Ok(limited) => return denial(api, limited),
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
+            let id = grant.id.clone();
             first_id.get_or_insert_with(|| id.clone());
             let charge = Charge::new(
                 state.ledger.clone(),
-                id.clone(),
+                grant,
                 route.clone(),
                 reserve,
                 prepared.demand,
@@ -530,47 +534,39 @@ async fn run_request(
     }
     match (failure, refusal) {
         (Some(failed), _) => failed,
-        (None, Some((alias, route, code, message))) => {
-            reject(
-                &state.ledger,
-                api,
-                &app_name,
-                Some((alias, route)),
-                StatusCode::BAD_REQUEST,
-                code,
-                &message,
-            )
-            .await
-        }
+        (None, Some((alias, route, code, message))) => reject(
+            &state.ledger,
+            api,
+            &caller,
+            Some((alias, route)),
+            StatusCode::BAD_REQUEST,
+            code,
+            &message,
+        ),
         (None, None) => internal(api),
     }
 }
 
-async fn admit(ledger: &Ledger, app_name: &str, app: &App, claim: Claim) -> Result<Admission> {
-    let (ledger, app_name, app) = (ledger.clone(), app_name.to_owned(), app.clone());
-    database(move || ledger.admit(&app_name, &app, &claim)).await
+async fn admit(ledger: &Ledger, caller: &Caller, claim: Claim) -> Result<Admission> {
+    ledger.admit(caller, claim).await.inspect_err(|err| {
+        eprintln!("relayorb gateway: {err:#}");
+    })
 }
 
 fn denial(api: Api, admission: Admission) -> Response {
     match admission {
-        Admission::OverBudget(id, period) => with_request_id(
+        Admission::Revoked | Admission::Accepted(_) => unauthorized(api),
+        Admission::OverBudget(id, whose) => with_request_id(
             error(
                 api,
                 StatusCode::PAYMENT_REQUIRED,
                 "over_budget",
-                &format!(
-                    "This app's remaining {period} budget cannot cover the request and its outstanding reservations."
-                ),
+                &format!("{whose} cannot cover the request and its outstanding reservations."),
             ),
             &id,
         ),
-        Admission::RateLimited(id) | Admission::Accepted(id) => {
-            let mut response = error(
-                api,
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "This app has reached its requests-per-minute limit.",
-            );
+        Admission::RateLimited(id, message) => {
+            let mut response = error(api, StatusCode::TOO_MANY_REQUESTS, "rate_limited", &message);
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
@@ -581,8 +577,7 @@ fn denial(api: Api, admission: Admission) -> Response {
 
 /// Decides whether a request may be answered from memory and remembered there.
 fn cache_slot(
-    app_name: &str,
-    app: &App,
+    Caller { name, app, .. }: &Caller,
     api: Api,
     headers: &HeaderMap,
     value: &Value,
@@ -602,20 +597,14 @@ fn cache_slot(
         .collect::<Vec<_>>()
         .join(",");
     Some(CacheSlot {
-        key: cache::key(app_name, api, &beta, value),
+        key: cache::key(name, api, &beta, value),
         ttl: Duration::from_secs(app.cache_ttl_seconds.into()),
         route: String::new(),
     })
 }
 
 /// Answers from memory. The request still counts toward the rate limit, and costs nothing.
-async fn serve_cached(
-    state: &Gateway,
-    api: Api,
-    app_name: &str,
-    app: &App,
-    entry: cache::Entry,
-) -> Response {
+async fn serve_cached(state: &Gateway, api: Api, caller: &Caller, entry: cache::Entry) -> Response {
     let Some(route) = state.config.routes.get(&entry.route) else {
         return internal(api);
     };
@@ -626,16 +615,19 @@ async fn serve_cached(
         reserve: 0,
         record_shortfall: true,
     };
-    let id = match admit(&state.ledger, app_name, app, claim).await {
-        Ok(Admission::Accepted(id)) => id,
+    let id = match admit(&state.ledger, caller, claim).await {
+        Ok(Admission::Accepted(grant)) => grant.id,
         Ok(denied) => return denial(api, denied),
         Err(_) => return internal(api),
     };
-    let (ledger, settled) = (state.ledger.clone(), id.clone());
-    if database(move || ledger.finish(&settled, "cached", None, Some(0)))
-        .await
-        .is_err()
-    {
+    let finish = Finish {
+        id: id.clone(),
+        outcome: "cached",
+        usage: None,
+        cost: 0,
+        counts_for: Vec::new(),
+    };
+    if state.ledger.finish(finish).is_err() {
         return internal(api);
     }
     let mut response = Response::new(Body::from(entry.body));
@@ -692,30 +684,16 @@ pub(super) fn internal(api: Api) -> Response {
     )
 }
 
-async fn reject(
+fn reject(
     ledger: &Ledger,
     api: Api,
-    app: &str,
+    caller: &Caller,
     selection: Option<(&str, &RouteSettings)>,
     status: StatusCode,
     code: &'static str,
     message: &str,
 ) -> Response {
-    let ledger = ledger.clone();
-    let app = app.to_owned();
-    let selection = selection.map(|(name, route)| (name.to_owned(), route.clone()));
-    if database(move || {
-        ledger.reject(
-            &app,
-            code,
-            selection
-                .as_ref()
-                .map(|(name, route)| (name.as_str(), route)),
-        )
-    })
-    .await
-    .is_err()
-    {
+    if ledger.reject(caller, code, selection).is_err() {
         return internal(api);
     }
     error(api, status, code, message)

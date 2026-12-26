@@ -94,9 +94,23 @@ pub struct App {
     /// Budget for each UTC day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_budget_micros: Option<i64>,
+    /// Budget for each week, from Monday in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly_budget_micros: Option<i64>,
     /// Budget for each UTC calendar month.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_budget_micros: Option<i64>,
+    /// Refuses requests once those that finished in the last 60 seconds used this many tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_minute: Option<u64>,
+    /// Requests that may run at the same time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_requests: Option<u32>,
+    /// The team and the user whose limits this key's requests must also fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     /// Serves repeated identical requests from memory for this long. Zero turns it off.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cache_ttl_seconds: u32,
@@ -533,7 +547,68 @@ pub struct Usage {
     pub web_searches: u64,
 }
 
+/// What a key, a user, a team or the whole gateway may use. Unset means unlimited.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Limits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_micros: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_budget_micros: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weekly_budget_micros: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monthly_budget_micros: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requests_per_minute: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_per_minute: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel_requests: Option<u32>,
+}
+
+impl Limits {
+    pub fn budgets(&self) -> [Option<i64>; 4] {
+        [
+            self.budget_micros,
+            self.daily_budget_micros,
+            self.weekly_budget_micros,
+            self.monthly_budget_micros,
+        ]
+    }
+
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+
+    /// Zero would refuse everything, which is what revoking is for.
+    pub fn are_valid(&self) -> bool {
+        self.budgets().iter().flatten().all(|budget| *budget > 0)
+            && self.requests_per_minute != Some(0)
+            && self.tokens_per_minute != Some(0)
+            && self.parallel_requests != Some(0)
+    }
+}
+
+impl App {
+    pub fn limits(&self) -> Limits {
+        Limits {
+            budget_micros: self.budget_micros,
+            daily_budget_micros: self.daily_budget_micros,
+            weekly_budget_micros: self.weekly_budget_micros,
+            monthly_budget_micros: self.monthly_budget_micros,
+            requests_per_minute: Some(self.requests_per_minute),
+            tokens_per_minute: self.tokens_per_minute,
+            parallel_requests: self.parallel_requests,
+        }
+    }
+}
+
 impl Usage {
+    pub fn total_tokens(self) -> u64 {
+        self.total_input().saturating_add(self.output)
+    }
+
     pub fn total_input(&self) -> u64 {
         self.input
             .saturating_add(self.cache_read)
@@ -1059,14 +1134,9 @@ impl Config {
 
     /// Checks the limits and routes of an app from the config file or a key made at runtime.
     pub fn validate_app(&self, name: &str, app: &App) -> Result<()> {
-        let budgets = [
-            app.budget_micros,
-            app.daily_budget_micros,
-            app.monthly_budget_micros,
-        ];
+        let limits = app.limits();
         ensure!(
-            app.requests_per_minute > 0
-                && budgets.iter().flatten().all(|budget| *budget > 0)
+            limits.are_valid()
                 && !app.allowed_routes.is_empty()
                 && app.allowed_routes.iter().all(|route| {
                     self.routes.contains_key(route) || self.pools.contains_key(route)
@@ -1074,8 +1144,8 @@ impl Config {
             "app {name} has invalid limits or unknown allowed routes"
         );
         ensure!(
-            budgets.iter().any(Option::is_some),
-            "app {name} needs a lifetime, daily or monthly budget"
+            limits.budgets().iter().any(Option::is_some),
+            "app {name} needs a lifetime, daily, weekly or monthly budget"
         );
         ensure!(
             app.cache_ttl_seconds <= 86_400,

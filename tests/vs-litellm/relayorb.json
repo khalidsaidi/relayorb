@@ -1,0 +1,15 @@
+{
+  "listen": "0.0.0.0:8787",
+  "allow_remote": true,
+  "price_updates": false,
+  "routes": {
+    "bench": {
+      "provider": "openai",
+      "base_url": "http://provider:9000/v1",
+      "model": "bench",
+      "context_tokens": 100000,
+      "max_output_tokens": 32000,
+      "prices": { "input_micros_per_million": 1000000, "output_micros_per_million": 4000000 }
+    }
+  }
+}

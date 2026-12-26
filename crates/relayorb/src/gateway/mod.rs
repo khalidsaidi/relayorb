@@ -5,6 +5,7 @@ mod balance;
 mod cache;
 mod cloud;
 mod config;
+mod db;
 mod http;
 mod keys;
 mod ledger;
@@ -321,13 +322,20 @@ async fn serve(
     ready: impl FnOnce(&Config, &Ledger, SocketAddr) -> Result<()>,
 ) -> Result<()> {
     let ledger = Ledger::open(db)?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(db.with_extension("gateway.lock"))?;
-    lock.try_lock()
-        .context("another gateway is serving this ledger")?;
+    // PostgreSQL serves several gateways at once, a file only one.
+    let lock = (!ledger.is_shared())
+        .then(|| {
+            fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(db.with_extension("gateway.lock"))
+        })
+        .transpose()?;
+    if let Some(lock) = &lock {
+        lock.try_lock()
+            .context("another gateway is serving this ledger")?;
+    }
     // A model newer than this binary may be on the published list already. The other routes don't
     // wait long for it: the first pass of `keep_prices_current` tries again.
     if Priced::load(&config, &ledger)?.unpriced().next().is_some() && prices::due(&config, &ledger)?
@@ -376,7 +384,7 @@ async fn serve(
     axum::serve(listener, http::Gateway::shared_router(server))
         .with_graceful_shutdown(stop_signal())
         .await?;
-    Ok(())
+    ledger.flush(std::time::Duration::from_secs(20))
 }
 
 fn first_key(config: &Config, ledger: &Ledger, daily: i64, address: SocketAddr) -> Result<()> {
@@ -455,7 +463,7 @@ fn change_keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
                     key.settings.requests_per_minute,
                     key.settings.allowed_routes.join(",")
                 );
-                for (period, budget, spent) in totals.budgets(&key.settings) {
+                for (period, budget, spent) in totals.budgets(&key.settings.limits()) {
                     println!("  {period}  {} of {}", usd(spent), usd(budget));
                 }
             }
