@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use super::{
     config::{digest, Api, Config, Prices, Route, RouteSettings, Usage},
     http::Gateway,
-    ledger::Ledger,
+    ledger::{test_path, Ledger},
     prices::{self, List},
     provider,
 };
@@ -348,7 +348,7 @@ fn announced_prices_start_on_their_day() {
 #[tokio::test]
 async fn a_refresh_replaces_prices_and_reveals_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(published(|list| {
         scale(list, "input_micros_per_million", 1.5);
         let new = entry(list).clone();
@@ -399,7 +399,7 @@ async fn a_refresh_replaces_prices_and_reveals_nothing() {
 #[tokio::test]
 async fn a_bad_refresh_keeps_the_last_good_list() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let good = published(|list| scale(list, "input_micros_per_million", 1.5));
     let server = ListServer::start(good.clone()).await;
     let config = config(dir.path(), &server.url, |_| {});
@@ -584,7 +584,7 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
 #[tokio::test]
 async fn a_person_can_accept_a_large_change_but_not_a_broken_list() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(published(|list| {
         scale(list, "output_micros_per_million", 10.0)
     }))
@@ -667,7 +667,7 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
         })
     };
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(priced_at(500_000)).await;
     const BUDGET: i64 = 1_000_000;
     let config = config(dir.path(), &server.url, |config| {
@@ -750,7 +750,7 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
 #[tokio::test]
 async fn an_unknown_model_is_refused_and_its_pool_goes_on() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let upstream = serve(Router::new().route(
         "/",
         any(|| async {
@@ -832,7 +832,7 @@ fn configs_and_ledgers_from_before_the_list_keep_working() {
 #[test]
 fn refreshes_can_be_turned_off() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let on = config(dir.path(), "https://example.com/v1.json", |_| {});
     assert!(prices::due(&on, &ledger).unwrap());
     let off = config(dir.path(), "https://example.com/v1.json", |config| {
@@ -846,7 +846,7 @@ fn refreshes_can_be_turned_off() {
 #[tokio::test]
 async fn models_that_leave_and_accepted_announcements_dont_block_later_refreshes() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let without = |share: usize, skip: usize| {
         published(|list| {
             let models = list["providers"]["openrouter"]["models"]
@@ -882,7 +882,7 @@ async fn models_that_leave_and_accepted_announcements_dont_block_later_refreshes
 #[tokio::test]
 async fn a_list_from_a_later_version_is_replaced() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     ledger
         .save_prices(r#"{"format":2}"#, "2098-01-01T00:00:00Z", None)
         .unwrap();
@@ -911,7 +911,7 @@ async fn a_list_from_a_later_version_is_replaced() {
 #[test]
 fn an_upgrade_brings_its_newer_prices() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     // Published after this binary's list was made, but with prices from before it.
     let old = published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
@@ -929,7 +929,7 @@ fn an_upgrade_brings_its_newer_prices() {
 #[test]
 fn an_upgrade_does_not_accept_a_large_change() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     // The saved list still has ten times the price of the list in this binary.
     let old = published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
@@ -949,7 +949,7 @@ fn an_upgrade_does_not_accept_a_large_change() {
 #[test]
 fn an_upgrade_cannot_turn_off_a_route() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let context = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
     let old = published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
@@ -972,7 +972,7 @@ fn an_upgrade_cannot_turn_off_a_route() {
 #[tokio::test]
 async fn accepting_an_upgraded_price_works_while_the_site_has_an_older_list() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let older = published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
         scale(list, "input_micros_per_million", 10.0);
@@ -1004,7 +1004,7 @@ async fn accepting_an_upgraded_price_works_while_the_site_has_an_older_list() {
 #[tokio::test]
 async fn an_older_list_online_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(published(|list| {
         list["revised"] = json!("2020-01-01T00:00:00Z");
         for provider in list["providers"].as_object_mut().unwrap().values_mut() {
@@ -1029,7 +1029,7 @@ async fn an_older_list_online_changes_nothing() {
 #[tokio::test]
 async fn a_running_route_that_no_longer_works_still_gets_new_prices() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let models = shipped()["providers"]["anthropic"]["models"].clone();
     let (id, model) = models.as_object().unwrap().iter().next().unwrap();
     let was = model["prices"]["input_micros_per_million"]
@@ -1183,7 +1183,7 @@ fn fields_that_change_the_price_are_refused() {
 #[test]
 fn accepting_changes_does_not_accept_a_truncated_list() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let short = published(|list| {
         let providers = list["providers"].as_object_mut().unwrap();
         providers.remove("openrouter");
@@ -1223,7 +1223,7 @@ fn openrouter_may_not_pick_a_dearer_host() {
 #[tokio::test]
 async fn accepting_takes_only_what_a_person_was_told_about() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(published(|list| {
         for provider in ["groq", "openai"] {
             let models = list["providers"][provider]["models"]
@@ -1272,7 +1272,7 @@ fn media_inside_a_document_is_checked_too() {
 #[tokio::test]
 async fn a_refresh_cannot_turn_off_a_route() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let limit = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
     let server = ListServer::start(published(|list| {
         entry(list)["context_tokens"] = json!(limit / 2);
@@ -1353,7 +1353,7 @@ fn a_small_context_window_leaves_room_for_the_prompt() {
 #[tokio::test]
 async fn one_large_change_on_a_short_list_does_not_stop_the_rest() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let mirror = |factor: i64| {
         published(|list| {
             let groq = list["providers"]["groq"].clone();
@@ -1407,7 +1407,7 @@ async fn large_changes_wait_without_stopping_anything() {
             for (early, leaves) in [(true, false), (false, true)] {
                 let case = format!("{up}/{down} {grow}/{shrink} {set:?} {early} {leaves}");
                 let dir = tempfile::tempdir().unwrap();
-                let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+                let ledger = Ledger::open(&test_path(dir.path())).unwrap();
                 let server = ListServer::start(published(|list| {
                     let model = &mut list["providers"]["groq"]["models"][id.as_str()];
                     model["prices"]["input_micros_per_million"] = json!(input * up / down);
@@ -1507,7 +1507,7 @@ async fn large_changes_wait_without_stopping_anything() {
 #[tokio::test]
 async fn an_update_with_another_config_cannot_turn_off_a_running_route() {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let limit = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
     let server = ListServer::start(published(|list| {
         entry(list)["context_tokens"] = json!(limit / 2);

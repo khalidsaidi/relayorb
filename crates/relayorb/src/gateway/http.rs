@@ -185,7 +185,7 @@ impl Gateway {
     }
 
     pub fn shared_router(state: Arc<Self>) -> Router {
-        let admin = state.admin_key.is_some();
+        let admin = state.admin_key.is_some() || state.config.sso.is_some();
         let router = Router::new()
             .route("/health", get(|| async { "ok" }))
             .route("/v1/models", get(models))

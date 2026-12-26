@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::prices::Listing;
+use super::{prices::Listing, sso::Sso};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +64,9 @@ pub struct Config {
     /// Another place to fetch the price list from, such as an internal mirror.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_list_url: Option<String>,
+    /// Lets people sign in to the dashboard with an OpenID Connect provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sso: Option<Sso>,
     #[serde(default)]
     pub apps: BTreeMap<String, App>,
     pub routes: BTreeMap<String, RouteSettings>,
@@ -460,7 +463,7 @@ impl RouteSettings {
     }
 }
 
-fn is_loopback(url: &reqwest::Url) -> bool {
+pub fn is_loopback(url: &reqwest::Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     host == "localhost"
         || host
@@ -549,7 +552,7 @@ pub struct Usage {
 
 /// What a key, a user, a team or the whole gateway may use. Unset means unlimited.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Limits {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_micros: Option<i64>,
@@ -591,6 +594,16 @@ impl Limits {
 }
 
 impl App {
+    pub fn set_limits(&mut self, limits: &Limits) {
+        self.budget_micros = limits.budget_micros;
+        self.daily_budget_micros = limits.daily_budget_micros;
+        self.weekly_budget_micros = limits.weekly_budget_micros;
+        self.monthly_budget_micros = limits.monthly_budget_micros;
+        self.requests_per_minute = limits.requests_per_minute.unwrap_or(0);
+        self.tokens_per_minute = limits.tokens_per_minute;
+        self.parallel_requests = limits.parallel_requests;
+    }
+
     pub fn limits(&self) -> Limits {
         Limits {
             budget_micros: self.budget_micros,
@@ -1046,6 +1059,9 @@ impl Config {
             "listen must be a local loopback address unless allow_remote is true"
         );
         ensure!(!self.routes.is_empty(), "configure at least one route");
+        if let Some(sso) = &self.sso {
+            sso.validate()?;
+        }
         if let Some(url) = &self.price_list_url {
             let url = reqwest::Url::parse(url).context("price_list_url is not a valid URL")?;
             ensure!(
@@ -1143,9 +1159,15 @@ impl Config {
                 }),
             "app {name} has invalid limits or unknown allowed routes"
         );
+        // A key made at runtime may lean on the budget of its team or user instead.
         ensure!(
-            limits.budgets().iter().any(Option::is_some),
+            app.key_env.is_none() || limits.budgets().iter().any(Option::is_some),
             "app {name} needs a lifetime, daily, weekly or monthly budget"
+        );
+        ensure!(
+            app.key_env.is_none() || (app.team.is_none() && app.user.is_none()),
+            "app {name} is in the config, so it can't belong to a team or user; make a key with \
+             `relayorb gateway key create` instead"
         );
         ensure!(
             app.cache_ttl_seconds <= 86_400,

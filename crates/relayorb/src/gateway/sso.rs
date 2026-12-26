@@ -1,0 +1,438 @@
+//! Single sign-on for the dashboard, with any OpenID Connect provider.
+//!
+//! Uses the authorization code flow with PKCE. The ID token comes straight from the provider over
+//! TLS, which OpenID Connect accepts in place of checking its signature (Core 1.0, 3.1.3.7).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use anyhow::{bail, ensure, Context, Result};
+use axum::{
+    extract::{Query, State},
+    http::{header, HeaderMap, HeaderValue},
+    response::{IntoResponse, Redirect, Response},
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{
+    config::{self, digest, Limits},
+    http::Gateway,
+    keys::generate,
+    people::{Role, TeamRole, User},
+};
+use crate::store::now_ms;
+
+pub const SESSION: &str = "relayorb_session";
+const LOGIN: &str = "relayorb_login";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sso {
+    /// Shown on the sign-in button.
+    #[serde(default = "default_name")]
+    pub name: String,
+    /// The provider's address, such as `https://accounts.google.com`.
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret_env: String,
+    /// Where browsers reach this gateway. The provider sends them back to `/admin/callback` there.
+    pub public_url: String,
+    /// Anyone with an email address in these domains may sign in. Without any, only users that an
+    /// admin added can.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub allowed_domains: BTreeSet<String>,
+    /// Email addresses that are admins from their first sign-in.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub admins: BTreeSet<String>,
+    /// The claim that lists a person's groups.
+    #[serde(default = "default_groups")]
+    pub groups_claim: String,
+    /// Puts members of a group at the provider in a team here, and takes them out again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub team_groups: BTreeMap<String, String>,
+    /// Limits for people who sign in for the first time.
+    #[serde(default, skip_serializing_if = "is_unlimited")]
+    pub new_user_limits: Limits,
+}
+
+fn is_unlimited(limits: &Limits) -> bool {
+    !limits.any()
+}
+
+fn default_name() -> String {
+    "single sign-on".to_owned()
+}
+
+fn default_groups() -> String {
+    "groups".to_owned()
+}
+
+impl Sso {
+    pub fn validate(&self) -> Result<()> {
+        for (field, value) in [("issuer", &self.issuer), ("public_url", &self.public_url)] {
+            let url = reqwest::Url::parse(value)
+                .with_context(|| format!("sso.{field} is not a valid URL"))?;
+            ensure!(
+                url.scheme() == "https" || (url.scheme() == "http" && config::is_loopback(&url)),
+                "sso.{field} must use https"
+            );
+        }
+        ensure!(
+            self.new_user_limits.are_valid(),
+            "sso.new_user_limits must be above zero"
+        );
+        Ok(())
+    }
+
+    fn redirect_uri(&self) -> String {
+        format!("{}/admin/callback", self.public_url.trim_end_matches('/'))
+    }
+
+    fn admits(&self, email: &str) -> bool {
+        self.admins
+            .iter()
+            .any(|admin| admin.eq_ignore_ascii_case(email))
+            || email.rsplit_once('@').is_some_and(|(_, domain)| {
+                self.allowed_domains
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(domain))
+            })
+    }
+}
+
+#[derive(Deserialize)]
+struct Provider {
+    issuer: String,
+    authorization_endpoint: String,
+    token_endpoint: String,
+    userinfo_endpoint: Option<String>,
+    #[serde(default)]
+    token_endpoint_auth_methods_supported: Vec<String>,
+}
+
+async fn discover(state: &Gateway, sso: &Sso) -> Result<Provider> {
+    let issuer = sso.issuer.trim_end_matches('/');
+    let url = format!("{issuer}/.well-known/openid-configuration");
+    let found: Provider = state
+        .client
+        .get(&url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .with_context(|| format!("read {url}"))?;
+    ensure!(
+        found.issuer.trim_end_matches('/') == issuer,
+        "sso.issuer is {issuer}, but the provider there calls itself {}. Use that address",
+        found.issuer
+    );
+    Ok(found)
+}
+
+/// Sends the browser to the provider.
+pub async fn login(State(state): State<Arc<Gateway>>) -> Response {
+    let Some(sso) = &state.config.sso else {
+        return back("Single sign-on isn't set up on this gateway.");
+    };
+    let provider = match discover(&state, sso).await {
+        Ok(provider) => provider,
+        Err(err) => {
+            eprintln!("relayorb gateway: single sign-on: {err:#}");
+            return back("The sign-in provider didn't answer. The gateway's log says more.");
+        }
+    };
+    // The cookie ties the answer to this browser. Nothing else has to be remembered.
+    let (state_code, nonce, verifier) = (generate(), generate(), generate());
+    let challenge = URL_SAFE_NO_PAD.encode(digest(&verifier));
+    let url = reqwest::Url::parse_with_params(
+        &provider.authorization_endpoint,
+        [
+            ("response_type", "code"),
+            ("client_id", &sso.client_id),
+            ("redirect_uri", &sso.redirect_uri()),
+            ("scope", "openid email profile"),
+            ("state", &state_code),
+            ("nonce", &nonce),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+        ],
+    );
+    let Ok(url) = url else {
+        return back("The sign-in provider's address isn't valid.");
+    };
+    with_cookie(
+        Redirect::to(url.as_str()).into_response(),
+        LOGIN,
+        &format!("{state_code}.{nonce}.{verifier}"),
+        600,
+        Some(sso),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct Answer {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+/// Receives the browser back from the provider.
+pub async fn callback(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Query(answer): Query<Answer>,
+) -> Response {
+    let Some(sso) = &state.config.sso else {
+        return back("Single sign-on isn't set up on this gateway.");
+    };
+    match finish(&state, sso, &headers, answer).await {
+        Ok(secret) => {
+            let response = with_session(Redirect::to("/admin").into_response(), &secret, Some(sso));
+            with_cookie(response, LOGIN, "", 0, Some(sso))
+        }
+        Err(err) => {
+            eprintln!("relayorb gateway: single sign-on: {err:#}");
+            back(&err.to_string())
+        }
+    }
+}
+
+async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer) -> Result<String> {
+    if let Some(error) = answer.error {
+        let detail = answer.error_description.unwrap_or_default();
+        bail!("The sign-in provider refused: {error} {detail}");
+    }
+    let sent = cookie(headers, LOGIN).context("This sign-in took too long. Try again.")?;
+    let parts: Vec<&str> = sent.split('.').collect();
+    let (Some(code), &[expected, nonce, verifier]) = (answer.code, parts.as_slice()) else {
+        bail!("The sign-in provider's answer was incomplete. Try again.");
+    };
+    ensure!(
+        answer.state.as_deref() == Some(expected),
+        "This answer belongs to another sign-in. Try again."
+    );
+    let provider = discover(state, sso)
+        .await
+        .context("The sign-in provider didn't answer.")?;
+    let claims = claims(state, sso, &provider, &code, verifier, nonce).await?;
+    let email = claims["email"]
+        .as_str()
+        .context("The sign-in provider didn't share an email address. Allow the email scope.")?
+        .to_ascii_lowercase();
+    ensure!(
+        claims["email_verified"] != false && claims["email_verified"] != "false",
+        "Your sign-in provider hasn't verified {email}."
+    );
+    let (ledger, config) = (state.ledger.clone(), state.config.clone());
+    let settings = sso.clone();
+    let groups: BTreeSet<String> = claims[&sso.groups_claim]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|group| group.as_str().map(str::to_owned))
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let name = email.clone();
+        ledger.save_user("single sign-on", &config, &email, move |user| {
+            let mut user = match user {
+                Some(user) => user,
+                None if settings.admits(&name) => User {
+                    limits: settings.new_user_limits.clone(),
+                    ..User::default()
+                },
+                None => bail!("{name} has no access here yet. Ask an admin to add you."),
+            };
+            ensure!(!user.disabled, "{name}'s access was turned off.");
+            if settings
+                .admins
+                .iter()
+                .any(|admin| admin.eq_ignore_ascii_case(&name))
+            {
+                user.role = Role::Admin;
+            }
+            let teams: BTreeSet<&String> = settings
+                .team_groups
+                .iter()
+                .filter(|(group, _)| groups.contains(*group))
+                .map(|(_, team)| team)
+                .collect();
+            for team in settings.team_groups.values() {
+                if !teams.contains(team) {
+                    user.teams.remove(team);
+                }
+            }
+            for team in teams {
+                user.teams.entry(team.clone()).or_insert(TeamRole::Member);
+            }
+            Ok(user)
+        })?;
+        ledger.start_session(&email, "single sign-on")
+    })
+    .await?
+}
+
+/// Trades the code for an ID token and checks that it's meant for this sign-in.
+async fn claims(
+    state: &Gateway,
+    sso: &Sso,
+    provider: &Provider,
+    code: &str,
+    verifier: &str,
+    nonce: &str,
+) -> Result<Value> {
+    let secret = config::secret(&sso.client_secret_env)?;
+    let redirect_uri = sso.redirect_uri();
+    let mut form = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", &redirect_uri),
+        ("code_verifier", verifier),
+        ("client_id", &sso.client_id),
+    ];
+    let methods = &provider.token_endpoint_auth_methods_supported;
+    let basic = methods.is_empty() || methods.iter().any(|name| name == "client_secret_basic");
+    let mut request = state.client.post(&provider.token_endpoint);
+    if basic {
+        let encode = |text: &str| -> String {
+            reqwest::Url::parse_with_params("http://x", [("", text)])
+                .ok()
+                .and_then(|url| url.query().map(|query| query[1..].to_owned()))
+                .unwrap_or_default()
+        };
+        request = request.basic_auth(encode(&sso.client_id), Some(encode(&secret)));
+    } else {
+        form.push(("client_secret", &secret));
+    }
+    let body = reqwest::Url::parse_with_params("http://x", &form)?
+        .query()
+        .unwrap_or_default()
+        .to_owned();
+    let response = request
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::ACCEPT, "application/json")
+        .body(body)
+        .send()
+        .await
+        .context("The sign-in provider didn't answer.")?;
+    let status = response.status();
+    let tokens: Value = response
+        .json()
+        .await
+        .context("The sign-in provider's answer wasn't JSON.")?;
+    ensure!(
+        status.is_success(),
+        "The sign-in provider refused this gateway ({}). Check sso.client_id and the secret in {}.",
+        tokens["error"].as_str().unwrap_or(status.as_str()),
+        sso.client_secret_env
+    );
+    let payload = tokens["id_token"]
+        .as_str()
+        .and_then(|token| token.split('.').nth(1))
+        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok())
+        .context("The sign-in provider sent no ID token.")?;
+    let mut claims: Value = serde_json::from_slice(&payload)?;
+    let audience = &claims["aud"];
+    let for_us = audience == &sso.client_id
+        || audience
+            .as_array()
+            .is_some_and(|all| all.len() == 1 && all[0] == sso.client_id.as_str());
+    ensure!(
+        claims["iss"].as_str().map(|iss| iss.trim_end_matches('/'))
+            == Some(provider.issuer.trim_end_matches('/'))
+            && for_us
+            && claims["nonce"] == nonce
+            && claims["exp"]
+                .as_i64()
+                .is_some_and(|exp| exp * 1000 > now_ms() - 60_000),
+        "The sign-in provider's answer isn't meant for this sign-in. Try again."
+    );
+    if claims["email"].is_null() {
+        if let (Some(url), Some(token)) =
+            (&provider.userinfo_endpoint, tokens["access_token"].as_str())
+        {
+            let more: Value = state
+                .client
+                .get(url)
+                .bearer_auth(token)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            ensure!(
+                more["sub"] == claims["sub"],
+                "The sign-in provider answered for someone else."
+            );
+            for field in ["email", "email_verified", sso.groups_claim.as_str()] {
+                if claims[field].is_null() {
+                    claims[field] = more[field].clone();
+                }
+            }
+        }
+    }
+    Ok(claims)
+}
+
+/// Returns to the dashboard, which shows the message.
+fn back(message: &str) -> Response {
+    let url = reqwest::Url::parse_with_params("http://x/admin", [("error", message)]);
+    let path = url
+        .ok()
+        .and_then(|url| Some(format!("/admin#{}", url.query()?)))
+        .unwrap_or_else(|| "/admin".to_owned());
+    Redirect::to(&path).into_response()
+}
+
+pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(found, value)| *found == name && !value.is_empty())
+        .map(|(_, value)| value.to_owned())
+}
+
+fn with_cookie(
+    mut response: Response,
+    name: &str,
+    value: &str,
+    seconds: u32,
+    sso: Option<&Sso>,
+) -> Response {
+    let secure = if sso.is_some_and(|sso| sso.public_url.starts_with("https:")) {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie =
+        format!("{name}={value}; Path=/admin; HttpOnly; SameSite=Lax; Max-Age={seconds}{secure}");
+    if let Ok(cookie) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
+pub fn with_session(response: Response, secret: &str, sso: Option<&Sso>) -> Response {
+    with_cookie(response, SESSION, secret, 12 * 3600, sso)
+}
+
+pub fn without_session(response: Response) -> Response {
+    with_cookie(response, SESSION, "", 0, None)
+}
+
+/// Checks the provider's address before anyone tries to sign in.
+pub async fn check(state: &Gateway) {
+    if let Some(sso) = &state.config.sso {
+        if let Err(err) = discover(state, sso).await {
+            eprintln!("Single sign-on won't work yet: {err:#}");
+        }
+    }
+}

@@ -15,13 +15,14 @@ use std::{
 };
 
 use anyhow::{anyhow, ensure, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
     config::{App, Limits, RouteSettings, Usage},
     db::{args, postgres_url, Args, Db, Row},
+    people::{self, Actor, Team, User},
     prices::PriceState,
 };
 use crate::store::now_ms;
@@ -269,6 +270,48 @@ pub struct RequestRow {
     pub retry_of: Option<String>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct RequestFilter {
+    pub app: Option<String>,
+    pub team: Option<String>,
+    pub user: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub outcome: Option<String>,
+    pub id: Option<String>,
+    pub offset: Option<u32>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct UsageFilter {
+    pub days: Option<u32>,
+    pub by: Option<By>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    Key,
+    Team,
+    User,
+    Provider,
+    #[default]
+    Model,
+}
+
+#[derive(Serialize)]
+pub struct UsageRow {
+    pub day: i64,
+    pub name: String,
+    pub requests: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub spent_micros: i64,
+}
+
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
         id TEXT PRIMARY KEY,
         started_ms INTEGER NOT NULL,
@@ -340,12 +383,18 @@ const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
         spent_micros INTEGER NOT NULL,
         PRIMARY KEY (scope, day)
     );
-    CREATE TABLE IF NOT EXISTS gateway_groups (
-        kind TEXT NOT NULL,
-        name TEXT NOT NULL,
-        settings TEXT NOT NULL,
-        created_ms INTEGER NOT NULL,
-        PRIMARY KEY (kind, name)
+    CREATE TABLE IF NOT EXISTS gateway_usage (
+        day INTEGER NOT NULL,
+        app TEXT NOT NULL,
+        team TEXT NOT NULL,
+        member TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        requests INTEGER NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        spent_micros INTEGER NOT NULL,
+        PRIMARY KEY (day, app, team, member, provider, model)
     );
     CREATE TABLE IF NOT EXISTS gateway_minutes (
         scope TEXT NOT NULL,
@@ -375,6 +424,20 @@ const SQLITE_TRIGGERS: &str = "CREATE TRIGGER IF NOT EXISTS gateway_spend_update
                   UNION ALL SELECT 'user:' || new.member)
             WHERE scope IS NOT NULL
         ON CONFLICT (scope, day) DO UPDATE SET spent_micros = spent_micros + excluded.spent_micros;
+        INSERT INTO gateway_usage VALUES (new.started_ms/86400000, new.app,
+            COALESCE(new.team,''), COALESCE(new.member,''), COALESCE(new.provider,''),
+            COALESCE(new.model,''), old.cost_micros IS NULL,
+            COALESCE(new.input_tokens+new.cache_read_tokens+new.cache_write_tokens
+                +COALESCE(new.cache_write_1h_tokens,0),0)
+            - COALESCE(old.input_tokens+old.cache_read_tokens+old.cache_write_tokens
+                +COALESCE(old.cache_write_1h_tokens,0),0),
+            COALESCE(new.output_tokens,0) - COALESCE(old.output_tokens,0),
+            COALESCE(new.cost_micros,0) - COALESCE(old.cost_micros,0))
+        ON CONFLICT (day, app, team, member, provider, model) DO UPDATE SET
+            requests = requests + excluded.requests,
+            input_tokens = input_tokens + excluded.input_tokens,
+            output_tokens = output_tokens + excluded.output_tokens,
+            spent_micros = spent_micros + excluded.spent_micros;
     END;";
 
 const POSTGRES_TRIGGERS: &str =
@@ -390,6 +453,19 @@ const POSTGRES_TRIGGERS: &str =
             WHERE scope IS NOT NULL
         ON CONFLICT (scope, day) DO UPDATE
             SET spent_micros = gateway_group_spend.spent_micros + excluded.spent_micros;
+        INSERT INTO gateway_usage AS usage VALUES (new.started_ms/86400000, new.app,
+            COALESCE(new.team,''), COALESCE(new.member,''), COALESCE(new.provider,''),
+            COALESCE(new.model,''), CASE WHEN old.cost_micros IS NULL THEN 1 ELSE 0 END,
+            COALESCE(new.input_tokens+new.cache_read_tokens+new.cache_write_tokens
+                +COALESCE(new.cache_write_1h_tokens,0),0)
+            - COALESCE(old.input_tokens+old.cache_read_tokens+old.cache_write_tokens
+                +COALESCE(old.cache_write_1h_tokens,0),0),
+            COALESCE(new.output_tokens,0) - COALESCE(old.output_tokens,0), change)
+        ON CONFLICT (day, app, team, member, provider, model) DO UPDATE SET
+            requests = usage.requests + excluded.requests,
+            input_tokens = usage.input_tokens + excluded.input_tokens,
+            output_tokens = usage.output_tokens + excluded.output_tokens,
+            spent_micros = usage.spent_micros + excluded.spent_micros;
         RETURN NULL;
     END $$ LANGUAGE plpgsql;
     CREATE OR REPLACE TRIGGER gateway_spend_update AFTER UPDATE OF cost_micros ON gateway_requests
@@ -422,10 +498,9 @@ fn upgrade(db: &mut Db) -> Result<()> {
                 sql.replace("INTEGER", "BIGINT")
                     .replace("BLOB", "BYTEA")
                     // The order of arrival, which SQLite has without asking.
-                    .replacen(
-                        "output_tokens BIGINT",
-                        "output_tokens BIGINT, rowid BIGSERIAL",
-                        1,
+                    .replace(
+                        "output_tokens BIGINT\n",
+                        "output_tokens BIGINT, rowid BIGSERIAL\n",
                     )
             };
             db.batch(&postgres(SCHEMA))?;
@@ -435,6 +510,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
                 )))?;
             }
             db.batch(&postgres(SCHEMA_V1))?;
+            db.batch(&postgres(people::SCHEMA))?;
             return db.batch(POSTGRES_TRIGGERS);
         }
         db.batch(SCHEMA)?;
@@ -446,6 +522,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
             }
         }
         db.batch(SCHEMA_V1)?;
+        db.batch(people::SCHEMA)?;
         // Sums start from the rows that are there when their trigger is first added.
         if !has_trigger(db, "gateway_spend_update")? {
             db.batch(
@@ -457,7 +534,14 @@ fn upgrade(db: &mut Db) -> Result<()> {
         if !has_trigger(db, "gateway_group_spend_update")? {
             db.batch(
                 "INSERT INTO gateway_group_spend
-                 SELECT 'all', day, SUM(spent_micros) FROM gateway_spend GROUP BY day",
+                 SELECT 'all', day, SUM(spent_micros) FROM gateway_spend GROUP BY day;
+                 INSERT INTO gateway_usage
+                 SELECT started_ms/86400000, app, '', '', COALESCE(provider,''),
+                    COALESCE(model,''), COUNT(*),
+                    COALESCE(SUM(input_tokens+cache_read_tokens+cache_write_tokens
+                        +COALESCE(cache_write_1h_tokens,0)),0),
+                    COALESCE(SUM(output_tokens),0), SUM(cost_micros)
+                 FROM gateway_requests WHERE cost_micros IS NOT NULL GROUP BY 1, 2, 5, 6",
             )?;
         }
         db.batch(SQLITE_TRIGGERS)
@@ -665,9 +749,9 @@ impl Ledger {
         self.send(Job::Finish(Box::new(finish)))
     }
 
-    pub fn reconcile(&self, id: &str, cost: i64) -> Result<()> {
+    pub fn reconcile(&self, actor: &str, id: &str, cost: i64) -> Result<()> {
         ensure!(cost >= 0, "cost must be nonnegative");
-        let id = id.to_owned();
+        let (actor, id) = (actor.to_owned(), id.to_owned());
         self.write(move |db| {
             let changed = db.execute(
                 "UPDATE gateway_requests SET outcome='reconciled', cost_micros=?2 WHERE id=?1
@@ -678,7 +762,8 @@ impl Ledger {
                 changed == 1,
                 "no unresolved or estimated request with ID {id}"
             );
-            Ok(())
+            let detail = serde_json::json!({"cost_micros":cost});
+            people::record(db, &actor, "request.reconcile", &id, &detail)
         })
     }
 
@@ -736,9 +821,71 @@ impl Ledger {
         })
     }
 
+    #[cfg(test)]
     pub fn totals(&self, app: &str) -> Result<Totals> {
-        let scope = Scope::Key(app.to_owned());
-        self.read(move |db| Ok(totals(db, &[scope])?.remove(0)))
+        Ok(self.all_totals(vec![Scope::Key(app.to_owned())])?.remove(0))
+    }
+
+    pub fn all_totals(&self, scopes: Vec<Scope>) -> Result<Vec<Totals>> {
+        self.read(move |db| totals(db, &scopes))
+    }
+
+    /// Requests that `actor` may see, newest first.
+    pub fn requests(&self, actor: &Actor, filter: RequestFilter) -> Result<Vec<RequestRow>> {
+        let mut args = Vec::new();
+        let mut condition = String::from("1=1");
+        for (column, wanted) in [
+            ("app", filter.app),
+            ("team", filter.team),
+            ("member", filter.user),
+            ("model", filter.model),
+            ("provider", filter.provider),
+            ("outcome", filter.outcome),
+            ("id", filter.id),
+        ] {
+            if let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) {
+                args.push(wanted.into());
+                condition += &format!(" AND {column}=?{}", args.len());
+            }
+        }
+        condition += &actor.sight(&mut args);
+        let (limit, offset) = (filter.limit.unwrap_or(50), filter.offset.unwrap_or(0));
+        self.read(move |db| rows(db, &condition, args, limit.into(), offset.into()))
+    }
+
+    /// Requests, tokens and spending per day, grouped as asked.
+    pub fn usage(&self, actor: &Actor, filter: UsageFilter) -> Result<Vec<UsageRow>> {
+        let today = now_ms() / DAY_MS;
+        let days = i64::from(filter.days.unwrap_or(30).clamp(1, 400));
+        let mut args = args![today - days];
+        let sight = actor.sight(&mut args);
+        let group = match filter.by.unwrap_or_default() {
+            By::Key => "app",
+            By::Team => "team",
+            By::User => "member",
+            By::Provider => "provider",
+            By::Model => "model",
+        };
+        let sql = format!(
+            "SELECT day, {group}, CAST(SUM(requests) AS BIGINT), CAST(SUM(input_tokens) AS BIGINT),
+                CAST(SUM(output_tokens) AS BIGINT), CAST(SUM(spent_micros) AS BIGINT)
+             FROM gateway_usage WHERE day > ?1{sight} GROUP BY day, {group} ORDER BY day, {group}"
+        );
+        self.read(move |db| {
+            db.query(&sql, args)?
+                .iter()
+                .map(|row| {
+                    Ok(UsageRow {
+                        day: row.get(0)?,
+                        name: row.get(1)?,
+                        requests: row.get(2)?,
+                        input_tokens: row.get(3)?,
+                        output_tokens: row.get(4)?,
+                        spent_micros: row.get(5)?,
+                    })
+                })
+                .collect()
+        })
     }
 
     /// Spend per app for each of the last `days` UTC days, as (day number, app, micros).
@@ -767,9 +914,30 @@ impl Ledger {
             )?
             .first()
             .map(|row| {
+                let mut app: App = serde_json::from_str(&row.get::<String>(1)?)?;
+                // The key may use what its team and its user may use as well.
+                let mut narrow = |allowed: Vec<String>| {
+                    if !allowed.is_empty() {
+                        app.allowed_routes.retain(|route| allowed.contains(route));
+                    }
+                };
+                if let Some(team) = &app.team {
+                    narrow(
+                        people::group::<Team>(db, team)?
+                            .unwrap_or_default()
+                            .allowed_routes,
+                    );
+                }
+                if let Some(user) = &app.user {
+                    narrow(
+                        people::group::<User>(db, user)?
+                            .unwrap_or_default()
+                            .allowed_routes,
+                    );
+                }
                 Ok(Caller {
                     name: row.get(0)?,
-                    app: serde_json::from_str(&row.get::<String>(1)?)?,
+                    app,
                     stored: true,
                 })
             })
@@ -1052,7 +1220,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
     // Money that was released by a settlement can be reserved again in the same batch.
     let (mut finished, mut forgotten, mut notes) = (Vec::new(), Vec::new(), Vec::new());
     let (mut asks, mut rejected) = (Vec::new(), Vec::new());
-    let mut minutes: BTreeMap<String, (u32, u64)> = BTreeMap::new();
+    let mut tokens: BTreeMap<String, u64> = BTreeMap::new();
     for job in jobs {
         match job {
             Job::Finish(finish) => {
@@ -1070,7 +1238,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                     format!("lost:{instance}"),
                 ]);
                 for scope in &finish.counts_for {
-                    minutes.entry(scope.code()).or_default().1 +=
+                    *tokens.entry(scope.code()).or_default() +=
                         usage.map_or(0, Usage::total_tokens);
                 }
             }
@@ -1100,14 +1268,20 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         forgotten,
     )?;
 
-    let callers = current_callers(db, &asks, now)?;
+    count(
+        db,
+        second,
+        tokens.into_iter().map(|(scope, tokens)| (scope, 0, tokens)),
+    )?;
+
+    let mut callers = current_callers(db, &asks, now)?;
     let scopes: BTreeSet<Scope> = callers
         .values()
         .flatten()
         .flat_map(|(_, app)| app)
         .cloned()
         .collect();
-    let mut balances = balances(db, scopes, &callers, second)?;
+    let mut balances = balances(db, scopes, &mut callers, second)?;
 
     let (mut answers, mut rows, mut receipts) = (Vec::new(), Vec::new(), Vec::new());
     for ask in asks {
@@ -1243,21 +1417,25 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
          ON CONFLICT DO NOTHING",
         receipts,
     )?;
-    for (scope, balance) in &balances {
-        if balance.new_calls > 0 && balance.limits.requests_per_minute.is_some() {
-            minutes.entry(scope.code()).or_default().0 += balance.new_calls;
-        }
-    }
+    let calls = balances
+        .iter()
+        .filter(|(_, balance)| balance.limits.requests_per_minute.is_some())
+        .map(|(scope, balance)| (scope.code(), balance.new_calls, 0));
+    count(db, second, calls)?;
+    Ok(answers)
+}
+
+/// Adds requests and tokens to the scopes' sliding windows.
+fn count(db: &mut Db, second: i64, used: impl Iterator<Item = (String, u32, u64)>) -> Result<()> {
     db.execute_many(
         "INSERT INTO gateway_minutes AS minutes VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (scope, second) DO UPDATE SET calls = minutes.calls + excluded.calls,
             tokens = minutes.tokens + excluded.tokens",
-        minutes
-            .into_iter()
-            .map(|(scope, (calls, tokens))| args![scope, second, calls, tokens])
+        used.filter(|(_, calls, tokens)| *calls > 0 || *tokens > 0)
+            .map(|(scope, calls, tokens)| args![scope, second, calls, tokens])
             .collect(),
     )?;
-    Ok(answers)
+    Ok(())
 }
 
 impl Balance {
@@ -1306,6 +1484,15 @@ fn row(
     ]
 }
 
+/// The part of a user's, a team's or the gateway's settings that decides about requests.
+#[derive(Deserialize)]
+struct GroupLimits {
+    #[serde(default)]
+    limits: Limits,
+    #[serde(default)]
+    disabled: bool,
+}
+
 /// Each key with its limits and every scope its requests must fit. None if it stopped working.
 type Callers = BTreeMap<String, Option<(Limits, Vec<Scope>)>>;
 
@@ -1350,7 +1537,7 @@ pub fn scopes(name: &str, app: &App) -> Vec<Scope> {
 fn balances(
     db: &mut Db,
     scopes: BTreeSet<Scope>,
-    callers: &Callers,
+    callers: &mut Callers,
     second: i64,
 ) -> Result<BTreeMap<Scope, Balance>> {
     let groups: Vec<&Scope> = scopes
@@ -1358,7 +1545,7 @@ fn balances(
         .filter(|scope| scope.group().is_some())
         .collect();
     let settings = db.query_many(
-        "SELECT settings FROM gateway_groups WHERE kind=?1 AND name=?2",
+        "SELECT settings FROM gateway_groups WHERE kind=?1 AND name=?2 AND removed_ms IS NULL",
         groups
             .iter()
             .filter_map(|scope| scope.group())
@@ -1366,15 +1553,33 @@ fn balances(
             .collect(),
     )?;
     let mut limits = BTreeMap::new();
+    let mut stopped = BTreeSet::new();
     for (scope, rows) in groups.into_iter().zip(settings) {
-        let found = match rows.first() {
-            Some(row) => serde_json::from_str(&row.get::<String>(0)?)
-                .with_context(|| format!("read the limits of {}", scope.code()))?,
-            None => Limits::default(),
-        };
-        limits.insert(scope.clone(), found);
+        let found: Option<GroupLimits> = rows
+            .first()
+            .map(|row| anyhow::Ok(serde_json::from_str(&row.get::<String>(0)?)?))
+            .transpose()
+            .with_context(|| format!("read the limits of {}", scope.code()))?;
+        match found {
+            Some(group) if !group.disabled => {
+                limits.insert(scope.clone(), group.limits);
+            }
+            None if *scope == Scope::Everything => {}
+            _ => {
+                stopped.insert(scope.clone());
+            }
+        }
     }
-    for (name, caller) in callers {
+    // The keys of a user or team that is gone or disabled don't work.
+    for caller in callers.values_mut() {
+        if caller
+            .as_ref()
+            .is_some_and(|(_, scopes)| scopes.iter().any(|scope| stopped.contains(scope)))
+        {
+            *caller = None;
+        }
+    }
+    for (name, caller) in callers.iter() {
         if let Some((own, _)) = caller {
             limits.insert(Scope::Key(name.clone()), own.clone());
         }
@@ -1494,6 +1699,25 @@ pub fn totals(db: &mut Db, scopes: &[Scope]) -> Result<Vec<Totals>> {
 }
 
 fn report(db: &mut Db, app: Option<&str>, limit: i64, holds_only: bool) -> Result<Vec<RequestRow>> {
+    let mut args = Vec::new();
+    let mut condition = String::from("1=1");
+    if let Some(app) = app {
+        args.push(app.into());
+        condition += " AND app=?1";
+    }
+    if holds_only {
+        condition += " AND outcome IN ('pending','unresolved')";
+    }
+    rows(db, &condition, args, limit, 0)
+}
+
+fn rows(
+    db: &mut Db,
+    condition: &str,
+    mut args: Args,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<RequestRow>> {
     // Diagnosis opens the ledger read-only, so it may still have the v0.4.0 columns.
     let mut added = Vec::new();
     for (column, kind) in ADDED_COLUMNS {
@@ -1503,24 +1727,18 @@ fn report(db: &mut Db, app: Option<&str>, limit: i64, holds_only: bool) -> Resul
             format!("CAST(NULL AS {kind})")
         });
     }
-    let holds = if holds_only {
-        "AND outcome IN ('pending','unresolved')"
-    } else {
-        ""
-    };
+    args.extend(args![limit, offset]);
     let sql = format!(
         "SELECT id, started_ms, app, route, provider, model, outcome, provider_status,
             provider_request_id, reserved_micros, cost_micros, input_tokens,
             cache_read_tokens, cache_write_tokens, output_tokens, {}
-         FROM gateway_requests
-         WHERE (CAST(?1 AS TEXT) IS NULL OR app=CAST(?1 AS TEXT)) {holds}
-         ORDER BY started_ms DESC, rowid DESC LIMIT ?2",
-        added.join(", ")
+         FROM gateway_requests WHERE {condition}
+         ORDER BY started_ms DESC, rowid DESC LIMIT ?{} OFFSET ?{}",
+        added.join(", "),
+        args.len() - 1,
+        args.len()
     );
-    db.query(&sql, args![app, limit])?
-        .iter()
-        .map(request_row)
-        .collect()
+    db.query(&sql, args)?.iter().map(request_row).collect()
 }
 
 fn request_row(row: &Row) -> Result<RequestRow> {
@@ -1552,6 +1770,21 @@ fn request_row(row: &Row) -> Result<RequestRow> {
         team: row.get(18)?,
         user: row.get(19)?,
     })
+}
+
+/// Where a test keeps its ledger: a file, or a new database on the PostgreSQL server that
+/// `RELAYORB_TEST_POSTGRES` names.
+#[cfg(test)]
+pub fn test_path(dir: &Path) -> PathBuf {
+    let Ok(server) = std::env::var("RELAYORB_TEST_POSTGRES") else {
+        return dir.join("gateway.db");
+    };
+    let name = format!("t{}", Uuid::new_v4().simple());
+    let (address, create) = (PathBuf::from(&server), format!("CREATE DATABASE {name}"));
+    std::thread::spawn(move || Db::open(&address).unwrap().batch(&create).unwrap())
+        .join()
+        .unwrap();
+    PathBuf::from(format!("{}/{name}", server.rsplit_once('/').unwrap().0))
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use super::{
     config::{digest, Api, App, CacheWrites, Config, Demand, Route, RouteSettings, Usage},
     http::Gateway,
-    ledger::{Admission, Caller, Claim, Finish, Grant, Ledger},
+    ledger::{test_path, Admission, Caller, Claim, Finish, Grant, Ledger},
     prices::List,
     provider,
 };
@@ -169,11 +169,11 @@ async fn upstream(
     }
 }
 
-struct Harness {
-    url: String,
+pub struct Harness {
+    pub url: String,
     calls: Calls,
-    ledger: Ledger,
-    client: reqwest::Client,
+    pub ledger: Ledger,
+    pub client: reqwest::Client,
     _dir: tempfile::TempDir,
 }
 
@@ -183,9 +183,13 @@ impl Harness {
         Self::start_with(json!({}), app, routes).await
     }
 
-    async fn start_with(extra: Value, app: Value, routes: &[(&str, &str, &str, Value)]) -> Self {
+    pub async fn start_with(
+        extra: Value,
+        app: Value,
+        routes: &[(&str, &str, &str, Value)],
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+        let ledger = Ledger::open(&test_path(dir.path())).unwrap();
         let calls = Calls::default();
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_url = format!("http://{}", socket.local_addr().unwrap());
@@ -257,7 +261,7 @@ impl Harness {
             .unwrap()
     }
 
-    async fn admin(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    pub async fn admin(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
         let response = self
             .client
             .request(
@@ -1409,7 +1413,7 @@ async fn unusable_answers_are_not_cached() {
 #[test]
 fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("gateway.db");
+    let path = test_path(dir.path());
     let ledger = Ledger::open(&path).unwrap();
     let config = config(|_| {}).unwrap();
     let route = &priced(&config, "one");

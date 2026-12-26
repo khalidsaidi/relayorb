@@ -50,6 +50,30 @@ jobs:
           cargo build -p relayorb
           RELAYORB_BIN="$PWD/target/debug/relayorb" python3 -m unittest discover -s plugins/relayorb-copilot/tests -v
 
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pw
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Gateway tests with the ledger in PostgreSQL
+        run: cargo test -p relayorb --bin relayorb gateway::
+        env:
+          RELAYORB_TEST_POSTGRES: postgres://postgres:pw@127.0.0.1:5432/postgres
+
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -84,9 +108,9 @@ jobs:
 
   # Single status check for branch protection ("rust").
   rust:
-    needs: [test, docker]
+    needs: [test, postgres, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: All test jobs passed
-        run: test "${{ needs.test.result }} ${{ needs.docker.result }}" = "success success"
+        run: test "${{ needs.test.result }} ${{ needs.postgres.result }} ${{ needs.docker.result }}" = "success success success"
