@@ -10,10 +10,12 @@ use std::{
 use anyhow::{bail, Context, Result};
 
 use super::{
-    config::{self, Config, Wire},
+    config::{self, App, Config, Route, Wire},
     ledger::Ledger,
     live,
+    prices::{List, Priced},
     start::{self, Answer},
+    translate,
 };
 use crate::spawn;
 
@@ -53,19 +55,12 @@ impl Tool {
         }
     }
 
-    /// Whether the gateway has a model that this tool can use.
-    fn served_by(self, config: &Config) -> bool {
+    /// Whether the gateway has the models that this tool asks for by itself.
+    fn has_own(self, config: &Config) -> bool {
         config.routes.values().any(|route| match self {
             Self::Claude => route.wire() == Wire::Anthropic,
-            Self::Codex => route.supports(config::Api::Responses),
+            Self::Codex => translate::is_openai(route),
         })
-    }
-
-    fn needs(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude models. Set ANTHROPIC_API_KEY",
-            Self::Codex => "models with the Responses API. Set OPENAI_API_KEY",
-        }
     }
 }
 
@@ -87,15 +82,17 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
     let config = Config::read_with(&path, None, false)?;
     let ledger = Ledger::open(db)?;
     let all = live::config(&config, &ledger)?;
-    if !tool.served_by(&all) {
+    let list = List::current(&ledger, Some(&all))?;
+    let priced = Priced::load(&all, &ledger)?;
+    let Some(lineup) = Lineup::choose(&priced, &list) else {
         bail!(
-            "{} needs {}, then add the provider in the dashboard, or delete {} and run this again \
-             to set up from scratch",
+            "{} needs a chat model. Set a provider's key, such as ANTHROPIC_API_KEY, then add the \
+             provider in the dashboard, or delete {} and run this again to set up from scratch",
             tool.title(),
-            tool.needs(),
             path.display()
         );
-    }
+    };
+    let models = Models::new(tool, &all, &priced, lineup, &launch.args);
     let key = own_key(tool, &path, &all, &ledger, launch.daily)?;
     let address = config.listen;
     match start::ask(address).await {
@@ -109,7 +106,10 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
             );
         }
     }
-    let status = command(tool, address, &key, &launch.args).status();
+    if let Some(line) = models.explain(tool) {
+        eprintln!("{line}");
+    }
+    let status = command(tool, address, &key, &models, &launch.args).status();
     let status = match status {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => bail!(
             "{} isn't installed. Install it with: {}",
@@ -169,7 +169,195 @@ fn own_key(
     Ok(key)
 }
 
-fn command(tool: Tool, address: SocketAddr, key: &str, args: &[String]) -> Command {
+/// Routes that can stand in for the models that Claude Code and Codex know, the best first. The
+/// names are those of Claude's lineup.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Lineup {
+    fable: String,
+    opus: String,
+    sonnet: String,
+    haiku: String,
+}
+
+/// Whose models to use first, when none is in a lineup that the price list knows.
+const PREFERRED: [&str; 6] = ["gemini", "xai", "deepseek", "moonshot", "mistral", "groq"];
+/// Both tools send more than this before they start.
+const SMALLEST_CONTEXT: u32 = 32_000;
+
+impl Lineup {
+    fn choose(priced: &Priced, list: &List) -> Option<Self> {
+        let routes: Vec<(&String, &Route)> = priced
+            .routes
+            .iter()
+            .filter_map(|(name, route)| Some((name, route.as_ref().ok()?)))
+            .filter(|(_, route)| {
+                route.context_tokens >= SMALLEST_CONTEXT
+                    && route.max_output_tokens > 1
+                    && !["guard", "embed", "transcribe", "image"]
+                        .iter()
+                        .any(|kind| route.model.contains(kind))
+            })
+            .collect();
+        // Clouds and resellers have the same models under longer names.
+        let plain = |name: &str| name.to_ascii_lowercase().replace('.', "-");
+        for provider in ["anthropic", "openai"] {
+            let known = list.providers.get(provider);
+            let known = known.map_or(&[][..], |provider| &provider.quickstart);
+            let find = |place: usize| {
+                let wanted = plain(known.get(place)?);
+                let mut same = routes.iter().filter(|(_, route)| {
+                    let model = plain(&route.model);
+                    model
+                        .strip_suffix(&wanted)
+                        .is_some_and(|start| start.is_empty() || start.ends_with(['/', '-']))
+                });
+                same.next().map(|(name, _)| (*name).clone())
+            };
+            let [fable, opus, sonnet, haiku] = [0, 1, 2, 3].map(find);
+            let first = opus.clone().or(sonnet.clone()).or(fable.clone());
+            if let Some(main) = first.or(haiku.clone()) {
+                let sonnet = sonnet.unwrap_or_else(|| main.clone());
+                return Some(Self {
+                    fable: fable.unwrap_or_else(|| main.clone()),
+                    haiku: haiku.unwrap_or_else(|| sonnet.clone()),
+                    opus: main,
+                    sonnet,
+                });
+            }
+        }
+        let rank = |route: &Route| {
+            let name = route.provider.name();
+            let place = PREFERRED.iter().position(|preferred| *preferred == name);
+            (route.is_local(), place.unwrap_or(PREFERRED.len()), name)
+        };
+        let best = routes.iter().map(|(_, route)| rank(route)).min()?;
+        // Within one provider, the price says how capable a model is.
+        let mut own: Vec<_> = routes
+            .into_iter()
+            .filter(|(_, route)| rank(route) == best)
+            .map(|(name, route)| (route.prices.output_micros_per_million, name))
+            .collect();
+        own.sort();
+        let (small, main) = (own.first()?, own.last()?);
+        let is_cheaper = small.0 < main.0;
+        let main = main.1.clone();
+        let small = if is_cheaper {
+            small.1.clone()
+        } else {
+            main.clone()
+        };
+        Some(Self {
+            fable: main.clone(),
+            opus: main.clone(),
+            sonnet: main,
+            haiku: small,
+        })
+    }
+}
+
+/// What a tool has to be told about the models it will use.
+#[derive(Default)]
+struct Models {
+    /// Set when the gateway has none of the models that the tool asks for by itself.
+    lineup: Option<Lineup>,
+    /// Whether the user chose the model.
+    chosen: bool,
+    /// The limits of a model that the tool may not know.
+    context_tokens: Option<u32>,
+    max_output_tokens: Option<u32>,
+}
+
+impl Models {
+    fn new(tool: Tool, config: &Config, priced: &Priced, lineup: Lineup, args: &[String]) -> Self {
+        let everything = App {
+            allowed_routes: vec!["*".to_owned()],
+            ..App::default()
+        };
+        let lineup = (!tool.has_own(config)).then_some(lineup);
+        let mut named = named_model(tool, args);
+        if named.is_none() && tool == Tool::Claude {
+            // A setting from elsewhere counts only if this gateway has the model.
+            named = std::env::var("ANTHROPIC_MODEL")
+                .ok()
+                .filter(|name| config.target(&everything, name).is_some());
+        }
+        let main = match (&named, &lineup) {
+            (Some(name), Some(lineup)) if tool == Tool::Claude => match name.as_str() {
+                "fable" => &lineup.fable,
+                "opus" | "best" => &lineup.opus,
+                "sonnet" => &lineup.sonnet,
+                "haiku" => &lineup.haiku,
+                name => name,
+            },
+            (Some(name), _) => name,
+            (None, Some(lineup)) => &lineup.opus,
+            (None, None) => "",
+        };
+        let target = config.target(&everything, main);
+        let route = target
+            .and_then(|target| target.primary.first().map(|(name, _)| (*name).to_owned()))
+            .and_then(|name| priced.routes.get(&name)?.as_ref().ok());
+        let is_known = |route: &Route| match tool {
+            Tool::Claude => route.wire() == Wire::Anthropic,
+            Tool::Codex => translate::is_openai(route),
+        };
+        // A local server's own limit is unknown here, unless the config says it.
+        let route = route.filter(|route| {
+            !is_known(route) && (!route.is_local() || route.settings().context_tokens.is_some())
+        });
+        Self {
+            lineup,
+            chosen: named.is_some(),
+            context_tokens: route.map(|route| route.context_tokens),
+            max_output_tokens: route.map(|route| route.max_output_tokens),
+        }
+    }
+
+    /// Says which model was picked, unless the user did.
+    fn explain(&self, tool: Tool) -> Option<String> {
+        let lineup = self.lineup.as_ref().filter(|_| !self.chosen)?;
+        let small = if tool == Tool::Claude && lineup.haiku != lineup.opus {
+            format!(", and {} for small tasks", lineup.haiku)
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "{} uses {}{small}. Choose another with --model NAME",
+            tool.title(),
+            lineup.opus
+        ))
+    }
+}
+
+/// The model that the user asked for in the tool's own arguments.
+fn named_model(tool: Tool, args: &[String]) -> Option<String> {
+    let mut named = None;
+    let mut args = args.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        let in_config = |value: &str| {
+            let model = value.strip_prefix("model=")?;
+            Some(model.trim_matches('"').to_owned())
+        };
+        let found = match arg.as_str() {
+            "--model" => args.next().cloned(),
+            "-m" if tool == Tool::Codex => args.next().cloned(),
+            "-c" | "--config" if tool == Tool::Codex => {
+                args.next().and_then(|value| in_config(value))
+            }
+            arg => arg.strip_prefix("--model=").map(str::to_owned),
+        };
+        named = found.or(named);
+    }
+    named
+}
+
+fn command(
+    tool: Tool,
+    address: SocketAddr,
+    key: &str,
+    models: &Models,
+    args: &[String],
+) -> Command {
     let at = format!("http://{}", start::reachable(address));
     let mut command = Command::new(spawn::program(tool.program()));
     match tool {
@@ -181,12 +369,31 @@ fn command(tool: Tool, address: SocketAddr, key: &str, args: &[String]) -> Comma
                 .env_remove("ANTHROPIC_API_KEY")
                 .env_remove("CLAUDE_CODE_USE_BEDROCK")
                 .env_remove("CLAUDE_CODE_USE_VERTEX");
+            if let Some(lineup) = &models.lineup {
+                if !models.chosen {
+                    command.env("ANTHROPIC_MODEL", &lineup.opus);
+                }
+                command
+                    .env("ANTHROPIC_DEFAULT_FABLE_MODEL", &lineup.fable)
+                    .env("ANTHROPIC_DEFAULT_OPUS_MODEL", &lineup.opus)
+                    .env("ANTHROPIC_DEFAULT_SONNET_MODEL", &lineup.sonnet)
+                    .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", &lineup.haiku);
+            }
+            // Claude Code assumes a million tokens for a model it doesn't know, and asks for
+            // answers of 32,000.
+            if let Some(tokens) = models.context_tokens {
+                command.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", tokens.to_string());
+            }
+            if let Some(tokens) = models.max_output_tokens.filter(|most| *most < 32_000) {
+                command.env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", tokens.to_string());
+            }
         }
         Tool::Codex => {
             let provider = format!(
                 "model_providers.relayorb={{name=\"RelayOrb\",base_url=\"{at}/v1\",\
                  env_key=\"RELAYORB_KEY\",wire_api=\"responses\",\
-                 supports_standalone_web_search=true}}"
+                 supports_standalone_web_search={}}}",
+                models.lineup.is_none()
             );
             command.env("RELAYORB_KEY", key).args([
                 "-c",
@@ -194,6 +401,16 @@ fn command(tool: Tool, address: SocketAddr, key: &str, args: &[String]) -> Comma
                 "-c",
                 &provider,
             ]);
+            if let Some(lineup) = &models.lineup {
+                // Only OpenAI's models can use its search.
+                command.args(["-c", "web_search=\"disabled\""]);
+                if !models.chosen {
+                    command.args(["-c", &format!("model=\"{}\"", lineup.opus)]);
+                }
+            }
+            if let Some(tokens) = models.context_tokens {
+                command.args(["-c", &format!("model_context_window={tokens}")]);
+            }
         }
     }
     command.args(args);
@@ -208,7 +425,7 @@ mod tests {
     fn tools_get_the_gateway_and_their_own_key_without_the_providers() {
         let address = "0.0.0.0:9000".parse().unwrap();
         let args = ["-p".to_owned(), "hi".to_owned()];
-        let claude = command(Tool::Claude, address, "rk-1", &args);
+        let claude = command(Tool::Claude, address, "rk-1", &Models::default(), &args);
         let variables: Vec<_> = claude.get_envs().collect();
         let set = |name: &str| {
             let (_, value) = variables.iter().find(|(key, _)| *key == name).unwrap();
@@ -218,8 +435,65 @@ mod tests {
         assert_eq!(set("ANTHROPIC_AUTH_TOKEN").unwrap(), "rk-1");
         assert_eq!(set("ANTHROPIC_API_KEY"), None);
         assert_eq!(claude.get_args().collect::<Vec<_>>(), ["-p", "hi"]);
-        let codex = command(Tool::Codex, address, "rk-2", &args);
+        let codex = command(Tool::Codex, address, "rk-2", &Models::default(), &args);
         let text = format!("{:?}", codex.get_args().collect::<Vec<_>>());
         assert!(text.contains("http://127.0.0.1:9000/v1") && !text.contains("rk-2"));
+    }
+
+    fn models(tool: Tool, providers: &[&str], args: &[&str]) -> Models {
+        let list = List::shipped();
+        let config = start::starting_config(&list, false, providers, &[]).unwrap();
+        let (config, _) = live::expand(config, &list);
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&super::super::ledger::test_path(dir.path())).unwrap();
+        let priced = Priced::load(&config, &ledger).unwrap();
+        let lineup = Lineup::choose(&priced, &list).unwrap();
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        Models::new(tool, &config, &priced, lineup, &args)
+    }
+
+    #[test]
+    fn a_gateway_without_a_tools_own_models_picks_some() {
+        let native = models(Tool::Claude, &["anthropic", "openai"], &[]);
+        assert!(native.lineup.is_none() && native.context_tokens.is_none());
+        let on_gpt = models(Tool::Claude, &["openai"], &[]);
+        let lineup = on_gpt.lineup.clone().unwrap();
+        let known = &List::shipped().providers["openai"].quickstart;
+        assert!(lineup.opus == known[1] && lineup.haiku == known[3]);
+        assert!(on_gpt.explain(Tool::Claude).unwrap().contains(&lineup.opus));
+        let address = "127.0.0.1:9000".parse().unwrap();
+        let text = format!("{:?}", command(Tool::Claude, address, "rk", &on_gpt, &[]));
+        for name in ["MODEL", "DEFAULT_OPUS_MODEL"] {
+            assert!(
+                text.contains(&format!("ANTHROPIC_{name}=\"{}\"", lineup.opus)),
+                "{text}"
+            );
+        }
+        assert!(text.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"));
+        // The user's own choice wins.
+        let own = models(
+            Tool::Claude,
+            &["openai"],
+            &["-p", "hi", "--model", "gpt-4o"],
+        );
+        assert!(own.explain(Tool::Claude).is_none());
+        assert_eq!(own.context_tokens, Some(128_000));
+        assert_eq!(own.max_output_tokens, Some(16_384));
+        let text = format!("{:?}", command(Tool::Claude, address, "rk", &own, &[]));
+        assert!(!text.contains("ANTHROPIC_MODEL"));
+        let on_claude = models(Tool::Codex, &["anthropic", "groq"], &["exec", "hi"]);
+        let text = format!("{:?}", command(Tool::Codex, address, "rk", &on_claude, &[]));
+        assert!(text.contains("model=\\\"claude-opus-"), "{text}");
+        assert!(text.contains("model_context_window="), "{text}");
+        let own = models(
+            Tool::Codex,
+            &["groq"],
+            &["exec", "-m", "groq/openai/gpt-oss-120b"],
+        );
+        assert!(own.chosen && own.context_tokens == Some(131_072));
+        for provider in ["groq", "gemini", "deepseek", "xai", "openrouter", "cohere"] {
+            let lineup = models(Tool::Claude, &[provider], &[]).lineup.unwrap();
+            assert!(lineup.opus.starts_with(provider) && lineup.haiku.starts_with(provider));
+        }
     }
 }

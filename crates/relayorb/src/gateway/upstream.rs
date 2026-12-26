@@ -784,6 +784,12 @@ pub async fn attempt(
                 Some(translation) if prompt_too_long(&value) => translation.too_long(message),
                 _ => message.to_owned(),
             };
+            // Claude Code takes a 413 for Anthropic's limit in bytes, and hides these words. Groq
+            // means tokens per minute.
+            let status = match status {
+                StatusCode::PAYLOAD_TOO_LARGE => StatusCode::BAD_REQUEST,
+                status => status,
+            };
             error(api, status, "provider_error", &message)
         }
         Some(value)
