@@ -9,11 +9,11 @@ use anyhow::{Context, Result};
 use axum::http::{HeaderValue, StatusCode};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::hmac;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::{
     alerts::{Alert, Channel},
-    deliver::{Call, Sink, TIMEOUT},
+    deliver::{batch, Call, Sink, TIMEOUT},
     otlp::json_headers,
     secret,
     settings::{address, Slack, Webhook},
@@ -31,8 +31,7 @@ fn webhook_advice(status: StatusCode) -> &'static str {
 }
 
 /// Signs `body`. A repeated delivery has the same ID.
-fn signed(url: &reqwest::Url, key: &hmac::Key, id: &str, body: &Value) -> Result<Call> {
-    let body = serde_json::to_vec(body)?;
+fn signed(url: &reqwest::Url, key: &hmac::Key, id: &str, body: Vec<u8>) -> Result<Call> {
     let time = (now_ms() / 1_000).to_string();
     let mut content = format!("{id}.{time}.").into_bytes();
     content.extend_from_slice(&body);
@@ -81,10 +80,10 @@ pub fn webhook(
             render: Arc::new(move |events: &[Arc<Event>]| {
                 let first = events.first().map_or("", |event| &event.id);
                 let id = format!("evt_{first}");
-                let events: Vec<Value> = events.iter().map(|event| event.json()).collect();
                 let time = super::timestamp(super::now_nanos());
-                let body = json!({"type":"requests","timestamp":time,"data":events});
-                signed(&url, &key, &id, &body)
+                let before = format!(r#"{{"type":"requests","timestamp":"{time}","data":["#);
+                let body = batch(&before, events.iter().map(|event| event.json()), "]}")?;
+                signed(&url, &key, &id, body)
             }),
             wants: Arc::new(|_| true),
             advice: webhook_advice,
@@ -97,7 +96,7 @@ pub fn webhook(
             let id = format!("alert_{}", hex::encode(&digest(&alert.id)[..12]));
             let time = super::timestamp(super::now_nanos());
             let body = json!({"type":"alert","timestamp":time,"data":alert.json()});
-            signed(&url, &key, &id, &body)
+            signed(&url, &key, &id, serde_json::to_vec(&body)?)
         }),
         advice: webhook_advice,
     });

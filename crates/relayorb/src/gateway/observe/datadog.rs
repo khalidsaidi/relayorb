@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::{
     content,
-    deliver::{Call, Exporter, Sink, TIMEOUT},
+    deliver::{batch, Call, Exporter, Sink, TIMEOUT},
     metrics::{Points, Snapshot},
     otlp::{json_headers, provider_name, span_id, trace_id},
     secret,
@@ -49,22 +49,22 @@ pub fn datadog(settings: &Datadog, env: Env) -> Result<(Sink<Event>, Exporter)> 
         url("/api/intake/llm-obs/v1/trace/spans")?,
         url("/api/v2/series")?,
     );
-    let call = move |url: &reqwest::Url, headers: &HeaderMap, body: &Value| {
-        anyhow::Ok(Call {
-            url: url.clone(),
-            headers: headers.clone(),
-            body: serde_json::to_vec(body)?.into(),
-            timeout: TIMEOUT,
-        })
+    let call = |url: &reqwest::Url, headers: &HeaderMap, body: Vec<u8>| Call {
+        url: url.clone(),
+        headers: headers.clone(),
+        body: body.into(),
+        timeout: TIMEOUT,
     };
     let (ml_app, span_headers) = (settings.ml_app.to_lowercase(), headers.clone());
     let sink = Sink {
         name: "datadog".to_owned(),
         render: Arc::new(move |events: &[Arc<Event>]| {
-            let spans: Vec<Value> = events.iter().map(|event| span(event)).collect();
-            let body = json!({"data":{"type":"span","attributes":{
-                "ml_app":ml_app,"tags":["service:relayorb"],"spans":spans}}});
-            call(&spans_url, &span_headers, &body)
+            let app = json!(ml_app);
+            let before = format!(
+                r#"{{"data":{{"type":"span","attributes":{{"ml_app":{app},"tags":["service:relayorb"],"spans":["#
+            );
+            let body = batch(&before, events.iter().map(|event| span(event)), "]}}}")?;
+            Ok(call(&spans_url, &span_headers, body))
         }),
         wants: Arc::new(|_| true),
         advice,
@@ -76,7 +76,10 @@ pub fn datadog(settings: &Datadog, env: Env) -> Result<(Sink<Event>, Exporter)> 
             let (series, now) = series(snapshot, previous);
             let calls = series
                 .chunks(SERIES)
-                .map(|part| call(&series_url, &headers, &json!({"series":part})))
+                .map(|part| {
+                    let body = serde_json::to_vec(&json!({"series":part}))?;
+                    Ok(call(&series_url, &headers, body))
+                })
                 .collect::<Result<_>>()?;
             Ok((calls, now))
         }),

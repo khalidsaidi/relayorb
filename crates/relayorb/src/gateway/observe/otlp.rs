@@ -4,6 +4,7 @@
 //! under `relayorb.`. Everything is sent as JSON, which OTLP servers accept as well as protobuf.
 
 use std::{
+    borrow::Cow,
     sync::{atomic::AtomicBool, Arc, Mutex},
     time::Duration,
 };
@@ -11,11 +12,12 @@ use std::{
 use anyhow::{bail, ensure, Context, Result};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use base64::Engine;
+use serde::{ser::SerializeMap, Serialize, Serializer};
 use serde_json::{json, Value};
 
 use super::{
     content,
-    deliver::{Call, Exporter, Sink, TIMEOUT},
+    deliver::{batch, Call, Exporter, Sink, TIMEOUT},
     metrics::{Histogram, Labels, Points, Snapshot, Unit, BUCKETS},
     now_nanos, secret,
     settings::{address, Langfuse, OpenTelemetry},
@@ -91,13 +93,13 @@ impl Target {
         }))
     }
 
-    fn call(&self, body: &Value) -> Result<Call> {
-        Ok(Call {
+    fn call(&self, body: Vec<u8>) -> Call {
+        Call {
             url: self.url.clone(),
             headers: self.headers.clone(),
-            body: serde_json::to_vec(body)?.into(),
+            body: body.into(),
             timeout: self.timeout,
-        })
+        }
     }
 }
 
@@ -194,7 +196,7 @@ pub fn opentelemetry(
         Sink {
             name: "opentelemetry".to_owned(),
             render: Arc::new(move |events| {
-                target.call(&spans(&resource, events, genai_attributes))
+                Ok(target.call(spans(&resource, events, genai_attributes)?))
             }),
             wants: Arc::new(move |event: &Event| sampler.wants(event)),
             advice,
@@ -211,7 +213,10 @@ pub fn opentelemetry(
             interval: Duration::from_millis(interval),
             render: Box::new(move |snapshot, _| {
                 let body = metrics(&resource, snapshot, began);
-                Ok((vec![target.call(&body)?], Default::default()))
+                Ok((
+                    vec![target.call(serde_json::to_vec(&body)?)],
+                    Default::default(),
+                ))
             }),
             previous: Mutex::default(),
             failing: AtomicBool::new(false),
@@ -246,7 +251,9 @@ pub fn langfuse(settings: &Langfuse, env: Env) -> Result<Sink<Event>> {
     let resource = own_resource("relayorb");
     Ok(Sink {
         name: "langfuse".to_owned(),
-        render: Arc::new(move |events| target.call(&spans(&resource, events, langfuse_attributes))),
+        render: Arc::new(move |events| {
+            Ok(target.call(spans(&resource, events, langfuse_attributes)?))
+        }),
         wants: Arc::new(|_| true),
         advice: |status| {
             match status.as_u16() {
@@ -258,35 +265,112 @@ pub fn langfuse(settings: &Langfuse, env: Env) -> Result<Sink<Event>> {
     })
 }
 
-fn attribute(name: &str, value: Value) -> Value {
-    let value = match value {
-        Value::Bool(value) => json!({"boolValue":value}),
-        // OTLP's JSON writes whole numbers as text.
-        Value::Number(number) => match number.as_i64() {
-            Some(whole) => json!({"intValue":whole.to_string()}),
-            None => json!({"doubleValue":number}),
-        },
-        Value::String(text) => json!({"stringValue":text}),
-        Value::Array(items) => {
-            let values: Vec<Value> = items
-                .into_iter()
-                .map(|item| attribute("", item)["value"].take())
-                .collect();
-            json!({"arrayValue":{"values":values}})
+/// The value of an attribute, borrowed from its event where possible.
+enum Field<'a> {
+    /// Leaves the attribute out.
+    Missing,
+    Flag(bool),
+    Whole(u64),
+    Real(f64),
+    Text(Cow<'a, str>),
+}
+
+impl From<bool> for Field<'_> {
+    fn from(value: bool) -> Self {
+        Self::Flag(value)
+    }
+}
+
+impl From<u64> for Field<'_> {
+    fn from(value: u64) -> Self {
+        Self::Whole(value)
+    }
+}
+
+impl From<u16> for Field<'_> {
+    fn from(value: u16) -> Self {
+        Self::Whole(value.into())
+    }
+}
+
+impl From<usize> for Field<'_> {
+    fn from(value: usize) -> Self {
+        Self::Whole(value as u64)
+    }
+}
+
+impl From<f64> for Field<'_> {
+    fn from(value: f64) -> Self {
+        Self::Real(value)
+    }
+}
+
+impl<'a> From<&'a str> for Field<'a> {
+    fn from(value: &'a str) -> Self {
+        Self::Text(value.into())
+    }
+}
+
+impl<'a> From<&'a String> for Field<'a> {
+    fn from(value: &'a String) -> Self {
+        Self::Text(value.into())
+    }
+}
+
+impl From<String> for Field<'_> {
+    fn from(value: String) -> Self {
+        Self::Text(value.into())
+    }
+}
+
+impl<'a, T: Into<Field<'a>>> From<Option<T>> for Field<'a> {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Missing, Into::into)
+    }
+}
+
+impl Serialize for Field<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        match self {
+            Self::Missing => {}
+            Self::Flag(value) => map.serialize_entry("boolValue", value)?,
+            // OTLP's JSON writes whole numbers as text.
+            Self::Whole(value) => map.serialize_entry("intValue", &value.to_string())?,
+            Self::Real(value) => map.serialize_entry("doubleValue", value)?,
+            Self::Text(value) => map.serialize_entry("stringValue", value)?,
         }
-        other => json!({"stringValue":other.to_string()}),
-    };
-    json!({"key":name,"value":value})
+        map.end()
+    }
+}
+
+#[derive(Serialize)]
+struct Attribute<'a> {
+    key: &'static str,
+    value: Field<'a>,
+}
+
+/// The attributes that have a value.
+struct Attributes<'a>(Vec<Attribute<'a>>);
+
+impl<'a> Attributes<'a> {
+    fn add(&mut self, key: &'static str, value: impl Into<Field<'a>>) {
+        let value = value.into();
+        if !matches!(value, Field::Missing) {
+            self.0.push(Attribute { key, value });
+        }
+    }
+}
+
+fn attribute(name: &str, value: &str) -> Value {
+    json!({"key":name,"value":{"stringValue":value}})
 }
 
 fn own_resource(service: &str) -> Vec<Value> {
     vec![
-        attribute("service.name", json!(service)),
-        attribute("service.version", json!(env!("CARGO_PKG_VERSION"))),
-        attribute(
-            "service.instance.id",
-            json!(uuid::Uuid::new_v4().to_string()),
-        ),
+        attribute("service.name", service),
+        attribute("service.version", env!("CARGO_PKG_VERSION")),
+        attribute("service.instance.id", &uuid::Uuid::new_v4().to_string()),
     ]
 }
 
@@ -307,7 +391,7 @@ fn resource(env: Env) -> Vec<Value> {
     for (name, value) in given {
         if name != "service.name" {
             all.retain(|attribute| attribute["key"] != name.as_str());
-            all.push(attribute(&name, json!(value)));
+            all.push(attribute(&name, &value));
         }
     }
     all
@@ -317,49 +401,68 @@ fn scope() -> Value {
     json!({"name":"relayorb","version":env!("CARGO_PKG_VERSION")})
 }
 
-type Attributes = Vec<(&'static str, Value)>;
-
-fn spans(resource: &[Value], events: &[Arc<Event>], attributes: fn(&Event) -> Attributes) -> Value {
-    let spans: Vec<Value> = events
-        .iter()
-        .map(|event| span(event, attributes(event)))
-        .collect();
-    json!({"resourceSpans":[{
-        "resource":{"attributes":resource},
-        "scopeSpans":[{"scope":scope(),"spans":spans}],
-    }]})
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Span<'a> {
+    trace_id: String,
+    span_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_span_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flags: Option<u32>,
+    name: String,
+    kind: u8,
+    start_time_unix_nano: String,
+    end_time_unix_nano: String,
+    attributes: Vec<Attribute<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Status>,
 }
 
-fn span(event: &Event, attributes: Attributes) -> Value {
-    let name = match &event.route {
-        Some(route) => format!("{} {}", operation(event.api), route.model),
-        None => operation(event.api).to_owned(),
-    };
+#[derive(Serialize)]
+struct Status {
+    code: u8,
+    message: String,
+}
+
+type Describe = for<'a> fn(&'a Event, &mut Attributes<'a>);
+
+fn spans(resource: &[Value], events: &[Arc<Event>], describe: Describe) -> Result<Vec<u8>> {
+    let (resource, scope) = (json!({"attributes":resource}), scope());
+    batch(
+        &format!(
+            r#"{{"resourceSpans":[{{"resource":{resource},"scopeSpans":[{{"scope":{scope},"spans":["#
+        ),
+        events.iter().map(|event| span(event, describe)),
+        "]}]}]}",
+    )
+}
+
+fn span<'a>(event: &'a Event, describe: Describe) -> Span<'a> {
+    let mut attributes = Attributes(Vec::with_capacity(32));
+    describe(event, &mut attributes);
     let nanos = |time: Duration| u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
-    let attributes: Vec<Value> = attributes
-        .into_iter()
-        .filter(|(_, value)| !value.is_null())
-        .map(|(name, value)| attribute(name, value))
-        .collect();
-    let mut span = json!({
-        "traceId": trace_id(event),
-        "spanId": span_id(event),
-        "name": name,
-        // A client of the provider.
-        "kind": 3,
-        "startTimeUnixNano": event.started.to_string(),
-        "endTimeUnixNano": event.started.saturating_add(nanos(event.duration)).to_string(),
-        "attributes": attributes,
-    });
-    if let Some(parent) = &event.parent {
-        span["parentSpanId"] = json!(parent.span);
+    let parent = event.parent.as_ref();
+    Span {
+        trace_id: trace_id(event),
+        span_id: span_id(event),
+        parent_span_id: parent.map(|parent| parent.span.as_str()),
         // Says whether the caller's trace is sampled, and that its parent is in another process.
-        span["flags"] = json!(0x300 | u32::from(parent.sampled));
+        flags: parent.map(|parent| 0x300 | u32::from(parent.sampled)),
+        name: match &event.route {
+            Some(route) => format!("{} {}", operation(event.api), route.model),
+            None => operation(event.api).to_owned(),
+        },
+        // A client of the provider.
+        kind: 3,
+        start_time_unix_nano: event.started.to_string(),
+        end_time_unix_nano: event
+            .started
+            .saturating_add(nanos(event.duration))
+            .to_string(),
+        attributes: attributes.0,
+        status: event.error().map(|message| Status { code: 2, message }),
     }
-    if let Some(error) = event.error() {
-        span["status"] = json!({"code":2,"message":error});
-    }
-    span
 }
 
 fn operation(api: Api) -> &'static str {
@@ -398,81 +501,50 @@ pub fn provider_name(route: &RouteInfo) -> &str {
     }
 }
 
-fn dollars(micros: i64) -> Value {
-    json!(micros as f64 / 1_000_000.0)
+fn dollars(micros: i64) -> f64 {
+    micros as f64 / 1_000_000.0
 }
 
-/// What both kinds of trace say under `relayorb.`.
-fn own_attributes(event: &Event) -> Attributes {
+fn genai_attributes<'a>(event: &'a Event, all: &mut Attributes<'a>) {
     let (retries, fallbacks) = event.retries_and_fallbacks();
-    vec![
-        ("relayorb.request.id", json!(event.id)),
-        ("relayorb.key", json!(event.key)),
-        ("relayorb.team", json!(event.team)),
-        (
-            "relayorb.route",
-            json!(event.route.as_ref().map(|route| &route.alias)),
-        ),
-        ("relayorb.api", json!(event.api.name())),
-        ("relayorb.outcome", json!(event.outcome)),
-        ("relayorb.retries", json!(retries)),
-        ("relayorb.fallbacks", json!(fallbacks)),
-        (
-            "relayorb.reserved_usd",
-            event.reserved().map_or(Value::Null, dollars),
-        ),
-        ("relayorb.cost_usd", dollars(event.cost())),
-        ("http.response.status_code", json!(event.status)),
-    ]
-}
-
-fn genai_attributes(event: &Event) -> Attributes {
     let route = event.route.as_deref();
     let server = route.and_then(|route| route.server.as_ref());
     let nonzero = |count: u64| (count > 0).then_some(count);
-    let mut all = own_attributes(event);
-    all.extend([
-        ("gen_ai.operation.name", json!(operation(event.api))),
-        (
-            // A request that never got a route was answered by RelayOrb itself.
-            "gen_ai.provider.name",
-            json!(route.map_or("relayorb", provider_name)),
-        ),
-        (
-            "gen_ai.request.model",
-            json!(route.map(|route| &route.model)),
-        ),
-        ("server.address", json!(server.map(|(host, _)| host))),
-        ("server.port", json!(server.map(|(_, port)| port))),
-        ("error.type", json!(event.error())),
-        ("user.name", json!(event.user)),
-    ]);
-    if event.streamed {
-        all.push(("gen_ai.request.stream", json!(true)));
-    }
-    if event.cached() {
-        all.push(("gen_ai.response.cached", json!(true)));
-    }
-    if let Some(time) = event.first_token {
-        all.push((
-            "gen_ai.response.time_to_first_chunk",
-            json!(time.as_secs_f64()),
-        ));
-    }
+    all.add("relayorb.request.id", &event.id);
+    all.add("relayorb.key", &event.key);
+    all.add("relayorb.team", event.team.as_ref());
+    all.add("relayorb.route", route.map(|route| &route.alias));
+    all.add("relayorb.api", event.api.name());
+    all.add("relayorb.outcome", event.outcome);
+    all.add("relayorb.retries", retries);
+    all.add("relayorb.fallbacks", fallbacks);
+    all.add("relayorb.reserved_usd", event.reserved().map(dollars));
+    all.add("relayorb.cost_usd", dollars(event.cost()));
+    all.add("http.response.status_code", event.status);
+    all.add("gen_ai.operation.name", operation(event.api));
+    // A request that never got a route was answered by RelayOrb itself.
+    let provider = route.map_or("relayorb", provider_name);
+    all.add("gen_ai.provider.name", provider);
+    all.add("gen_ai.request.model", route.map(|route| &route.model));
+    all.add("server.address", server.map(|(host, _)| host));
+    all.add("server.port", server.map(|(_, port)| *port));
+    all.add("error.type", event.error());
+    all.add("user.name", event.user.as_ref());
+    all.add("gen_ai.request.stream", event.streamed.then_some(true));
+    all.add("gen_ai.response.cached", event.cached().then_some(true));
+    all.add(
+        "gen_ai.response.time_to_first_chunk",
+        event.first_token.map(|time| time.as_secs_f64()),
+    );
     if let Some(usage) = event.usage() {
         let written = usage.cache_write.saturating_add(usage.cache_write_1h);
-        all.extend([
-            ("gen_ai.usage.input_tokens", json!(usage.total_input())),
-            ("gen_ai.usage.output_tokens", json!(usage.output)),
-            (
-                "gen_ai.usage.cache_read.input_tokens",
-                json!(nonzero(usage.cache_read)),
-            ),
-            (
-                "gen_ai.usage.cache_write.input_tokens",
-                json!(nonzero(written)),
-            ),
-        ]);
+        all.add("gen_ai.usage.input_tokens", usage.total_input());
+        all.add("gen_ai.usage.output_tokens", usage.output);
+        all.add(
+            "gen_ai.usage.cache_read.input_tokens",
+            nonzero(usage.cache_read),
+        );
+        all.add("gen_ai.usage.cache_write.input_tokens", nonzero(written));
     }
     if let Some(content) = &event.content {
         for (name, messages) in [
@@ -480,104 +552,86 @@ fn genai_attributes(event: &Event) -> Attributes {
             ("gen_ai.output.messages", &content.output),
         ] {
             if !messages.is_empty() {
-                all.push((name, json!(content::genai(messages).to_string())));
+                all.add(name, content::genai(messages).to_string());
             }
         }
     }
-    all
 }
 
-fn langfuse_attributes(event: &Event) -> Attributes {
+fn langfuse_attributes<'a>(event: &'a Event, all: &mut Attributes<'a>) {
     let route = event.route.as_deref();
+    let (retries, fallbacks) = event.retries_and_fallbacks();
+    let error = event.error();
     let kind = match event.api {
         Api::Embeddings => "embedding",
         Api::Search => "tool",
         Api::Chat | Api::Responses | Api::Messages => "generation",
     };
-    let name = match route {
-        Some(route) => format!("{} {}", event.api.name(), route.alias),
-        None => event.api.name().to_owned(),
-    };
-    let level = if event.error().is_some() {
-        "ERROR"
-    } else {
-        "DEFAULT"
-    };
-    let first_token = event.first_token.map(|time| {
-        let nanos = u64::try_from(time.as_nanos()).unwrap_or(0);
-        timestamp(event.started.saturating_add(nanos))
-    });
-    let (retries, fallbacks) = event.retries_and_fallbacks();
-    let mut all = vec![
-        ("langfuse.observation.type", json!(kind)),
-        ("langfuse.observation.level", json!(level)),
-        ("langfuse.observation.status_message", json!(event.error())),
-        ("langfuse.trace.name", json!(name)),
-        ("langfuse.user.id", json!(event.user)),
-        (
-            "langfuse.observation.model.name",
-            json!(route.map(|route| &route.model)),
-        ),
-        (
-            "langfuse.observation.completion_start_time",
-            json!(first_token),
-        ),
-        (
-            "langfuse.observation.cost_details",
-            json!(json!({"total":dollars(event.cost())}).to_string()),
-        ),
-        ("langfuse.observation.metadata.request_id", json!(event.id)),
-        ("langfuse.observation.metadata.key", json!(event.key)),
-        ("langfuse.observation.metadata.team", json!(event.team)),
-        (
-            "langfuse.observation.metadata.route",
-            json!(route.map(|route| &route.alias)),
-        ),
-        (
-            "langfuse.observation.metadata.provider",
-            json!(route.map(provider_name)),
-        ),
-        (
-            "langfuse.observation.metadata.outcome",
-            json!(event.outcome),
-        ),
-        (
-            "langfuse.observation.metadata.status",
-            json!(event.status.to_string()),
-        ),
-        (
-            "langfuse.observation.metadata.retries",
-            json!(retries.to_string()),
-        ),
-        (
-            "langfuse.observation.metadata.fallbacks",
-            json!(fallbacks.to_string()),
-        ),
-    ];
+    let level = if error.is_some() { "ERROR" } else { "DEFAULT" };
+    all.add("langfuse.observation.type", kind);
+    all.add("langfuse.observation.level", level);
+    all.add("langfuse.observation.status_message", error);
+    all.add(
+        "langfuse.trace.name",
+        match route {
+            Some(route) => format!("{} {}", event.api.name(), route.alias),
+            None => event.api.name().to_owned(),
+        },
+    );
+    all.add("langfuse.user.id", event.user.as_ref());
+    all.add(
+        "langfuse.observation.model.name",
+        route.map(|route| &route.model),
+    );
+    all.add(
+        "langfuse.observation.completion_start_time",
+        event.first_token.map(|time| {
+            let nanos = u64::try_from(time.as_nanos()).unwrap_or(0);
+            timestamp(event.started.saturating_add(nanos))
+        }),
+    );
+    all.add(
+        "langfuse.observation.cost_details",
+        format!(r#"{{"total":{}}}"#, dollars(event.cost())),
+    );
     if let Some(usage) = event.usage() {
         // Langfuse adds up every kind, so none of these includes another.
-        let usage = json!({
-            "input": usage.input,
-            "input_cache_read": usage.cache_read,
-            "input_cache_write": usage.cache_write.saturating_add(usage.cache_write_1h),
-            "output": usage.output,
-        });
-        all.push((
+        all.add(
             "langfuse.observation.usage_details",
-            json!(usage.to_string()),
-        ));
+            format!(
+                r#"{{"input":{},"input_cache_read":{},"input_cache_write":{},"output":{}}}"#,
+                usage.input,
+                usage.cache_read,
+                usage.cache_write.saturating_add(usage.cache_write_1h),
+                usage.output
+            ),
+        );
     }
+    all.add("langfuse.observation.metadata.request_id", &event.id);
+    all.add("langfuse.observation.metadata.key", &event.key);
+    all.add("langfuse.observation.metadata.team", event.team.as_ref());
+    all.add(
+        "langfuse.observation.metadata.route",
+        route.map(|route| &route.alias),
+    );
+    all.add(
+        "langfuse.observation.metadata.provider",
+        route.map(provider_name),
+    );
+    all.add("langfuse.observation.metadata.outcome", event.outcome);
+    all.add("langfuse.observation.metadata.status", event.status);
+    all.add("langfuse.observation.metadata.retries", retries);
+    all.add("langfuse.observation.metadata.fallbacks", fallbacks);
     if let Some(content) = &event.content {
         for (name, messages) in [
             ("langfuse.observation.input", &content.input),
             ("langfuse.observation.output", &content.output),
         ] {
             if !messages.is_empty() {
-                all.push((name, json!(content::plain(messages).to_string())));
+                all.add(name, content::plain(messages).to_string());
             }
         }
     }
-    all
 }
 
 /// A metric's points with their labels, before they get the form of a sum, gauge or histogram.
@@ -611,10 +665,15 @@ impl Written {
 }
 
 fn attributes(labels: &[(&str, Value)]) -> Vec<Value> {
+    let value = |value: &Value| match value {
+        Value::Bool(flag) => json!({"boolValue":flag}),
+        Value::Number(number) => json!({"intValue":number.to_string()}),
+        value => json!({"stringValue":value}),
+    };
     labels
         .iter()
-        .filter(|(_, value)| !value.is_null())
-        .map(|(name, value)| attribute(name, value.clone()))
+        .filter(|(_, label)| !label.is_null())
+        .map(|(name, label)| json!({"key":name,"value":value(label)}))
         .collect()
 }
 
@@ -653,7 +712,7 @@ fn metrics(resource: &[Value], snapshot: &Snapshot, began: u64) -> Value {
             _ => continue,
         };
         let unit = match family.unit {
-            Unit::None => "1",
+            Unit::None => "",
             Unit::Seconds => "s",
             Unit::Dollars => "{USD}",
         };
