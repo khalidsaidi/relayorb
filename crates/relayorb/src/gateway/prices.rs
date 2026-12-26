@@ -62,6 +62,9 @@ struct Model {
     /// Set by a gateway on a model that has left the published list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     retired: bool,
+    /// Set by a gateway on a model whose published price moved too far to take unchecked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -243,6 +246,27 @@ impl List {
         self
     }
 
+    /// Keeps the prices in `older` of the models that moved too far, until someone accepts the
+    /// new ones. No route uses them now, but one added later would.
+    fn holding(mut self, older: &Self, moved: &[(String, String)]) -> Self {
+        for (name, id) in moved {
+            let (Some(new), Some(old)) = (self.providers.get_mut(name), older.providers.get(name))
+            else {
+                continue;
+            };
+            if let Some(model) = old.models.get(id) {
+                let checked = model.checked.as_ref().unwrap_or(&old.checked);
+                let model = Model {
+                    checked: Some(checked.clone()),
+                    held: true,
+                    ..model.clone()
+                };
+                new.models.insert(id.clone(), model);
+            }
+        }
+        self
+    }
+
     /// The newest list this gateway has, from its ledger or its binary.
     pub fn current(ledger: &Ledger) -> Result<Self> {
         let shipped = Self::shipped();
@@ -342,8 +366,14 @@ impl List {
             .count()
     }
 
-    /// Refuses a list that would move prices further than providers usually do. `self` is in use.
-    fn check_successor(&self, new: &Self, config: &Config, day: i64) -> Result<()> {
+    /// Refuses a list that would move prices further than providers usually do, and returns the
+    /// models without a route that moved that far. `self` is in use.
+    fn check_successor(
+        &self,
+        new: &Self,
+        config: &Config,
+        day: i64,
+    ) -> Result<Vec<(String, String)>> {
         let used: Vec<_> = config
             .routes
             .values()
@@ -351,6 +381,7 @@ impl List {
             .filter_map(|settings| Some((settings.listed_as().ok()?, settings)))
             .collect();
         let (mut total, mut missing, mut moved) = (0_usize, 0_usize, 0_usize);
+        let mut far_moves = Vec::new();
         for (name, provider) in &self.providers {
             for (id, old) in &provider.models {
                 let new = new
@@ -379,7 +410,9 @@ impl List {
                 let context = shrank(old.context_tokens, new.context_tokens);
                 let output = shrank(old.max_output_tokens, new.max_output_tokens);
                 if far || context || output {
-                    moved += 1;
+                    // One that was held before isn't news.
+                    moved += usize::from(!old.held);
+                    far_moves.push((name.clone(), id.clone()));
                     ensure!(
                         !used.iter().any(|((provider, entry), route)| {
                             // What a route sets by hand doesn't come from the list.
@@ -403,7 +436,7 @@ impl List {
             moved * 20 <= total,
             "the new list changes {moved} of {total} prices more than {BIGGEST_MOVE}-fold"
         );
-        Ok(())
+        Ok(far_moves)
     }
 }
 
@@ -579,10 +612,12 @@ fn adopt(text: &str, config: &Config, ledger: &Ledger, accept: bool) -> Result<S
         "the published list is dated in the future ({})",
         new.published
     );
-    if !accept {
-        current.check_successor(&new, config, today())?;
-    }
-    let new = new.with_models_from(&current);
+    let moved = if accept {
+        Vec::new()
+    } else {
+        current.check_successor(&new, config, today())?
+    };
+    let new = new.with_models_from(&current).holding(&current, &moved);
     if !accept {
         // Today and once every announced change has started.
         for day in [today(), today() + 36_500] {

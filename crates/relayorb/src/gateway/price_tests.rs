@@ -950,7 +950,11 @@ fn fields_that_change_the_price_are_refused() {
     // A server of your own takes any field, as in v0.5.0.
     let own = route("openai", Some("http://127.0.0.1:9/v1"));
     assert!(responses(("top_k", json!(5)), &own).is_ok());
-    assert!(responses(("top_k", json!(5)), &openai).is_ok());
+    for (field, value) in [("top_k", json!(5)), ("preset", json!("team"))] {
+        assert!(responses((field, value), &openai).is_err());
+    }
+    let europe = route("openai", Some("https://eu.openrouter.ai/api/v1"));
+    assert!(responses(("models", json!(["dear"])), &europe).is_err());
     let mut listed = openai.clone();
     listed.listing = list
         .resolve(&settings(json!({"model":model()})), prices::today())
@@ -969,7 +973,8 @@ async fn a_refresh_cannot_turn_off_a_route() {
     let limit = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
     let server = ListServer::start(published(|list| {
         entry(list)["context_tokens"] = json!(limit / 2);
-        entry(list)["max_output_tokens"] = json!(10);
+        let output = entry(list)["max_output_tokens"].as_u64().unwrap();
+        entry(list)["max_output_tokens"] = json!(output / 2);
     }))
     .await;
     let config = config(dir.path(), &server.url, |config| {
@@ -988,4 +993,59 @@ async fn a_refresh_cannot_turn_off_a_route() {
         .next()
         .is_none());
     prices::refresh(&config, &ledger, true).await.unwrap();
+}
+
+#[test]
+fn a_long_prompt_lowers_the_default_output_limit() {
+    let list = List::parse(&shipped().to_string()).unwrap();
+    let route = settings(
+        json!({"provider":"openai","model":"m","base_url":"http://127.0.0.1:9/v1",
+        "context_tokens":100_000,"max_output_tokens":90_000,
+        "prices":{"input_micros_per_million":0,"output_micros_per_million":0}}),
+    );
+    let route = list.resolve(&route, prices::today()).unwrap();
+    let limit = |words: usize, asked: Value| {
+        let mut body =
+            json!({"model":"x","messages":[{"role":"user","content":"word ".repeat(words)}]});
+        if !asked.is_null() {
+            body["max_tokens"] = asked;
+        }
+        let sent = provider::prepare_for(Api::Chat, body, &route).unwrap();
+        assert_eq!(sent.body["max_tokens"], sent.demand.output_tokens);
+        sent.demand.output_tokens
+    };
+    assert_eq!(limit(1, Value::Null), 90_000);
+    let long = limit(15_000, Value::Null);
+    assert!((50_000..70_000).contains(&long), "{long}");
+    assert_eq!(limit(15_000, json!(90_000)), 90_000);
+}
+
+#[tokio::test]
+async fn a_large_move_of_an_unused_model_waits_for_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let list = shipped();
+    let unused = list["providers"]["groq"]["models"].as_object().unwrap();
+    let unused = unused.keys().next().unwrap().clone();
+    let input = |list: &Value| {
+        let model = &list["providers"]["groq"]["models"][unused.as_str()];
+        model["prices"]["input_micros_per_million"]
+            .as_i64()
+            .unwrap()
+    };
+    let right = input(&list);
+    let server = ListServer::start(published(|list| {
+        let model = &mut list["providers"]["groq"]["models"][unused.as_str()];
+        model["prices"]["input_micros_per_million"] = json!(right * 100);
+    }))
+    .await;
+    let config = config(dir.path(), &server.url, |_| {});
+    let saved =
+        || serde_json::from_str::<Value>(&ledger.price_state().unwrap().list.unwrap()).unwrap();
+    for _ in 0..2 {
+        prices::refresh(&config, &ledger, false).await.unwrap();
+        assert_eq!(input(&saved()), right);
+    }
+    prices::refresh(&config, &ledger, true).await.unwrap();
+    assert_eq!(input(&saved()), right * 100);
 }

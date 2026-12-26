@@ -257,7 +257,8 @@ impl RouteSettings {
         self.base_url
             .as_deref()
             .and_then(|base| reqwest::Url::parse(base).ok())
-            .is_some_and(|url| url.host_str() == Some("openrouter.ai"))
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
     }
 
     /// Whether requests go to OpenAI's or Anthropic's own API.

@@ -125,6 +125,15 @@ impl Files {
     }
 }
 
+/// The output limit for a request that sets none. A server can refuse a request whose prompt and
+/// limit together pass the context window, so a long prompt leaves less. Text has at least two
+/// bytes per token in practice.
+fn default_output(body: &Value, route: &Route) -> u32 {
+    let input = input_ceiling(body, route) / 2;
+    let left = route.context_tokens.saturating_sub(input).max(4_096);
+    route.max_output_tokens.min(left)
+}
+
 /// Whether a request carries a file that may cost more than the listed text price.
 fn has_unlisted_media(value: &Value, files: Files) -> bool {
     let fields = match value {
@@ -329,23 +338,18 @@ const MESSAGES_FIELDS: [&str; 23] = [
 ];
 
 /// Refuses fields that can make another server choose a dearer model or add fees. With listed
-/// prices only standard fields are known to be safe. With prices set by hand, a server of your
-/// own can take any field. Both use the server's default service tier.
+/// prices and on OpenRouter, only standard fields are known to be safe, and the server uses its
+/// default service tier. Other servers with prices set by hand can take any field.
 fn standard_fields(data: &mut Map<String, Value>, route: &Route, allowed: &[&str]) -> Result<()> {
     if route.first_party() || route.base_url.is_none() || route.provider == Provider::Azure {
         return Ok(());
     }
-    let listed = route.listing.is_some();
-    if !listed && !route.on_openrouter() {
+    if route.listing.is_none() && !route.on_openrouter() {
         return Ok(());
     }
     for name in data.keys().map(String::as_str) {
         ensure!(
-            if listed {
-                allowed.contains(&name)
-            } else {
-                !["models", "plugins"].contains(&name)
-            },
+            allowed.contains(&name),
             "{name} is not a standard field, and this gateway can't tell what it costs"
         );
     }
@@ -356,6 +360,7 @@ fn standard_fields(data: &mut Map<String, Value>, route: &Route, allowed: &[&str
 /// Prepares an OpenAI Responses request. Like native Anthropic requests, fields pass through
 /// unless they would add charges that token prices don't cover.
 fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
+    let default_output = default_output(&body, route);
     let data = body.as_object_mut().context("expected a JSON object")?;
     standard_fields(data, route, &RESPONSES_FIELDS)?;
     let stream = optional_bool(data.get("stream"), false)?;
@@ -409,7 +414,7 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
             .filter(|tokens| *tokens > 0)
             .context("invalid max_output_tokens")?
             .min(route.max_output_tokens.into()),
-        None => route.max_output_tokens.into(),
+        None => default_output.into(),
     };
     data.insert("max_output_tokens".into(), json!(max_output));
     data.insert("model".into(), json!(route.model));
@@ -642,6 +647,7 @@ pub fn target_messages(body: &mut Value, route: &RouteSettings) -> Result<()> {
 }
 
 pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
+    let default_output = default_output(&body, route);
     let data = body.as_object_mut().context("expected a JSON object")?;
     let allowed = [
         "model",
@@ -694,7 +700,7 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
             .filter(|tokens| *tokens > 0 && *tokens <= route.max_output_tokens)
             .context("output limit is outside the configured route range")?
     } else {
-        route.max_output_tokens
+        default_output
     };
     ensure!(
         data.remove("n")

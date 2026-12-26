@@ -95,6 +95,7 @@ fi
 python3 - "$config" "$work/prices.json" "$work/relayorb.json" <<'PY' || { echo "verify_gateway: $config is not a JSON object" >&2; exit 2; }
 import json
 import sys
+import urllib.parse
 
 config, prices = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3])
 config["price_updates"] = False
@@ -109,7 +110,7 @@ for name, route in config.get("routes", {}).items():
         if "prices" in route:
             route["base_url"] = "http://127.0.0.1:9/v1"
         continue
-    if "://openrouter.ai/" in route["base_url"] + "/":
+    if (urllib.parse.urlsplit(route["base_url"]).hostname or "").endswith("openrouter.ai"):
         # Some rules depend on this address. Prices that a 1-micro budget can't cover keep
         # requests from it.
         if not found.get("listing"):
