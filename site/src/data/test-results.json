@@ -59,6 +59,16 @@
         "result": "pass"
       },
       {
+        "test": "Budgets on 1.0.2",
+        "detail": "all 16 budget tests again, on one gateway and on three that share PostgreSQL: 500 parallel requests, streaming, clients that hang up, kills and restarts. Nothing went over",
+        "result": "pass"
+      },
+      {
+        "test": "First-time users on 1.0.2",
+        "detail": "three AI agents with a clean container and only this website: Claude Code, an SDK app with a team, and a LiteLLM config each had a first answer in 13 to 22 seconds. What confused them was fixed",
+        "result": "pass"
+      },
+      {
         "test": "Logging",
         "detail": "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver",
         "result": "pass"
@@ -105,9 +115,9 @@
       }
     ]
   },
-  "version": "1.0.1",
+  "version": "1.0.2",
   "date": "2026-12-26",
-  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51954997453",
+  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51982808048",
   "platforms": [
     "Linux x64",
     "Linux arm64",
@@ -130,7 +140,7 @@
       "macOS x64 (Rosetta)": "10/10",
       "Windows x64": "9/9 (1 skipped)"
     },
-    "npm package (npx, 1.0.1)": {
+    "npm package (npx, 1.0.2)": {
       "Linux x64": "2/2",
       "Linux arm64": "2/2",
       "macOS arm64": "2/2",
@@ -250,7 +260,7 @@
   "stress": [
     {
       "test": "large_payload",
-      "detail": "5 MB response relayed, recorded, and replayed intact (0.07s through the proxy)",
+      "detail": "5 MB response relayed, recorded, and replayed intact (0.12s through the proxy)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -259,7 +269,7 @@
     },
     {
       "test": "long_session",
-      "detail": "2,000 sequential calls, all recorded (0.20 ms per round trip incl. client)",
+      "detail": "2,000 sequential calls, all recorded (0.21 ms per round trip incl. client)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -384,258 +394,258 @@
     }
   ],
   "soak": {
-    "relayorb": "relayorb 1.0.1",
+    "relayorb": "relayorb 1.0.2",
     "os": "Linux 7.0.0-1024-azure x86_64",
     "date": "2026-12-26",
     "minutes": 60.0,
-    "calls": 172615,
-    "recorded_calls": 172615,
-    "large_responses": 3453,
-    "notifications": 87200,
-    "rss_mb_after_warmup": 15.4,
-    "rss_mb_end": 15.4,
-    "rss_growth_mb": -0.0,
-    "db_mb": 801.6,
+    "calls": 173190,
+    "recorded_calls": 173190,
+    "large_responses": 3464,
+    "notifications": 87500,
+    "rss_mb_after_warmup": 15.7,
+    "rss_mb_end": 15.7,
+    "rss_growth_mb": 0.0,
+    "db_mb": 804.1,
     "rss_samples": [
       [
         0.0,
-        11.8
+        12.1
       ],
       [
         1.0,
-        15.3
+        15.7
       ],
       [
         2.0,
-        15.4
+        15.7
       ],
       [
         3.0,
-        15.4
+        15.7
       ],
       [
         4.0,
-        15.4
+        15.7
       ],
       [
         5.0,
-        15.4
+        15.7
       ],
       [
         6.0,
-        15.4
+        15.7
       ],
       [
         7.0,
-        15.4
+        15.7
       ],
       [
         8.0,
-        15.4
+        15.7
       ],
       [
         9.0,
-        15.4
+        15.7
       ],
       [
         10.0,
-        15.4
+        15.7
       ],
       [
         11.0,
-        15.4
+        15.7
       ],
       [
         12.0,
-        15.4
+        15.7
       ],
       [
         13.0,
-        15.4
+        15.7
       ],
       [
         14.0,
-        15.4
+        15.7
       ],
       [
         15.0,
-        15.4
+        15.7
       ],
       [
         16.0,
-        15.4
+        15.7
       ],
       [
         17.0,
-        15.4
+        15.7
       ],
       [
         18.0,
-        15.4
+        15.7
       ],
       [
         19.0,
-        15.4
+        15.7
       ],
       [
         20.0,
-        15.4
+        15.7
       ],
       [
         21.0,
-        15.4
+        15.7
       ],
       [
         22.0,
-        15.4
+        15.7
       ],
       [
         23.0,
-        15.4
+        15.7
       ],
       [
         24.0,
-        15.4
+        15.7
       ],
       [
         25.0,
-        15.4
+        15.7
       ],
       [
         26.0,
-        15.4
+        15.7
       ],
       [
         27.0,
-        15.4
+        15.7
       ],
       [
         28.0,
-        15.4
+        15.7
       ],
       [
         29.0,
-        15.4
+        15.7
       ],
       [
         30.0,
-        15.4
+        15.7
       ],
       [
         31.0,
-        15.4
+        15.7
       ],
       [
         32.0,
-        15.4
+        15.7
       ],
       [
         33.0,
-        15.4
+        15.7
       ],
       [
         34.0,
-        15.4
+        15.7
       ],
       [
         35.0,
-        15.4
+        15.7
       ],
       [
         36.0,
-        15.4
+        15.7
       ],
       [
         37.0,
-        15.4
+        15.7
       ],
       [
         38.0,
-        15.4
+        15.7
       ],
       [
         39.0,
-        15.4
+        15.7
       ],
       [
         40.0,
-        15.4
+        15.7
       ],
       [
         41.0,
-        15.4
+        15.7
       ],
       [
         42.0,
-        15.4
+        15.7
       ],
       [
         43.0,
-        15.4
+        15.7
       ],
       [
         44.0,
-        15.4
+        15.7
       ],
       [
         45.0,
-        15.4
+        15.7
       ],
       [
         46.0,
-        15.4
+        15.7
       ],
       [
         47.0,
-        15.4
+        15.7
       ],
       [
         48.0,
-        15.4
+        15.7
       ],
       [
         49.0,
-        15.4
+        15.7
       ],
       [
         50.0,
-        15.4
+        15.7
       ],
       [
         51.0,
-        15.4
+        15.7
       ],
       [
         52.0,
-        15.4
+        15.7
       ],
       [
         53.0,
-        15.4
+        15.7
       ],
       [
         54.0,
-        15.4
+        15.7
       ],
       [
         55.0,
-        15.4
+        15.7
       ],
       [
         56.0,
-        15.4
+        15.7
       ],
       [
         57.0,
-        15.4
+        15.7
       ],
       [
         58.0,
-        15.4
+        15.7
       ],
       [
         59.0,
-        15.4
+        15.7
       ]
     ],
     "passed": true

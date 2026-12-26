@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `relayorb gateway diagnose` no longer says that a request exceeded the app's budget when it was the team's or another one.
+
 ## v1.0.2
 
 ### Added

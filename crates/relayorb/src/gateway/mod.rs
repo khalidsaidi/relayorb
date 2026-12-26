@@ -343,7 +343,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "unsupported_request" => "RelayOrb rejected the request because a parameter was invalid or unsupported for this route. The client response contains the details.",
         "unpriced_request" => "RelayOrb could not estimate a reliable reservation and rejected the request.",
         "rate_limited" => "RelayOrb rejected the request because the app reached its rolling 60-second request limit.",
-        "over_budget" => "RelayOrb rejected the request because its required reservation exceeded the app's available budget at admission.",
+        "over_budget" => "RelayOrb rejected the request because its required reservation didn't fit what was left of a budget.",
         "provider_rejected" => "The provider rejected the request. RelayOrb released the reservation.",
         "setting_refused" => "The model doesn't take temperature or top_p. RelayOrb sent the request again without it, at no extra cost. The answer's x-relayorb-left-out header names the setting.",
         "provider_error" => "The provider returned an error. RelayOrb accounted for the reported usage.",
