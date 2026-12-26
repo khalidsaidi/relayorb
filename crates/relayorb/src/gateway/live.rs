@@ -198,8 +198,13 @@ pub fn expand(mut config: Config, list: &List) -> (Config, BTreeMap<String, Vec<
             };
             let alias = name.replacen('*', part, 1);
             if !config.pools.contains_key(&alias) && !config.routes.contains_key(&alias) {
+                // A limit for a whole family doesn't raise the model's own.
+                let own = list.longest_reply(route.provider.name(), model);
                 let route = RouteSettings {
                     model: model.to_owned(),
+                    max_output_tokens: route
+                        .max_output_tokens
+                        .and_then(|most| Some(most.min(own?))),
                     ..route.clone()
                 };
                 config.routes.insert(alias.clone(), route);

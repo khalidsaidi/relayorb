@@ -37,7 +37,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run and inspect the local LLM gateway
+    /// Set up a gateway from the provider keys on this machine, and run it
+    Start {
+        /// Written if it doesn't exist [default: ./relayorb.json if it's there, or
+        /// ~/.relayorb/relayorb.json]
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Keep it running in the background
+        #[arg(long, short)]
+        background: bool,
+        #[command(flatten)]
+        options: gateway::Start,
+    },
+    /// Stop the gateway on this machine
+    Stop,
+    /// Run Claude Code through the gateway, with a budget of its own
+    Claude(Tool),
+    /// Run Codex through the gateway, with a budget of its own
+    Codex(Tool),
+    /// Run and inspect the gateway: keys, teams, prices, usage, imports
     Gateway(gateway::Command),
     /// Run an MCP server and record everything that passes between it and the agent
     Record {
@@ -113,6 +131,19 @@ enum Cmd {
     },
 }
 
+#[derive(clap::Args)]
+struct Tool {
+    /// The gateway's config [default: the one that `relayorb start` uses]
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Daily budget for the tool's key when it's made, in dollars [default: 20]
+    #[arg(long, value_parser = gateway::parse_usd)]
+    daily_usd: Option<i64>,
+    /// Passed on to the tool
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
 fn main() {
     let cli = Cli::parse();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -131,15 +162,36 @@ fn main() {
 }
 
 async fn run(cli: Cli) -> Result<i32> {
-    if let Cmd::Gateway(command) = cli.command {
-        let db = cli
-            .db
-            .unwrap_or_else(|| store::default_db_path().with_file_name("gateway.db"));
-        return gateway::run(command, db).await.map(|_| 0);
-    }
+    let ledger = cli
+        .db
+        .clone()
+        .unwrap_or_else(|| store::default_db_path().with_file_name("gateway.db"));
+    let launch = |tool, options: Tool| gateway::launch::Launch {
+        tool,
+        config: options.config,
+        daily: options.daily_usd,
+        args: options.args,
+    };
     let db = cli.db.unwrap_or_else(store::default_db_path);
     match cli.command {
-        Cmd::Gateway(_) => unreachable!(),
+        Cmd::Gateway(command) => gateway::run(command, ledger).await.map(|()| 0),
+        Cmd::Start {
+            config,
+            background,
+            options,
+        } => {
+            let config = gateway::start::config_path(config);
+            gateway::start(config, options, background, &ledger)
+                .await
+                .map(|()| 0)
+        }
+        Cmd::Stop => gateway::start::stop(&ledger).await.map(|()| 0),
+        Cmd::Claude(options) => {
+            gateway::launch::run(launch(gateway::launch::Tool::Claude, options), &ledger).await
+        }
+        Cmd::Codex(options) => {
+            gateway::launch::run(launch(gateway::launch::Tool::Codex, options), &ledger).await
+        }
         Cmd::Record { name, command } => record::run(&db, name, command).await,
         Cmd::List { limit } => show::list(&db, limit).map(|_| 0),
         Cmd::Show { session, json } => {

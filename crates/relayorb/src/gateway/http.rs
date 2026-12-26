@@ -254,7 +254,10 @@ impl Gateway {
             .merge(batches::router());
         // Clients of LiteLLM often leave /v1 out of their base URL.
         let router = Router::new()
-            .route("/health", get(|| async { "ok" }))
+            .route(
+                "/health",
+                get(|| async { ([("x-relayorb", "gateway")], "ok") }),
+            )
             .merge(api.clone())
             .nest("/v1", api)
             .route("/v2/rerank", post(rerank_v2));

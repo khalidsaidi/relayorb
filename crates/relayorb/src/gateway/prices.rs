@@ -303,12 +303,6 @@ impl Model {
     }
 }
 
-impl ProviderList {
-    pub fn max_output_tokens(&self, model: &str) -> Option<u32> {
-        Some(self.models.get(model)?.max_output_tokens)
-    }
-}
-
 /// How a new list differs from the one in use.
 struct Moves {
     large: Vec<FarMove>,
@@ -410,6 +404,12 @@ impl List {
             .get(provider)
             .into_iter()
             .flat_map(|listed| listed.models.keys().map(String::as_str))
+    }
+
+    /// The model's own output limit, if it writes text.
+    pub fn longest_reply(&self, provider: &str, model: &str) -> Option<u32> {
+        let listed = self.providers.get(provider)?.models.get(model)?;
+        Some(listed.max_output_tokens).filter(|most| *most > 0)
     }
 
     pub fn shipped() -> Self {

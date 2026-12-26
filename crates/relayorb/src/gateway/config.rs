@@ -118,7 +118,7 @@ pub struct Config {
     /// Lets people sign in to the dashboard with an OpenID Connect provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sso: Option<Sso>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, App>,
     pub routes: BTreeMap<String, RouteSettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -209,10 +209,16 @@ pub struct RouteSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// Extra attempts on this route after a temporary provider failure.
-    #[serde(default = "default_retries")]
+    #[serde(
+        default = "default_retries",
+        skip_serializing_if = "is_default_retries"
+    )]
     pub retries: u32,
     /// How long a failing route is tried last instead of first.
-    #[serde(default = "default_cooldown")]
+    #[serde(
+        default = "default_cooldown",
+        skip_serializing_if = "is_default_cooldown"
+    )]
     pub cooldown_seconds: u32,
     /// How long to wait for an answer to begin before giving up on this route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,7 +235,10 @@ pub struct RouteSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
     /// The most hosted web searches one request may run.
-    #[serde(default = "default_web_searches")]
+    #[serde(
+        default = "default_web_searches",
+        skip_serializing_if = "is_default_web_searches"
+    )]
     pub max_web_searches: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prices: Option<Prices>,
@@ -319,6 +328,18 @@ impl Route {
             && (self.first_party()
                 || (self.listing.is_none() && self.prices.web_search_micros_per_call.is_some()))
     }
+}
+
+fn is_default_retries(value: &u32) -> bool {
+    *value == default_retries()
+}
+
+fn is_default_cooldown(value: &u32) -> bool {
+    *value == default_cooldown()
+}
+
+fn is_default_web_searches(value: &u32) -> bool {
+    *value == default_web_searches()
 }
 
 fn default_retries() -> u32 {
@@ -1695,7 +1716,7 @@ fn load_variables(config: &Path) -> Result<()> {
     Ok(())
 }
 
-fn parse_variables(text: &str) -> Result<BTreeMap<String, String>> {
+pub fn parse_variables(text: &str) -> Result<BTreeMap<String, String>> {
     let mut variables = BTreeMap::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -1725,7 +1746,7 @@ pub fn variable(name: &str) -> Option<String> {
 
 pub fn secret(name: &str) -> Result<String> {
     let value = variable(name).with_context(|| {
-        format!("{name} isn't set. Export it, or add {name}=… to the .env file next to the config")
+        format!("{name} isn't set. Export it, or add {name}=… to the file next to the config that has the same name and ends in .env")
     })?;
     ensure!(
         value.bytes().all(|byte| byte.is_ascii_graphic()),

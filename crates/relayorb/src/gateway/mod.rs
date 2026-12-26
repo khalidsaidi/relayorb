@@ -12,6 +12,7 @@ mod db;
 mod files;
 mod http;
 mod keys;
+pub mod launch;
 mod ledger;
 mod litellm;
 mod live;
@@ -23,8 +24,8 @@ mod people;
 mod prices;
 mod provider;
 mod providers;
-mod quickstart;
 mod sso;
+pub mod start;
 mod uploads;
 mod upstream;
 
@@ -38,7 +39,7 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use clap::{Args, Subcommand};
 
-use config::{App, Config};
+use config::Config;
 use ledger::Ledger;
 use manage::{KeyAction, LimitArgs, TeamAction, UserAction, TERMINAL};
 use prices::{List, Priced};
@@ -61,19 +62,13 @@ enum Action {
         #[arg(long)]
         no_price_updates: bool,
     },
-    /// Set up routes and a first key from OPENAI_API_KEY and ANTHROPIC_API_KEY, then serve
+    /// The same as `relayorb start`, with the config in this folder
     Quickstart {
         /// Written if it doesn't exist
         #[arg(long, default_value = "relayorb.json")]
         config: PathBuf,
         #[command(flatten)]
-        address: Address,
-        /// Daily budget for the first key, in dollars
-        #[arg(long, default_value = "20", value_parser = parse_usd)]
-        daily_usd: i64,
-        /// Never fetch the published price list
-        #[arg(long)]
-        no_price_updates: bool,
+        options: Start,
     },
     /// Show what each route pays, where the price came from and how old it is
     Prices {
@@ -200,7 +195,7 @@ struct Address {
 }
 
 /// Reads dollars exactly, to the microdollar.
-fn parse_usd(text: &str) -> Result<i64> {
+pub fn parse_usd(text: &str) -> Result<i64> {
     let digits = text.strip_prefix('$').unwrap_or(text);
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
     let numeric = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
@@ -352,7 +347,11 @@ async fn serve(
     }
     // A model newer than this binary may be on the published list already. The other routes don't
     // wait long for it: the first pass of `keep_prices_current` tries again.
-    if Priced::load(&config, &ledger)?.unpriced().next().is_some() && prices::due(&config, &ledger)?
+    if Priced::load(&live::config(&config, &ledger)?, &ledger)?
+        .unpriced()
+        .next()
+        .is_some()
+        && prices::due(&config, &ledger)?
     {
         let refresh = prices::refresh_unattended(&config, &ledger);
         match tokio::time::timeout(std::time::Duration::from_secs(3), refresh).await {
@@ -374,23 +373,19 @@ async fn serve(
         .await
         .with_context(|| format!("listen on {}", server.file.listen))?;
     ledger.recover()?;
+    let _running = (!ledger.is_shared()).then(|| start::Running::note(db));
     let address = listener.local_addr()?;
     if server.file.apps.is_empty() && server.admin_key.is_none() && ledger.keys()?.is_empty() {
         eprintln!(
             "No keys exist yet. Create one with: relayorb gateway key create NAME --daily-usd 5"
         );
     }
-    ready(&server.config(), &ledger, address)?;
-    // An address that means "every interface" isn't one a browser can open.
-    let shown = if address.ip().is_unspecified() {
-        SocketAddr::from(([127, 0, 0, 1], address.port()))
-    } else {
-        address
-    };
+    let shown = start::reachable(address);
     eprintln!("RelayOrb gateway listening at http://{shown}/v1");
     if server.admin_key.is_some() {
         eprintln!("Dashboard at http://{shown}/admin");
     }
+    ready(&server.config(), &ledger, address)?;
     if !address.ip().is_loopback() {
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
     }
@@ -407,26 +402,92 @@ async fn serve(
     saved
 }
 
-fn first_key(config: &Config, ledger: &Ledger, daily: i64, address: SocketAddr) -> Result<()> {
-    if !config.apps.is_empty() || !ledger.keys()?.is_empty() {
+/// Everything that `relayorb start` and `relayorb gateway quickstart` take.
+#[derive(Args)]
+pub struct Start {
+    #[command(flatten)]
+    address: Address,
+    /// Daily budget for the first key, in dollars
+    #[arg(long, default_value = "20", value_parser = parse_usd)]
+    daily_usd: i64,
+    /// Never fetch the published price list
+    #[arg(long)]
+    no_price_updates: bool,
+    /// Don't ask providers whether the keys work while setting up
+    #[arg(long)]
+    no_key_check: bool,
+}
+
+/// Sets up what is missing, then serves.
+pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path) -> Result<()> {
+    let Start {
+        address,
+        daily_usd,
+        no_price_updates,
+        no_key_check,
+    } = options;
+    if !config.exists() {
+        eprintln!("Looking for provider keys:\n");
+        start::set_up(&config, db, !no_price_updates, !no_key_check, daily_usd).await?;
+    }
+    let path = config;
+    let mut config = Config::read_with(&path, address.listen, address.allow_remote)?;
+    config.price_updates &= !no_price_updates;
+    if config.listen.port() != 0 {
+        match start::ask(config.listen).await {
+            start::Answer::Nothing => {}
+            start::Answer::Another => return Err(start::port_taken(config.listen)),
+            start::Answer::Gateway => {
+                start::explain(&config, config.listen, None);
+                eprintln!(
+                    "It was running already. Stop it with: {} stop",
+                    start::command()
+                );
+                return Ok(());
+            }
+        }
+    }
+    let first = {
+        let ledger = Ledger::open(db)?;
+        if config.apps.is_empty() && ledger.keys()?.is_empty() {
+            let all = live::config(&config, &ledger)?;
+            let key = start::new_key(&all, &ledger, "default", daily_usd)?;
+            start::remember(&path, &[(start::FIRST_KEY, &key)])?;
+            Some(key)
+        } else {
+            None
+        }
+    };
+    if background {
+        start::in_background(&path, db, config.listen).await?;
+        start::explain(&config, config.listen, first);
+        eprintln!(
+            "It runs in the background. Stop it with: {} stop",
+            start::command()
+        );
         return Ok(());
     }
-    let app = App {
-        allowed_routes: vec!["*".to_owned()],
-        requests_per_minute: Some(120),
-        daily_budget_micros: Some(daily),
-        ..App::default()
-    };
-    let key = admin::create_key(config, ledger, &TERMINAL, "default", &app, None)?;
-    let port = address.port();
-    eprintln!(
-        "\nYour key, shown only this once (${} a day):\n\n  {key}\n\n\
-         Claude Code:\n  ANTHROPIC_BASE_URL=http://127.0.0.1:{port} ANTHROPIC_AUTH_TOKEN={key} claude\n\n\
-         Codex:\n  CODEX_API_KEY={key} codex exec -c 'openai_base_url=\"http://127.0.0.1:{port}/v1\"' \"your task\"\n\n\
-         OpenAI SDKs:\n  OPENAI_BASE_URL=http://127.0.0.1:{port}/v1 OPENAI_API_KEY={key}\n",
-        daily as f64 / 1_000_000.0
-    );
-    Ok(())
+    // A config without an admin key gets one that lasts until the gateway stops.
+    let chosen = config::variable(start::ADMIN_KEY);
+    let generated = (chosen.is_none() && config.admin_key_env.is_none()).then(keys::generate);
+    let shown = generated.clone();
+    serve(
+        config,
+        db,
+        chosen.or(generated),
+        move |config, _, address| {
+            start::explain(config, address, first);
+            if let Some(key) = shown {
+                eprintln!(
+                    "  Dashboard        http://{}/admin\n  Admin key        {key} (until this \
+                     gateway stops)\n",
+                    start::reachable(address)
+                );
+            }
+            Ok(())
+        },
+    )
+    .await
 }
 
 pub async fn run(command: Command, db: PathBuf) -> Result<()> {
@@ -440,38 +501,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             config.price_updates &= !no_price_updates;
             serve(config, &db, None, |_, _, _| Ok(())).await?;
         }
-        Action::Quickstart {
-            config,
-            address,
-            daily_usd,
-            no_price_updates,
-        } => {
-            if !config.exists() {
-                quickstart::write(&config, &db, !no_price_updates).await?;
-            }
-            let mut config = Config::read_with(&config, address.listen, address.allow_remote)?;
-            config.price_updates &= !no_price_updates;
-            // Without a chosen admin key, make one that lasts until the gateway stops.
-            let chosen = config::variable("RELAYORB_ADMIN_KEY");
-            let generated =
-                (chosen.is_none() && config.admin_key_env.is_none()).then(keys::generate);
-            let shown = generated.clone();
-            serve(
-                config,
-                &db,
-                chosen.or(generated),
-                |config, ledger, address| {
-                    first_key(config, ledger, daily_usd, address)?;
-                    if let Some(key) = shown {
-                        eprintln!(
-                            "Admin key for the dashboard until this gateway stops:\n\n  {key}\n"
-                        );
-                    }
-                    Ok(())
-                },
-            )
-            .await?;
-        }
+        Action::Quickstart { config, options } => start(config, options, false, &db).await?,
         Action::Prices {
             action,
             config,

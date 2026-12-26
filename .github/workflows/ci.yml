@@ -120,7 +120,8 @@ jobs:
         run: |
           set -euo pipefail
           docker run --detach --name gateway -p 127.0.0.1:8787:8787 -v relayorb:/data \
-            -e OPENAI_API_KEY=placeholder relayorb
+            -e OPENAI_API_KEY=placeholder relayorb \
+            gateway quickstart --listen 0.0.0.0:8787 --allow-remote --no-key-check
           timeout 30 sh -c 'until curl -fs http://127.0.0.1:8787/health; do sleep 1; done'
           key="$(docker exec gateway relayorb gateway key create ci --daily-usd 1)"
           curl -fs -H "Authorization: Bearer $key" http://127.0.0.1:8787/v1/models | grep '"gpt-'

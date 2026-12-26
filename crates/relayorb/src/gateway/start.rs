@@ -1,0 +1,697 @@
+//! `relayorb start`: finds the provider keys on this machine, writes a config for them, makes a
+//! first key and serves. After that, the same command only serves.
+
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{IsTerminal, Write},
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+
+use super::{
+    admin,
+    config::{self, App, Config},
+    keys,
+    ledger::{Ledger, Scope},
+    manage::TERMINAL,
+    prices::{self, List},
+    providers::{self, NAMED},
+    short_usd,
+};
+
+pub const ADMIN_KEY: &str = "RELAYORB_ADMIN_KEY";
+pub const FIRST_KEY: &str = "RELAYORB_KEY";
+
+/// The longest reply to allow. Models allow more, and every request without a limit of its own
+/// would hold funds for all of it.
+const LONGEST_REPLY: u32 = 32_000;
+/// Agents ask for what they need, and Claude Code asks for this much.
+const LONGEST_CLAUDE_REPLY: u32 = 64_000;
+
+/// What a provider's models are called here. OpenAI's and Anthropic's keep the names that their
+/// own tools use.
+fn patterns(provider: &str) -> Vec<(String, String)> {
+    let same = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| ((*name).to_owned(), (*name).to_owned()))
+            .collect()
+    };
+    match provider {
+        "openai" => same(&[
+            "gpt-*",
+            "chat-latest",
+            "text-embedding-*",
+            "tts-*",
+            "whisper-*",
+        ]),
+        "anthropic" => same(&["claude-*"]),
+        named => vec![(format!("{named}/*"), "*".to_owned())],
+    }
+}
+
+/// Where a key was found.
+struct Found {
+    provider: &'static str,
+    title: &'static str,
+    variable: &'static str,
+    key: String,
+    /// The file it's in, unless it's in the environment.
+    file: Option<PathBuf>,
+}
+
+fn hosted() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    providers::all().filter_map(|provider| {
+        let variable = provider.usual_key()?;
+        // The others need more than a key.
+        let simple = match provider {
+            config::Provider::Openai | config::Provider::Anthropic => true,
+            config::Provider::Named(named) => !named.base_url.is_empty(),
+            _ => false,
+        };
+        simple.then(|| (provider.name(), provider.title(), variable))
+    })
+}
+
+fn home() -> PathBuf {
+    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"));
+    home.map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+/// Files that often hold provider keys, with the variables in each.
+fn key_files() -> Vec<(PathBuf, BTreeMap<String, String>)> {
+    let mut files = Vec::new();
+    for name in [".env", ".env.local"] {
+        let path = env::current_dir().unwrap_or_default().join(name);
+        if let Some(found) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| config::parse_variables(&text).ok())
+        {
+            files.push((path, found));
+        }
+    }
+    let read = |path: &Path| -> Option<Value> {
+        serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+    };
+    let strings = |value: &Value| {
+        let fields = value.as_object().into_iter().flatten();
+        fields
+            .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+            .collect()
+    };
+    let claude = home().join(".claude").join("settings.json");
+    if let Some(settings) = read(&claude) {
+        let mut found: BTreeMap<String, String> = strings(&settings["env"]);
+        // With another address, the key is for something else.
+        if found.contains_key("ANTHROPIC_BASE_URL") {
+            found.remove("ANTHROPIC_API_KEY");
+        }
+        files.push((claude, found));
+    }
+    let codex = env::var_os("CODEX_HOME").map_or_else(|| home().join(".codex"), PathBuf::from);
+    let codex = codex.join("auth.json");
+    if let Some(auth) = read(&codex) {
+        files.push((codex, strings(&auth)));
+    }
+    files
+}
+
+fn find_keys() -> Vec<Found> {
+    let files = key_files();
+    let mut all = Vec::new();
+    for (provider, title, variable) in hosted() {
+        let usable = |key: &String| !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic());
+        let set = config::variable(variable)
+            .filter(usable)
+            .map(|key| (key, None));
+        let found = set.or_else(|| {
+            files.iter().find_map(|(path, variables)| {
+                let key = variables.get(variable).filter(|key| usable(key))?;
+                Some((key.clone(), Some(path.clone())))
+            })
+        });
+        // A key that this gateway made isn't a provider's.
+        if let Some((key, file)) = found.filter(|(key, _)| !key.starts_with("rk-")) {
+            all.push(Found {
+                provider,
+                title,
+                variable,
+                key,
+                file,
+            });
+        }
+    }
+    all
+}
+
+/// Asks for a key, and tells whose it is by how it starts.
+fn ask_for_key() -> Result<Option<Found>> {
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Ok(None);
+    }
+    eprintln!("No provider key found in the environment, .env, Claude Code or Codex.");
+    let key = rpassword::prompt_password(
+        "Paste an API key from Anthropic, OpenAI, Google, Groq, xAI or OpenRouter (hidden): ",
+    )?;
+    let key = key.trim().to_owned();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    let whose = [
+        ("sk-ant-", "anthropic"),
+        ("sk-or-", "openrouter"),
+        ("sk-", "openai"),
+        ("gsk_", "groq"),
+        ("AIza", "gemini"),
+        ("xai-", "xai"),
+    ];
+    let provider = whose
+        .iter()
+        .find(|(start, _)| key.starts_with(start))
+        .map(|(_, provider)| *provider)
+        .context(
+            "that key doesn't look like one of theirs. Set your provider's variable instead; \
+             `relayorb gateway providers` lists them",
+        )?;
+    let (provider, title, variable) = hosted()
+        .find(|(name, ..)| *name == provider)
+        .context("no such provider")?;
+    Ok(Some(Found {
+        provider,
+        title,
+        variable,
+        key,
+        file: Some(PathBuf::new()),
+    }))
+}
+
+/// Whether the provider takes the key, from a call that costs nothing. `None` means that it
+/// can't be told, for instance offline.
+async fn works(client: &reqwest::Client, found: &Found) -> Option<bool> {
+    let request = match found.provider {
+        "anthropic" => client
+            .get("https://api.anthropic.com/v1/models")
+            .header("x-api-key", &found.key)
+            .header("anthropic-version", "2023-06-01"),
+        "openai" => client
+            .get("https://api.openai.com/v1/models")
+            .bearer_auth(&found.key),
+        name => {
+            let named = NAMED.iter().find(|named| named.name == name)?;
+            client
+                .get(format!("{}/models", named.base_url))
+                .bearer_auth(&found.key)
+        }
+    };
+    let response = request.send().await.ok()?;
+    match response.status().as_u16() {
+        401 | 403 => Some(false),
+        200 => Some(true),
+        _ => None,
+    }
+}
+
+/// The models of servers on this machine, by provider name.
+async fn local_models(client: &reqwest::Client) -> Vec<(&'static str, &'static str, Vec<String>)> {
+    let mut all = Vec::new();
+    // The other two use ports that many programs use.
+    for named in NAMED
+        .iter()
+        .filter(|named| matches!(named.name, "ollama" | "lm_studio"))
+    {
+        let url = format!(
+            "{}/models",
+            named.base_url.replace("localhost", "127.0.0.1")
+        );
+        let Ok(response) = client.get(url).send().await else {
+            continue;
+        };
+        let Ok(list) = response.json::<Value>().await else {
+            continue;
+        };
+        let models: Vec<String> = list["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| Some(model["id"].as_str()?.to_owned()))
+            .collect();
+        if !models.is_empty() {
+            all.push((named.name, named.title, models));
+        }
+    }
+    all
+}
+
+/// A config for these providers.
+pub fn starting_config(
+    list: &List,
+    price_updates: bool,
+    found: &[&str],
+    local: &[(&str, Vec<String>)],
+) -> Result<Config> {
+    let mut routes = BTreeMap::new();
+    for provider in found {
+        for (name, model) in patterns(provider) {
+            let known = list
+                .models(provider)
+                .any(|listed| listed == model || config::matched(&model, listed).is_some());
+            if !known {
+                continue;
+            }
+            let most = if *provider == "anthropic" {
+                LONGEST_CLAUDE_REPLY
+            } else {
+                LONGEST_REPLY
+            };
+            let mut route = json!({"provider":provider,"model":model});
+            if !model.starts_with("text-embedding") {
+                route["max_output_tokens"] = json!(most);
+            }
+            routes.insert(name, route);
+        }
+    }
+    for (provider, models) in local {
+        for model in models {
+            routes.insert(
+                format!("{provider}/{model}"),
+                json!({"provider":provider,"model":model}),
+            );
+        }
+    }
+    let config: Config = serde_json::from_value(
+        json!({"admin_key_env":ADMIN_KEY,"price_updates":price_updates,"routes":routes}),
+    )?;
+    config.validate()?;
+    Ok(config)
+}
+
+/// Adds variables to the private file next to the config.
+pub fn remember(config: &Path, variables: &[(&str, &str)]) -> Result<()> {
+    if variables.is_empty() {
+        return Ok(());
+    }
+    let path = config.with_extension("env");
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(&path)
+        .with_context(|| format!("write {}", path.display()))?;
+    let lines: String = variables
+        .iter()
+        .map(|(name, value)| format!("{name}={value}\n"))
+        .collect();
+    file.write_all(lines.as_bytes())?;
+    Ok(())
+}
+
+/// The config to use: the one that was named, one in this folder, or the one in the home folder.
+pub fn config_path(named: Option<PathBuf>) -> PathBuf {
+    named.unwrap_or_else(|| {
+        let here = PathBuf::from("relayorb.json");
+        if here.exists() {
+            here
+        } else {
+            home().join(".relayorb").join("relayorb.json")
+        }
+    })
+}
+
+/// Writes a config for the keys that this machine has.
+pub async fn set_up(
+    path: &Path,
+    db: &Path,
+    price_updates: bool,
+    check_keys: bool,
+    daily: i64,
+) -> Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()?;
+    let mut found = find_keys();
+    let local = local_models(&client).await;
+    if found.is_empty() && local.is_empty() {
+        found.extend(ask_for_key()?);
+    }
+    ensure!(
+        !found.is_empty() || !local.is_empty(),
+        "no provider key found. Set one and run this again, for example:\n\n  \
+         export ANTHROPIC_API_KEY=sk-ant-...\n  export OPENAI_API_KEY=sk-...\n\n\
+         It also reads .env in this folder. `relayorb gateway providers` lists all the variables."
+    );
+    let checks = found.iter().map(|one| async {
+        if check_keys {
+            works(&client, one).await
+        } else {
+            None
+        }
+    });
+    let checks = futures_util::future::join_all(checks).await;
+    let mut copied = Vec::new();
+    let mut usable = Vec::new();
+    for (one, check) in found.iter().zip(checks) {
+        let place = match &one.file {
+            Some(file) if file.as_os_str().is_empty() => String::new(),
+            Some(file) => format!(" in {}", file.display()),
+            None => " in the environment".to_owned(),
+        };
+        if check == Some(false) {
+            eprintln!(
+                "  {}: {}{place} was refused, so it's left out. Replace it and run this again",
+                one.title, one.variable
+            );
+            continue;
+        }
+        eprintln!("  {}: {}{place}", one.title, one.variable);
+        if one.file.is_some() {
+            copied.push((one.variable, one.key.as_str()));
+        }
+        usable.push(one.provider);
+    }
+    for (_, title, models) in &local {
+        eprintln!("  {title}: {} running on this machine", models.len());
+    }
+    ensure!(
+        !usable.is_empty() || !local.is_empty(),
+        "none of these keys work. Check them at the provider, then run this again"
+    );
+    let ledger = Ledger::open(db)?;
+    let models: Vec<_> = local
+        .into_iter()
+        .map(|(name, _, models)| (name, models))
+        .collect();
+    let list = List::current(&ledger, None)?;
+    let config = starting_config(&list, price_updates, &usable, &models)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("create {}", path.display()))?;
+    file.write_all((serde_json::to_string_pretty(&config)? + "\n").as_bytes())?;
+    let admin = keys::generate();
+    let mut variables = copied;
+    if config::variable(ADMIN_KEY).is_none() {
+        variables.push((ADMIN_KEY, &admin));
+    }
+    let first = if ledger.keys()?.is_empty() {
+        let config = super::live::config(&config, &ledger)?;
+        Some(new_key(&config, &ledger, "default", daily)?)
+    } else {
+        None
+    };
+    if let Some(key) = &first {
+        variables.push((FIRST_KEY, key));
+    }
+    remember(path, &variables)?;
+    eprintln!(
+        "\nWrote {} and, with the secrets, {}",
+        path.display(),
+        path.with_extension("env").display()
+    );
+    if price_updates && prices::due(&config, &ledger)? {
+        let refresh = prices::refresh_unattended(&config, &ledger);
+        let _ = tokio::time::timeout(Duration::from_secs(5), refresh).await;
+    }
+    Ok(())
+}
+
+/// Makes a key for every model, with a daily budget.
+pub fn new_key(config: &Config, ledger: &Ledger, name: &str, daily: i64) -> Result<String> {
+    let app = App {
+        allowed_routes: vec!["*".to_owned()],
+        requests_per_minute: Some(300),
+        daily_budget_micros: Some(daily),
+        ..App::default()
+    };
+    admin::create_key(config, ledger, &TERMINAL, name, &app, None)
+}
+
+/// How this program was started, for the commands that it suggests.
+pub fn command() -> &'static str {
+    if env::var("npm_command").is_ok_and(|command| command == "exec") {
+        "npx @khalidsaidi/relayorb"
+    } else {
+        "relayorb"
+    }
+}
+
+/// The address to reach a gateway that listens here.
+pub fn reachable(address: SocketAddr) -> SocketAddr {
+    if address.ip().is_unspecified() {
+        SocketAddr::from(([127, 0, 0, 1], address.port()))
+    } else {
+        address
+    }
+}
+
+/// Says how to use a gateway that is running.
+pub fn explain(config: &Config, address: SocketAddr, first: Option<String>) {
+    let at = reachable(address);
+    let run = command();
+    eprintln!("\nRelayOrb is ready\n");
+    if let Some(key) = config.admin_key_env.as_deref().and_then(config::variable) {
+        eprintln!("  Dashboard        http://{at}/admin\n  Admin key        {key}");
+    }
+    let Some(key) = first.or_else(|| config::variable(FIRST_KEY)) else {
+        eprintln!("\n  Make a key with  {run} gateway key create NAME --daily-usd 5\n");
+        return;
+    };
+    // This program can't start tools that are outside its container.
+    let (claude, codex) = if Path::new("/.dockerenv").exists() {
+        (
+            format!("ANTHROPIC_BASE_URL=http://{at} ANTHROPIC_AUTH_TOKEN={key} claude"),
+            "https://relayorb.com/docs#codex".to_owned(),
+        )
+    } else {
+        (format!("{run} claude"), format!("{run} codex"))
+    };
+    eprintln!(
+        "  Your key         {key}\n\n  \
+         Claude Code      {claude}\n  \
+         Codex            {codex}\n  \
+         OpenAI SDKs      OPENAI_BASE_URL=http://{at}/v1 OPENAI_API_KEY={key}\n  \
+         Anthropic SDKs   ANTHROPIC_BASE_URL=http://{at} ANTHROPIC_API_KEY={key}\n"
+    );
+}
+
+/// What answers at an address.
+pub enum Answer {
+    Gateway,
+    Another,
+    Nothing,
+}
+
+pub async fn ask(address: SocketAddr) -> Answer {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .no_proxy()
+        .build()
+        .unwrap_or_default();
+    let url = format!("http://{}/health", reachable(address));
+    match client.get(url).send().await {
+        Ok(response) if response.headers().contains_key("x-relayorb") => Answer::Gateway,
+        Err(err) if err.is_connect() => Answer::Nothing,
+        _ => Answer::Another,
+    }
+}
+
+pub fn port_taken(address: SocketAddr) -> anyhow::Error {
+    let next = SocketAddr::new(address.ip(), address.port().wrapping_add(1).max(1_024));
+    anyhow::anyhow!(
+        "another program uses {address}. Choose another address:\n\n  {} start --listen {next}",
+        command()
+    )
+}
+
+/// Serves in the background, and returns once it answers.
+pub async fn in_background(path: &Path, db: &Path, address: SocketAddr) -> Result<()> {
+    let log = path.with_extension("log");
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options
+        .open(&log)
+        .with_context(|| format!("write {}", log.display()))?;
+    let mut serve = std::process::Command::new(env::current_exe()?);
+    serve
+        .arg("--db")
+        .arg(db)
+        .args(["gateway", "serve", "--config"])
+        .arg(path)
+        .args(["--listen", &address.to_string()])
+        .stdin(Stdio::null())
+        .stdout(file.try_clone()?)
+        .stderr(file);
+    // It outlives this terminal, and Ctrl-C here isn't for it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut serve, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut serve, 0x0000_0208);
+    let mut child = serve.spawn().context("start the gateway")?;
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if matches!(ask(address).await, Answer::Gateway) {
+            return Ok(());
+        }
+        if child.try_wait()?.is_some() {
+            break;
+        }
+    }
+    let text = fs::read_to_string(&log).unwrap_or_default();
+    let last = text.lines().last().unwrap_or("it said nothing");
+    bail!(
+        "the gateway didn't start: {last}\nIts log is {}",
+        log.display()
+    )
+}
+
+fn pid_file(db: &Path) -> PathBuf {
+    db.with_extension("gateway.pid")
+}
+
+/// Notes which process serves this ledger, so that `relayorb stop` finds it.
+pub struct Running(PathBuf);
+
+impl Running {
+    pub fn note(db: &Path) -> Self {
+        let path = pid_file(db);
+        let _ = fs::write(&path, std::process::id().to_string());
+        Self(path)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub async fn stop(db: &Path) -> Result<()> {
+    let is_free = || -> Result<bool> {
+        match fs::File::open(db.with_extension("gateway.lock")) {
+            Ok(lock) => Ok(lock.try_lock().is_ok()),
+            Err(_) => Ok(true),
+        }
+    };
+    if is_free()? {
+        eprintln!("No gateway is running.");
+        return Ok(());
+    }
+    let pid = fs::read_to_string(pid_file(db)).context(
+        "the gateway that is running was started by an older version. Stop it where it was started",
+    )?;
+    let pid: u32 = pid
+        .trim()
+        .parse()
+        .context("read the gateway's process ID")?;
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .arg(pid.to_string())
+        .status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .status();
+    ensure!(
+        status.is_ok_and(|status| status.success()),
+        "could not stop process {pid}"
+    );
+    // Requests that are running may finish first.
+    for _ in 0..300 {
+        if is_free()? {
+            eprintln!("Stopped.");
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    bail!("the gateway is still finishing requests. It stops when they are done")
+}
+
+/// How much of a key's daily budget is left, for the line after a session.
+pub fn left_today(ledger: &Ledger, name: &str) -> Result<String> {
+    let totals = ledger.all_totals(vec![Scope::Key(name.to_owned())])?;
+    let totals = totals.first().context("no such key")?;
+    let key = ledger.keys()?.into_iter().find(|key| key.name == name);
+    let budget = key.and_then(|key| key.settings.daily_budget_micros);
+    let spent = totals.spent_today_micros;
+    Ok(match budget {
+        Some(budget) => format!(
+            "{} spent today through RelayOrb, {} of {} left",
+            short_usd(round(spent)),
+            short_usd(round((budget - spent - totals.held_micros).max(0))),
+            short_usd(budget)
+        ),
+        None => format!("{} spent today through RelayOrb", short_usd(round(spent))),
+    })
+}
+
+/// To the cent, or to a hundredth of one for small amounts.
+fn round(micros: i64) -> i64 {
+    let step = if micros < 1_000_000 { 100 } else { 10_000 };
+    (micros + step / 2) / step * step
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starting_configs_cover_the_providers_found() {
+        let list = List::shipped();
+        let all: Vec<&str> = hosted().map(|(name, ..)| name).collect();
+        assert!(all.len() >= 24, "{all:?}");
+        let config = starting_config(
+            &list,
+            true,
+            &all,
+            &[("ollama", vec!["llama3.3:70b".to_owned()])],
+        )
+        .unwrap();
+        assert!(config.listen.ip().is_loopback());
+        let (expanded, _) = super::super::live::expand(config.clone(), &list);
+        expanded.validate().unwrap();
+        for name in [
+            "claude-opus-5-6",
+            "gpt-4o-mini",
+            "text-embedding-3-small",
+            "groq/openai/gpt-oss-120b",
+            "ollama/llama3.3:70b",
+        ] {
+            let route = expanded
+                .routes
+                .get(name)
+                .unwrap_or_else(|| panic!("{name}"));
+            list.resolve(route, prices::today()).unwrap();
+        }
+        // A cap for a whole family never raises one model's own limit.
+        assert_eq!(
+            expanded.routes["gpt-4o-mini"].max_output_tokens,
+            Some(16_384)
+        );
+        assert_eq!(
+            expanded.routes["gpt-6-luna"].max_output_tokens,
+            Some(32_000)
+        );
+        for (name, route) in &expanded.routes {
+            list.resolve(route, prices::today())
+                .unwrap_or_else(|err| panic!("{name}: {err:#}"));
+        }
+        let quiet = starting_config(&list, false, &["anthropic"], &[]).unwrap();
+        assert!(quiet.routes.keys().all(|name| name.starts_with("claude-")));
+        assert!(serde_json::to_string(&quiet)
+            .unwrap()
+            .contains(r#""price_updates":false"#));
+    }
+}
