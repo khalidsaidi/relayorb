@@ -264,12 +264,12 @@ fn listed_prices_follow_the_platform_and_its_region() {
     );
     for (expected, route) in [
         (
-            330,
+            220,
             json!({"provider":"bedrock","region":"us-east-1",
             "model":"arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-x-v1:0"}),
         ),
         (
-            300,
+            200,
             json!({"provider":"bedrock","region":"us-east-1",
             "model":"arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.anthropic.claude-x-v1:0"}),
         ),
