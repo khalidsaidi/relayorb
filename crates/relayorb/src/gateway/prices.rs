@@ -344,11 +344,11 @@ impl List {
 
     /// Refuses a list that would move prices further than providers usually do. `self` is in use.
     fn check_successor(&self, new: &Self, config: &Config, day: i64) -> Result<()> {
-        let used: Vec<(&str, String)> = config
+        let used: Vec<_> = config
             .routes
             .values()
             .filter(|settings| settings.uses_list())
-            .filter_map(|settings| settings.listed_as().ok())
+            .filter_map(|settings| Some((settings.listed_as().ok()?, settings)))
             .collect();
         let (mut total, mut missing, mut moved) = (0_usize, 0_usize, 0_usize);
         for (name, provider) in &self.providers {
@@ -374,13 +374,20 @@ impl List {
                     .iter()
                     .filter(|change| !old.changes.contains(change));
                 next.extend(announced.map(|change| &change.prices));
-                let far = next.iter().any(|now| was.moved_beyond(now, BIGGEST_MOVE))
-                    || old.context_tokens / BIGGEST_MOVE as u32 > new.context_tokens
-                    || old.max_output_tokens / BIGGEST_MOVE as u32 > new.max_output_tokens;
-                if far {
+                let far = next.iter().any(|now| was.moved_beyond(now, BIGGEST_MOVE));
+                let shrank = |was: u32, now: u32| was / BIGGEST_MOVE as u32 > now;
+                let context = shrank(old.context_tokens, new.context_tokens);
+                let output = shrank(old.max_output_tokens, new.max_output_tokens);
+                if far || context || output {
                     moved += 1;
                     ensure!(
-                        !used.iter().any(|(provider, entry)| provider == name && entry == id),
+                        !used.iter().any(|((provider, entry), route)| {
+                            // What a route sets by hand doesn't come from the list.
+                            let affected = far && route.prices.is_none()
+                                || context && route.context_tokens.is_none()
+                                || output && route.max_output_tokens.is_none();
+                            provider == name && entry == id && affected
+                        }),
                         "the new list changes the price or limits of {name} model {id} more than \
                          {BIGGEST_MOVE}-fold. Check {} and run `relayorb gateway prices update --accept`",
                         provider.source
@@ -622,7 +629,8 @@ impl RouteSettings {
         let entry = match self.provider {
             Provider::Azure if named.is_none() => bail!(
                 "an Azure route names a deployment, so set price_as to the model it runs, such as \
-                 gpt-6-luna, or gpt-6-luna:data-zone-us for a data zone deployment"
+                 gpt-6-luna, or gpt-6-luna:data-zone-us for a data zone deployment. The list has \
+                 no prices for regional deployments, which cost more; {by_hand}"
             ),
             Provider::Bedrock => {
                 let region = self.region.as_deref().unwrap_or_default();

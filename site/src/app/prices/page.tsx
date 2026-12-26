@@ -44,7 +44,7 @@ for (const { models } of Object.values(list.providers)) {
 const providers: [id: string, name: string, note?: string][] = [
   ["openai", "OpenAI"],
   ["anthropic", "Anthropic"],
-  ["azure", "Azure OpenAI", "Plain names are global deployments. Data zone deployments have their own entries. Name the entry in price_as."],
+  ["azure", "Azure OpenAI", "Plain names are global deployments. Data zone deployments have their own entries. Name the entry in price_as. Regional deployments cost more and aren't listed, so set their prices by hand."],
   ["bedrock", "Claude on Bedrock", "Plain names are for global inference profiles, and :regional for every other region or profile. GovCloud isn't covered."],
   ["vertex", "Vertex", "Plain names are for the global endpoint, and :regional for every other location."],
   ["groq", "Groq"],

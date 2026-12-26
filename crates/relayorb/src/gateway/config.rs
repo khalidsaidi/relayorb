@@ -596,30 +596,37 @@ impl Prices {
         }
     }
 
-    /// Whether any rate differs from `other` by more than `factor` times in either direction.
+    /// Whether any rate differs from `other` by more than `factor` times in either direction. A
+    /// rate that only one of them sets, such as a new cache price, can't be compared.
     pub fn moved_beyond(&self, other: &Self, factor: i64) -> bool {
         let rates = |prices: &Self| {
-            let (short, long) = (prices.standard(), prices.long(u64::MAX));
-            let long = long.unwrap_or_else(|| prices.standard());
-            [short, long]
-                .iter()
-                .flat_map(|rates| {
-                    [
-                        rates.input,
-                        rates.output,
-                        rates.cache_read,
-                        rates.cache_write,
-                        rates.cache_write_1h,
-                    ]
-                })
-                .chain([prices.search_fee()])
-                .collect::<Vec<_>>()
+            let short = [
+                Some(prices.input_micros_per_million),
+                Some(prices.output_micros_per_million),
+                prices.cache_read_micros_per_million,
+                prices.cache_write_micros_per_million,
+                prices.cache_write_1h_micros_per_million,
+            ];
+            let long = prices.long_context.as_ref().map_or(short, |long| {
+                [
+                    Some(long.input_micros_per_million),
+                    Some(long.output_micros_per_million),
+                    long.cache_read_micros_per_million,
+                    long.cache_write_micros_per_million,
+                    long.cache_write_1h_micros_per_million,
+                ]
+            });
+            let search = [prices.web_search_micros_per_call];
+            short.into_iter().chain(long).chain(search)
         };
         let factor = i128::from(factor);
-        rates(self)
-            .into_iter()
-            .zip(rates(other))
-            .any(|(was, now)| was > now * factor || now > was * factor)
+        rates(self).zip(rates(other)).any(|pair| {
+            let (Some(was), Some(now)) = pair else {
+                return false;
+            };
+            let (was, now) = (i128::from(was), i128::from(now));
+            was > now * factor || now > was * factor
+        })
     }
 
     fn standard(&self) -> Rates {

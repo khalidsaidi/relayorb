@@ -134,7 +134,7 @@ What you set on a route wins: `context_tokens`, `max_output_tokens`, or `prices`
 Prices are USD micros per million tokens, so $2.00 is `2000000`. Optional ones cover cache reads, five-minute and one-hour cache writes, web searches and long-context rates.
 
 - Set your own prices for embeddings, audio, other `base_url` servers and negotiated rates. A model with no known price is refused, and pools skip it.
-- On `azure`, `price_as` names an entry such as `gpt-6-luna`, or `gpt-6-luna:data-zone-us` for a data zone deployment. For a Bedrock application inference profile, name the model it runs, such as `anthropic.claude-opus-5-6`, and add `:global` if the profile is global.
+- On `azure`, `price_as` names an entry such as `gpt-6-luna`, or `gpt-6-luna:data-zone-us` for a data zone deployment. Regional Azure deployments cost more than the listed global price, so set their prices by hand. For a Bedrock application inference profile, name the model it runs, such as `anthropic.claude-opus-5-6`, and add `:global` if the profile is global.
 - Some models allow very long answers. A lower `max_output_tokens` makes each request reserve less.
 - On OpenRouter, Groq and Gemini routes, send images as data URLs. A link could be audio or video, which costs more, so it is refused unless you set the prices yourself.
 - OpenRouter can send a request to a host that charges more than the listed price.

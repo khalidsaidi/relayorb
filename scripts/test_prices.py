@@ -113,6 +113,23 @@ class PriceScript(unittest.TestCase):
         timeline = prices.gemini_timeline(starts, "2027-01-12", "2027-01-12")
         self.assertEqual([day for day, _ in timeline], ["", "2027-01-12"])
 
+    def test_openrouter_models_one_price_cannot_describe_are_left_out(self):
+        def listed(name, **pricing):
+            return {
+                "id": name, "context_length": 1000, "top_provider": {"max_completion_tokens": 100},
+                "architecture": {"output_modalities": ["text"]},
+                "pricing": {"prompt": "0.000001", "completion": "0.000002", **pricing},
+            }
+
+        items = [
+            listed("a/plain", image="0.000001"), listed("a/pictures", image_token="0.000002"),
+            listed("a/thinker", internal_reasoning="0.000003"), listed("a/fee", request="0.01"),
+            listed("a/novel", new_rate="0.01"), listed("perplexity/sonar", web_search="0.005"),
+        ]
+        with mock.patch.object(prices, "fetch", lambda url: json.dumps({"data": items})):
+            models, _ = prices.openrouter()
+        self.assertEqual(list(models), ["a/plain"])
+
     def test_a_site_that_is_down_is_tried_once_for_all_its_pages(self):
         with (
             mock.patch.object(prices, "_down", {}),

@@ -614,6 +614,15 @@ def groq():
 # OpenRouter
 
 
+# Every rate this script understands. A model with a new one is left out until it is added here.
+# The gateway refuses audio on listed prices, so its rates don't matter.
+OPENROUTER_RATES = {
+    "prompt", "completion", "input_cache_read", "input_cache_write", "input_cache_write_1h",
+    "web_search", "overrides", "internal_reasoning", "image", "image_token", "request",
+    "audio", "input_audio_cache",
+}
+
+
 def openrouter():
     models = {}
     fields = {
@@ -642,6 +651,8 @@ def openrouter():
             or Decimal(table["prompt"]) < 0 or Decimal(table["completion"]) < 0
             or Decimal(table.get("request") or 0) > 0
             or Decimal(table.get("internal_reasoning") or 0) > Decimal(table["completion"])
+            or any(Decimal(table.get(kind) or 0) > Decimal(table["prompt"]) for kind in ("image", "image_token"))
+            or not OPENROUTER_RATES.issuperset(name for name in table if table[name])
             or len(tiers) > 1 or any("min_prompt_tokens" not in tier for tier in tiers)
         ):
             continue

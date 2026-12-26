@@ -19,10 +19,11 @@ use futures_util::future::join_all;
 use serde_json::{json, Value};
 
 use super::{
-    config::{digest, Config, RouteSettings},
+    config::{digest, Api, Config, Prices, Route, RouteSettings},
     http::Gateway,
     ledger::Ledger,
     prices::{self, List},
+    provider,
 };
 
 /// A small list with fixed prices. The shipped one changes whenever a provider does.
@@ -71,6 +72,10 @@ fn published(edit: impl FnOnce(&mut Value)) -> String {
         "{}T23:59:59Z",
         &crate::show::format_utc(crate::store::now_ms())[..10]
     ));
+    // The shipped dates get old without a code change.
+    for provider in list["providers"].as_object_mut().unwrap().values_mut() {
+        provider["checked"] = json!(&crate::show::format_utc(crate::store::now_ms())[..10]);
+    }
     edit(&mut list);
     list.to_string()
 }
@@ -850,4 +855,78 @@ fn a_mirror_address_cannot_hold_a_password() {
         .unwrap();
         assert_eq!(config.validate().is_ok(), valid, "{url}");
     }
+}
+
+#[tokio::test]
+async fn only_what_a_route_takes_from_the_list_can_stop_a_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let cheaper = |list: &mut Value| scale(list, "input_micros_per_million", 0.1);
+    let server = ListServer::start(published(cheaper)).await;
+    let listed = config(dir.path(), &server.url, |_| {});
+    assert!(prices::refresh(&listed, &ledger, false).await.is_err());
+    // The same model at a price of its own, with only the limits from the list.
+    let own = config(dir.path(), &server.url, |config| {
+        let prices = json!({"input_micros_per_million":5,"output_micros_per_million":5});
+        for route in config["routes"].as_object_mut().unwrap().values_mut() {
+            route["prices"] = prices.clone();
+        }
+    });
+    prices::refresh(&own, &ledger, false).await.unwrap();
+}
+
+#[test]
+fn a_first_cache_price_is_not_a_large_move() {
+    let prices = |value: Value| serde_json::from_value::<Prices>(value).unwrap();
+    let old = prices(json!({"input_micros_per_million":800,"output_micros_per_million":900}));
+    let new = prices(
+        json!({"input_micros_per_million":800,"output_micros_per_million":900,
+        "cache_read_micros_per_million":80}),
+    );
+    let newer = prices(
+        json!({"input_micros_per_million":800,"output_micros_per_million":900,
+        "cache_read_micros_per_million":8}),
+    );
+    assert!(!old.moved_beyond(&new, 3) && !new.moved_beyond(&old, 3));
+    assert!(new.moved_beyond(&newer, 3) && newer.moved_beyond(&new, 3));
+}
+
+#[test]
+fn other_servers_only_get_standard_fields() {
+    let list = List::parse(&shipped().to_string()).unwrap();
+    let route = |provider: &str, base: Option<&str>| {
+        let mut value = json!({"provider":provider,"model":"m","key_env":"K","context_tokens":100000,
+            "max_output_tokens":100,"prices":{"input_micros_per_million":5,"output_micros_per_million":5}});
+        if let Some(base) = base {
+            value["base_url"] = json!(base);
+        }
+        list.resolve(&settings(value), prices::today()).unwrap()
+    };
+    let other = Some("https://openrouter.ai/api/v1");
+    let (openai, claude) = (route("openai", other), route("anthropic", other));
+    let responses = |extra: (&str, Value), route: &Route| {
+        let mut body = json!({"model":"x","input":"hi","top_p":1,"service_tier":"priority"});
+        body[extra.0] = extra.1;
+        provider::prepare_for(Api::Responses, body, route)
+    };
+    let messages = |extra: (&str, Value), route: &Route| {
+        let mut body =
+            json!({"model":"x","max_tokens":9,"messages":[{"role":"user","content":"hi"}]});
+        body[extra.0] = extra.1;
+        provider::prepare_for(Api::Messages, body, route)
+    };
+    for (field, value) in [
+        ("models", json!(["dear"])),
+        ("plugins", json!([{"id":"web"}])),
+    ] {
+        assert!(responses((field, value.clone()), &openai).is_err());
+        assert!(messages((field, value.clone()), &claude).is_err());
+        // The provider's own API refuses what it doesn't know.
+        assert!(responses((field, value), &route("openai", None)).is_ok());
+    }
+    let sent = responses(("store", json!(false)), &openai).unwrap();
+    assert!(sent.body.get("service_tier").is_none());
+    let tool = |kind: &str| json!([{"type":kind,"name":"t"}]);
+    assert!(messages(("tools", tool("custom")), &claude).is_ok());
+    assert!(messages(("tools", tool("openrouter:web_search")), &claude).is_err());
 }

@@ -219,10 +219,90 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
     }
 }
 
+/// Fields of the OpenAI Responses API.
+const RESPONSES_FIELDS: [&str; 32] = [
+    "background",
+    "background_options",
+    "client_metadata",
+    "context_management",
+    "conversation",
+    "include",
+    "input",
+    "instructions",
+    "max_output_tokens",
+    "max_tool_calls",
+    "metadata",
+    "model",
+    "parallel_tool_calls",
+    "previous_response_id",
+    "prompt",
+    "prompt_cache_key",
+    "prompt_cache_options",
+    "prompt_cache_retention",
+    "reasoning",
+    "safety_identifier",
+    "service_tier",
+    "store",
+    "stream",
+    "stream_options",
+    "temperature",
+    "text",
+    "tool_choice",
+    "tools",
+    "top_logprobs",
+    "top_p",
+    "truncation",
+    "user",
+];
+
+/// Fields of the Anthropic Messages API.
+const MESSAGES_FIELDS: [&str; 23] = [
+    "cache_control",
+    "container",
+    "context_management",
+    "fallbacks",
+    "inference_geo",
+    "max_tokens",
+    "mcp_servers",
+    "messages",
+    "metadata",
+    "model",
+    "output_config",
+    "output_format",
+    "service_tier",
+    "speed",
+    "stop_sequences",
+    "stream",
+    "system",
+    "temperature",
+    "thinking",
+    "tool_choice",
+    "tools",
+    "top_k",
+    "top_p",
+];
+
+/// Refuses fields that only some compatible servers have, because they can choose a dearer model
+/// or add fees. The server then uses its default service tier.
+fn standard_fields(data: &mut Map<String, Value>, route: &Route, allowed: &[&str]) -> Result<()> {
+    if route.first_party() || route.base_url.is_none() || route.provider == Provider::Azure {
+        return Ok(());
+    }
+    for name in data.keys() {
+        ensure!(
+            allowed.contains(&name.as_str()),
+            "{name} is not a standard field, and this gateway can't tell what it costs"
+        );
+    }
+    data.remove("service_tier");
+    Ok(())
+}
+
 /// Prepares an OpenAI Responses request. Like native Anthropic requests, fields pass through
 /// unless they would add charges that token prices don't cover.
 fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
     let data = body.as_object_mut().context("expected a JSON object")?;
+    standard_fields(data, route, &RESPONSES_FIELDS)?;
     let stream = optional_bool(data.get("stream"), false)?;
     ensure!(
         !optional_bool(data.get("background"), false)?,
@@ -389,6 +469,7 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
 pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
     target_messages(&mut body, route)?;
     let data = body.as_object_mut().context("expected a JSON object")?;
+    standard_fields(data, route, &MESSAGES_FIELDS)?;
     let stream = optional_bool(data.get("stream"), false)?;
     // Agents ask for their model's full output limit, so apply the route's cap instead of
     // refusing. The response then ends with the usual max_tokens stop reason.
@@ -454,6 +535,22 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
                 .iter()
                 .any(|prefix| kind.starts_with(prefix)),
             "the {kind} server tool is not priced by this gateway"
+        );
+        // Another server can have paid tools of its own.
+        ensure!(
+            route.base_url.is_none()
+                || [
+                    "custom",
+                    "bash_",
+                    "text_editor_",
+                    "memory_",
+                    "computer_",
+                    "tool_search_",
+                    "web_search_2"
+                ]
+                .iter()
+                .any(|prefix| kind.starts_with(prefix)),
+            "the {kind} tool is not priced by this gateway"
         );
         if kind.starts_with("web_search") {
             let limit = search_limit(route, &tool["max_uses"])?;

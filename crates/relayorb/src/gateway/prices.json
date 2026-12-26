@@ -1,7 +1,7 @@
 {
  "format": 1,
- "published": "2026-12-26T00:04:37Z",
- "revised": "2026-12-26T00:04:37Z",
+ "published": "2026-12-26T00:15:23Z",
+ "revised": "2026-12-26T00:15:23Z",
  "providers": {
   "openai": {
    "source": "https://developers.openai.com/api/docs/pricing",
@@ -3797,9 +3797,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 40000,
-      "output_micros_per_million": 300000,
-      "cache_read_micros_per_million": 11100
+      "input_micros_per_million": 45000,
+      "output_micros_per_million": 250000,
+      "cache_read_micros_per_million": 2500
      }
     },
     "deepseek/deepseek-v4.1-flash-1017:tee": {
@@ -6130,15 +6130,6 @@
       "input_micros_per_million": 1000000,
       "output_micros_per_million": 2700000,
       "cache_read_micros_per_million": 100000
-     }
-    },
-    "subquadratic/subq-savant-1.5": {
-     "context_tokens": 4194304,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 50000,
-      "output_micros_per_million": 250000,
-      "cache_read_micros_per_million": 5000
      }
     },
     "tencent/hy-mt2-1.8b": {
