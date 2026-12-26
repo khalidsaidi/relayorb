@@ -12,6 +12,7 @@ import argparse
 import collections
 import datetime
 import html
+import http.client
 import json
 import pathlib
 import re
@@ -87,7 +88,7 @@ def fetch(url):
                 raise
             failure = error
             wait = min(60, int(error.headers.get("Retry-After") or 5 * 2**attempt))
-        except OSError as error:  # Includes timeouts and refused connections.
+        except (OSError, http.client.HTTPException) as error:  # Timeouts and lost connections.
             failure = error
             wait = 5 * 2**attempt
         # Rate limits pass, so they get more tries than a site that is down.
@@ -536,7 +537,8 @@ def gemini(today):
         if not timeline:
             continue
         now = [table for since, table in timeline if since <= today]
-        need(now, f"no current price for {name}")
+        if not now:
+            continue  # Announced, with no price yet.
         changes = [{"from": since, "prices": table} for since, table in timeline if since > today]
         entry = model(context, output, now[-1], changes)
         if area in ("global", "any"):
@@ -780,12 +782,16 @@ def update(summary):
 
 
 def live():
-    """The providers in the list that is published now, for the dates its prices were confirmed."""
+    """The providers in the list that is published now, for the dates its prices were confirmed.
+    If it can't be downloaded, this fails and the site keeps it, because those dates would be lost."""
     try:
         return json.loads(fetch(PUBLISHED))["providers"]
-    except (OSError, ValueError, KeyError, Changed) as error:
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+    except (ValueError, KeyError) as error:
         print(f"{PUBLISHED}: {error}", file=sys.stderr)
-        return {}
+    return {}
 
 
 def stamp(out):

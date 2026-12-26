@@ -253,6 +253,13 @@ impl RouteSettings {
         }
     }
 
+    pub fn on_openrouter(&self) -> bool {
+        self.base_url
+            .as_deref()
+            .and_then(|base| reqwest::Url::parse(base).ok())
+            .is_some_and(|url| url.host_str() == Some("openrouter.ai"))
+    }
+
     /// Whether requests go to OpenAI's or Anthropic's own API.
     pub fn first_party(&self) -> bool {
         matches!(self.provider, Provider::Openai | Provider::Anthropic) && self.base_url.is_none()
@@ -596,37 +603,59 @@ impl Prices {
         }
     }
 
-    /// Whether any rate differs from `other` by more than `factor` times in either direction. A
-    /// rate that only one of them sets, such as a new cache price, can't be compared.
+    /// Whether any rate differs from `other` by more than `factor` times in either direction.
     pub fn moved_beyond(&self, other: &Self, factor: i64) -> bool {
+        // Each rate as it is charged, and whether it was set or derived from the input price.
         let rates = |prices: &Self| {
-            let short = [
-                Some(prices.input_micros_per_million),
-                Some(prices.output_micros_per_million),
+            let long = prices.long_context.as_deref();
+            let short = prices.standard();
+            let set = |read: Option<i64>, write: Option<i64>, hour: Option<i64>| {
+                [true, true, read.is_some(), write.is_some(), hour.is_some()]
+            };
+            let short_set = set(
                 prices.cache_read_micros_per_million,
                 prices.cache_write_micros_per_million,
                 prices.cache_write_1h_micros_per_million,
-            ];
-            let long = prices.long_context.as_ref().map_or(short, |long| {
-                [
-                    Some(long.input_micros_per_million),
-                    Some(long.output_micros_per_million),
+            );
+            let long_set = long.map_or(short_set, |long| {
+                set(
                     long.cache_read_micros_per_million,
                     long.cache_write_micros_per_million,
                     long.cache_write_1h_micros_per_million,
-                ]
+                )
             });
-            let search = [prices.web_search_micros_per_call];
-            short.into_iter().chain(long).chain(search)
+            let long = prices.long(u64::MAX).unwrap_or_else(|| prices.standard());
+            [(short, short_set), (long, long_set)]
+                .into_iter()
+                .flat_map(|(rates, set)| {
+                    [
+                        rates.input,
+                        rates.output,
+                        rates.cache_read,
+                        rates.cache_write,
+                        rates.cache_write_1h,
+                    ]
+                    .into_iter()
+                    .zip(set)
+                })
+                .collect::<Vec<_>>()
         };
         let factor = i128::from(factor);
-        rates(self).zip(rates(other)).any(|pair| {
-            let (Some(was), Some(now)) = pair else {
-                return false;
-            };
-            let (was, now) = (i128::from(was), i128::from(now));
-            was > now * factor || now > was * factor
-        })
+        let far = |was: i128, now: i128| now > was * factor;
+        // A first cache price is usually far below the input price, so only a rise counts then.
+        let tokens =
+            rates(self)
+                .into_iter()
+                .zip(rates(other))
+                .any(|((was, was_set), (now, now_set))| {
+                    far(was, now) || was_set && now_set && far(now, was)
+                });
+        // Without a price, search is off.
+        let search = self
+            .web_search_micros_per_call
+            .zip(other.web_search_micros_per_call)
+            .is_some_and(|(was, now)| far(was.into(), now.into()) || far(now.into(), was.into()));
+        tokens || search
     }
 
     fn standard(&self) -> Rates {

@@ -583,6 +583,21 @@ fn adopt(text: &str, config: &Config, ledger: &Ledger, accept: bool) -> Result<S
         current.check_successor(&new, config, today())?;
     }
     let new = new.with_models_from(&current);
+    if !accept {
+        // Today and once every announced change has started.
+        for day in [today(), today() + 36_500] {
+            for (name, settings) in &config.routes {
+                if let (Ok(_), Err(err)) =
+                    (current.resolve(settings, day), new.resolve(settings, day))
+                {
+                    bail!(
+                        "the new list would turn off route {name}: {err:#}. Fix the route, or run \
+                         `relayorb gateway prices update --accept`"
+                    );
+                }
+            }
+        }
+    }
     // A later version may have saved a list this one can't read.
     let unreadable = ledger
         .price_state()?

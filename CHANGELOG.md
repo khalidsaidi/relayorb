@@ -15,6 +15,8 @@
 
 - Quickstart writes routes without prices, so new models don't need a new release.
 - A route whose model has no known price refuses its requests with `unpriced_request`. The gateway's other routes keep working.
+- With listed prices, a request that could cost more than the list says is refused: audio and video, links to files on OpenRouter, Groq and Gemini, PDFs on OpenRouter, and nonstandard fields on `/v1/responses` and `/v1/messages`. Routes with prices set by hand still accept them.
+- On OpenRouter, `/v1/responses` and `/v1/messages` refuse `models`, `plugins` and OpenRouter's own tools, and drop `service_tier`, also with prices set by hand. They could add charges that no budget saw.
 
 Configs and ledgers from v0.5.0 keep working. Requests already reserved or settled keep their price.
 

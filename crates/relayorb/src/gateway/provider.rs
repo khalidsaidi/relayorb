@@ -79,57 +79,97 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
         .min(route.context_tokens)
 }
 
-/// Whether a request carries audio or video, which some models bill above their text price. When
-/// `strict`, a file that can't be recognized as an image or document counts too, because the
-/// server takes audio and video through the same fields.
-fn has_unlisted_media(value: &Value, strict: bool) -> bool {
-    let priced_as_text = |url: &str| {
-        let Some((scheme, data)) = url.split_once(':') else {
-            // Plain base64 or an ID, whose type the request doesn't say.
-            return !strict;
-        };
-        if !scheme.eq_ignore_ascii_case("data") {
-            return !strict;
-        }
-        let kind = data
-            .split([',', ';'])
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if strict {
-            kind.starts_with("image/") || kind.starts_with("text/") || kind == "application/pdf"
+/// Which files a route with listed prices takes. The list has text prices only.
+#[derive(Clone, Copy, PartialEq)]
+enum Files {
+    /// Anything that isn't marked as audio or video.
+    Unmarked,
+    /// Images and documents sent as data. The server takes audio and video through the same
+    /// fields, so a link could be either.
+    Recognized,
+    /// The same without PDFs. OpenRouter adds a fee per page when a model can't read them.
+    Images,
+}
+
+impl Files {
+    fn on(route: &Route) -> Self {
+        if route.on_openrouter() {
+            Self::Images
+        } else if route.wire() == Wire::Openai
+            && route.provider != Provider::Azure
+            && !route.first_party()
+        {
+            Self::Recognized
         } else {
-            !kind.contains("audio") && !kind.contains("video")
+            Self::Unmarked
         }
-    };
-    match value {
-        Value::Array(items) => items.iter().any(|item| has_unlisted_media(item, strict)),
-        // Only content parts have these fields. Tools and schemas can use any name.
-        Value::Object(fields) => {
-            ["messages", "input", "content", "output"]
-                .iter()
-                .filter_map(|name| fields.get(*name))
-                .any(|nested| has_unlisted_media(nested, strict))
-                || matches!(
-                    fields.get("type").and_then(Value::as_str),
-                    Some("input_audio" | "input_video" | "audio_url" | "video_url")
-                )
-                || ["image_url", "file", ""].iter().any(|name| {
-                    // The Responses API puts these fields on the part itself.
-                    let part = match (*name, fields.get("type").and_then(Value::as_str)) {
-                        ("", Some("input_file" | "input_image")) => value,
-                        _ => fields.get(*name).unwrap_or(&Value::Null),
-                    };
-                    ["url", "file_data", "file_url", "file_id"]
-                        .iter()
-                        .map(|field| &part[*field])
-                        .chain([part])
-                        .filter_map(Value::as_str)
-                        .any(|url| !priced_as_text(url))
-                })
-        }
-        _ => false,
     }
+
+    fn allow_type(self, kind: &str) -> bool {
+        let kind = kind.to_ascii_lowercase();
+        match self {
+            Self::Unmarked => !kind.contains("audio") && !kind.contains("video"),
+            _ if kind == "application/pdf" => self == Self::Recognized,
+            _ => kind.starts_with("image/") || kind.starts_with("text/"),
+        }
+    }
+
+    fn allow_url(self, url: &str) -> bool {
+        match url.split_once(':') {
+            Some((scheme, data)) if scheme.eq_ignore_ascii_case("data") => {
+                self.allow_type(data.split([',', ';']).next().unwrap_or_default())
+            }
+            // A link, an ID or plain base64, which don't say what the file is.
+            _ => self == Self::Unmarked,
+        }
+    }
+}
+
+/// Whether a request carries a file that may cost more than the listed text price.
+fn has_unlisted_media(value: &Value, files: Files) -> bool {
+    let fields = match value {
+        Value::Array(items) => return items.iter().any(|item| has_unlisted_media(item, files)),
+        Value::Object(fields) => fields,
+        _ => return false,
+    };
+    let kind = fields.get("type").and_then(Value::as_str).unwrap_or("");
+    // Only content parts have these fields. Tools, schemas and tool arguments can use any name.
+    if kind.ends_with("tool_use") {
+        return false;
+    }
+    if ["input_audio", "input_video", "audio_url", "video_url"].contains(&kind) {
+        return true;
+    }
+    let nested = ["messages", "input", "content", "output"]
+        .iter()
+        .filter_map(|name| fields.get(*name))
+        .any(|nested| has_unlisted_media(nested, files));
+    let source = &value["source"];
+    let mut parts = vec![&value["image_url"], &value["file"]];
+    match kind {
+        // The Responses API puts the file on the part itself.
+        "input_file" | "input_image" => parts.push(value),
+        // Claude's format.
+        "image" | "document" => {
+            if source["media_type"]
+                .as_str()
+                .is_some_and(|kind| !files.allow_type(kind))
+            {
+                return true;
+            }
+            parts.push(source);
+        }
+        _ => {}
+    }
+    nested
+        || parts.into_iter().any(|part| {
+            ["url", "file_data", "file_url", "file_id"]
+                .iter()
+                .map(|field| &part[*field])
+                .chain([part])
+                .filter_map(Value::as_str)
+                .any(|url| !files.allow_url(url))
+        })
 }
 
 /// The longest cache lifetime requested anywhere in the body.
@@ -198,18 +238,24 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
             Api::Chat => "unsupported route",
         }
     );
-    ensure!(
-        route.listing.is_none() || !has_unlisted_media(&body, false),
-        "the price list has no audio or video prices; set this route's prices by hand to send them"
-    );
-    // Gemini and OpenRouter read audio and video from the same fields as images.
-    let any_media =
-        route.wire() == Wire::Openai && route.provider != Provider::Azure && !route.first_party();
-    ensure!(
-        route.listing.is_none() || !any_media || !has_unlisted_media(&body, true),
-        "on a route with listed prices, send images and documents as data URLs, because a link \
-         could be audio or video, which costs more; or set this route's prices by hand"
-    );
+    if route.listing.is_some() {
+        ensure!(
+            !has_unlisted_media(&body, Files::Unmarked),
+            "the price list has no audio or video prices; set this route's prices by hand to send \
+             them"
+        );
+        let files = Files::on(route);
+        ensure!(
+            !has_unlisted_media(&body, files),
+            "on a route with listed prices, send {} as data URLs, because other files and links \
+             can cost more; or set this route's prices by hand",
+            if files == Files::Images {
+                "images"
+            } else {
+                "images and documents"
+            }
+        );
+    }
     match api {
         Api::Search => prepare_search(body, route),
         Api::Chat => prepare(body, route),
@@ -282,15 +328,24 @@ const MESSAGES_FIELDS: [&str; 23] = [
     "top_p",
 ];
 
-/// Refuses fields that only some compatible servers have, because they can choose a dearer model
-/// or add fees. The server then uses its default service tier.
+/// Refuses fields that can make another server choose a dearer model or add fees. With listed
+/// prices only standard fields are known to be safe. With prices set by hand, a server of your
+/// own can take any field. Both use the server's default service tier.
 fn standard_fields(data: &mut Map<String, Value>, route: &Route, allowed: &[&str]) -> Result<()> {
     if route.first_party() || route.base_url.is_none() || route.provider == Provider::Azure {
         return Ok(());
     }
-    for name in data.keys() {
+    let listed = route.listing.is_some();
+    if !listed && !route.on_openrouter() {
+        return Ok(());
+    }
+    for name in data.keys().map(String::as_str) {
         ensure!(
-            allowed.contains(&name.as_str()),
+            if listed {
+                allowed.contains(&name)
+            } else {
+                !["models", "plugins"].contains(&name)
+            },
             "{name} is not a standard field, and this gateway can't tell what it costs"
         );
     }
@@ -538,7 +593,8 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
         );
         // Another server can have paid tools of its own.
         ensure!(
-            route.base_url.is_none()
+            (route.listing.is_none() && !route.on_openrouter())
+                || route.base_url.is_none()
                 || [
                     "custom",
                     "bash_",
@@ -1470,31 +1526,63 @@ mod tests {
             ("https://example.com/talk.mp3", false, true),
             ("gs://bucket/talk", false, true),
         ] {
-            assert_eq!(has_unlisted_media(&image(url), false), always, "{url}");
-            assert_eq!(has_unlisted_media(&image(url), true), strict, "{url}");
+            assert_eq!(
+                has_unlisted_media(&image(url), Files::Unmarked),
+                always,
+                "{url}"
+            );
+            assert_eq!(
+                has_unlisted_media(&image(url), Files::Recognized),
+                strict,
+                "{url}"
+            );
         }
         let file = json!({"messages":[{"content":[{"type":"file",
             "file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,AA"}}]}]});
-        assert!(!has_unlisted_media(&file, true));
+        assert!(!has_unlisted_media(&file, Files::Recognized));
+        assert!(has_unlisted_media(&file, Files::Images));
+        let claude = |kind: &str, source: Value| {
+            json!({"messages":[{"content":[
+            {"type":kind,"source":source}]}]})
+        };
+        let pdf = claude(
+            "document",
+            json!({"type":"base64","media_type":"application/pdf","data":"AA"}),
+        );
+        assert!(
+            !has_unlisted_media(&pdf, Files::Unmarked) && has_unlisted_media(&pdf, Files::Images)
+        );
+        let picture = claude(
+            "image",
+            json!({"type":"base64","media_type":"image/png","data":"AA"}),
+        );
+        assert!(!has_unlisted_media(&picture, Files::Images));
+        // The arguments of a tool call can look like anything.
+        let call = json!({"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t",
+            "name":"n","input":{"content":[{"type":"audio_url","file":{"url":"x"}}]}}]}]});
+        assert!(!has_unlisted_media(&call, Files::Images));
         let part = |part: Value| json!({"input":[{"role":"user","content":[part]}]});
         let audio = part(json!({"type":"input_file","file_data":"data:audio/mp3;base64,AA"}));
-        assert!(has_unlisted_media(&audio, false));
+        assert!(has_unlisted_media(&audio, Files::Unmarked));
         for (field, url) in [
             ("file_url", "https://example.com/talk.mp3"),
             ("file_id", "file-1"),
         ] {
             let linked = part(json!({"type":"input_file",field:url}));
-            assert!(has_unlisted_media(&linked, true) && !has_unlisted_media(&linked, false));
+            assert!(
+                has_unlisted_media(&linked, Files::Recognized)
+                    && !has_unlisted_media(&linked, Files::Unmarked)
+            );
         }
         // A tool's result can hold files too.
         let result = json!({"input":[{"type":"function_call_output","call_id":"c","output":[
             {"type":"input_file","file_url":"https://example.com/talk.mp3"}]}]});
-        assert!(has_unlisted_media(&result, true));
+        assert!(has_unlisted_media(&result, Files::Recognized));
         let picture = part(json!({"type":"input_image","image_url":"data:image/png;base64,AA"}));
-        assert!(!has_unlisted_media(&picture, true));
+        assert!(!has_unlisted_media(&picture, Files::Recognized));
         // A tool may use these names for anything.
         let tool = json!({"tools":[{"parameters":{"properties":{"image_url":{"type":"audio_url"}}}}],
             "messages":[{"content":"see https://example.com/talk.mp3"}]});
-        assert!(!has_unlisted_media(&tool, true));
+        assert!(!has_unlisted_media(&tool, Files::Recognized));
     }
 }

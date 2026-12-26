@@ -132,6 +132,25 @@ class PriceScript(unittest.TestCase):
             models, _ = prices.openrouter()
         self.assertEqual([name for name in models if not name.startswith("b/")], ["a/plain"])
 
+    def test_the_published_dates_are_not_dropped_when_they_cannot_be_read(self):
+        def failing(error):
+            return mock.patch.object(prices, "fetch", side_effect=error)
+
+        with failing(prices.urllib.error.HTTPError("u", 404, "missing", None, None)):
+            self.assertEqual(prices.live(), {})
+        with failing(TimeoutError()), self.assertRaises(TimeoutError):
+            prices.live()
+
+    def test_a_lost_connection_is_retried(self):
+        whole = mock.MagicMock()
+        whole.__enter__.return_value.read.return_value = b"page"
+        replies = [prices.http.client.IncompleteRead(b"pa"), whole]
+        with (
+            mock.patch.object(prices.time, "sleep"),
+            mock.patch.object(prices.urllib.request, "urlopen", side_effect=replies),
+        ):
+            self.assertEqual(prices.fetch("https://cut.example/a"), "page")
+
     def test_a_site_that_is_down_is_tried_once_for_all_its_pages(self):
         with (
             mock.patch.object(prices, "_down", {}),

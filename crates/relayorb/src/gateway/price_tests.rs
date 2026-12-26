@@ -876,7 +876,7 @@ async fn only_what_a_route_takes_from_the_list_can_stop_a_refresh() {
 }
 
 #[test]
-fn a_first_cache_price_is_not_a_large_move() {
+fn only_a_rise_makes_a_first_cache_price_a_large_move() {
     let prices = |value: Value| serde_json::from_value::<Prices>(value).unwrap();
     let old = prices(json!({"input_micros_per_million":800,"output_micros_per_million":900}));
     let new = prices(
@@ -887,12 +887,19 @@ fn a_first_cache_price_is_not_a_large_move() {
         json!({"input_micros_per_million":800,"output_micros_per_million":900,
         "cache_read_micros_per_million":8}),
     );
-    assert!(!old.moved_beyond(&new, 3) && !new.moved_beyond(&old, 3));
+    assert!(!old.moved_beyond(&new, 3));
     assert!(new.moved_beyond(&newer, 3) && newer.moved_beyond(&new, 3));
+    // Without its cache price, cached input costs as much as new input.
+    assert!(newer.moved_beyond(&old, 3));
+    let typo = prices(
+        json!({"input_micros_per_million":800,"output_micros_per_million":900,
+        "cache_write_micros_per_million":2_500_000}),
+    );
+    assert!(old.moved_beyond(&typo, 3));
 }
 
 #[test]
-fn other_servers_only_get_standard_fields() {
+fn fields_that_change_the_price_are_refused() {
     let list = List::parse(&shipped().to_string()).unwrap();
     let route = |provider: &str, base: Option<&str>| {
         let mut value = json!({"provider":provider,"model":"m","key_env":"K","context_tokens":100000,
@@ -929,4 +936,46 @@ fn other_servers_only_get_standard_fields() {
     let tool = |kind: &str| json!([{"type":kind,"name":"t"}]);
     assert!(messages(("tools", tool("custom")), &claude).is_ok());
     assert!(messages(("tools", tool("openrouter:web_search")), &claude).is_err());
+
+    // A server of your own takes any field, as in v0.5.0.
+    let own = route("openai", Some("http://127.0.0.1:9/v1"));
+    assert!(responses(("top_k", json!(5)), &own).is_ok());
+    assert!(responses(("top_k", json!(5)), &openai).is_ok());
+    let mut listed = openai.clone();
+    listed.listing = list
+        .resolve(&settings(json!({"model":model()})), prices::today())
+        .unwrap()
+        .listing;
+    assert!(responses(("top_k", json!(5)), &listed).is_err());
+    assert!(responses(("store", json!(false)), &listed).is_ok());
+    let pdf = json!([{"type":"input_file","file_data":"data:application/pdf;base64,AA"}]);
+    assert!(responses(("input", json!([{"role":"user","content":pdf}])), &listed).is_err());
+}
+
+#[tokio::test]
+async fn a_refresh_cannot_turn_off_a_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let limit = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
+    let server = ListServer::start(published(|list| {
+        entry(list)["context_tokens"] = json!(limit / 2);
+        entry(list)["max_output_tokens"] = json!(10);
+    }))
+    .await;
+    let config = config(dir.path(), &server.url, |config| {
+        for route in config["routes"].as_object_mut().unwrap().values_mut() {
+            route["max_output_tokens"] = json!(limit / 2 + 1);
+        }
+    });
+    let refused = prices::refresh(&config, &ledger, false).await.unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("turn off route"),
+        "{refused:#}"
+    );
+    assert!(prices::Priced::load(&config, &ledger)
+        .unwrap()
+        .unpriced()
+        .next()
+        .is_none());
+    prices::refresh(&config, &ledger, true).await.unwrap();
 }

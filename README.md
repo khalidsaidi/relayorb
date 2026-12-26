@@ -136,7 +136,7 @@ Prices are USD micros per million tokens, so $2.00 is `2000000`. Optional ones c
 - Set your own prices for embeddings, audio, other `base_url` servers and negotiated rates. A model with no known price is refused, and pools skip it.
 - On `azure`, `price_as` names an entry such as `gpt-6-luna`, or `gpt-6-luna:data-zone-us` for a data zone deployment. Regional Azure deployments cost more than the listed global price, so set their prices by hand. For a Bedrock application inference profile, name the model it runs, such as `anthropic.claude-opus-5-6`, and add `:global` if the profile is global.
 - Some models allow very long answers. A lower `max_output_tokens` makes each request reserve less.
-- On OpenRouter, Groq and Gemini routes, send images as data URLs. A link could be audio or video, which costs more, so it is refused unless you set the prices yourself.
+- On OpenRouter, Groq and Gemini routes with listed prices, send images as data URLs. A link could be audio or video, which costs more, so it is refused. OpenRouter can charge extra to read PDFs, so they are refused there. Set the prices yourself to send either.
 - OpenRouter can send a request to a host that charges more than the listed price.
 
 ### Load balancing, retries and fallbacks
