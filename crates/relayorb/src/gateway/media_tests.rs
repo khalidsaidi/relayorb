@@ -204,6 +204,8 @@ fn routes(base: &str) -> Value {
     })
 }
 
+const METRICS_TOKEN: &str = "METRICS_TOKEN_WITH_32_CHARACTERS!";
+
 impl Harness {
     async fn start(budget: i64) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -222,7 +224,8 @@ impl Harness {
                 "allowed_routes":names})
         };
         let config = dir.path().join("relayorb.json");
-        let settings = json!({"apps":{"app":app("APP", budget),"other":app("OTHER", 1_000_000)},"routes":routes});
+        let settings = json!({"apps":{"app":app("APP", budget),"other":app("OTHER", 1_000_000)},"routes":routes,
+            "logging":{"prometheus":{"token_env":METRICS_TOKEN}}});
         std::fs::write(&config, settings.to_string()).unwrap();
         let (url, gateway) = serve(&config, &ledger).await;
         Self {
@@ -735,6 +738,13 @@ async fn a_batch_with_unreadable_results_costs_its_reservation() {
     let row = gateway.last();
     assert_eq!(row.outcome, "completed_estimate");
     assert_eq!(row.cost_micros, row.reserved_micros);
+    // Logs say the same as the ledger.
+    let page = gateway.call(Method::GET, "/metrics", METRICS_TOKEN, |get| get);
+    let page = String::from_utf8_lossy(&page.await.1).into_owned();
+    let spent = row.cost_micros.unwrap() as f64 / 1e6;
+    let line =
+        format!("relayorb_spend_usd_total{{key=\"app\",team=\"\",route=\"text\"}} {spent}\n");
+    assert!(page.contains(&line), "{line}{page}");
 }
 
 #[tokio::test]

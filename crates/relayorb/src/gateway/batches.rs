@@ -583,7 +583,7 @@ async fn reserve_and_send(
             let response = answered.err().unwrap_or_else(|| unavailable(api));
             let watch = Watch::open(state.observer.as_ref(), api, &headers);
             watch.caller(&caller);
-            let attempt = watch.attempt(&request_id, &new.route, new.reserve);
+            let attempt = watch.attempt(&request_id, &new.route, &new.settings, new.reserve);
             if let Some(status) = status {
                 attempt.status(status.as_u16());
             }
@@ -784,7 +784,10 @@ async fn refresh(state: &Gateway, batch: &mut Batch) -> Result<()> {
     } else {
         tally(state, batch, &batch.object).await?
     };
-    let cost = micros(tally.cost)?;
+    let mut cost = micros(tally.cost)?;
+    if tally.unclear {
+        cost = cost.max(batch.reserve);
+    }
     let outcome = match batch.object["status"].as_str() {
         _ if tally.unclear => "completed_estimate",
         _ if cost > batch.reserve => "over_reservation",
@@ -798,11 +801,7 @@ async fn refresh(state: &Gateway, batch: &mut Batch) -> Result<()> {
         outcome,
         usage: Some(tally.usage),
         tokens: 0,
-        cost: if tally.unclear {
-            batch.reserve.max(cost)
-        } else {
-            cost
-        },
+        cost,
         counts_for: Vec::new(),
     };
     let files = tally.files.into_iter().map(|(id, bytes)| StoredFile {
@@ -837,7 +836,12 @@ async fn refresh(state: &Gateway, batch: &mut Batch) -> Result<()> {
         };
         let watch = Watch::open(state.observer.as_ref(), api, &none);
         watch.payer(&batch.app, team, user);
-        let attempt = watch.attempt(&batch.request_id, &batch.route, batch.reserve);
+        let attempt = watch.attempt(
+            &batch.request_id,
+            &batch.route,
+            &batch.settings,
+            batch.reserve,
+        );
         attempt.status(200);
         attempt.settled(outcome, Some(tally.usage), cost);
         watch.answered(StatusCode::OK);

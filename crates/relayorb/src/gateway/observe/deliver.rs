@@ -1,7 +1,7 @@
 //! Gets events to their destinations in batches, with a bounded queue for each.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -33,8 +33,10 @@ const LINGER: Duration = Duration::from_secs(1);
 /// Batches that are sent at the same time.
 const PARALLEL: usize = 4;
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
-/// Attempts for a server error that may be about this one batch.
-const SERVER_ERRORS: u32 = 5;
+/// Failures in a row that may be about what is in a batch rather than about the destination.
+const SUSPICIOUS: u32 = 5;
+/// The first pause after a failure lasts about this long.
+const PAUSE_MS: u64 = if cfg!(test) { 20 } else { 500 };
 
 pub trait Item: Send + Sync + 'static {
     fn bytes(&self) -> usize;
@@ -49,8 +51,11 @@ pub struct Call {
     pub headers: HeaderMap,
     pub body: bytes::Bytes,
     pub timeout: Duration,
+    /// Adds what depends on the moment of sending.
+    pub sign: Option<Arc<Sign>>,
 }
 
+type Sign = dyn Fn(&[u8], &mut HeaderMap) -> Result<()> + Send + Sync;
 type Render<T> = dyn Fn(&[Arc<T>]) -> Result<Call> + Send + Sync;
 
 /// Where items of one kind go.
@@ -112,8 +117,25 @@ pub fn client() -> Result<reqwest::Client> {
 }
 
 /// Sends one request and reads what came of it.
-pub async fn send(client: &reqwest::Client, call: Call) -> Reply {
+pub async fn send(client: &reqwest::Client, mut call: Call) -> Reply {
     let host = call.url.host_str().unwrap_or_default().to_owned();
+    if let Some(sign) = call.sign.take() {
+        // Hashing megabytes would hold up requests on this thread.
+        let signed = tokio::task::spawn_blocking(move || {
+            sign(&call.body, &mut call.headers)?;
+            anyhow::Ok(call)
+        });
+        call = match signed.await {
+            Ok(Ok(call)) => call,
+            _ => {
+                return Reply::Later {
+                    why: format!("could not sign a call to {host}"),
+                    after: None,
+                    status: None,
+                }
+            }
+        };
+    }
     let request = client
         .post(call.url)
         .headers(call.headers)
@@ -198,11 +220,12 @@ fn left_out(said: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Doubles from half a second, with some chance so that gateways don't all return at once.
-pub fn pause(attempt: u32) -> Duration {
-    let longest = Duration::from_millis(500 << attempt.min(6)).min(LONGEST_WAIT);
+/// How long to wait after a failure: what the destination asked for, but at least a pause that
+/// doubles each time, with some chance so that gateways don't all return at once.
+pub fn wait(after: Option<Duration>, attempt: u32) -> Duration {
+    let longest = Duration::from_millis(PAUSE_MS << attempt.min(6)).min(LONGEST_WAIT);
     let chance = u32::from(uuid::Uuid::new_v4().as_bytes()[0]);
-    longest * (256 + chance) / 512
+    (longest * (256 + chance) / 512).max(after.unwrap_or_default())
 }
 
 #[derive(Clone, Copy, Default)]
@@ -217,6 +240,8 @@ struct Shared<T> {
     client: reqwest::Client,
     sent: AtomicU64,
     dropped: AtomicU64,
+    /// Calls that the destination accepted.
+    accepted: AtomicU64,
     /// Items that aren't delivered or dropped yet, and their size.
     waiting: AtomicUsize,
     waiting_bytes: AtomicUsize,
@@ -225,8 +250,15 @@ struct Shared<T> {
 }
 
 impl<T: Item> Shared<T> {
-    fn drop_items(&self, count: usize) {
-        self.dropped.fetch_add(count as u64, Ordering::Relaxed);
+    /// Counts items that don't wait any more, because they were delivered or `dropped`.
+    fn done(&self, items: &[Arc<T>], dropped: usize) {
+        let (count, dropped) = (items.len(), dropped.min(items.len()));
+        self.dropped.fetch_add(dropped as u64, Ordering::Relaxed);
+        self.sent
+            .fetch_add((count - dropped) as u64, Ordering::Relaxed);
+        let bytes = items.iter().map(|item| item.bytes()).sum();
+        self.waiting_bytes.fetch_sub(bytes, Ordering::Relaxed);
+        self.waiting.fetch_sub(count, Ordering::Relaxed);
     }
 
     fn failed(&self, why: &str) {
@@ -236,65 +268,91 @@ impl<T: Item> Shared<T> {
     }
 
     /// Sends a batch until the destination takes or refuses it. While a destination is down this
-    /// goes on, so that only what doesn't fit the queue is lost.
-    async fn deliver(&self, batch: Vec<Arc<T>>, mut closing: watch::Receiver<bool>) {
-        let mut parts = vec![batch];
-        while let Some(batch) = parts.pop() {
+    /// goes on, so that only what doesn't fit the queue is lost. A batch that keeps failing may be
+    /// at fault itself, so it's split, and what still fails while others get through is dropped.
+    async fn deliver(
+        &self,
+        batch: Vec<Arc<T>>,
+        slots: &Semaphore,
+        mut closing: watch::Receiver<bool>,
+    ) {
+        let mut parts = VecDeque::from([Part {
+            items: batch,
+            seen: self.accepted.load(Ordering::Relaxed),
+            strikes: 0,
+        }]);
+        // Failures in a row, whichever part they were about.
+        let mut attempt = 0;
+        'parts: while let Some(mut part) = parts.pop_front() {
+            let Ok(slot) = slots.acquire().await else {
+                return;
+            };
+            let mut slot = Some(slot);
+            let count = part.items.len();
             let render = self.sink.render.clone();
-            let items = batch.clone();
+            let items = part.items.clone();
             let writer = WRITERS.acquire().await;
             // Writing hundreds of events as JSON would hold up requests on this thread.
             let call = tokio::task::spawn_blocking(move || render(&items)).await;
             drop(writer);
             let Ok(Ok(call)) = call else {
-                self.drop_items(batch.len());
+                self.done(&part.items, count);
                 continue;
             };
-            let mut attempt = 0;
             loop {
-                let after = match send(&self.client, call.clone()).await {
+                let (after, busy) = match send(&self.client, call.clone()).await {
                     Reply::Accepted(left_out) => {
-                        let left_out = left_out.min(batch.len() as u64);
-                        self.dropped.fetch_add(left_out, Ordering::Relaxed);
-                        self.sent
-                            .fetch_add(batch.len() as u64 - left_out, Ordering::Relaxed);
+                        let left_out = usize::try_from(left_out).unwrap_or(count);
+                        self.done(&part.items, left_out);
+                        self.accepted.fetch_add(1, Ordering::Relaxed);
                         if self.failing.swap(false, Ordering::Relaxed) {
                             eprintln!("Logging to {} works again", self.sink.name);
                         }
-                        break;
+                        attempt = 0;
+                        continue 'parts;
                     }
                     Reply::Refused { status, .. }
-                        if status == StatusCode::PAYLOAD_TOO_LARGE && batch.len() > 1 =>
+                        if status == StatusCode::PAYLOAD_TOO_LARGE && count > 1 =>
                     {
-                        let (one, other) = batch.split_at(batch.len() / 2);
-                        parts.extend([other.to_vec(), one.to_vec()]);
-                        break;
+                        part.split(&mut parts);
+                        continue 'parts;
                     }
                     Reply::Refused { why, status, .. } => {
                         let advice = (self.sink.advice)(status);
                         self.failed(format!("{why}. {advice}").trim_end());
-                        self.drop_items(batch.len());
-                        break;
+                        self.done(&part.items, count);
+                        continue 'parts;
                     }
                     Reply::Later { why, after, status } => {
                         self.failed(&why);
-                        if status == Some(StatusCode::INTERNAL_SERVER_ERROR)
-                            && attempt + 1 >= SERVER_ERRORS
-                        {
-                            self.drop_items(batch.len());
-                            break;
+                        // Too many requests is never about what is in them.
+                        let busy = status == Some(StatusCode::TOO_MANY_REQUESTS);
+                        let accepted = self.accepted.load(Ordering::Relaxed);
+                        if !busy && part.seen != accepted {
+                            part.seen = accepted;
+                            part.strikes += 1;
+                            if count == 1 && part.strikes >= SUSPICIOUS {
+                                self.done(&part.items, 1);
+                                continue 'parts;
+                            }
                         }
-                        after
+                        (after, busy)
                     }
                 };
                 if closing.has_changed().is_err() {
                     // The queue is gone, and with it everyone who could want this.
                     return;
                 }
-                let wait = after.unwrap_or(pause(attempt)).min(LONGEST_WAIT * 4);
+                let mut wait = wait(after, attempt).min(LONGEST_WAIT * 4);
                 attempt += 1;
+                let suspicious = attempt >= SUSPICIOUS;
+                if suspicious {
+                    // Others may get through meanwhile.
+                    drop(slot.take());
+                }
                 if *closing.borrow() {
-                    tokio::time::sleep(wait.min(Duration::from_millis(500))).await;
+                    wait = wait.min(Duration::from_millis(500));
+                    tokio::time::sleep(wait).await;
                 } else {
                     // A gateway that stops tries once more right away.
                     tokio::select! {
@@ -302,7 +360,40 @@ impl<T: Item> Shared<T> {
                         _ = closing.changed() => {}
                     }
                 }
+                if suspicious {
+                    if busy {
+                        parts.push_front(part);
+                    } else if count > 1 {
+                        part.split(&mut parts);
+                    } else {
+                        parts.push_back(part);
+                    }
+                    continue 'parts;
+                }
             }
+        }
+    }
+}
+
+/// Some of a batch, on its own because the whole was too large or kept failing.
+struct Part<T> {
+    items: Vec<Arc<T>>,
+    /// How many calls the destination had accepted when this last failed.
+    seen: u64,
+    /// How often this failed after others had got through.
+    strikes: u32,
+}
+
+impl<T> Part<T> {
+    /// Puts both halves first in line.
+    fn split(mut self, parts: &mut VecDeque<Self>) {
+        let other = self.items.split_off(self.items.len() / 2);
+        for items in [other, self.items] {
+            parts.push_front(Self {
+                items,
+                seen: self.seen,
+                strikes: 0,
+            });
         }
     }
 }
@@ -322,6 +413,7 @@ impl<T: Item> Queue<T> {
             client,
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            accepted: AtomicU64::new(0),
             waiting: AtomicUsize::new(0),
             waiting_bytes: AtomicUsize::new(0),
             failing: AtomicBool::new(false),
@@ -349,11 +441,14 @@ impl<T: Item> Queue<T> {
         }
         let bytes = item.bytes();
         let waiting = shared.waiting_bytes.fetch_add(bytes, Ordering::Relaxed);
-        shared.waiting.fetch_add(1, Ordering::Relaxed);
-        if waiting + bytes > WAITING_BYTES || self.sender.try_send(item).is_err() {
+        let count = shared.waiting.fetch_add(1, Ordering::Relaxed);
+        if count >= WAITING
+            || waiting + bytes > WAITING_BYTES
+            || self.sender.try_send(item).is_err()
+        {
             shared.waiting_bytes.fetch_sub(bytes, Ordering::Relaxed);
             shared.waiting.fetch_sub(1, Ordering::Relaxed);
-            shared.drop_items(1);
+            shared.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -416,24 +511,22 @@ async fn work<T: Item>(
             bytes += next.bytes();
             batch.push(next);
         }
-        let Ok(slot) = slots.clone().acquire_owned().await else {
+        // Batches form no faster than they can be sent, so that they get large.
+        if slots.acquire().await.is_err() {
             break;
-        };
+        }
         while sending.try_join_next().is_some() {}
-        let (shared, closing) = (shared.clone(), closing.clone());
+        let (shared, slots, closing) = (shared.clone(), slots.clone(), closing.clone());
         sending.spawn(async move {
-            let count = batch.len();
-            shared.deliver(batch, closing).await;
-            shared.waiting.fetch_sub(count, Ordering::Relaxed);
-            shared.waiting_bytes.fetch_sub(bytes, Ordering::Relaxed);
-            drop(slot);
+            shared.deliver(batch, &slots, closing).await;
         });
     }
     sending.join_all().await;
 }
 
 type Previous = HashMap<String, f64>;
-type RenderMetrics = dyn Fn(&Snapshot, &Previous) -> Result<(Vec<Call>, Previous)> + Send + Sync;
+/// Makes calls, each with the counters that its destination knows once it accepts it.
+type RenderMetrics = dyn Fn(&Snapshot, &Previous) -> Result<Vec<(Call, Previous)>> + Send + Sync;
 
 /// Sends metrics at regular times.
 pub struct Exporter {
@@ -465,10 +558,10 @@ impl Exporter {
         snapshot: &Snapshot,
     ) -> Result<(), String> {
         let rendered = (self.render)(snapshot, &lock(&self.previous));
-        let (calls, now) = rendered.map_err(|err| format!("{err:#}"))?;
-        for call in calls {
+        let calls = rendered.map_err(|err| format!("{err:#}"))?;
+        for (call, now) in calls {
             match send(client, call).await {
-                Reply::Accepted(0) => {}
+                Reply::Accepted(0) => lock(&self.previous).extend(now),
                 Reply::Accepted(count) => return Err(format!("{count} values were left out")),
                 Reply::Later { why, .. } => return Err(why),
                 Reply::Refused { why, status, .. } => {
@@ -478,7 +571,6 @@ impl Exporter {
                 }
             }
         }
-        *lock(&self.previous) = now;
         Ok(())
     }
 }

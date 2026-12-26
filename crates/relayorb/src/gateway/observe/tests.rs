@@ -21,7 +21,10 @@ use ring::hmac;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::gateway::{config::digest, ledger::Ledger};
+use crate::gateway::{
+    config::digest,
+    ledger::{test_path, Ledger},
+};
 
 const PROMPT: &str = "a very private question";
 const ANSWER: &str = "a very private answer";
@@ -100,6 +103,10 @@ async fn provider(Path(path): Path<String>, body: Bytes) -> Response {
     let body: Value = serde_json::from_slice(&body).unwrap();
     let usage = json!({"prompt_tokens":100,"completion_tokens":20,
         "prompt_tokens_details":{"cached_tokens":40}});
+    if path.starts_with("wrong") {
+        let error = json!({"error":"Incorrect API key provided"}).to_string();
+        return (StatusCode::BAD_REQUEST, error).into_response();
+    }
     if path.starts_with("busy") {
         let error = json!({"error":{"message":PROMPT}}).to_string();
         return (StatusCode::SERVICE_UNAVAILABLE, error).into_response();
@@ -144,7 +151,7 @@ struct Setup {
 impl Setup {
     async fn new(logging: Value, app: Value) -> Self {
         let dir = Arc::new(tempfile::tempdir().unwrap());
-        let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+        let ledger = Ledger::open(&test_path(dir.path())).unwrap();
         let provider = listen(Router::new().route("/{*path}", post(provider))).await;
         Self::on(dir, ledger, provider, logging, app).await
     }
@@ -158,7 +165,7 @@ impl Setup {
     ) -> Self {
         let mut settings = json!({"requests_per_minute":10_000,
             "weekly_budget_micros":100_000_000,"team":"ml",
-            "user":"ana","allowed_routes":["main","busy","backed","hang"]});
+            "user":"ana","allowed_routes":["main","busy","backed","hang","wrong"]});
         for (name, value) in app.as_object().unwrap() {
             settings[name] = value.clone();
         }
@@ -171,7 +178,9 @@ impl Setup {
         let mut backed = route("busy");
         backed["fallbacks"] = json!(["main"]);
         backed["retries"] = json!(1);
-        let config = json!({"apps":{},"logging":logging,"routes":{
+        let mut wrong = route("wrong");
+        wrong["provider"] = json!("xai");
+        let config = json!({"apps":{},"logging":logging,"routes":{"wrong":wrong,
             "main":route("good"),"busy":route("busy"),"hang":route("hang"),"backed":backed}});
         let config: Config = serde_json::from_value(config).unwrap();
         config.validate().unwrap();
@@ -294,7 +303,9 @@ async fn each_destination_gets_the_request_in_its_own_form() {
     let first = found["gen_ai.response.time_to_first_chunk"]
         .as_f64()
         .unwrap();
-    assert!(first > 0.0 && first < 0.06, "{first}");
+    let whole = time("endTimeUnixNano") - time("startTimeUnixNano");
+    // The provider waits for 60 ms before the end.
+    assert!(first > 0.0 && first < whole as f64 / 1e9 - 0.05, "{first}");
 
     let (headers, body) = destination.first(SPANS[1]).await;
     let login = format!("Basic {}", STANDARD.encode("pk:LANGFUSE"));
@@ -361,6 +372,111 @@ async fn webhooks_are_signed_the_standard_way() {
         .unwrap();
     let key = hmac::Key::new(hmac::HMAC_SHA256, b"0123456789abcdef01234567");
     hmac::verify(&key, signed.as_bytes(), &signature).unwrap();
+}
+
+#[tokio::test]
+async fn a_webhook_that_is_sent_again_is_signed_again() {
+    let (destination, url) = Destination::start().await;
+    destination.answer(503);
+    let logging = json!({"webhooks":[{"url":format!("{url}/hook"),"alerts":false,
+        "secret_env":"HOOK_SECRET"}]});
+    let setup = Setup::new(logging, json!({})).await;
+    setup.ask("main", false).await;
+    let text = |headers: &HeaderMap, name: &str| headers[name].to_str().unwrap().to_owned();
+    let times = || -> HashSet<String> {
+        let calls = destination.calls("hook").into_iter();
+        calls
+            .map(|(headers, _)| text(&headers, "webhook-timestamp"))
+            .collect()
+    };
+    until(|| times().len() > 1, "later timestamp").await;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, b"HOOK_SECRET");
+    let calls = destination.calls("hook");
+    for (headers, body) in &calls {
+        let id = text(headers, "webhook-id");
+        assert_eq!(id, text(&calls[0].0, "webhook-id"));
+        let signed = format!("{id}.{}.{body}", text(headers, "webhook-timestamp"));
+        let signature = text(headers, "webhook-signature");
+        let signature = STANDARD.decode(&signature[3..]).unwrap();
+        hmac::verify(&key, signed.as_bytes(), &signature).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_was_just_revoked_is_refused_and_logged() {
+    let (destination, url) = Destination::start().await;
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let path = test_path(dir.path());
+    let [one, other] = [(); 2].map(|()| Ledger::open(&path).unwrap());
+    let provider = listen(Router::new().route("/{*path}", post(provider))).await;
+    let setup = Setup::on(dir, one, provider, everything(&url, false), json!({})).await;
+    let request = setup
+        .client
+        .post(format!("{}/v1/chat/completions", setup.url));
+    let request = request.bearer_auth("app-key").json(
+        &json!({"model":"main","max_tokens":5,"messages":[{"role":"user","content":PROMPT}]}),
+    );
+    let again = request.try_clone().unwrap();
+    assert_eq!(request.send().await.unwrap().status(), 200);
+    // This gateway remembers the key for a second when another one revokes it.
+    let revoke = "UPDATE gateway_keys SET revoked_ms=1";
+    other.write(move |db| db.batch(revoke)).unwrap();
+    assert_eq!(again.send().await.unwrap().status(), 401);
+    let refused = || {
+        let calls = destination.calls(SPANS[0]).into_iter();
+        let mut spans = calls.flat_map(|(_, body)| {
+            let spans = &body["resourceSpans"][0]["scopeSpans"][0]["spans"];
+            spans.as_array().unwrap().clone()
+        });
+        spans.find(|span| attributes(span)["relayorb.outcome"] == "invalid_api_key")
+    };
+    until(|| refused().is_some(), "refusal").await;
+    assert_eq!(refused().unwrap()["traceId"].as_str().unwrap().len(), 32);
+}
+
+#[tokio::test]
+async fn a_wrong_provider_key_is_the_providers_failure_whatever_the_status() {
+    let (_destination, url) = Destination::start().await;
+    let setup = Setup::new(everything(&url, false), json!({})).await;
+    let response = setup.chat("wrong", false).send().await.unwrap();
+    assert_eq!(response.status(), 401);
+    let page = setup.metrics().await;
+    let line = "relayorb_provider_errors_total{route=\"wrong\",provider=\"xai\",\
+        model=\"wrong-model\",error=\"401\"} 1";
+    assert!(page.contains(line), "{page}");
+}
+
+#[tokio::test]
+async fn work_on_a_route_that_was_removed_still_counts() {
+    let (destination, url) = Destination::start().await;
+    let setup = Setup::new(everything(&url, false), json!({})).await;
+    let route = setup.gateway.config().routes["main"].clone();
+    let observer = setup.gateway.observer.as_ref();
+    observer
+        .unwrap()
+        .know(&serde_json::from_value(json!({"routes":{}})).unwrap());
+    let watch = Watch::open(observer, Api::Chat, &HeaderMap::new());
+    watch.payer("app", None, None);
+    let attempt = watch.attempt("batch", "main", &route, 100);
+    attempt.status(200);
+    attempt.settled("completed", None, 70);
+    drop((watch, attempt));
+    let (_, body) = destination.first("hook").await;
+    let event = &body["data"][0];
+    assert_eq!(event["outcome"], "completed");
+    assert_eq!(
+        (&event["route"], &event["cost_micros"]),
+        (&json!("main"), &json!(70))
+    );
+}
+
+#[test]
+fn a_cancelled_batch_is_not_a_provider_failure() {
+    let mut attempt = Event::sample(false).attempts.remove(0);
+    attempt.outcome = "batch_expired";
+    assert!(attempt.provider_failed());
+    attempt.outcome = "batch_cancelled";
+    assert!(!attempt.provider_failed());
 }
 
 #[tokio::test]
@@ -580,6 +696,7 @@ fn numbers(url: &str) -> Queue<Number> {
                 headers: HeaderMap::new(),
                 body: serde_json::to_vec(&numbers)?.into(),
                 timeout: Duration::from_secs(1),
+                sign: None,
             })
         }),
         wants: Arc::new(|_| true),
@@ -634,6 +751,113 @@ async fn a_destination_that_is_down_costs_only_what_does_not_fit() {
     until(|| queue.counts().waiting == 0, "delivery").await;
     // Nothing that was waiting got lost.
     assert_eq!(queue.counts().sent, counts.waiting);
+}
+
+#[test]
+fn a_destination_cannot_ask_for_a_tight_loop() {
+    let zero = Some(Duration::ZERO);
+    assert!(deliver::wait(zero, 3) >= Duration::from_millis(80));
+    let long = Duration::from_secs(60);
+    assert_eq!(deliver::wait(Some(long), 0), long);
+}
+
+/// Fails every call with the number 13 in it, and those without it for as long as `down`.
+async fn picky(down: Arc<std::sync::atomic::AtomicBool>) -> (Destination, String) {
+    let it = Destination::default();
+    let taken = it.clone();
+    let answer = move |body: Bytes| async move {
+        let body: Vec<usize> = serde_json::from_slice(&body).unwrap();
+        if down.load(Ordering::Relaxed) || body.contains(&13) {
+            return StatusCode::GATEWAY_TIMEOUT;
+        }
+        lock(&taken.calls).push(("numbers".to_owned(), HeaderMap::new(), json!(body)));
+        StatusCode::OK
+    };
+    (
+        it,
+        listen(Router::new().route("/numbers", post(answer))).await,
+    )
+}
+
+#[tokio::test]
+async fn an_event_that_never_gets_through_does_not_hold_up_the_others() {
+    let (destination, url) = picky(Arc::default()).await;
+    let queue = numbers(&url);
+    // Enough of them for every slot, each in a batch of its own.
+    for _ in 0..4 {
+        queue.push(Arc::new(Number(13)));
+        tokio::time::sleep(Duration::from_millis(1_050)).await;
+    }
+    for number in 100..200 {
+        queue.push(Arc::new(Number(number)));
+    }
+    queue.push(Arc::new(Number(13)));
+    until(|| queue.counts().sent == 100, "delivery").await;
+    assert_eq!(received(&destination), (100..200).collect::<Vec<_>>());
+    let mut more = 200;
+    until(
+        || {
+            queue.push(Arc::new(Number(more)));
+            more += 1;
+            queue.counts().dropped == 5
+        },
+        "drop",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_long_outage_loses_nothing() {
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (destination, url) = picky(down.clone()).await;
+    let queue = numbers(&url);
+    for number in 100..2_100 {
+        queue.push(Arc::new(Number(number)));
+    }
+    // Long enough for batches to look suspicious and get split.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(queue.counts().dropped, 0);
+    down.store(false, Ordering::Relaxed);
+    until(|| queue.counts().sent == 2_000, "delivery").await;
+    assert_eq!(received(&destination), (100..2_100).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn datadog_gets_each_counter_once_when_a_part_fails() {
+    let (sent, calls) = (Arc::new(Mutex::new(Vec::new())), AtomicU16::new(0));
+    let (taken, calls) = (sent.clone(), Arc::new(calls));
+    let answer = move |body: Bytes| async move {
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        // The second call fails.
+        if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+        for series in body["series"].as_array().unwrap() {
+            lock(&taken).push(series["tags"].to_string());
+        }
+        StatusCode::ACCEPTED
+    };
+    let url = listen(Router::new().route("/api/v2/series", post(answer))).await;
+    let settings = json!({"api_key_env":"DATADOG","base":url});
+    let settings = serde_json::from_value(settings).unwrap();
+    let (_, exporter) = datadog::datadog(&settings, &|name| Some(name.to_owned())).unwrap();
+    let points = (0..1_000).map(|key| (vec![("key", key.to_string())], 1.0));
+    let snapshot = metrics::Snapshot {
+        families: vec![metrics::Family {
+            name: "relayorb.spend",
+            help: "",
+            unit: metrics::Unit::Dollars,
+            points: metrics::Points::Counter(points.collect()),
+        }],
+        registry: metrics::Registry::default(),
+    };
+    let client = deliver::client().unwrap();
+    assert!(exporter.try_export(&client, &snapshot).await.is_err());
+    exporter.try_export(&client, &snapshot).await.unwrap();
+    exporter.try_export(&client, &snapshot).await.unwrap();
+    let sent = lock(&sent);
+    assert_eq!(sent.len(), 1_000);
+    assert_eq!(sent.iter().collect::<HashSet<_>>().len(), 1_000);
 }
 
 #[tokio::test]
@@ -779,6 +1003,63 @@ async fn an_alert_that_could_not_be_sent_waits_its_turn() {
 }
 
 #[tokio::test]
+async fn an_alert_that_is_no_longer_true_is_not_sent() {
+    let (destination, url) = Destination::start().await;
+    destination.answer(404);
+    let logging = json!({"slack":{"webhook_env":format!("{url}/slack")},
+        "alerts":{"budget_percent":[1]}});
+    let setup = Setup::new(logging, json!({"daily_budget_micros":10_000})).await;
+    setup.ask("main", false).await;
+    until(|| !destination.calls("slack").is_empty(), "attempt").await;
+    destination.answer(200);
+    let raise = "UPDATE gateway_keys SET
+        settings=REPLACE(settings, '\"daily_budget_micros\":10000', '\"daily_budget_micros\":10000000')";
+    setup.ledger.write(move |db| db.batch(raise)).unwrap();
+    let budget = setup.ledger.keys().unwrap().remove(0).settings;
+    assert_eq!(budget.daily_budget_micros, Some(10_000_000));
+    // Time for the gateway to look again, and then five minutes more.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let age = "UPDATE gateway_alerts SET claimed_ms=claimed_ms-300001";
+    setup.ledger.write(move |db| db.batch(age)).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(destination.calls("slack").len(), 1);
+
+    // A route that recovered isn't news either.
+    let observer = setup.gateway.observer.as_ref().unwrap();
+    let mut alert = alerts::Alert::sample();
+    alert.id = "provider:busy".to_owned();
+    alert.kind = "provider_failing";
+    let route = observer.route("busy").unwrap();
+    let health = metrics::Health {
+        failures: 9,
+        since_ms: 0,
+        last_ms: 100_000,
+        error: "503".to_owned(),
+    };
+    lock(&observer.metrics).health.insert(route.clone(), health);
+    let over = || alerts::is_over(&setup.gateway, observer, &alert);
+    assert!(!over().await.unwrap());
+    lock(&observer.metrics).health.remove(&route);
+    assert!(over().await.unwrap());
+}
+
+#[tokio::test]
+async fn only_the_budget_that_ran_out_is_announced() {
+    let (destination, url) = Destination::start().await;
+    let logging = json!({"slack":{"webhook_env":format!("{url}/slack")},
+        "alerts":{"budget_percent":[100]}});
+    // When the daily budget runs out, the weekly one is above 90% but still has room.
+    let app = json!({"daily_budget_micros":50_000,"weekly_budget_micros":52_000});
+    let setup = Setup::new(logging, app).await;
+    while !setup.ask("main", false).await.contains("over_budget") {}
+    let (_, body) = destination.first("slack").await;
+    let text = body["text"].as_str().unwrap();
+    assert!(text.contains("used up its daily budget"), "{text}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(destination.calls("slack").len(), 1);
+}
+
+#[tokio::test]
 async fn lost_events_raise_an_alert_elsewhere() {
     let (good, good_url) = Destination::start().await;
     let (bad, bad_url) = Destination::start().await;
@@ -810,6 +1091,29 @@ async fn the_test_command_tries_everything_and_fails_if_one_does() {
     }
     destination.answer(401);
     assert!(test_destinations(&config, &env).await.is_err());
+}
+
+#[tokio::test]
+async fn the_test_command_never_repeats_a_secret() {
+    let echo = |uri: axum::http::Uri, headers: HeaderMap| async move {
+        let login = headers["authorization"].to_str().unwrap();
+        let token = login.strip_prefix("Basic ").unwrap();
+        let key = String::from_utf8(STANDARD.decode(token).unwrap()).unwrap();
+        let last = uri.path().rsplit('/').next().unwrap().to_owned();
+        let said = format!("No: {uri} {last} {login} {token} {key}");
+        (StatusCode::FORBIDDEN, said)
+    };
+    let url = listen(Router::new().route("/{*path}", post(echo))).await;
+    let logging = json!({"langfuse":{"url":format!("{url}/hidden-path"),"project":"pk",
+        "secret_key_env":"LANGFUSE_KEY"}});
+    let config: Config = serde_json::from_value(json!({"logging":logging,"routes":{}})).unwrap();
+    let trials = try_destinations(&config, &|name| Some(name.to_owned()));
+    let said = trials.await.unwrap().remove(0).said;
+    assert!(said.contains("answered 403: No: ***"), "{said}");
+    let login = STANDARD.encode("pk:LANGFUSE_KEY");
+    for secret in ["hidden-path", "LANGFUSE_KEY", &login] {
+        assert!(!said.contains(secret), "{said}");
+    }
 }
 
 #[test]

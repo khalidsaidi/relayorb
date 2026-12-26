@@ -4,7 +4,7 @@
 //! gateways that share a ledger, and one that restarts, say each fact once.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -55,6 +55,8 @@ pub struct Alert {
     expires_ms: i64,
     /// Facts that say more than this one. Once one was told, this isn't news.
     beyond: Vec<String>,
+    /// Whose budget this is about.
+    scope: Option<Scope>,
 }
 
 impl Alert {
@@ -67,6 +69,7 @@ impl Alert {
             details: json!({}),
             expires_ms: now_ms() + QUIET_MS,
             beyond: Vec::new(),
+            scope: None,
         }
     }
 
@@ -179,6 +182,7 @@ impl Budget {
             };
         }
         let mut alert = Alert::new(id(percent), "budget", title, text);
+        alert.scope = Some(self.scope.clone());
         alert.expires_ms = self.end_ms();
         alert.beyond = percents
             .iter()
@@ -270,33 +274,32 @@ pub fn budgets(
     })
 }
 
-/// The scopes that recent requests belong to, and those of requests that didn't fit a budget.
-fn touched(spenders: &HashMap<Spender, bool>) -> (BTreeSet<Scope>, BTreeSet<Scope>) {
-    let (mut all, mut refused) = (BTreeSet::new(), BTreeSet::new());
-    for (spender, was_refused) in spenders {
+/// The scopes that recent requests belong to.
+fn touched<'a>(spenders: impl Iterator<Item = &'a Spender>) -> BTreeSet<Scope> {
+    let mut all = BTreeSet::new();
+    for spender in spenders {
         let app = crate::gateway::config::App {
             team: spender.team.clone(),
             user: spender.user.clone(),
             ..Default::default()
         };
-        for scope in scopes(&spender.key, &app) {
-            if *was_refused {
-                refused.insert(scope.clone());
-            }
-            all.insert(scope);
-        }
+        all.extend(scopes(&spender.key, &app));
     }
-    (all, refused)
+    all
+}
+
+fn keeps_failing(health: &Health) -> bool {
+    health.failures >= FAILURES && health.last_ms - health.since_ms >= MINUTE_MS
+}
+
+fn provider_id(route: &RouteInfo) -> String {
+    format!("provider:{}", route.alias)
 }
 
 fn provider_alerts(health: &HashMap<Arc<RouteInfo>, Health>, now: i64) -> Vec<Alert> {
     health
         .iter()
-        .filter(|(_, health)| {
-            health.failures >= FAILURES
-                && health.last_ms - health.since_ms >= MINUTE_MS
-                && now - health.last_ms < 10 * MINUTE_MS
-        })
+        .filter(|(_, health)| keeps_failing(health) && now - health.last_ms < 10 * MINUTE_MS)
         .map(|(route, health)| {
             let what = match health.error.as_str() {
                 "401" | "403" => "Its key may be wrong or revoked.",
@@ -306,7 +309,7 @@ fn provider_alerts(health: &HashMap<Arc<RouteInfo>, Health>, now: i64) -> Vec<Al
                 _ => "The provider may have an outage.",
             };
             let mut alert = Alert::new(
-                format!("provider:{}", route.alias),
+                provider_id(route),
                 "provider_failing",
                 format!("Route {} keeps failing", route.alias),
                 format!(
@@ -385,17 +388,51 @@ fn dropped_alert(destination: &str, dropped: u64) -> Alert {
     alert
 }
 
-/// Alerts that are true now, by ID, and what each channel has been told, until when.
+/// Whether an alert that still waits to be told is about something that has passed.
+pub(super) async fn is_over(
+    gateway: &Arc<Gateway>,
+    observer: &Observer,
+    alert: &Alert,
+) -> Result<bool> {
+    if let Some(scope) = alert.scope.clone() {
+        let state = gateway.clone();
+        let only = BTreeSet::from([scope]);
+        let found = database(move || budgets(&state.config(), &state.ledger, Some(&only))).await?;
+        let percents = &observer.settings.alerts.budget_percent;
+        // Whether a request was refused isn't known any more, so either will do.
+        return Ok(!found.iter().any(|budget| {
+            [true, false]
+                .into_iter()
+                .filter_map(|refused| budget.alert(percents, refused))
+                .any(|now| now.id == alert.id)
+        }));
+    }
+    Ok(match alert.kind {
+        // A route that nobody uses for a while hasn't recovered.
+        "provider_failing" => !lock(&observer.metrics)
+            .health
+            .iter()
+            .any(|(route, health)| keeps_failing(health) && provider_id(route) == alert.id),
+        "prices_old" | "price_change_waiting" => !price_alerts(&gateway.priced())
+            .iter()
+            .any(|now| now.id == alert.id),
+        // Lost events stay lost.
+        _ => false,
+    })
+}
+
+/// Alerts that some channel may still have to hear, by ID, and what each channel has been told,
+/// until when.
 struct Told {
-    current: BTreeMap<String, Alert>,
+    current: Arc<std::sync::Mutex<BTreeMap<String, Alert>>>,
     by_channel: Vec<Arc<std::sync::Mutex<HashMap<String, i64>>>>,
 }
 
 /// Looks for something to say every few seconds.
 pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
     let settings = &observer.settings.alerts;
-    let mut told = Told {
-        current: BTreeMap::new(),
+    let told = Told {
+        current: Arc::default(),
         by_channel: observer.alerts.iter().map(|_| Arc::default()).collect(),
     };
     let mut busy: Vec<Option<tokio::task::JoinHandle<()>>> =
@@ -408,7 +445,8 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
         if !settings.budget_percent.is_empty() {
             let spenders = std::mem::take(&mut *lock(&observer.spenders));
             if everyone || !spenders.is_empty() {
-                let (scopes, refused) = touched(&spenders);
+                let scopes = touched(spenders.keys());
+                let refused: HashSet<_> = spenders.into_values().flatten().collect();
                 let state = gateway.clone();
                 let only = (!everyone).then_some(scopes);
                 let found =
@@ -417,7 +455,7 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
                     Ok(found) => {
                         everyone = false;
                         alerts.extend(found.iter().filter_map(|budget| {
-                            let refused = refused.contains(&budget.scope);
+                            let refused = refused.contains(&(budget.scope.clone(), budget.period));
                             budget.alert(&settings.budget_percent, refused)
                         }));
                     }
@@ -440,9 +478,10 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
                 }
             }
         }
-        told.current.retain(|_, alert| alert.expires_ms > now);
-        for alert in alerts {
-            told.current.insert(alert.id.clone(), alert);
+        {
+            let mut current = lock(&told.current);
+            current.retain(|_, alert| alert.expires_ms > now);
+            current.extend(alerts.into_iter().map(|alert| (alert.id.clone(), alert)));
         }
         for ((channel, told_here), busy) in
             observer.alerts.iter().zip(&told.by_channel).zip(&mut busy)
@@ -454,7 +493,7 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
             let news: Vec<Alert> = {
                 let mut told_here = lock(told_here);
                 told_here.retain(|_, until| *until > now);
-                told.current
+                lock(&told.current)
                     .values()
                     .filter(|alert| {
                         told_here
@@ -466,11 +505,21 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
                     .collect()
             };
             if !news.is_empty() {
-                let (ledger, channel) = (gateway.ledger.clone(), channel.clone());
-                let (client, told_here) = (observer.client.clone(), told_here.clone());
+                let (gateway, observer) = (gateway.clone(), observer.clone());
+                let (channel, told_here) = (channel.clone(), told_here.clone());
+                let current = told.current.clone();
                 *busy = Some(tokio::spawn(async move {
                     for alert in news {
-                        let sent = tell(&ledger, &client, &channel, &alert).await;
+                        match is_over(&gateway, &observer, &alert).await {
+                            Ok(false) => {}
+                            Ok(true) => {
+                                lock(&current).remove(&alert.id);
+                                continue;
+                            }
+                            // The ledger doesn't answer. Try again later.
+                            Err(_) => continue,
+                        }
+                        let sent = tell(&gateway.ledger, &observer.client, &channel, &alert).await;
                         if sent.unwrap_or(false) {
                             lock(&told_here).insert(alert.id, alert.expires_ms);
                         }
@@ -479,7 +528,7 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
             }
         }
         // What was handed over is remembered only while some channel still has to hear it.
-        told.current.retain(|id, _| {
+        lock(&told.current).retain(|id, _| {
             told.by_channel
                 .iter()
                 .any(|told_here| !lock(told_here).contains_key(id))
@@ -543,7 +592,8 @@ fn take_turn(ledger: &Ledger, channel: &str, alert: &Alert) -> Result<Turn> {
         )?;
         db.execute(
             "INSERT INTO gateway_alerts (id, claimed_ms, expires_ms) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET claimed_ms=excluded.claimed_ms
+             ON CONFLICT (id) DO UPDATE
+             SET claimed_ms=excluded.claimed_ms, expires_ms=excluded.expires_ms
              WHERE gateway_alerts.sent_ms IS NULL AND gateway_alerts.claimed_ms <= ?4",
             args![id, now, expires, now - LEASE_MS],
         )
@@ -577,7 +627,7 @@ async fn tell(
                 );
                 return Ok(false);
             }
-            Reply::Later { why, after, .. } => (why, after.unwrap_or(deliver::pause(attempt))),
+            Reply::Later { why, after, .. } => (why, deliver::wait(after, attempt)),
         };
         attempt += 1;
         if began.elapsed() + wait > TRY_FOR {
@@ -641,6 +691,32 @@ mod tests {
         assert_eq!(ends("monthly", 19_754), 19_783);
         assert_eq!(ends("monthly", 20_788), 20_819);
         assert_eq!(budget("lifetime", 0, 0).end_ms(), i64::MAX);
+    }
+
+    #[test]
+    fn a_later_attempt_remembers_the_alert_for_as_long_as_it_lasts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::gateway::ledger::test_path(dir.path());
+        let ledger = Ledger::open(&path).unwrap();
+        let mut alert = Alert::sample();
+        assert!(matches!(
+            take_turn(&ledger, "slack", &alert).unwrap(),
+            Turn::Mine
+        ));
+        let age = "UPDATE gateway_alerts SET claimed_ms=claimed_ms-300001";
+        ledger.write(move |db| db.batch(age)).unwrap();
+        alert.expires_ms += 50 * MINUTE_MS;
+        assert!(matches!(
+            take_turn(&ledger, "slack", &alert).unwrap(),
+            Turn::Mine
+        ));
+        let expires: i64 = ledger
+            .read(|db| {
+                let rows = db.query("SELECT expires_ms FROM gateway_alerts", Vec::new())?;
+                rows[0].get(0)
+            })
+            .unwrap();
+        assert_eq!(expires, alert.expires_ms);
     }
 
     #[test]

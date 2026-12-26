@@ -1022,7 +1022,7 @@ fn budgets_reset_with_the_calendar_and_restarts_release_holds() {
     let Admission::Accepted(grant) = admit(100) else {
         panic!("a fresh budget should admit")
     };
-    assert!(matches!(admit(1), Admission::OverBudget(_, whose) if whose.contains("daily")));
+    assert!(matches!(admit(1), Admission::OverBudget(_, whose, _) if whose.contains("daily")));
     ledger.finish(completed(&grant, 90)).unwrap();
     assert_eq!(ledger.totals("a").unwrap().spent_micros, 90);
 
@@ -1546,7 +1546,7 @@ fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
     ledger.finish(completed(&grant, 100)).unwrap();
     // The daily budget is now below what was spent.
     assert!(matches!(admit(50, 0), Admission::Accepted(_)));
-    let Admission::OverBudget(id, whose) = admit(50, 1) else {
+    let Admission::OverBudget(id, whose, _) = admit(50, 1) else {
         panic!("over the daily budget")
     };
     assert!(
