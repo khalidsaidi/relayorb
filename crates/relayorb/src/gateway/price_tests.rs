@@ -454,30 +454,6 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         // Suspicious
         (
             StatusCode::OK,
-            edited(|list| scale(list, "input_micros_per_million", 0.01)),
-            "3-fold",
-        ),
-        (
-            StatusCode::OK,
-            edited(|list| scale(list, "output_micros_per_million", 10.0)),
-            "3-fold",
-        ),
-        (
-            StatusCode::OK,
-            edited(|list| {
-                let mut later = entry(list)["prices"].clone();
-                later["input_micros_per_million"] = json!(1);
-                entry(list)["changes"] = json!([{"from":"2099-01-01","prices":later}]);
-            }),
-            "3-fold",
-        ),
-        (
-            StatusCode::OK,
-            edited(|list| entry(list)["context_tokens"] = entry(list)["max_output_tokens"].clone()),
-            "3-fold",
-        ),
-        (
-            StatusCode::OK,
             edited(|list| {
                 list["providers"]
                     .as_object_mut()
@@ -521,6 +497,41 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         assert!(state.error.unwrap().contains(expected));
     }
 
+    // One suspicious value waits, and everything else in the list is used.
+    let suspicious: [fn(&mut Value); 4] = [
+        |list| scale(list, "input_micros_per_million", 0.01),
+        |list| scale(list, "output_micros_per_million", 10.0),
+        |list| {
+            let mut later = entry(list)["prices"].clone();
+            later["input_micros_per_million"] = json!(1);
+            entry(list)["changes"] = json!([{"from":"2099-01-01","prices":later}]);
+        },
+        |list| entry(list)["context_tokens"] = entry(list)["max_output_tokens"].clone(),
+    ];
+    let before = prices::Priced::load(&config, &ledger).unwrap();
+    let before = before.route("luna").unwrap();
+    for (case, edit) in suspicious.into_iter().enumerate() {
+        server.publish(published(edit));
+        let refreshed = prices::refresh(&config, &ledger, false).await.unwrap();
+        assert_eq!(refreshed.large.len(), 1, "{case}");
+        let priced = prices::Priced::load(&config, &ledger).unwrap();
+        let route = priced.route("luna").unwrap();
+        assert!(
+            route.warning.as_ref().unwrap().contains("--accept"),
+            "{case}"
+        );
+        assert_eq!(route.context_tokens, before.context_tokens, "{case}");
+        for day in [prices::today(), prices::today() + 36_500] {
+            let list = List::current(&ledger).unwrap();
+            let route = list.resolve(&config.routes["luna"], day).unwrap();
+            assert!(!route.prices.moved_beyond(&before.prices, 3), "{case}");
+        }
+    }
+    server.publish(good.clone());
+    prices::refresh(&config, &ledger, false).await.unwrap();
+    server.publish("broken".into());
+    prices::refresh(&config, &ledger, false).await.unwrap_err();
+
     // Requests still work, and people can see what went wrong.
     let gateway = gateway(config, &ledger, String::new());
     let priced = gateway.priced();
@@ -540,7 +551,7 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
     assert!(overview["prices"]["list"]["error"]
         .as_str()
         .unwrap()
-        .contains("in the future"));
+        .contains("isn't valid"));
     let shown = &overview["prices"]["routes"]["luna"];
     assert_eq!(shown["prices"]["input_micros_per_million"], good);
     assert_eq!(
@@ -558,8 +569,24 @@ async fn a_person_can_accept_a_large_change_but_not_a_broken_list() {
     }))
     .await;
     let config = config(dir.path(), &server.url, |_| {});
-    assert!(prices::refresh(&config, &ledger, false).await.is_err());
-    prices::refresh(&config, &ledger, true).await.unwrap();
+    let output = || {
+        let priced = prices::Priced::load(&config, &ledger).unwrap();
+        let route = priced.route("luna").unwrap();
+        (
+            route.prices.output_micros_per_million,
+            route.warning.is_some(),
+        )
+    };
+    let was = output().0;
+    prices::refresh(&config, &ledger, false).await.unwrap();
+    assert_eq!(output(), (was, true));
+    let accepted = prices::refresh(&config, &ledger, true).await.unwrap();
+    assert_eq!(output(), (was * 10, false));
+    // Everything that was accepted is named, with the old and new price.
+    assert!(
+        accepted.large.len() == 1 && accepted.large[0].contains("output price from $"),
+        "{accepted:?}"
+    );
     assert!(ledger.price_state().unwrap().error.is_none());
     server.publish("{}".into());
     assert!(prices::refresh(&config, &ledger, true).await.is_err());
@@ -799,9 +826,10 @@ async fn models_that_leave_and_accepted_announcements_dont_block_later_refreshes
         entry(list)["changes"] = json!([{"from":"2099-01-01","prices":later}]);
     });
     server.publish(announced);
-    assert!(prices::refresh(&config, &ledger, false).await.is_err());
-    prices::refresh(&config, &ledger, true).await.unwrap();
-    prices::refresh(&config, &ledger, false).await.unwrap();
+    for (accept, waiting) in [(false, 1), (false, 1), (true, 1), (false, 0)] {
+        let refreshed = prices::refresh(&config, &ledger, accept).await.unwrap();
+        assert_eq!(refreshed.large.len(), waiting, "{:?}", refreshed.large);
+    }
 }
 
 #[tokio::test]
@@ -865,24 +893,6 @@ fn a_mirror_address_cannot_hold_a_password() {
         .unwrap();
         assert_eq!(config.validate().is_ok(), valid, "{url}");
     }
-}
-
-#[tokio::test]
-async fn only_what_a_route_takes_from_the_list_can_stop_a_refresh() {
-    let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
-    let cheaper = |list: &mut Value| scale(list, "input_micros_per_million", 0.1);
-    let server = ListServer::start(published(cheaper)).await;
-    let listed = config(dir.path(), &server.url, |_| {});
-    assert!(prices::refresh(&listed, &ledger, false).await.is_err());
-    // The same model at a price of its own, with only the limits from the list.
-    let own = config(dir.path(), &server.url, |config| {
-        let prices = json!({"input_micros_per_million":5,"output_micros_per_million":5});
-        for route in config["routes"].as_object_mut().unwrap().values_mut() {
-            route["prices"] = prices.clone();
-        }
-    });
-    prices::refresh(&own, &ledger, false).await.unwrap();
 }
 
 #[test]
@@ -1028,131 +1038,134 @@ fn a_long_prompt_lowers_the_default_output_limit() {
     assert_eq!(limit(15_000, json!(90_000)), 90_000);
 }
 
+/// Every way a model can move, for every kind of route. Only values that a route takes from the
+/// list can wait, a waiting value never stops a refresh or a route, and accepting settles it.
 #[tokio::test]
-async fn a_large_move_of_an_unused_model_waits_for_approval() {
-    let dir = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
-    let list = shipped();
-    let unused = list["providers"]["groq"]["models"].as_object().unwrap();
-    let unused = unused.keys().next().unwrap().clone();
-    let input = |list: &Value| {
-        let model = &list["providers"]["groq"]["models"][unused.as_str()];
-        model["prices"]["input_micros_per_million"]
-            .as_i64()
-            .unwrap()
-    };
-    let right = input(&list);
-    let server = ListServer::start(published(|list| {
-        let model = &mut list["providers"]["groq"]["models"][unused.as_str()];
-        model["prices"]["input_micros_per_million"] = json!(right * 100);
-        model["context_tokens"] = json!(9_000_000);
-    }))
-    .await;
-    let config = config(dir.path(), &server.url, |_| {});
-    let saved =
-        || serde_json::from_str::<Value>(&ledger.price_state().unwrap().list.unwrap()).unwrap();
-    for _ in 0..2 {
-        prices::refresh(&config, &ledger, false).await.unwrap();
-        assert_eq!(input(&saved()), right);
-    }
-    // A route added now is refused, and doesn't stop refreshes for the others.
-    let mut added = json!({"provider":"openai","base_url":"https://api.groq.com/openai/v1",
-        "model":unused,"key_env":"K"});
-    let list = List::current(&ledger).unwrap();
-    let refused = list
-        .resolve(&settings(added.clone()), prices::today())
-        .err()
-        .unwrap();
-    assert!(refused.to_string().contains("--accept"), "{refused}");
-    let grown = self::config(dir.path(), &server.url, |config| {
-        config["routes"]["added"] = added.clone();
-    });
-    prices::refresh(&grown, &ledger, false).await.unwrap();
-    // With a price of its own, it gets the new limits.
-    added["prices"] = json!({"input_micros_per_million":5,"output_micros_per_million":5});
-    let own = list.resolve(&settings(added), prices::today()).unwrap();
-    assert_eq!(own.context_tokens, 9_000_000);
-
-    prices::refresh(&grown, &ledger, true).await.unwrap();
-    assert_eq!(input(&saved()), right * 100);
-    assert!(List::current(&ledger).unwrap().held().is_empty());
-}
-
-/// Every way a model can move, for every kind of route added after it did. Refreshes must go on,
-/// nothing may be charged at a price that wasn't accepted, and accepting must settle it.
-#[tokio::test]
-async fn held_models_never_block_refreshes_or_charge_old_prices() {
+async fn large_changes_wait_without_stopping_anything() {
     let list = shipped();
     let models = list["providers"]["groq"]["models"].as_object().unwrap();
-    let id = models.keys().next().unwrap().clone();
+    let largest = models
+        .iter()
+        .max_by_key(|(_, model)| model["context_tokens"].as_i64());
+    let id = largest.unwrap().0.clone();
     let was = models[&id].clone();
-    let base = json!({"provider":"openai","base_url":"https://api.groq.com/openai/v1",
-        "model":id,"key_env":"K"});
+    let input = was["prices"]["input_micros_per_million"].as_i64().unwrap();
+    let context = was["context_tokens"].as_i64().unwrap();
     let own = json!({"input_micros_per_million":5,"output_micros_per_million":5});
+    let sets = [
+        vec![],
+        vec!["prices"],
+        vec!["max_output_tokens"],
+        vec!["context_tokens", "max_output_tokens"],
+        vec!["prices", "context_tokens"],
+    ];
     for (price, limits) in [(true, false), (false, true), (true, true)] {
-        for set in [
-            vec![],
-            vec!["prices"],
-            vec!["context_tokens"],
-            vec!["prices", "context_tokens"],
-        ] {
-            for leaves in [false, true] {
-                let case = format!("price {price}, limits {limits}, set {set:?}, leaves {leaves}");
+        for set in &sets {
+            // Whether the route is there from the start, and whether the model leaves the list.
+            for (early, leaves) in [(true, false), (true, true), (false, false), (false, true)] {
+                let case = format!("{price} {limits} {set:?} {early} {leaves}");
                 let dir = tempfile::tempdir().unwrap();
                 let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
-                let moved = published(|list| {
+                let server = ListServer::start(published(|list| {
                     let model = &mut list["providers"]["groq"]["models"][id.as_str()];
                     if price {
-                        let input = was["prices"]["input_micros_per_million"].as_i64().unwrap();
                         model["prices"]["input_micros_per_million"] = json!(input * 5);
+                    } else {
+                        // Smaller changes to the rest don't wait.
+                        model["prices"]["input_micros_per_million"] = json!(input * 2);
                     }
                     if limits {
                         for field in ["context_tokens", "max_output_tokens"] {
                             model[field] = json!(was[field].as_i64().unwrap() / 5);
                         }
+                    } else {
+                        model["context_tokens"] = json!(context * 2);
                     }
+                }))
+                .await;
+                let without = config(dir.path(), &server.url, |_| {});
+                let with = config(dir.path(), &server.url, |config| {
+                    let mut route = json!({"provider":"openai","model":id,"key_env":"K",
+                        "base_url":"https://api.groq.com/openai/v1"});
+                    for field in set {
+                        route[*field] = if *field == "prices" {
+                            own.clone()
+                        } else {
+                            json!(1000)
+                        };
+                    }
+                    config["routes"]["added"] = route;
                 });
-                let server = ListServer::start(moved).await;
-                let before = config(dir.path(), &server.url, |_| {});
-                prices::refresh(&before, &ledger, false).await.expect(&case);
+                let (new_input, new_context) = (
+                    if price { input } else { input * 2 },
+                    if limits { context } else { context * 2 },
+                );
+                let check = |input: i64, context: i64, waiting: bool| {
+                    let priced = prices::Priced::load(&with, &ledger).unwrap();
+                    let route = priced.routes["added"]
+                        .as_ref()
+                        .unwrap_or_else(|err| panic!("{case}: {err}"));
+                    let by_hand = |field: &str| set.contains(&field);
+                    let input = if by_hand("prices") { 5 } else { input };
+                    let context = if by_hand("context_tokens") {
+                        1000
+                    } else {
+                        context
+                    };
+                    assert_eq!(route.prices.input_micros_per_million, input, "{case}");
+                    assert_eq!(i64::from(route.context_tokens), context, "{case}");
+                    let taken = price && !by_hand("prices")
+                        || limits && !(by_hand("context_tokens") && by_hand("max_output_tokens"));
+                    assert_eq!(route.warning.is_some(), waiting && taken, "{case}");
+                };
+                let first = if early { &with } else { &without };
+                prices::refresh(first, &ledger, false).await.expect(&case);
+                check(new_input, new_context, true);
                 if leaves {
                     server.publish(published(|list| {
                         let models = &mut list["providers"]["groq"]["models"];
                         models.as_object_mut().unwrap().remove(&id);
                     }));
                 }
-                let after = config(dir.path(), &server.url, |config| {
-                    let mut route = base.clone();
-                    for field in &set {
-                        route[*field] = if *field == "prices" {
-                            own.clone()
-                        } else {
-                            was[*field].clone()
-                        };
-                    }
-                    config["routes"]["added"] = route;
-                });
                 for _ in 0..2 {
-                    prices::refresh(&after, &ledger, false).await.expect(&case);
-                    let priced = prices::Priced::load(&after, &ledger).unwrap();
-                    assert_eq!(
-                        priced.routes["added"].is_ok(),
-                        set.contains(&"prices"),
-                        "{case}"
-                    );
+                    prices::refresh(&with, &ledger, false).await.expect(&case);
+                    check(new_input, new_context, true);
                 }
-                prices::refresh(&after, &ledger, true).await.expect(&case);
-                let priced = prices::Priced::load(&after, &ledger).unwrap();
-                let works = !leaves || set.contains(&"prices");
-                assert_eq!(priced.routes["added"].is_ok(), works, "{case}");
-                if let Err(reason) = &priced.routes["added"] {
-                    let reason = format!("{reason:#}");
-                    assert!(reason.contains("set prices"), "{case}: {reason}");
-                }
-                assert!(List::current(&ledger).unwrap().held().is_empty(), "{case}");
-                // And the next daily refresh has nothing left to complain about.
-                prices::refresh(&after, &ledger, false).await.expect(&case);
+                prices::refresh(&with, &ledger, true).await.expect(&case);
+                let accepted = (
+                    if price { input * 5 } else { input * 2 },
+                    if limits { context / 5 } else { context * 2 },
+                );
+                check(accepted.0, accepted.1, false);
+                let after = prices::refresh(&with, &ledger, false).await.expect(&case);
+                assert!(after.large.is_empty(), "{case}");
+                check(accepted.0, accepted.1, false);
             }
         }
     }
+}
+
+#[tokio::test]
+async fn an_update_with_another_config_cannot_turn_off_a_running_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let limit = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
+    let server = ListServer::start(published(|list| {
+        entry(list)["context_tokens"] = json!(limit / 2);
+        let output = entry(list)["max_output_tokens"].as_u64().unwrap();
+        entry(list)["max_output_tokens"] = json!(output / 2);
+    }))
+    .await;
+    let mine = config(dir.path(), &server.url, |config| {
+        for route in config["routes"].as_object_mut().unwrap().values_mut() {
+            route["max_output_tokens"] = json!(limit / 2 + 1);
+        }
+    });
+    let gateway = gateway(mine, &ledger, String::new());
+    let other = config(dir.path(), &server.url, |_| {});
+    prices::refresh(&other, &ledger, false).await.unwrap();
+    gateway.reload_prices().unwrap();
+    let priced = gateway.priced();
+    assert!(priced.unpriced().next().is_none());
+    assert!(priced.route("luna").unwrap().warning.is_some());
 }

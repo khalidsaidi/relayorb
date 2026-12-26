@@ -169,6 +169,8 @@ pub struct Route {
     pub prices: Prices,
     /// Where the prices came from, unless they were set by hand.
     pub listing: Option<Listing>,
+    /// Why a value from the price list may be wrong.
+    pub warning: Option<String>,
 }
 
 impl std::ops::Deref for Route {
@@ -193,6 +195,7 @@ impl Route {
             max_output_tokens,
             prices,
             listing,
+            warning: None,
         }
     }
 
@@ -590,6 +593,12 @@ impl Rates {
     }
 }
 
+fn dollars(micros: i64) -> String {
+    let text = format!("{:.6}", micros as f64 / 1_000_000.0);
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    format!("${whole}.{:0<2}", fraction.trim_end_matches('0'))
+}
+
 impl Prices {
     /// One price for input, output and every kind of caching.
     fn flat(micros_per_million: i64) -> Self {
@@ -691,13 +700,66 @@ impl Prices {
             })
     }
 
+    /// Names the rates that differ in `now`, with both values.
+    pub fn differences(&self, now: &Self) -> Vec<String> {
+        let rates = |prices: &Self| {
+            let long = prices.long_context.as_deref();
+            [
+                ("input", Some(prices.input_micros_per_million)),
+                ("output", Some(prices.output_micros_per_million)),
+                ("cache read", prices.cache_read_micros_per_million),
+                ("cache write", prices.cache_write_micros_per_million),
+                ("long cache write", prices.cache_write_1h_micros_per_million),
+                ("web search", prices.web_search_micros_per_call),
+                (
+                    "long-context input",
+                    long.map(|long| long.input_micros_per_million),
+                ),
+                (
+                    "long-context output",
+                    long.map(|long| long.output_micros_per_million),
+                ),
+                (
+                    "long-context cache read",
+                    long.and_then(|long| long.cache_read_micros_per_million),
+                ),
+                (
+                    "long-context cache write",
+                    long.and_then(|long| long.cache_write_micros_per_million),
+                ),
+                (
+                    "long-context long cache write",
+                    long.and_then(|long| long.cache_write_1h_micros_per_million),
+                ),
+            ]
+        };
+        let shown = |rate: Option<i64>| rate.map_or("none".to_owned(), dollars);
+        let mut changed: Vec<String> = rates(self)
+            .into_iter()
+            .zip(rates(now))
+            .filter(|((_, was), (_, now))| was != now)
+            .map(|((label, was), (_, now))| {
+                format!("{label} price from {} to {}", shown(was), shown(now))
+            })
+            .collect();
+        let start = |prices: &Self| {
+            prices
+                .long_context
+                .as_ref()
+                .map(|long| long.above_input_tokens)
+        };
+        if let (Some(was), Some(now)) = (start(self), start(now)) {
+            if was != now {
+                changed.push(format!(
+                    "start of long-context prices from {was} to {now} tokens"
+                ));
+            }
+        }
+        changed
+    }
+
     /// The token prices in dollars per million, for people.
     pub fn describe(&self) -> String {
-        let dollars = |micros: i64| {
-            let text = format!("{:.6}", micros as f64 / 1_000_000.0);
-            let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
-            format!("${whole}.{:0<2}", fraction.trim_end_matches('0'))
-        };
         let table = |input, output, read: Option<i64>, write: Option<i64>, hour: Option<i64>| {
             let mut text = format!("{} input  {} output", dollars(input), dollars(output));
             for (rate, label) in [

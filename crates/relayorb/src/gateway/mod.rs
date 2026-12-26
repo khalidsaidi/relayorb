@@ -113,7 +113,7 @@ enum Action {
 enum PricesAction {
     /// Fetch the published price list now. A running gateway uses it within a minute
     Update {
-        /// Accept a list that changes prices or limits more than threefold
+        /// Use prices and limits that moved more than threefold too
         #[arg(long)]
         accept: bool,
     },
@@ -260,6 +260,9 @@ fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
                 );
             }
         }
+        if let Some(warning) = &route.warning {
+            println!("  WARNING  {warning}");
+        }
     }
     if let Some(error) = &state.error {
         eprintln!("The last refresh failed, so the last good list is in use: {error}");
@@ -339,6 +342,11 @@ async fn serve(
     let server = Arc::new(http::Gateway::new(config, ledger.clone(), admin_key)?);
     for (name, reason) in server.priced().unpriced() {
         eprintln!("Route {name} will refuse requests: {reason}");
+    }
+    for (name, route) in &server.priced().routes {
+        if let Some(warning) = route.as_ref().ok().and_then(|route| route.warning.as_ref()) {
+            eprintln!("Route {name}: {warning}");
+        }
     }
     let listener = tokio::net::TcpListener::bind(server.config.listen)
         .await
@@ -510,14 +518,22 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             let ledger = Ledger::open(&db)?;
             if let Some(PricesAction::Update { accept }) = action {
                 let before = List::current(&ledger)?;
-                let published = prices::refresh(&config, &ledger, accept).await?;
+                let refreshed = prices::refresh(&config, &ledger, accept).await?;
                 let changed = List::current(&ledger)?.changes_from(&before);
-                eprintln!("Prices are current with the list of {published}: {changed} changed");
-                let held = List::current(&ledger)?.held();
-                if !held.is_empty() {
+                eprintln!(
+                    "Prices are current with the list of {}: {changed} changed",
+                    refreshed.published
+                );
+                if !refreshed.large.is_empty() {
                     eprintln!(
-                        "These changed more than 3-fold and wait for `prices update --accept`: {}",
-                        held.join(", ")
+                        "{}\n  {}",
+                        if accept {
+                            "Accepted these large changes:"
+                        } else {
+                            "These changes are more than 3-fold, so the earlier values stay in \
+                             use. Check them, then run this again with --accept:"
+                        },
+                        refreshed.large.join("\n  ")
                     );
                 }
             }

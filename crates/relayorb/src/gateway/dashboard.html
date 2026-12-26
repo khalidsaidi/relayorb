@@ -257,6 +257,7 @@ function drawRoutes() {
   const off = !list.refreshes && names((price) => price.listing) && "Daily price updates are off.";
   $("#prices").replaceChildren(...[
     unpriced && [`No known price, so these routes refuse requests: ${unpriced}`, true],
+    ...Object.entries(priced).filter(([, price]) => price.warning).map(([name, price]) => [`${name}: ${price.warning}`, true]),
     stale && [`These prices were last checked more than two weeks ago: ${stale}`, true],
     failed && [failed, true],
     off && [off, false],

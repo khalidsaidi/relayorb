@@ -62,7 +62,7 @@ export const gatewayCommands = [
   { usage: "relayorb gateway key create|update|revoke|list", summary: "Manage keys, budgets, allowed routes and expiry while the gateway runs." },
   { usage: "relayorb gateway usage [--app NAME] [--json]", summary: "Show spend, reservations, remaining budgets and recent requests." },
   { usage: "relayorb gateway prices [--json]", summary: "Show each route’s price, where it came from and how old it is." },
-  { usage: "relayorb gateway prices update [--accept]", summary: "Refresh the price list now. --accept allows a large change that was held back." },
+  { usage: "relayorb gateway prices update [--accept]", summary: "Refresh the price list now. --accept also takes changes of more than threefold." },
   { usage: "relayorb gateway export-denial [--app NAME]", summary: "Export a budget or rate denial as JSON, without prompts." },
   { usage: "relayorb gateway reconcile <request-id> --cost-micros <amount>", summary: "Correct an estimated cost to the provider’s charge, in USD micros." },
 ];

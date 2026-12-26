@@ -173,8 +173,8 @@ images as data URLs, not links. A lower \`max_output_tokens\` makes each request
 ${priceCommands}
 \`\`\`
 
-A refresh that fails, is damaged or changes a price more than threefold keeps the last
-good list, and the dashboard says why. After checking a large change yourself, accept
+If a refresh fails or the list is damaged, the last good list stays in use. A price that
+moves more than threefold keeps its earlier value, with a warning. After checking a large change yourself, accept
 it with \`relayorb gateway prices update --accept\`. Prices not checked for two weeks
 get a warning. The refresh sends nothing about you. Turn it off with
 \`"price_updates": false\` in the config or \`--no-price-updates\`.
