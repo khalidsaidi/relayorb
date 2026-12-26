@@ -879,14 +879,19 @@ fn merge(
         "the published list is dated in the future ({})",
         new.published
     );
-    let moves = current.far_moves(&new, today());
-    if !accept {
-        moves.check()?;
-    }
-    let moves = moves.large;
-    let new = if new.revised < current.revised {
-        // The list in this binary is newer than the one online, so its prices apply. The time is
-        // that of the check.
+    // Prices older than the ones in use don't replace them, so nothing moves.
+    let behind = new.revised < current.revised;
+    let moves = if behind {
+        Vec::new()
+    } else {
+        let moves = current.far_moves(&new, today());
+        if !accept {
+            moves.check()?;
+        }
+        moves.large
+    };
+    let new = if behind {
+        // The time is that of the check.
         let published = new.published.clone();
         List {
             published,

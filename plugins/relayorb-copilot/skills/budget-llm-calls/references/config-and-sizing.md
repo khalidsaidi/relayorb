@@ -52,8 +52,8 @@ A provider price of $0.75 per million tokens is `750000`.
 - **One route per model in use.** Use a short alias that says what the route is for. An
   app may request a route by alias or by model ID; an alias wins.
 - **`max_output_tokens`** is the largest cap any call site of that route sends. A request
-  asking for more is refused. A request with no cap is given this value, and held for
-  it, so do not leave it at a model maximum the code never needs.
+  asking for more is refused. A request with no cap is given this value, or less when its
+  prompt is long, and held for it, so do not leave it at a model maximum the code never needs.
 - **Prices and `context_tokens`** come from the [price list](https://relayorb.com/prices)
   when you leave them out. `relayorb gateway prices --config relayorb.json` shows each
   route's price, its source and when it was checked.

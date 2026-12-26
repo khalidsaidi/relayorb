@@ -946,6 +946,31 @@ async fn accepting_an_upgraded_price_works_while_the_site_has_an_older_list() {
 }
 
 #[tokio::test]
+async fn an_older_list_online_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let server = ListServer::start(published(|list| {
+        list["revised"] = json!("2020-01-01T00:00:00Z");
+        for provider in list["providers"].as_object_mut().unwrap().values_mut() {
+            for model in provider["models"].as_object_mut().unwrap().values_mut() {
+                let input = &mut model["prices"]["input_micros_per_million"];
+                *input = json!(input.as_i64().unwrap() * 10);
+            }
+        }
+    }))
+    .await;
+    let config = config(dir.path(), &server.url, |_| {});
+    for accept in [false, true] {
+        let refreshed = prices::refresh(&config, &ledger, accept).await.unwrap();
+        assert!(refreshed.large.is_empty());
+        let priced = prices::Priced::load(&config, &ledger).unwrap();
+        let route = priced.route("luna").unwrap();
+        assert_eq!(route.prices.input_micros_per_million, shipped_input());
+        assert!(route.warning.is_none());
+    }
+}
+
+#[tokio::test]
 async fn a_running_route_that_no_longer_works_still_gets_new_prices() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
