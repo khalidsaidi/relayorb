@@ -218,18 +218,18 @@ The gateway was tested with paid requests, and each recorded cost was compared w
 | OpenAI, Anthropic, Azure OpenAI, Groq, Gemini on Vertex | pass |
 | Claude Code 2.1.358, default model | pass |
 | Codex 0.179.0, default model | pass |
-| 80 concurrent requests, $0.02 budget | pass |
+| Prices refreshed while 50 workers spent a $0.10 budget | pass |
 | Killed with 29 requests in flight | pass |
 | Pool with one broken route | pass |
 | Docker image | pass |
-| Upgrade from v0.4.0 | pass |
+| Upgrade from v0.5.0 | pass |
 | Bedrock | **not live tested**: no working AWS account was available; signing is checked against AWS's published test vector, the rest against a mock server |
 | Claude on Vertex | **not live tested**: the test project had no quota for Claude; checked against a mock server |
 | OpenRouter | **not live tested**: no account was available; it uses the same code as Groq |
 
 ### MCP recorder
 
-RelayOrb 0.5.0 is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, crashes and kills, batches, unicode, and notification floods. They run on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64:
+RelayOrb 0.6.0 is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, crashes and kills, batches, unicode, and notification floods. They run on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64:
 
 | | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|
@@ -237,7 +237,7 @@ RelayOrb 0.5.0 is tested against 7 real MCP servers (filesystem, everything, mem
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
 | npm package (npx, 0.5.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
-Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (174,080 calls) recorded every call with flat memory (13.1 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
+Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (173,372 calls) recorded every call with flat memory (12.9 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
 <!-- tested:end -->
 
 ## Install

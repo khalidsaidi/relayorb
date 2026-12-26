@@ -106,7 +106,7 @@ fn has_unlisted_media(value: &Value, strict: bool) -> bool {
         Value::Array(items) => items.iter().any(|item| has_unlisted_media(item, strict)),
         // Only content parts have these fields. Tools and schemas can use any name.
         Value::Object(fields) => {
-            ["messages", "input", "content"]
+            ["messages", "input", "content", "output"]
                 .iter()
                 .filter_map(|name| fields.get(*name))
                 .any(|nested| has_unlisted_media(nested, strict))
@@ -1389,6 +1389,10 @@ mod tests {
             let linked = part(json!({"type":"input_file",field:url}));
             assert!(has_unlisted_media(&linked, true) && !has_unlisted_media(&linked, false));
         }
+        // A tool's result can hold files too.
+        let result = json!({"input":[{"type":"function_call_output","call_id":"c","output":[
+            {"type":"input_file","file_url":"https://example.com/talk.mp3"}]}]});
+        assert!(has_unlisted_media(&result, true));
         let picture = part(json!({"type":"input_image","image_url":"data:image/png;base64,AA"}));
         assert!(!has_unlisted_media(&picture, true));
         // A tool may use these names for anything.

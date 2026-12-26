@@ -634,10 +634,11 @@ def openrouter():
         table, limits = item["pricing"], item["top_provider"]
         tiers = table.get("overrides", [])
         # Leave out batch prices, moving aliases, routers, fees per request and prices that
-        # change with the time of day: one listed price can't describe them.
+        # change with the time of day: one listed price can't describe them. Perplexity's models
+        # search, and charge for it, without being asked to.
         if (
             item["architecture"]["output_modalities"] != ["text"]
-            or item["id"].endswith(":batch") or item["id"].startswith("~")
+            or item["id"].endswith(":batch") or item["id"].startswith(("~", "perplexity/"))
             or Decimal(table["prompt"]) < 0 or Decimal(table["completion"]) < 0
             or Decimal(table.get("request") or 0) > 0
             or Decimal(table.get("internal_reasoning") or 0) > Decimal(table["completion"])

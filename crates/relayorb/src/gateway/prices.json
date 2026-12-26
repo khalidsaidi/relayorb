@@ -1,7 +1,7 @@
 {
  "format": 1,
- "published": "2026-12-25T23:10:55Z",
- "revised": "2026-12-25T23:10:55Z",
+ "published": "2026-12-26T00:04:37Z",
+ "revised": "2026-12-26T00:04:37Z",
  "providers": {
   "openai": {
    "source": "https://developers.openai.com/api/docs/pricing",
@@ -3204,7 +3204,7 @@
   },
   "openrouter": {
    "source": "https://openrouter.ai/models",
-   "checked": "2026-12-25",
+   "checked": "2026-12-26",
    "models": {
     "aion-labs/aion-2.0": {
      "context_tokens": 131072,
@@ -5504,51 +5504,6 @@
      "prices": {
       "input_micros_per_million": 150000,
       "output_micros_per_million": 1500000
-     }
-    },
-    "perplexity/sonar": {
-     "context_tokens": 127072,
-     "max_output_tokens": 114364,
-     "prices": {
-      "input_micros_per_million": 1000000,
-      "output_micros_per_million": 1000000,
-      "web_search_micros_per_call": 5000
-     }
-    },
-    "perplexity/sonar-deep-research": {
-     "context_tokens": 128000,
-     "max_output_tokens": 115200,
-     "prices": {
-      "input_micros_per_million": 2000000,
-      "output_micros_per_million": 8000000,
-      "web_search_micros_per_call": 5000
-     }
-    },
-    "perplexity/sonar-pro": {
-     "context_tokens": 200000,
-     "max_output_tokens": 8000,
-     "prices": {
-      "input_micros_per_million": 3000000,
-      "output_micros_per_million": 15000000,
-      "web_search_micros_per_call": 5000
-     }
-    },
-    "perplexity/sonar-pro-search": {
-     "context_tokens": 200000,
-     "max_output_tokens": 8000,
-     "prices": {
-      "input_micros_per_million": 3000000,
-      "output_micros_per_million": 15000000,
-      "web_search_micros_per_call": 18000
-     }
-    },
-    "perplexity/sonar-reasoning-pro": {
-     "context_tokens": 128000,
-     "max_output_tokens": 115200,
-     "prices": {
-      "input_micros_per_million": 2000000,
-      "output_micros_per_million": 8000000,
-      "web_search_micros_per_call": 5000
      }
     },
     "prime-intellect/intellect-4": {
