@@ -331,8 +331,10 @@ struct FarMove {
 #[derive(Debug)]
 pub struct Refreshed {
     pub published: String,
-    /// Changes larger than providers usually make.
-    pub large: Vec<String>,
+    /// Large changes that are in use now because a person accepted them.
+    pub accepted: Vec<String>,
+    /// Large changes that wait for that.
+    pub waiting: Vec<String>,
 }
 
 impl List {
@@ -459,6 +461,41 @@ impl List {
             .collect()
     }
 
+    /// A model whose new values would turn off a route waits too. Usually only its limits have to.
+    fn hold_routes(&self, new: &Self, config: &Config, moves: &mut Vec<FarMove>) {
+        for price in [false, true] {
+            let held = new.clone().holding(self, moves);
+            for settings in self.turned_off(&held, config) {
+                self.hold(new, settings, price, moves);
+            }
+        }
+    }
+
+    /// The changes in `new` that already waited in this list, by provider and model.
+    fn seen(&self, new: &Self) -> BTreeMap<(String, String), String> {
+        let mut seen = BTreeMap::new();
+        for (provider, list) in &self.providers {
+            for (id, model) in &list.models {
+                let Some(waiting) = &model.waiting else {
+                    continue;
+                };
+                let now = new
+                    .providers
+                    .get(provider)
+                    .and_then(|list| list.models.get(id));
+                if now.is_some_and(|now| now.waiting.is_some() || now.values() == waiting.published)
+                {
+                    let name = format!("{provider} {id}");
+                    let shown = waiting
+                        .earlier
+                        .describe_move(&name, &waiting.published, today());
+                    seen.insert((provider.clone(), id.clone()), shown);
+                }
+            }
+        }
+        seen
+    }
+
     /// Adds the model of a route to the ones whose limits, and maybe prices, wait for approval.
     fn hold(&self, new: &Self, route: &RouteSettings, price: bool, moves: &mut Vec<FarMove>) {
         let Ok((provider, id)) = route.listed_as() else {
@@ -485,7 +522,7 @@ impl List {
         }
     }
 
-    /// Takes every published value, also of models that have left the list since.
+    /// Takes the values that waited, also of models that have left the list since.
     fn accepting(mut self) -> Self {
         for provider in self.providers.values_mut() {
             for model in provider.models.values_mut() {
@@ -498,11 +535,13 @@ impl List {
     }
 
     /// The newest list this gateway has, from its ledger or its binary.
-    pub fn current(ledger: &Ledger) -> Result<Self> {
-        Ok(Self::newest(ledger.price_state()?.list.as_deref()))
+    /// With a config, an upgrade can't turn off a route that worked with the saved list.
+    pub fn current(ledger: &Ledger, config: Option<&Config>) -> Result<Self> {
+        let saved = ledger.price_state()?.list;
+        Ok(Self::newest(saved.as_deref(), config))
     }
 
-    fn newest(saved: Option<&str>) -> Self {
+    fn newest(saved: Option<&str>, config: Option<&Config>) -> Self {
         let shipped = Self::shipped();
         // A list from a later version may be unreadable here, and the shipped one still works.
         let saved = saved.and_then(|text| Self::parse(text).ok());
@@ -515,10 +554,12 @@ impl List {
             }
             // A large change that came with an upgrade waits for approval like any other.
             Some(saved) => {
-                let moves = saved.far_moves(&shipped, today());
-                shipped
-                    .with_models_from(&saved)
-                    .holding(&saved, &moves.large)
+                let mut moves = saved.far_moves(&shipped, today()).large;
+                let new = shipped.with_models_from(&saved);
+                if let Some(config) = config {
+                    saved.hold_routes(&new, config, &mut moves);
+                }
+                new.holding(&saved, &moves)
             }
             None => shipped,
         }
@@ -706,7 +747,7 @@ pub struct Priced {
 impl Priced {
     pub fn load(config: &Config, ledger: &Ledger) -> Result<Self> {
         let basis = (ledger.price_state()?.fetched_ms, today());
-        let list = List::current(ledger)?;
+        let list = List::current(ledger, Some(config))?;
         let routes = config
             .routes
             .iter()
@@ -729,7 +770,7 @@ impl Priced {
     /// own don't fit the new ones. It always gets the new prices.
     pub fn reload(&self, config: &Config, ledger: &Ledger) -> Result<Self> {
         let mut new = Self::load(config, ledger)?;
-        let list = List::current(ledger)?;
+        let list = List::current(ledger, Some(config))?;
         for (name, route) in &mut new.routes {
             let (Err(reason), Some(Ok(last))) = (&*route, self.routes.get(name)) else {
                 continue;
@@ -908,7 +949,7 @@ fn merge(
     accept: bool,
 ) -> Result<(List, Refreshed)> {
     let new = List::parse(text)?;
-    let current = List::newest(saved);
+    let current = List::newest(saved, Some(config));
     ensure!(
         new.published >= current.published,
         "the published list ({}) is older than the one in use ({})",
@@ -943,22 +984,21 @@ fn merge(
     } else {
         new.with_models_from(&current)
     };
+    current.hold_routes(&new, config, &mut moves);
+    let mut accepted = BTreeMap::new();
     let new = if accept {
+        // Only what was shown before. A change that is new in this list waits like any other.
+        accepted = current.seen(&new);
+        moves.retain(|moved| !accepted.contains_key(&(moved.provider.clone(), moved.id.clone())));
         new.accepting()
     } else {
-        // A model whose new values would turn off a route waits too. Usually only its limits have
-        // to. The rest of the list is adopted.
-        for price in [false, true] {
-            let held = new.clone().holding(&current, &moves);
-            for settings in current.turned_off(&held, config) {
-                current.hold(&new, settings, price, &mut moves);
-            }
-        }
-        new.holding(&current, &moves)
+        new
     };
+    let new = new.holding(&current, &moves);
     let refreshed = Refreshed {
         published: new.published.clone(),
-        large: moves.into_iter().map(|moved| moved.shown).collect(),
+        accepted: accepted.into_values().collect(),
+        waiting: moves.into_iter().map(|moved| moved.shown).collect(),
     };
     Ok((new, refreshed))
 }

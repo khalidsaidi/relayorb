@@ -59,13 +59,13 @@ pub async fn write(path: &Path, db: &Path, price_updates: bool) -> Result<()> {
     let has_key = |name: &str| env::var(name).is_ok_and(|key| !key.is_empty());
     let ledger = Ledger::open(db)?;
     // Without a key this stops here, before any request.
-    let config = starting_config(&List::current(&ledger)?, price_updates, has_key)?;
+    let config = starting_config(&List::current(&ledger, None)?, price_updates, has_key)?;
     if prices::due(&config, &ledger)? {
         if let Err(err) = prices::refresh(&config, &ledger, false).await {
             eprintln!("Using the last good prices: {err:#}");
         }
     }
-    let config = starting_config(&List::current(&ledger)?, price_updates, has_key)?;
+    let config = starting_config(&List::current(&ledger, None)?, price_updates, has_key)?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)

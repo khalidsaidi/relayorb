@@ -113,7 +113,7 @@ enum Action {
 enum PricesAction {
     /// Fetch the published price list now. A running gateway uses it within a minute
     Update {
-        /// Use prices and limits that moved more than threefold too
+        /// Accept the large changes that were shown before
         #[arg(long)]
         accept: bool,
     },
@@ -517,25 +517,25 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             let config = Config::read(&config)?;
             let ledger = Ledger::open(&db)?;
             if let Some(PricesAction::Update { accept }) = action {
-                let before = List::current(&ledger)?;
+                let before = List::current(&ledger, Some(&config))?;
                 let refreshed = prices::refresh(&config, &ledger, accept).await?;
-                let changed = List::current(&ledger)?.changes_from(&before);
+                let changed = List::current(&ledger, Some(&config))?.changes_from(&before);
                 eprintln!(
                     "Prices are current with the list of {}: {changed} changed",
                     refreshed.published
                 );
-                if !refreshed.large.is_empty() {
-                    eprintln!(
-                        "{}\n  {}",
-                        if accept {
-                            "Accepted these changes:"
-                        } else {
-                            "These changes are more than 3-fold or would turn off a route, so the \
-                             higher prices and safer limits count until you check them and run \
-                             this again with --accept:"
-                        },
-                        refreshed.large.join("\n  ")
-                    );
+                for (title, changes) in [
+                    ("Accepted:", refreshed.accepted),
+                    (
+                        "These changes are more than 3-fold or would turn off a route, so the \
+                         higher prices and safer limits count until you check them and run \
+                         `relayorb gateway prices update --accept`:",
+                        refreshed.waiting,
+                    ),
+                ] {
+                    if !changes.is_empty() {
+                        eprintln!("{title}\n  {}", changes.join("\n  "));
+                    }
                 }
             }
             show_prices(&config, &ledger, json)?;

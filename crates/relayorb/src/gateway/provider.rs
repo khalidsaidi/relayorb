@@ -159,7 +159,7 @@ fn has_unlisted_media(value: &Value, files: Files) -> bool {
     if ["input_audio", "input_video", "audio_url", "video_url"].contains(&kind) {
         return true;
     }
-    let nested = ["messages", "input", "content", "output"]
+    let nested = ["messages", "input", "content", "output", "source"]
         .iter()
         .filter_map(|name| fields.get(*name))
         .any(|nested| has_unlisted_media(nested, files));

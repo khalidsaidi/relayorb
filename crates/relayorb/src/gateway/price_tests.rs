@@ -515,7 +515,7 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
     for (case, edit) in suspicious.into_iter().enumerate() {
         server.publish(published(edit));
         let refreshed = prices::refresh(&config, &ledger, false).await.unwrap();
-        assert_eq!(refreshed.large.len(), 1, "{case}");
+        assert_eq!(refreshed.waiting.len(), 1, "{case}");
         let priced = prices::Priced::load(&config, &ledger).unwrap();
         let route = priced.route("luna").unwrap();
         assert!(
@@ -524,7 +524,7 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         );
         assert!(route.context_tokens >= before.context_tokens, "{case}");
         for day in [prices::today(), prices::today() + 36_500] {
-            let list = List::current(&ledger).unwrap();
+            let list = List::current(&ledger, None).unwrap();
             let route = list.resolve(&config.routes["luna"], day).unwrap();
             if case == 3 {
                 continue; // Its price change is small.
@@ -598,9 +598,34 @@ async fn a_person_can_accept_a_large_change_but_not_a_broken_list() {
     assert_eq!(output(), (was * 10, false));
     // Everything that was accepted is named, with the old and new price.
     assert!(
-        accepted.large.len() == 1 && accepted.large[0].contains("output price from $"),
+        accepted.accepted.len() == 1 && accepted.accepted[0].contains("output price from $"),
         "{accepted:?}"
     );
+    // A change that nobody was shown isn't accepted along with it, however many there are.
+    server.publish(published(|list| {
+        for provider in list["providers"].as_object_mut().unwrap().values_mut() {
+            for model in provider["models"].as_object_mut().unwrap().values_mut() {
+                let input = &mut model["prices"]["input_micros_per_million"];
+                *input = json!((input.as_i64().unwrap() / 100).max(1));
+            }
+        }
+        scale(list, "output_micros_per_million", 10.0);
+    }));
+    assert!(prices::refresh(&config, &ledger, false).await.is_err());
+    let input = || {
+        let priced = prices::Priced::load(&config, &ledger).unwrap();
+        priced
+            .route("luna")
+            .unwrap()
+            .prices
+            .input_micros_per_million
+    };
+    let shown = prices::refresh(&config, &ledger, true).await.unwrap();
+    assert!(shown.accepted.is_empty() && shown.waiting.len() > 100);
+    assert_eq!(input(), shipped_input());
+    let taken = prices::refresh(&config, &ledger, true).await.unwrap();
+    assert!(taken.waiting.is_empty());
+    assert_eq!(input(), shipped_input() / 100);
     assert!(ledger.price_state().unwrap().error.is_none());
     server.publish("{}".into());
     assert!(prices::refresh(&config, &ledger, true).await.is_err());
@@ -840,9 +865,9 @@ async fn models_that_leave_and_accepted_announcements_dont_block_later_refreshes
         entry(list)["changes"] = json!([{"from":"2099-01-01","prices":later}]);
     });
     server.publish(announced);
-    for (accept, waiting) in [(false, 1), (false, 1), (true, 1), (false, 0)] {
+    for (accept, waiting) in [(false, 1), (false, 1), (true, 0), (false, 0)] {
         let refreshed = prices::refresh(&config, &ledger, accept).await.unwrap();
-        assert_eq!(refreshed.large.len(), waiting, "{:?}", refreshed.large);
+        assert_eq!(refreshed.waiting.len(), waiting, "{:?}", refreshed.waiting);
     }
 }
 
@@ -888,7 +913,7 @@ fn an_upgrade_brings_its_newer_prices() {
         .save_prices(&old, "2097-01-01T00:00:00Z", None)
         .unwrap();
     let route = settings(json!({"model":model()}));
-    let list = List::current(&ledger).unwrap();
+    let list = List::current(&ledger, None).unwrap();
     let resolved = list.resolve(&route, prices::today()).unwrap();
     assert_eq!(resolved.prices.input_micros_per_million, shipped_input());
 }
@@ -905,12 +930,35 @@ fn an_upgrade_does_not_accept_a_large_change() {
     ledger
         .save_prices(&old, "2097-01-01T00:00:00Z", None)
         .unwrap();
-    let list = List::current(&ledger).unwrap();
+    let list = List::current(&ledger, None).unwrap();
     let route = list
         .resolve(&settings(json!({"model":model()})), prices::today())
         .unwrap();
     assert_eq!(route.prices.input_micros_per_million, shipped_input() * 10);
     assert!(route.warning.is_some());
+}
+
+#[test]
+fn an_upgrade_cannot_turn_off_a_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let context = entry(&mut shipped())["context_tokens"].as_u64().unwrap();
+    let old = published(|list| {
+        list["revised"] = json!("2020-01-01T00:00:00Z");
+        entry(list)["context_tokens"] = json!(context * 2);
+    });
+    ledger
+        .save_prices(&old, "2097-01-01T00:00:00Z", None)
+        .unwrap();
+    let config = config(
+        dir.path(),
+        "https://relayorb.com/prices/v1.json",
+        |config| {
+            config["routes"]["luna"]["max_output_tokens"] = json!(context + 1);
+        },
+    );
+    let priced = prices::Priced::load(&config, &ledger).unwrap();
+    assert!(priced.route("luna").unwrap().warning.is_some());
 }
 
 #[tokio::test]
@@ -962,7 +1010,7 @@ async fn an_older_list_online_changes_nothing() {
     let config = config(dir.path(), &server.url, |_| {});
     for accept in [false, true] {
         let refreshed = prices::refresh(&config, &ledger, accept).await.unwrap();
-        assert!(refreshed.large.is_empty());
+        assert!(refreshed.waiting.is_empty());
         let priced = prices::Priced::load(&config, &ledger).unwrap();
         let route = priced.route("luna").unwrap();
         assert_eq!(route.prices.input_micros_per_million, shipped_input());
@@ -1119,6 +1167,24 @@ fn fields_that_change_the_price_are_refused() {
     assert!(responses(("input", json!([{"role":"user","content":pdf}])), &listed).is_err());
 }
 
+#[test]
+fn media_inside_a_document_is_checked_too() {
+    let list = List::parse(&shipped().to_string()).unwrap();
+    let models = shipped()["providers"]["anthropic"]["models"].clone();
+    let id = models.as_object().unwrap().keys().next().unwrap().clone();
+    let route = settings(json!({"provider":"anthropic","model":id}));
+    let route = list.resolve(&route, prices::today()).unwrap();
+    let allowed = |media_type: &str| {
+        let image = json!({"type":"image","source":{"type":"base64","media_type":media_type,
+            "data":"AAAA"}});
+        let document = json!({"type":"document","source":{"type":"content","content":[image]}});
+        let body = json!({"model":"x","max_tokens":9,
+            "messages":[{"role":"user","content":[document]}]});
+        provider::prepare_for(Api::Messages, body, &route).is_ok()
+    };
+    assert!(allowed("image/png") && !allowed("audio/mp3"));
+}
+
 #[tokio::test]
 async fn a_refresh_cannot_turn_off_a_route() {
     let dir = tempfile::tempdir().unwrap();
@@ -1139,7 +1205,7 @@ async fn a_refresh_cannot_turn_off_a_route() {
     // Its limits wait, and every price is still updated.
     for _ in 0..2 {
         let refreshed = prices::refresh(&config, &ledger, false).await.unwrap();
-        assert_eq!(refreshed.large.len(), 1);
+        assert_eq!(refreshed.waiting.len(), 1);
         let priced = prices::Priced::load(&config, &ledger).unwrap();
         let route = priced.route("luna").unwrap();
         assert!(route.warning.is_some());
@@ -1221,7 +1287,7 @@ async fn one_large_change_on_a_short_list_does_not_stop_the_rest() {
     prices::refresh(&config, &ledger, true).await.unwrap();
     server.publish(mirror(4));
     let refreshed = prices::refresh(&config, &ledger, false).await.unwrap();
-    assert_eq!(refreshed.large.len(), 1, "{:?}", refreshed.large);
+    assert_eq!(refreshed.waiting.len(), 1, "{:?}", refreshed.waiting);
 }
 
 /// Every way a model can move, for every kind of route. Only values that a route takes from the
@@ -1347,7 +1413,7 @@ async fn large_changes_wait_without_stopping_anything() {
                 prices::refresh(&with, &ledger, true).await.expect(&case);
                 check(accepted, false);
                 let after = prices::refresh(&with, &ledger, false).await.expect(&case);
-                assert!(after.large.is_empty(), "{case}");
+                assert!(after.waiting.is_empty(), "{case}");
                 check(accepted, false);
             }
         }
