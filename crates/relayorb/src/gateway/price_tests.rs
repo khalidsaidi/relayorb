@@ -679,10 +679,15 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
     let url = serve(Gateway::shared_router(gateway.clone())).await;
 
     let client = reqwest::Client::new();
+    let changed = AtomicI64::new(0);
     let sending = async {
         let worker = |_| async {
             let mut statuses = Vec::new();
-            for _ in 0..3 {
+            for round in 0..3 {
+                // A slow machine could spend the budget before the first change.
+                while round > 0 && changed.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
                 let response = client
                     .post(format!("{url}/v1/chat/completions"))
                     .bearer_auth("app-key")
@@ -704,6 +709,7 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
                 .await
                 .unwrap();
             gateway.reload().unwrap();
+            changed.store(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
     };
