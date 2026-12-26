@@ -20,7 +20,7 @@
       },
       {
         "test": "Codex",
-        "detail": "tool calls, streaming and web search on OpenAI models, and tool calls on Claude",
+        "detail": "tool calls, streaming and web search on OpenAI models, and tool calls on Claude and Gemini",
         "result": "pass"
       },
       {
@@ -37,6 +37,21 @@
         "test": "Upgrade from v0.5 and v0.6",
         "detail": "opened their configurations and ledgers, and the old versions could open them again",
         "result": "pass"
+      },
+      {
+        "test": "Single sign-on",
+        "detail": "a real Keycloak server in a browser: a verified user got the right role, team and budget, and an unknown domain and an unverified address were refused",
+        "result": "pass"
+      },
+      {
+        "test": "Logging",
+        "detail": "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver",
+        "result": "pass"
+      },
+      {
+        "test": "Datadog and Slack",
+        "detail": "no account was available. Automated tests use stand-ins built from their documentation",
+        "result": "not live tested"
       },
       {
         "test": "Claude on Vertex",
