@@ -20,9 +20,16 @@ pub fn tools_conflict(message: &str) -> bool {
 
 /// Whether the Responses API can express this chat completion.
 pub fn can_bridge(body: &Value) -> bool {
+    let mut parts = body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["content"].as_array())
+        .flatten();
     ["stop", "seed", "frequency_penalty", "presence_penalty"]
         .iter()
         .all(|field| body[*field].is_null() || body[*field].as_f64() == Some(0.0))
+        && parts.all(|part| part["type"] == "text" || part["type"] == "image_url")
 }
 
 pub fn prepare(body: Value, route: &Route, translation: Translation) -> Result<Request> {
