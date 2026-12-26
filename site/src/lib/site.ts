@@ -9,37 +9,12 @@ export const installCommand = "curl -fsSL https://relayorb.com/install.sh | sh";
 export const startCommand = "npx @khalidsaidi/relayorb start";
 export const tryCommands = `npx @khalidsaidi/relayorb start --background   # finds your provider keys
 npx @khalidsaidi/relayorb claude               # Claude Code under a budget`;
-export const importCommand = String.raw`npx @khalidsaidi/relayorb gateway import litellm \
-  config.yaml --database "$DATABASE_URL"`;
 export const dockerCommand = String.raw`docker run -d --name relayorb -p 127.0.0.1:8787:8787 -v relayorb:/data \
   -e OPENAI_API_KEY -e ANTHROPIC_API_KEY ghcr.io/khalidsaidi/relayorb
 docker logs relayorb`;
 export const priceListUrl = "https://relayorb.com/prices/v2.json";
 export const priceCommands = `relayorb gateway prices
 relayorb gateway prices update`;
-
-/** Checked against LiteLLM's docs and source on the date shown. */
-export const comparisonDate = "December 26, 2026";
-export const comparison: [topic: string, relayorb: string, litellm: string][] = [
-  ["Providers", "34 by name, and any server with an OpenAI or Anthropic API", "100+"],
-  ["APIs", "Chat, Responses, Messages, embeddings, images, speech, transcription, rerank, files, batches", "Those, plus video, realtime, vector stores and more"],
-  ["Claude Code and Codex on other makers’ models", "Yes", "Yes"],
-  ["To run it with keys and budgets", "One file, with SQLite", "Python service or image, with PostgreSQL"],
-  ["Several instances", "PostgreSQL", "PostgreSQL and Redis"],
-  ["Budgets for", "Keys, users, teams and everything together", "Those, plus organizations, tags, end customers and models"],
-  ["Budget periods", "UTC day, week, month and total", "Any length"],
-  ["Cost reserved before each call", "Always. A call that can’t be priced is refused", "Yes, except for models without a known price. If its counters are unavailable, calls go through unless you turn on fail_closed_budget_enforcement"],
-  ["Prices", "From the providers’ own pages, compared daily, updated without a restart", "Maintained list for its supported models"],
-  ["Load balancing and fallbacks", "By weight, with retries and cooldown", "Also by latency, usage and cost"],
-  ["Cache", "Exact match, in memory", "Exact and semantic, with Redis, S3 and others"],
-  ["Logging", "OpenTelemetry, Prometheus, Langfuse, webhooks; Datadog and Slack in beta", "Those and many more"],
-  ["Prompts in the gateway’s database", "Never", "Off by default"],
-  ["Single sign-on", "Free", "Free for up to 5 users, then a paid license"],
-  ["Audit log", "Free", "Paid license"],
-  ["Guardrails, MCP gateway, agents", "No", "Yes"],
-  ["Age and community", "New", "Since 2023, widely used"],
-  ["License", "Apache-2.0", "MIT, except its enterprise directory"],
-];
 
 export const cargoInstallCommand =
   "cargo install --git https://github.com/khalidsaidi/relayorb relayorb";

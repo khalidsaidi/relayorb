@@ -1,6 +1,6 @@
 # RelayOrb
 
-RelayOrb is a free, self-hosted LLM gateway with budgets that hold. This plugin helps you set it up for Claude Code, Codex or your own apps, manage keys, teams and budgets, switch from LiteLLM, and find out why a request was refused. It can also generate a configuration for one app with the routes, request rate and spending budget you choose. It calculates how much a request would reserve and compares it with the app’s remaining budget.
+RelayOrb is a free, self-hosted LLM gateway with budgets that hold. This plugin helps you set it up for Claude Code, Codex or your own apps, manage keys, teams and budgets, import an existing setup, and find out why a request was refused. It can also generate a configuration for one app with the routes, request rate and spending budget you choose. It calculates how much a request would reserve and compares it with the app’s remaining budget.
 
 Try asking Claude to generate a two-route RelayOrb configuration for a support bot with a total budget of five dollars. The plugin also explains how to inspect gateway usage and set up local MCP recording or replay.
 

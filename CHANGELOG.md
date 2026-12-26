@@ -46,7 +46,7 @@ A second review of teams, sign-on and the shared ledger found these. Update gate
 
 - `relayorb start` finds the provider keys on this machine, in the environment, `.env`, Claude Code, Codex, Ollama and LM Studio, or asks for one, then sets up a gateway and runs it. `relayorb stop` stops it.
 - `relayorb claude` and `relayorb codex` run Claude Code and Codex through the gateway with a budget of their own, without changing their settings.
-- `relayorb gateway import litellm config.yaml` converts a LiteLLM Proxy setup, and with `--database` its keys, teams, users, budgets and spending. Clients keep their keys. It lists what it can't convert.
+- `relayorb gateway import litellm config.yaml` converts a LiteLLM config, and with `--database` its keys, teams, users, budgets and spending. Clients keep their keys. It lists what it can't convert.
 - 34 providers by name, up from 5. A route needs only a provider and a model, and `*` stands for all models of a provider.
 - Prices for 30 providers, with images, audio, reranking and batches.
 - Every text model works through Chat Completions, Responses and Messages, so Claude Code runs on OpenAI, Gemini, DeepSeek and others, and Codex on Claude.
@@ -56,7 +56,6 @@ A second review of teams, sign-on and the shared ledger found these. Update gate
 - PostgreSQL for several gateways that share exact budgets. SQLite stays the default.
 - OpenTelemetry, Prometheus, Langfuse and webhooks, with alerts for budgets, failing providers and price changes. Datadog and Slack are in beta: they were tested against stand-ins, not the real services. Prompts are only sent if you turn that on.
 - A new dashboard for all of this, on desktop and phone, light and dark.
-- A [published test](https://relayorb.com/litellm) against LiteLLM Proxy that anyone can run.
 
 ### Changed
 

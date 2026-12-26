@@ -2,7 +2,7 @@
 title: Scale and PostgreSQL
 description: One RelayOrb gateway needs no database server. For several gateways, share one PostgreSQL database and keep exact budgets.
 ---
-One gateway keeps its records in a SQLite file. That is enough for most teams: see the [measured speed](/litellm). Use several gateways when one machine may fail, or for updates without a pause.
+One gateway keeps its records in a SQLite file. That is enough for most teams: see the [measured speed](/testing#measured). Use several gateways when one machine may fail, or for updates without a pause.
 
 ## Several gateways {#postgres}
 

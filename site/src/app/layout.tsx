@@ -118,15 +118,6 @@ export default function RootLayout({
                 Prices
               </TrackedLink>
               <TrackedLink
-                href="/litellm"
-                variant="link"
-                className="!text-slate-200 hover:!text-white hidden sm:inline"
-                eventName="cta_click"
-                eventParams={{ cta: "nav_litellm", location: "header" }}
-              >
-                vs LiteLLM
-              </TrackedLink>
-              <TrackedLink
                 href={links.github}
                 variant="link"
                 className="!text-slate-200 hover:!text-white"

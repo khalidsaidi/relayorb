@@ -1,3 +1,5 @@
+import { Measures } from "@/components/Measures";
+import { budgetRows, measured, speedRows, startRows } from "@/lib/measured";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { JsonLd } from "@/components/JsonLd";
@@ -60,7 +62,7 @@ function Table({ head, rows, keys, status = 0 }: { head: string[]; rows: Row[]; 
             <tr key={i}>
               {keys.map((k, j) =>
                 j < keys.length - status ? (
-                  <td key={k} className="px-3 py-2 align-top text-sm text-slate-300">
+                  <td key={k} className="px-3 py-2 align-top text-sm whitespace-pre-line text-slate-300">
                     <Ticks text={row[k] ?? ""} />
                   </td>
                 ) : (
@@ -74,6 +76,8 @@ function Table({ head, rows, keys, status = 0 }: { head: string[]; rows: Row[]; 
     </div>
   );
 }
+
+const wide = ({ name, values: [one, three] }: { name: string; values: string[] }) => ({ name, one, three });
 
 export default function TestingPage() {
   const p = results.platforms;
@@ -91,8 +95,7 @@ export default function TestingPage() {
           <h2 className="text-2xl font-semibold">LLM gateway</h2>
           <p className="mt-3 max-w-3xl text-slate-300">
             RelayOrb {results.gateway.version}, tested with real providers on {results.gateway.date}, on Linux x64. The
-            automated tests, which use stand-ins for the providers, run on Linux, macOS and Windows for every change. The
-            comparison with LiteLLM has <Link className="text-cyan-200 underline underline-offset-4" href="/litellm">its own page</Link>.
+            automated tests, which use stand-ins for the providers, run on Linux, macOS and Windows for every change.
           </p>
           <Table
             head={["Test", "What was checked", "Result"]}
@@ -100,6 +103,28 @@ export default function TestingPage() {
             keys={["test", "detail", "result"]}
             status={1}
           />
+        </section>
+
+        <section id="measured" className="mt-14 scroll-mt-20">
+          <h2 className="text-2xl font-semibold">Speed and budgets</h2>
+          <p className="mt-3 mb-8 max-w-3xl text-slate-300">
+            Measured on {new Date(measured.date).toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" })}, on 4
+            virtual cores of a {measured.cpu}. A fake provider ran on 4 others.
+          </p>
+          <Measures />
+          <h3 className="mt-10 text-lg font-semibold">Start and speed</h3>
+          <p className="mt-2 max-w-3xl text-sm text-slate-400">
+            Speed is requests finished, then the delay that the gateway added at the median and for the slowest 5%. Every
+            request has a key with a budget.
+          </p>
+          <Table head={["", "One gateway, SQLite", "Three gateways, PostgreSQL"]} rows={[...startRows, ...speedRows].map(wide)} keys={["name", "one", "three"]} status={0} />
+          <h3 className="mt-10 text-lg font-semibold">Budgets</h3>
+          <p className="mt-2 max-w-3xl text-sm text-slate-400">
+            Clients send requests until a budget of $0.60 or $2 refuses them. The fake provider keeps its own bill, so this is
+            what a real one would have charged. RelayOrb counts a high estimate for a request that a client drops, so that case
+            leaves the most unused.
+          </p>
+          <Table head={["", "One gateway, SQLite", "Three gateways, PostgreSQL"]} rows={budgetRows.map(wide)} keys={["name", "one", "three"]} status={0} />
         </section>
 
         <h2 className="mt-14 text-3xl font-semibold">MCP recorder</h2>

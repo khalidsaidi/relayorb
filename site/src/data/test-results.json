@@ -25,7 +25,7 @@
       },
       {
         "test": "Official OpenAI and Anthropic SDKs",
-        "detail": "10 checks on each of three imported LiteLLM configurations, with the clients' old keys",
+        "detail": "10 checks on each of three imported configurations, with the clients' old keys",
         "result": "pass"
       },
       {
@@ -49,8 +49,8 @@
         "result": "pass"
       },
       {
-        "test": "Switching to RelayOrb 1.0.1",
-        "detail": "three LiteLLM configs imported by the npm package, each used with the OpenAI and Anthropic SDKs, Claude Code and Codex against the real providers: 30 of 30",
+        "test": "Importing to RelayOrb 1.0.1",
+        "detail": "three configs of another proxy imported by the npm package, each used with the OpenAI and Anthropic SDKs, Claude Code and Codex against the real providers: 30 of 30",
         "result": "pass"
       },
       {
@@ -65,7 +65,7 @@
       },
       {
         "test": "First-time users on 1.0.2",
-        "detail": "three AI agents with a clean container and only this website: Claude Code, an SDK app with a team, and a LiteLLM config each had a first answer in 13 to 22 seconds. What confused them was fixed",
+        "detail": "three AI agents with a clean container and only this website: Claude Code, an SDK app with a team, and an imported config each had a first answer in 13 to 22 seconds. What confused them was fixed",
         "result": "pass"
       },
       {

@@ -8,7 +8,6 @@ const prices = priceList.published.slice(0, 10);
 
 export const sitemapRoutes: { path: string; lastmod: string; priority: number }[] = [
   { path: "/", lastmod: release, priority: 1.0 },
-  { path: "/litellm", lastmod: release, priority: 0.9 },
   { path: "/prices", lastmod: prices, priority: 0.8 },
   ...docs.map(({ slug }) => ({ path: docPath(slug), lastmod: release, priority: slug ? 0.8 : 0.9 })),
   ...providers.map(({ name }) => ({ path: `/docs/providers/${name}`, lastmod: priceList.providers[name] ? prices : release, priority: 0.7 })),

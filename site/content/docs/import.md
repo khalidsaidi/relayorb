@@ -1,12 +1,12 @@
 ---
-title: Switch from LiteLLM
-description: Turn a LiteLLM Proxy setup into RelayOrb with one command. Models, keys, budgets, teams, users, fallbacks and load balancing come along, and clients keep their keys.
+title: Import an existing setup
+description: Turn an existing proxy config into RelayOrb with one command. Models, keys, budgets, teams, users, fallbacks and load balancing come along, and clients keep their keys.
 ---
-One command reads your `config.yaml`, and LiteLLM's database if you have one. LiteLLM isn't changed, so you can try RelayOrb next to it and go back at any time.
+`relayorb gateway import litellm` reads a LiteLLM `config.yaml`, and its database if you have one. It changes nothing there, so you can try RelayOrb next to it and go back at any time.
 
 ## 1. Look first {#look}
 
-Run this where your LiteLLM variables, such as `OPENAI_API_KEY`, are set:
+Run this where the variables of your proxy, such as `OPENAI_API_KEY`, are set:
 
 ```sh
 npx @khalidsaidi/relayorb gateway import litellm config.yaml \
@@ -42,17 +42,17 @@ relayorb gateway import litellm config.yaml --database "$DATABASE_URL"
 relayorb gateway serve --config relayorb.json --listen 127.0.0.1:4001
 ```
 
-Port 4001 lets it run next to LiteLLM. Point one client there and try it.
+Port 4001 lets both run side by side. Point one client there and try it.
 
 ## 3. Move the clients {#clients}
 
-Stop LiteLLM and start RelayOrb without `--listen`. It uses port 4000, as LiteLLM does. Clients keep their address, their keys and their model names. The master key works as a client key.
+Stop the old proxy and start RelayOrb without `--listen`. It uses the same port, 4000. Clients keep their address, their keys and their model names. The master key works as a client key.
 
 If other machines connect, add `--listen 0.0.0.0:4000 --allow-remote`.
 
 ## What comes along {#converted}
 
-| LiteLLM | RelayOrb |
+| In the old config | In RelayOrb |
 |---|---|
 | `model_list`, wildcards, `model_group_alias` | Routes and pools with the same names |
 | Several deployments of one model | A pool, with `weight`, `rpm` or `tpm` as weights |
@@ -64,20 +64,7 @@ If other machines connect, add `--listen 0.0.0.0:4000 --allow-remote`.
 
 ## What is different {#different}
 
-- **Budget periods.** LiteLLM's periods roll from when a key was made. RelayOrb uses UTC days, weeks from Monday and calendar months. The import picks the nearest one.
-- **Unknown prices.** LiteLLM lets a model without a known price through at no cost. RelayOrb refuses it until you set a price. The import tells you which ones.
+- **Budget periods.** The old periods roll from when a key was made. RelayOrb uses UTC days, weeks from Monday and calendar months. The import picks the nearest one.
+- **Unknown prices.** RelayOrb refuses a model without a known price until you set one. The import tells you which ones.
 - **Reservations.** A request that could cost more than the rest of the budget is refused, also when it would probably cost less. Set `max_tokens` to what you need. See [how budgets hold](/docs/budgets#how).
-- **A limit on everything.** Without a budget in LiteLLM, the import sets $100 a month for everything together. Choose another with `--monthly-usd`.
-
-## Where LiteLLM is the better choice {#stay}
-
-Stay with LiteLLM if you need:
-
-- a provider outside [these 34](/docs/providers) that has no OpenAI-compatible API
-- guardrails, such as masking personal data or blocking prompts
-- an MCP gateway, agents, vector stores, video, or realtime audio
-- routing by latency or cost, or a semantic cache
-- to call LiteLLM's own management API or its Python SDK
-- organizations above teams, tags or budgets for end customers
-
-The [comparison](/litellm) has the measured numbers.
+- **A limit on everything.** Without a budget in the old config, the import sets $100 a month for everything together. Choose another with `--monthly-usd`.

@@ -3,7 +3,28 @@
     "site": "relayorb-prod",
     "public": "site/out",
     "cleanUrls": true,
-    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "redirects": [
+      {
+        "source": "/litellm",
+        "destination": "/testing",
+        "type": 301
+      },
+      {
+        "source": "/docs/switch-from-litellm",
+        "destination": "/docs/import",
+        "type": 301
+      },
+      {
+        "source": "/docs/md/switch-from-litellm.md",
+        "destination": "/docs/md/import.md",
+        "type": 301
+      }
+    ],
     "headers": [
       {
         "source": "**",
@@ -12,7 +33,10 @@
             "key": "Strict-Transport-Security",
             "value": "max-age=31536000; includeSubDomains; preload"
           },
-          { "key": "X-Content-Type-Options", "value": "nosniff" },
+          {
+            "key": "X-Content-Type-Options",
+            "value": "nosniff"
+          },
           {
             "key": "Referrer-Policy",
             "value": "strict-origin-when-cross-origin"
@@ -39,7 +63,10 @@
       {
         "source": "/prices/*.json",
         "headers": [
-          { "key": "Access-Control-Allow-Origin", "value": "*" },
+          {
+            "key": "Access-Control-Allow-Origin",
+            "value": "*"
+          },
           {
             "key": "Cache-Control",
             "value": "public, max-age=3600, s-maxage=3600"
@@ -49,7 +76,10 @@
       {
         "source": "/install.sh",
         "headers": [
-          { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+          {
+            "key": "Content-Type",
+            "value": "text/plain; charset=utf-8"
+          },
           {
             "key": "Cache-Control",
             "value": "public, max-age=300, s-maxage=300"
@@ -59,15 +89,27 @@
       {
         "source": "/auth/action",
         "headers": [
-          { "key": "Referrer-Policy", "value": "no-referrer" },
-          { "key": "Cache-Control", "value": "no-store" }
+          {
+            "key": "Referrer-Policy",
+            "value": "no-referrer"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-store"
+          }
         ]
       },
       {
         "source": "/auth/action.html",
         "headers": [
-          { "key": "Referrer-Policy", "value": "no-referrer" },
-          { "key": "Cache-Control", "value": "no-store" }
+          {
+            "key": "Referrer-Policy",
+            "value": "no-referrer"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-store"
+          }
         ]
       }
     ]

@@ -73,15 +73,15 @@ GATEWAY_TESTS = [
     ("Images, speech, transcription, reranking, embeddings and batches", "with OpenAI, Gemini, Groq and Cohere, each where it has the API", "pass"),
     ("Claude Code", "tool calls and streaming on models from Anthropic, OpenAI, Gemini and DeepSeek, and web search on Claude", "pass"),
     ("Codex", "tool calls, streaming and web search on OpenAI models, and tool calls on Claude and Gemini", "pass"),
-    ("Official OpenAI and Anthropic SDKs", "10 checks on each of three imported LiteLLM configurations, with the clients' old keys", "pass"),
+    ("Official OpenAI and Anthropic SDKs", "10 checks on each of three imported configurations, with the clients' old keys", "pass"),
     ("Killed with requests in flight", "the restarted gateway counted all of them against the budget", "pass"),
     ("Upgrade from v0.5 and v0.6", "opened their configurations and ledgers, and the old versions could open them again", "pass"),
     ("Single sign-on", "a real Keycloak server in a browser: a verified user got the right role, team and budget, and leaving the group ended the team, and an unknown domain, an unverified address and a removed user were refused", "pass"),
     ("RelayOrb 1.0.1", "the 16 budget tests, sign-on with Keycloak, and requests to OpenAI, Anthropic and Groq, one of them from Claude Code, again after its fixes", "pass"),
-    ("Switching to RelayOrb 1.0.1", "three LiteLLM configs imported by the npm package, each used with the OpenAI and Anthropic SDKs, Claude Code and Codex against the real providers: 30 of 30", "pass"),
+    ("Importing to RelayOrb 1.0.1", "three configs of another proxy imported by the npm package, each used with the OpenAI and Anthropic SDKs, Claude Code and Codex against the real providers: 30 of 30", "pass"),
     ("Images, speech, transcription, rerank and batches on 1.0.1", "real requests to OpenAI, Anthropic, Groq and Cohere, with every cost equal to the reported usage at the listed price. Chat batches were still waiting at OpenAI", "pass"),
     ("Budgets on 1.0.2", "all 16 budget tests again, on one gateway and on three that share PostgreSQL: 500 parallel requests, streaming, clients that hang up, kills and restarts. Nothing went over", "pass"),
-    ("First-time users on 1.0.2", "three AI agents with a clean container and only this website: Claude Code, an SDK app with a team, and a LiteLLM config each had a first answer in 13 to 22 seconds. What confused them was fixed", "pass"),
+    ("First-time users on 1.0.2", "three AI agents with a clean container and only this website: Claude Code, an SDK app with a team, and an imported config each had a first answer in 13 to 22 seconds. What confused them was fixed", "pass"),
     ("Logging", "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver", "pass"),
     ("Datadog and Slack", "no account was available. Automated tests use stand-ins built from their documentation", "not live tested"),
     ("Claude on Vertex", "the test project had no quota for it", "not live tested"),
@@ -203,8 +203,8 @@ def markdown(r) -> str:
         "## LLM gateway",
         "",
         f"RelayOrb **{r['gateway']['version']}**, tested with real providers on {r['gateway']['date']}, on Linux x64. The automated tests, which use",
-        "stand-ins for the providers, run on Linux, macOS and Windows for every change. The comparison with LiteLLM is at",
-        "[relayorb.com/litellm](https://relayorb.com/litellm), and its source in [`tests/vs-litellm/`](tests/vs-litellm/).",
+        "stand-ins for the providers, run on Linux, macOS and Windows for every change. Speed and budgets are at",
+        "[relayorb.com/testing](https://relayorb.com/testing#measured).",
         "",
         "| Test | What was checked | Result |",
         "|---|---|---|",
@@ -303,47 +303,40 @@ def readme_section(r) -> str:
     )
 
 
-def litellm_section() -> str:
-    """The headline numbers of tests/vs-litellm, from the results the website shows."""
-    r = json.load(open(os.path.join(os.path.dirname(__file__), "../../site/src/data/vs-litellm.json")))
-    ours, theirs = r["relayorb"], r["litellm"]
-    idle = [sum(x["start"]["idle_megabytes"].values()) for x in (ours, theirs)]
+def measured_section() -> str:
+    """The headline numbers, from the results the website shows."""
+    r = json.load(open(os.path.join(os.path.dirname(__file__), "../../site/src/data/measured.json")))
+    ours = r["relayorb"]
+    held = all(b["billed"] <= b["budget"] for g in (r["relayorb"], r["cluster"]) for b in g["budget"].values())
     rows = [
-        ("Time to start", *(f"{x['start']['seconds']} s" for x in (ours, theirs))),
-        ("Memory when idle", f"{idle[0]:.1f} MB", f"{idle[1] / 1000:.1f} GB"),
-        ("Added delay, one client", *(f"{x['speed']['one client']['added_ms']['p50']:.1f} ms" for x in (ours, theirs))),
-        ("Most requests per second", *(f"{x['speed']['most requests']['requests_per_second']:,}" for x in (ours, theirs))),
-        ("Budget, 500 parallel clients", *(spent(x["budget"]["500 clients"]) for x in (ours, theirs))),
-        ("Budget, clients that hang up", *(spent(x["budget"]["50 clients that hang up"]) for x in (ours, theirs))),
+        ("Time to start", f"{ours['start']['seconds']} s"),
+        ("Memory when idle", f"{sum(ours['start']['idle_megabytes'].values()):.1f} MB"),
+        ("Added delay, one client", f"{ours['speed']['one client']['added_ms']['p50']:.1f} ms"),
+        ("Most requests per second", f"{ours['speed']['most requests']['requests_per_second']:,}"),
+        ("Budgets with 500 parallel clients, hang-ups, kills and restarts", "all held" if held else "not all held"),
     ]
     return "\n".join(
         [
-            LITELLM_START,
-            f"Both on the same 4 virtual cores with the same fake provider, LiteLLM {r['litellm_image'].split(':')[-1]} with its recommended settings:",
+            MEASURED_START,
+            "On 4 virtual cores with a fake provider. [All the results](https://relayorb.com/testing#measured).",
             "",
-            "| | RelayOrb | LiteLLM |",
-            "|---|---|---|",
-            *(f"| {name} | {a} | {b} |" for name, a, b in rows),
-            LITELLM_END,
+            "| | |",
+            "|---|---|",
+            *(f"| {name} | {value} |" for name, value in rows),
+            MEASURED_END,
         ]
     )
 
 
-def spent(b) -> str:
-    if b["billed"] <= b["budget"]:
-        return "held"
-    return f"{b['billed'] / b['budget']:.0f} times the budget" if b["over_percent"] >= 100 else f"{b['over_percent']}% over"
-
-
-LITELLM_START = "<!-- litellm:start -->"
-LITELLM_END = "<!-- litellm:end -->"
+MEASURED_START = "<!-- measured:start -->"
+MEASURED_END = "<!-- measured:end -->"
 
 
 def update_readme(path: str, r) -> None:
     text = open(path).read()
-    if LITELLM_START in text:
-        end = text.index(LITELLM_END) + len(LITELLM_END)
-        text = text[: text.index(LITELLM_START)] + litellm_section() + text[end:]
+    if MEASURED_START in text:
+        end = text.index(MEASURED_END) + len(MEASURED_END)
+        text = text[: text.index(MEASURED_START)] + measured_section() + text[end:]
     section = readme_section(r)
     if README_START in text:
         start = text.index(README_START)
