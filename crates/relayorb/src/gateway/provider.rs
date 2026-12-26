@@ -137,7 +137,8 @@ impl Files {
 fn default_output(body: &Value, route: &Route) -> u32 {
     let context = u64::from(route.context_tokens);
     let input = input_bound(body, route).map_or(context / 2, |bound| bound / 3);
-    let left = context.saturating_sub(input).max(4_096);
+    // Never so little that a normal reply is cut off, unless the whole window is small.
+    let left = context.saturating_sub(input).max(4_096.min(context / 4));
     route
         .max_output_tokens
         .min(u32::try_from(left).unwrap_or(u32::MAX))

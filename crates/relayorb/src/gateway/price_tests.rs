@@ -1052,6 +1052,48 @@ fn a_long_prompt_lowers_the_default_output_limit() {
     assert_eq!(limit(15_000, json!(90_000)), 90_000);
 }
 
+#[test]
+fn a_small_context_window_leaves_room_for_the_prompt() {
+    let list = List::parse(&shipped().to_string()).unwrap();
+    for (context, output, words) in [(4096, 3686, 600), (8192, 8192, 3000), (512, 512, 80)] {
+        let route = settings(
+            json!({"provider":"openai","model":"m","base_url":"http://127.0.0.1:9/v1",
+            "context_tokens":context,"max_output_tokens":output,
+            "prices":{"input_micros_per_million":0,"output_micros_per_million":0}}),
+        );
+        let route = list.resolve(&route, prices::today()).unwrap();
+        let body =
+            json!({"model":"x","messages":[{"role":"user","content":"word ".repeat(words)}]});
+        let sent = provider::prepare_for(Api::Chat, body, &route).unwrap();
+        let limit = sent.demand.output_tokens as usize;
+        assert!(limit > 0 && limit + words <= context, "{context}: {limit}");
+    }
+}
+
+#[tokio::test]
+async fn one_large_change_on_a_short_list_does_not_stop_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let mirror = |factor: i64| {
+        published(|list| {
+            let groq = list["providers"]["groq"].clone();
+            list["providers"] = json!({"groq": groq});
+            let models = list["providers"]["groq"]["models"].as_object_mut().unwrap();
+            for (index, model) in models.values_mut().enumerate() {
+                let input = &mut model["prices"]["input_micros_per_million"];
+                let times = if index == 0 { factor } else { factor.min(2) };
+                *input = json!(input.as_i64().unwrap() * times);
+            }
+        })
+    };
+    let server = ListServer::start(mirror(1)).await;
+    let config = config(dir.path(), &server.url, |_| {});
+    prices::refresh(&config, &ledger, true).await.unwrap();
+    server.publish(mirror(4));
+    let refreshed = prices::refresh(&config, &ledger, false).await.unwrap();
+    assert_eq!(refreshed.large.len(), 1, "{:?}", refreshed.large);
+}
+
 /// Every way a model can move, for every kind of route. Only values that a route takes from the
 /// list can wait, a waiting value never stops a refresh or a route, and accepting settles it.
 #[tokio::test]

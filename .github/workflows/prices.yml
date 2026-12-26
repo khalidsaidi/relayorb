@@ -38,26 +38,32 @@ jobs:
       - name: Compare with the official sources
         id: compare
         run: |
+          set -euo pipefail
+          # A fork can use the same branch name, so only this repository's own pull request counts.
+          open="$(gh pr list --head "$BRANCH" --state open --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')"
+          echo "open=$open" >> "$GITHUB_OUTPUT"
+          pending=()
+          if [ -n "$open" ]; then
+            # Its changes from a source that can't be read today stay in the pull request.
+            git fetch --depth 1 origin "$BRANCH"
+            git show FETCH_HEAD:crates/relayorb/src/gateway/prices.json > "$RUNNER_TEMP/pending.json"
+            pending=(--pending "$RUNNER_TEMP/pending.json")
+          fi
           # The script fails when it couldn't read a source. Report that after the pull request.
-          python3 scripts/prices.py update --summary "$RUNNER_TEMP/summary.md" && failed=0 || failed=1
+          python3 scripts/prices.py update --summary "$RUNNER_TEMP/summary.md" "${pending[@]}" \
+            && failed=0 || failed=1
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
           cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update the pull request
         env:
-          FAILED: ${{ steps.compare.outputs.failed }}
+          open: ${{ steps.compare.outputs.open }}
         run: |
           set -euo pipefail
-          # A fork can use the same branch name, so only this repository's own pull request counts.
-          open="$(gh pr list --head "$BRANCH" --state open --json number,isCrossRepository \
-            --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')"
-          if [ -n "$open" ] && [ "$FAILED" != 0 ]; then
-            echo "Left #$open as it was, because it may have changes from a source that couldn't be read today."
-            exit 0
-          fi
           if git diff --quiet; then
             if [ -n "$open" ]; then
-              gh pr close "$open" --delete-branch --comment "The committed list matches the official sources again."
+              gh pr close "$open" --delete-branch --comment "No price changes are left to review."
             fi
             exit 0
           fi

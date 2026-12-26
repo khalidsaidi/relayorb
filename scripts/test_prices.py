@@ -215,6 +215,22 @@ class PriceScript(unittest.TestCase):
         providers = json.loads(self.list.read_text())["providers"]
         self.assertEqual(providers["groq"], self.committed["providers"]["groq"])
 
+    def test_changes_that_wait_for_review_survive_an_unreadable_source(self):
+        waiting = copy.deepcopy(self.committed)
+        waiting["providers"]["groq"]["models"]["c"] = entry(777)
+        waiting["providers"]["openai"]["models"]["b"] = entry(555)
+        pending, summary = self.folder / "pending.json", self.folder / "summary.md"
+        pending.write_text(json.dumps(waiting))
+        del self.found["groq"]
+        self.errors["groq"] = "Changed: the table moved"
+        self.found["openai"][0]["b"] = entry(999)
+        self.assertEqual(self.run_command(prices.update, summary, pending), (1, "changed"))
+        providers = json.loads(self.list.read_text())["providers"]
+        self.assertEqual(providers["groq"], waiting["providers"]["groq"])
+        self.assertEqual(providers["openai"]["models"]["b"], entry(999))
+        self.assertIn("From an earlier run", summary.read_text())
+        self.assertIn("`c`", summary.read_text())
+
     def test_an_announced_price_that_arrived_is_not_a_change(self):
         later = entry(200)["prices"]
         listed = entry(100, changes=[{"from": "2027-01-01", "prices": later}])

@@ -746,21 +746,31 @@ def describe(entry):
     return text
 
 
-def update(summary):
+def update(summary, pending=None):
+    """`pending` is a list that waits for review. Its changes to a provider that can't be read today
+    stay in the new one."""
     today = now().date().isoformat()
     old = json.loads(LIST.read_text()) if LIST.exists() else {"providers": {}}
+    waiting = json.loads(pathlib.Path(pending).read_text())["providers"] if pending else {}
     found, errors = collect(today)
     providers, lines = {}, []
     for provider, source in SOURCES.items():
         before = old["providers"].get(provider)
-        if provider not in found:
+        note = ""
+        if provider in found:
+            models, start = found[provider]
+            entry = {"source": source, "checked": today, "models": models}
+            if start:
+                entry["quickstart"] = start
+        elif provider in waiting:
+            entry = waiting[provider]
+            models = {name: current(of, today) for name, of in entry["models"].items()}
+            start = entry.get("quickstart", [])
+            note = "\nFrom an earlier run, because the source couldn't be read today.\n"
+        else:
             if before:
                 providers[provider] = before
             continue
-        models, start = found[provider]
-        entry = {"source": source, "checked": today, "models": models}
-        if start:
-            entry["quickstart"] = start
         was = before["models"] if before else {}
         changed = []
         for name in sorted(was.keys() | models.keys()):
@@ -773,7 +783,7 @@ def update(summary):
         if before and before.get("quickstart", []) != start:
             changed.append(f"| quickstart | {', '.join(before.get('quickstart', []))} | {', '.join(start)} |")
         if changed or not before:
-            lines += [f"\n### {provider} ([source]({source}))\n", "| Model | Listed | Official |", "| --- | --- | --- |", *changed]
+            lines += [f"\n### {provider} ([source]({source}))\n{note}", "| Model | Listed | Official |", "| --- | --- | --- |", *changed]
             providers[provider] = entry
         else:
             providers[provider] = before
@@ -856,10 +866,12 @@ def stamp(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("update").add_argument("--summary")
+    compare = commands.add_parser("update")
+    compare.add_argument("--summary")
+    compare.add_argument("--pending", help="a list with changes that wait for review")
     commands.add_parser("stamp").add_argument("out")
     args = parser.parse_args()
-    return update(args.summary) if args.command == "update" else stamp(args.out)
+    return update(args.summary, args.pending) if args.command == "update" else stamp(args.out)
 
 
 if __name__ == "__main__":

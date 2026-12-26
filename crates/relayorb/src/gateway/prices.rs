@@ -594,7 +594,8 @@ impl List {
             "the new list drops {missing} of {total} models"
         );
         ensure!(
-            accept || moved * 20 <= total,
+            // A few large changes wait one by one, also on a short list.
+            accept || moved <= 3 || moved * 20 <= total,
             "the new list changes {moved} of {total} prices more than {BIGGEST_MOVE}-fold"
         );
         Ok(moves)
