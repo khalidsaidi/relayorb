@@ -50,13 +50,16 @@ jobs:
             list=crates/relayorb/src/gateway/prices.json
             git fetch origin "$BRANCH"
             # A person's correction in the pull request must not be overwritten.
-            if git log --format=%ae HEAD..FETCH_HEAD | grep -qv '^41898282+github-actions'; then
+            # Amending or rebasing changes only the committer.
+            people="$(git log --format='%ae%n%ce' HEAD..FETCH_HEAD | sed '/^41898282+github-actions/d')"
+            if [ -n "$people" ]; then
               echo "::notice::Left #$open as it was, because a person changed it. Merge or close it."
               echo "Left #$open as it was, because a person changed it." >> "$GITHUB_STEP_SUMMARY"
               echo "edited=true" >> "$GITHUB_OUTPUT"
               echo "failed=0" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            echo "tip=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
             git show "FETCH_HEAD:$list" > "$RUNNER_TEMP/pending.json"
             git show "$(git merge-base HEAD FETCH_HEAD):$list" > "$RUNNER_TEMP/base.json"
             pending=(--pending "$RUNNER_TEMP/pending.json" "$RUNNER_TEMP/base.json")
@@ -71,10 +74,12 @@ jobs:
         if: steps.compare.outputs.edited != 'true'
         env:
           open: ${{ steps.compare.outputs.open }}
+          tip: ${{ steps.compare.outputs.tip }}
         run: |
           set -euo pipefail
           if git diff --quiet; then
-            if [ -n "$open" ]; then
+            # Not if someone changed the pull request since it was checked.
+            if [ -n "$open" ] && [ "$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)" = "$tip" ]; then
               gh pr close "$open" --delete-branch --comment "No price changes are left to review."
             fi
             exit 0
@@ -83,7 +88,12 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch --create "$BRANCH"
           git commit --all --message "Update model prices from the official sources"
-          git push --force origin "$BRANCH"
+          if [ -n "$open" ]; then
+            # Fails if someone changed the pull request since it was checked.
+            git push --force-with-lease="$BRANCH:$tip" origin "$BRANCH"
+          else
+            git push --force origin "$BRANCH"
+          fi
           if [ -n "$open" ]; then
             gh pr edit "$open" --body-file "$RUNNER_TEMP/summary.md"
           else
