@@ -305,16 +305,19 @@ struct Moves {
 
 impl Moves {
     /// Refuses a list that looks broken as a whole.
-    fn check(&self) -> Result<()> {
+    fn check(&self, accept: bool, own_list: bool) -> Result<()> {
         let (total, missing, moved) = (self.total, self.missing, self.moved);
         ensure!(
-            missing * 4 <= total,
+            // A list of your own can be as short as you like.
+            missing * 4 <= total || accept && own_list,
             "the new list drops {missing} of {total} models"
         );
         ensure!(
             // A few large changes wait one by one, also on a short list.
-            moved <= 3 || moved * 20 <= total,
-            "the new list changes {moved} of {total} prices more than {BIGGEST_MOVE}-fold"
+            accept || moved <= 3 || moved * 20 <= total,
+            "the new list changes {moved} of {total} prices more than {BIGGEST_MOVE}-fold, so the \
+             earlier ones stay in use. Run `relayorb gateway prices update --accept` to see them. \
+             The higher price then counts until you accept the new one"
         );
         Ok(())
     }
@@ -959,6 +962,16 @@ async fn fetch(config: &Config, ledger: &Ledger, by: By) -> Result<Refreshed> {
     .await?
 }
 
+#[cfg(test)]
+pub fn adopt_for_test(
+    text: &str,
+    config: &Config,
+    ledger: &Ledger,
+    accept: bool,
+) -> Result<Refreshed> {
+    adopt(text, config, ledger, By::Person { accept })
+}
+
 fn adopt(text: &str, config: &Config, ledger: &Ledger, by: By) -> Result<Refreshed> {
     // Another process can save a list at the same time, such as one that a person accepted.
     for _ in 0..10 {
@@ -998,9 +1011,7 @@ fn merge(text: &str, saved: Option<&str>, config: &Config, by: By) -> Result<(Li
         Vec::new()
     } else {
         let moves = current.far_moves(&new, today());
-        if !accept {
-            moves.check()?;
-        }
+        moves.check(accept, config.price_list_url.is_some())?;
         moves.large
     };
     let new = if behind {

@@ -1181,6 +1181,22 @@ fn fields_that_change_the_price_are_refused() {
 }
 
 #[test]
+fn accepting_changes_does_not_accept_a_truncated_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let short = published(|list| {
+        let providers = list["providers"].as_object_mut().unwrap();
+        providers.remove("openrouter");
+    });
+    let mut config = config(dir.path(), "https://example.com/v1.json", |_| {});
+    assert!(prices::adopt_for_test(&short, &config, &ledger, true).is_ok());
+    config.price_list_url = None;
+    let ledger = Ledger::open(&dir.path().join("other.db")).unwrap();
+    let refused = prices::adopt_for_test(&short, &config, &ledger, true).unwrap_err();
+    assert!(refused.to_string().contains("drops"));
+}
+
+#[test]
 fn openrouter_may_not_pick_a_dearer_host() {
     let list = fixture();
     let route = |prices: Value| {
