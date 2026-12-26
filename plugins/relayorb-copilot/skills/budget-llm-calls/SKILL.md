@@ -11,7 +11,7 @@ each admitted request to the route's provider with the developer's credentials. 
 forwarding, it holds the most the request could cost against the calling app's budget, so
 the budget holds as long as its prices and limits are right. They come from the
 [RelayOrb price list](https://relayorb.com/prices) or from the config. This skill fits
-that gateway to the code in the current repository. Everything here matches RelayOrb 1.0.1, the release `npm install -g @khalidsaidi/relayorb` installs.
+that gateway to the code in the current repository. Everything here matches RelayOrb 1.0.2, the release `npm install -g @khalidsaidi/relayorb` installs.
 
 Paths such as `scripts/size_budget.py` are relative to this skill's directory.
 
@@ -33,7 +33,7 @@ Paths such as `scripts/size_budget.py` are relative to this skill's directory.
 - The repository, with read and write access.
 - From the developer: which services to cover, a budget in US dollars for each, and prices
   for any model the price list doesn't cover. Never guess a price.
-- Tools on the machine: `relayorb` 1.0.1 (`relayorb --version`), `python3`, `sh` and `curl`.
+- Tools on the machine: `relayorb` 1.0.2 (`relayorb --version`), `python3`, `sh` and `curl`.
   On Windows, run the scripts in Git Bash or WSL. If one is missing, name it and stop.
 
 ## Procedure

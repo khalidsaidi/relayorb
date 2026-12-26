@@ -23,6 +23,8 @@ pub struct Entry {
     pub content_type: HeaderValue,
     pub body: Bytes,
     pub route: String,
+    /// The settings that the model didn't take.
+    pub left_out: Option<String>,
     expires: Instant,
 }
 
@@ -60,6 +62,7 @@ impl Cache {
         key: Key,
         ttl: Duration,
         route: &str,
+        left_out: Option<String>,
         content_type: HeaderValue,
         body: Bytes,
     ) {
@@ -74,6 +77,7 @@ impl Cache {
             content_type,
             body,
             route: route.to_owned(),
+            left_out,
             expires: now + ttl,
         };
         entries.bytes += added;
@@ -128,7 +132,7 @@ mod tests {
         let cache = Cache::default();
         let kind = HeaderValue::from_static("text/plain");
         let put = |id: u8, ttl, size| {
-            cache.insert([id; 32], ttl, "r", kind.clone(), vec![0; size].into());
+            cache.insert([id; 32], ttl, "r", None, kind.clone(), vec![0; size].into());
         };
         put(0, Duration::ZERO, 1);
         assert!(cache.get(&[0; 32]).is_none());

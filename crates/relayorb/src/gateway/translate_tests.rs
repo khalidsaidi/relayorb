@@ -658,16 +658,44 @@ async fn sampling_that_openai_refuses_is_left_out() {
     for _ in 0..2 {
         let response = post(&gateway, "chat/completions", &body).await;
         assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()["x-relayorb-left-out"],
+            "temperature, top_p"
+        );
     }
     // Each setting is refused once, at no cost.
-    let refused = "provider_rejected";
+    let refused = "setting_refused";
     assert_eq!(
         gateway.outcomes(),
         [refused, refused, "completed", "completed"]
     );
     body["model"] = json!("old");
-    post(&gateway, "chat/completions", &body).await;
+    let response = post(&gateway, "chat/completions", &body).await;
     assert_eq!(last_body(&gateway)["temperature"], 0.2);
+    assert!(!response.headers().contains_key("x-relayorb-left-out"));
+}
+
+#[tokio::test]
+async fn answers_name_the_settings_that_claude_does_not_have() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":1000,"cache_ttl_seconds":60}),
+        &[("claude", "anthropic", "claude", json!({}))],
+    )
+    .await;
+    for stream in [false, true] {
+        let body = json!({"model":"claude","max_completion_tokens":50,"temperature":0.2,"seed":7,
+            "stream":stream,"messages":[{"role":"user","content":"hi"}]});
+        // The second answer comes from memory.
+        for cached in [false, true] {
+            let response = post(&gateway, "chat/completions", &body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let headers = response.headers().clone();
+            assert_eq!(headers.contains_key("x-relayorb-cache"), cached);
+            assert_eq!(headers["x-relayorb-left-out"], "temperature, seed");
+            response.bytes().await.unwrap();
+        }
+    }
+    assert!(last_body(&gateway)["temperature"].is_null());
 }
 
 #[tokio::test]

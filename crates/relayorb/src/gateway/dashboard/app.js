@@ -382,6 +382,7 @@ const OUTCOMES = {
   unsupported_request: ["Refused, not supported", "bad", "The model can't do what the request asked for. The answer to the client says what."],
   invalid_json: ["Refused, not JSON", "bad", "The request's body wasn't valid JSON."],
   missing_model: ["Refused, no model", "bad", "The request didn't name a model."],
+  setting_refused: ["Setting refused", "", "The model doesn't take temperature or top_p, so RelayOrb sent the request again without it. This attempt cost nothing."],
   provider_rejected: ["Provider refused", "bad", "The provider refused the request and charged nothing."],
   provider_error: ["Provider failed", "bad", "The provider answered with an error after it had started. The cost is what it reported."],
   upstream_error: ["Provider unreachable", "bad", "No connection to the provider. Nothing was charged."],

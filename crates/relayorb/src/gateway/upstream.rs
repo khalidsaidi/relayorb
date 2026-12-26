@@ -139,11 +139,13 @@ pub struct CacheSlot {
     pub key: cache::Key,
     pub ttl: Duration,
     pub route: String,
+    pub left_out: Option<String>,
 }
 
 impl CacheSlot {
-    pub fn for_route(mut self, route: &str) -> Self {
+    pub fn for_route(mut self, route: &str, left_out: Option<String>) -> Self {
         route.clone_into(&mut self.route);
+        self.left_out = left_out;
         self
     }
 }
@@ -703,6 +705,10 @@ pub async fn attempt(
     if let Some(json) = json.as_ref().filter(|_| status.is_success()) {
         charge.observed.answered(|answer| answer.read(json));
     }
+    let unwanted = json
+        .as_ref()
+        .filter(|_| status == StatusCode::BAD_REQUEST && api == Api::Chat && translation.is_none())
+        .and_then(|reply| translate::unwanted_sampling(reply, &charge.route));
     let settlement = if status.is_success() {
         let mut estimate = Estimate::hidden(&charge.route, started, prepared.demand);
         estimate.output_tokens = estimate.output_tokens.max(bytes.len() as u64);
@@ -717,7 +723,10 @@ pub async fn attempt(
         || status.as_u16() == 529
     {
         // The provider refused the request before running the model.
-        charge.not_charged("provider_rejected")
+        charge.not_charged(match unwanted {
+            Some(_) => "setting_refused",
+            None => "provider_rejected",
+        })
     } else if json.is_some() && status != StatusCode::GATEWAY_TIMEOUT {
         // The provider's own error reply, with no usage to bill.
         charge.not_charged("provider_error")
@@ -772,6 +781,7 @@ pub async fn attempt(
                 slot.key,
                 slot.ttl,
                 &slot.route,
+                slot.left_out,
                 content_type.clone(),
                 body.clone(),
             );
@@ -787,10 +797,6 @@ pub async fn attempt(
         && translation.is_none()
         && translate::is_openai(&charge.route)
         && message.is_some_and(translate::tools_conflict);
-    let unwanted = json
-        .as_ref()
-        .filter(|_| status == StatusCode::BAD_REQUEST && api == Api::Chat && translation.is_none())
-        .and_then(|reply| translate::unwanted_sampling(reply, &charge.route));
     // Keep a provider's error as it is when it has the shape clients expect.
     let mut output = match json {
         Some(value) if api == Api::Messages && translation.is_some() => {
@@ -959,6 +965,7 @@ fn stream(
                             slot.key,
                             slot.ttl,
                             &slot.route,
+                            slot.left_out,
                             HeaderValue::from_static("text/event-stream"),
                             transcript.into(),
                         );
