@@ -150,6 +150,17 @@ class PriceScript(unittest.TestCase):
         self.assertEqual(rates("n", "global"), [("2026-12-26", 5, 9), ("2027-01-01", 3, 9)])
         self.assertEqual(rates("m", "global", "2027-01-01"), [])
 
+    def test_a_model_whose_promotion_just_ended_stays_until_its_source_catches_up(self):
+        for days, stays in [(3, True), (40, False)]:
+            began = (prices.now().date() - prices.datetime.timedelta(days=days)).isoformat()
+            promoted = entry(300, changes=[{"from": began, "prices": entry(500)["prices"]}])
+            self.committed["providers"]["groq"]["models"]["p"] = promoted
+            self.list.write_text(json.dumps(self.committed))
+            _, output = self.run_command(prices.update, None)
+            self.assertEqual(output, "unchanged" if stays else "changed")
+            models = json.loads(self.list.read_text())["providers"]["groq"]["models"]
+            self.assertEqual("p" in models, stays)
+
     def test_openrouter_models_one_price_cannot_describe_are_left_out(self):
         def listed(name, **pricing):
             return {

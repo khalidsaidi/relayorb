@@ -494,15 +494,8 @@ impl List {
         })
     }
 
-    /// The waiting changes that a person was told about and that `new` still has. The gateway
-    /// warns about the models of its routes, and `prices update` names all changes.
-    fn seen(&self, new: &Self, config: &Config) -> BTreeMap<(String, String), String> {
-        let routed: Vec<_> = config
-            .routes
-            .values()
-            .filter(|route| route.uses_list())
-            .filter_map(|route| route.listed_as().ok())
-            .collect();
+    /// The waiting changes that `prices update` has named and that `new` still has.
+    fn seen(&self, new: &Self) -> BTreeMap<(String, String), String> {
         self.waiting()
             .filter(|((provider, id), waiting, _)| {
                 let same = new
@@ -513,8 +506,7 @@ impl List {
                         Some(now) => now.published == waiting.published,
                         None => now.values() == waiting.published,
                     });
-                let named = routed.iter().any(|(at, of)| at == provider && of == id);
-                same && (waiting.shown || named)
+                same && waiting.shown
             })
             .map(|((provider, id), _, change)| ((provider.to_owned(), id.to_owned()), change))
             .collect()
@@ -623,7 +615,7 @@ impl List {
             (price || limits).then(|| {
                 format!(
                     "{}. Until you accept this change, {}. Check {} and run `relayorb \
-                     gateway prices update --accept`",
+                     gateway prices update`",
                     earlier.describe_move(entry, published, day),
                     if price {
                         "the higher price counts"
@@ -937,8 +929,8 @@ enum By {
     Person { accept: bool },
 }
 
-/// The daily refresh of a running gateway.
-pub async fn refresh_daily(config: &Config, ledger: &Ledger) -> Result<Refreshed> {
+/// A refresh by the gateway itself, whose result nobody has to read.
+pub async fn refresh_unattended(config: &Config, ledger: &Ledger) -> Result<Refreshed> {
     fetch(config, ledger, By::Gateway).await
 }
 
@@ -1020,7 +1012,7 @@ fn merge(text: &str, saved: Option<&str>, config: &Config, by: By) -> Result<(Li
     let mut accepted = BTreeMap::new();
     if accept {
         // A change that is new in this list waits like any other.
-        accepted = current.seen(&new, config);
+        accepted = current.seen(&new);
         moves.retain(|moved| !accepted.contains_key(&(moved.provider.clone(), moved.id.clone())));
     }
     let mut new = new.accepting(&accepted).holding(&current, &moves);

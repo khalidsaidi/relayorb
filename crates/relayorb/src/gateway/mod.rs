@@ -332,7 +332,7 @@ async fn serve(
     // wait long for it: the first pass of `keep_prices_current` tries again.
     if Priced::load(&config, &ledger)?.unpriced().next().is_some() && prices::due(&config, &ledger)?
     {
-        let refresh = prices::refresh(&config, &ledger, false);
+        let refresh = prices::refresh_unattended(&config, &ledger);
         match tokio::time::timeout(std::time::Duration::from_secs(3), refresh).await {
             Ok(Ok(_)) => {}
             Ok(Err(err)) => eprintln!("Could not refresh prices: {err:#}"),

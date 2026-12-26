@@ -519,7 +519,7 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         let priced = prices::Priced::load(&config, &ledger).unwrap();
         let route = priced.route("luna").unwrap();
         assert!(
-            route.warning.as_ref().unwrap().contains("--accept"),
+            route.warning.as_ref().unwrap().contains("prices update"),
             "{case}"
         );
         assert!(route.context_tokens >= before.context_tokens, "{case}");
@@ -1217,15 +1217,14 @@ async fn accepting_takes_only_what_a_person_was_told_about() {
     }))
     .await;
     let config = config(dir.path(), &server.url, |_| {});
-    // The gateway names only the change to its own route.
-    prices::refresh_daily(&config, &ledger).await.unwrap();
+    // The gateway may have been started with nobody watching.
+    prices::refresh_unattended(&config, &ledger).await.unwrap();
     let first = prices::refresh(&config, &ledger, true).await.unwrap();
-    assert!(first.accepted.len() == 1 && first.accepted[0].starts_with("openai"));
-    assert!(first.waiting.len() == 1 && first.waiting[0].starts_with("groq"));
-    // The daily refresh doesn't forget that the other one was named now.
-    prices::refresh_daily(&config, &ledger).await.unwrap();
+    assert!(first.accepted.is_empty() && first.waiting.len() == 2);
+    // The daily refresh doesn't forget that both were named now.
+    prices::refresh_unattended(&config, &ledger).await.unwrap();
     let second = prices::refresh(&config, &ledger, true).await.unwrap();
-    assert!(second.accepted.len() == 1 && second.waiting.is_empty());
+    assert!(second.accepted.len() == 2 && second.waiting.is_empty());
 }
 
 #[test]

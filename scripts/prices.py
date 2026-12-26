@@ -771,6 +771,13 @@ def current(entry, today):
     return result
 
 
+def just_changed(entry, today):
+    """Whether an announced price started in the last month. When a promotion ends, its source can
+    take a while to show the next price, and until then the announced one is the best known."""
+    month_ago = (datetime.date.fromisoformat(today) - datetime.timedelta(days=30)).isoformat()
+    return any(month_ago <= change["from"] <= today for change in entry.get("changes", []))
+
+
 def dollars(table, name):
     value = table.get(f"{name}_micros_per_million")
     return "-" if value is None else f"${value / 1_000_000:g}"
@@ -820,7 +827,7 @@ def update(summary, pending=None):
         before = old["providers"].get(provider)
         note = ""
         if provider in found:
-            models, start = found[provider]
+            models, start = dict(found[provider][0]), found[provider][1]
             entry = {"source": source, "checked": today, "models": models}
             if start:
                 entry["quickstart"] = start
@@ -835,7 +842,9 @@ def update(summary, pending=None):
         was = before["models"] if before else {}
         changed = []
         for name in sorted(was.keys() | models.keys()):
-            if name not in models:
+            if name not in models and just_changed(was[name], today):
+                models[name] = was[name]
+            elif name not in models:
                 changed.append(f"| `{name}` | {describe(was[name])} | removed |")
             elif name not in was:
                 changed.append(f"| `{name}` | new | {describe(models[name])} |")

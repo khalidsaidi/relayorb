@@ -61,7 +61,7 @@ pub async fn write(path: &Path, db: &Path, price_updates: bool) -> Result<()> {
     // Without a key this stops here, before any request.
     let config = starting_config(&List::current(&ledger, None)?, price_updates, has_key)?;
     if prices::due(&config, &ledger)? {
-        if let Err(err) = prices::refresh(&config, &ledger, false).await {
+        if let Err(err) = prices::refresh_unattended(&config, &ledger).await {
             eprintln!("Using the last good prices: {err:#}");
         }
     }
