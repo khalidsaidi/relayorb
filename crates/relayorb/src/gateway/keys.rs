@@ -1,7 +1,5 @@
 //! Keys created while the gateway runs. The ledger keeps only their digests.
 
-use std::collections::BTreeSet;
-
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -197,6 +195,38 @@ pub fn compare(granted: &str, limits: &Limits) -> Result<(bool, bool)> {
     Ok((within, granted.iter().any(Option::is_some)))
 }
 
+/// Whether the person or command behind an entry in the audit log was an admin at that time.
+fn was_admin(db: &mut Db, actor: &str, entry: &str) -> Result<bool> {
+    let roles = db.query(
+        "SELECT detail, CASE WHEN id < ?2 THEN 1 ELSE 0 END FROM gateway_audit
+         WHERE target=?1 AND action IN ('user.add','user.change') ORDER BY id",
+        args![actor, entry],
+    )?;
+    let mut role = None;
+    for row in &roles {
+        let detail: Value = serde_json::from_str(&row.get::<String>(0)?)?;
+        if row.get::<i64>(1)? == 1 {
+            role = Some(detail["after"]["role"].clone());
+        } else {
+            // The first change after the entry also says what was there before.
+            role = role.or_else(|| Some(detail["before"]["role"].clone()));
+            break;
+        }
+    }
+    if let Some(role) = role.filter(|role| !role.is_null()) {
+        return Ok(serde_json::from_value::<Role>(role)? == Role::Admin);
+    }
+    let now = db.query(
+        "SELECT settings FROM gateway_groups WHERE kind='user' AND name=?1",
+        args![actor],
+    )?;
+    // Only users have entries here. The admin key and the command line are not among them.
+    now.first().map_or(Ok(true), |row| {
+        let user: User = serde_json::from_str(&row.get::<String>(0)?)?;
+        Ok(user.role == Role::Admin)
+    })
+}
+
 /// Works out from the audit log what admins gave the keys that an earlier version made.
 pub fn fill_grants(db: &mut Db) -> Result<()> {
     let open = db.query(
@@ -206,21 +236,11 @@ pub fn fill_grants(db: &mut Db) -> Result<()> {
     if open.is_empty() {
         return Ok(());
     }
-    let mut members = BTreeSet::new();
-    for row in db.query(
-        "SELECT name, settings FROM gateway_groups WHERE kind='user'",
-        args![],
-    )? {
-        let user: User = serde_json::from_str(&row.get::<String>(1)?)?;
-        if user.role != Role::Admin {
-            members.insert(row.get::<String>(0)?);
-        }
-    }
     for row in open {
         let name: String = row.get(0)?;
         let now: App = serde_json::from_str(&row.get::<String>(1)?)?;
         let changes = db.query(
-            "SELECT actor, detail FROM gateway_audit
+            "SELECT actor, detail, id FROM gateway_audit
              WHERE target=?1 AND action IN ('key.add','key.change') ORDER BY id",
             args![&name],
         )?;
@@ -238,7 +258,7 @@ pub fn fill_grants(db: &mut Db) -> Result<()> {
             }
             let differs = before.map(|limits| limits.budgets())
                 != after.as_ref().map(|limits| limits.budgets());
-            if differs && !members.contains(&change.get::<String>(0)?) {
+            if differs && was_admin(db, &change.get::<String>(0)?, &change.get::<String>(2)?)? {
                 granted = after;
             }
         }

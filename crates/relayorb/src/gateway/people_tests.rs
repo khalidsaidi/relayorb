@@ -791,6 +791,15 @@ async fn a_members_own_budget_only_narrows_what_an_admin_gave() {
     gateway.key("given", given).await;
     let (status, _) = gateway.as_user(&ada, "PATCH", "keys/given", models).await;
     assert_eq!(status, StatusCode::OK);
+    // Whoever was an admin then counts as one, and whoever became one later doesn't.
+    gateway.ok("PUT", "users/bo", json!({"role":"admin"})).await;
+    let bo = gateway.sign_in("bo").await;
+    let made = json!({"name":"bos","settings":{"allowed_routes":["main"],"budget_micros":70}});
+    let (status, _) = gateway.as_user(&bo, "POST", "keys", made).await;
+    assert_eq!(status, StatusCode::CREATED);
+    gateway.ok("PUT", "users/bo", json!({})).await;
+    let promoted = json!({"role":"admin","teams":{"a":"member"}});
+    gateway.ok("PUT", "users/ada", promoted).await;
     let granted = gateway.ledger.write(|db| {
         db.batch("UPDATE gateway_keys SET granted=NULL")?;
         super::keys::fill_grants(db)?;
@@ -800,7 +809,9 @@ async fn a_members_own_budget_only_narrows_what_an_admin_gave() {
             .map(|row| row.get::<String>(0))
             .collect::<anyhow::Result<Vec<_>>>()
     });
-    assert_eq!(granted.unwrap(), ["[50,null,null,null]", "null"]);
+    let granted = granted.unwrap();
+    assert_eq!(granted[..2], ["[70,null,null,null]", "[50,null,null,null]"]);
+    assert_eq!(granted[2], "null");
 }
 
 #[tokio::test]
