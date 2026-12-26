@@ -15,7 +15,6 @@ It also records and replays MCP tool calls.
 - `/` landing page
 - `/docs` and `/docs/<slug>` (source: `content/docs/*.md`), also as `/docs/md/<slug>.md`
 - `/docs/providers/<name>` (source: `src/data/providers.json`, checked against the gateway by its tests)
-- `/litellm` comparison (results: `src/data/vs-litellm.json`, written by `tests/vs-litellm/run.py`)
 - `/prices` and `/prices/v2.json` (source: `crates/relayorb/src/gateway/prices.json`)
 - `/guides` and `/guides/<slug>` (source: `src/lib/guides.ts`)
 - `/mcp` MCP recorder

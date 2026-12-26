@@ -140,7 +140,7 @@ The logs show the dashboard address, the admin key and the first key. Name the p
 
 ## Next
 
-- [Switch from LiteLLM](/docs/switch-from-litellm)
+- [Import an existing setup](/docs/import)
 - [Share it with a team](/docs/teams)
 - [Run several gateways with PostgreSQL](/docs/scale)
 - [Fix a problem](/docs/troubleshooting)

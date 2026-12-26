@@ -25,7 +25,7 @@ These manage a gateway while it runs. They use `relayorb.json` in this folder, o
 | `relayorb gateway audit` | Who changed what |
 | `relayorb gateway prices [update [--accept]]` | What each route costs and where the price is from |
 | `relayorb gateway providers` | The providers by name, and which keys are set |
-| `relayorb gateway import litellm config.yaml` | [Switch from LiteLLM](/docs/switch-from-litellm) |
+| `relayorb gateway import litellm config.yaml` | [Import an existing setup](/docs/import) |
 | `relayorb gateway logging test` | Send a sample to each [logging](/docs/logging) destination |
 | `relayorb gateway reconcile ID --cost-micros AMOUNT` | Correct an estimated cost |
 | `relayorb gateway export-denial [--app NAME]` | Save why a request was refused, without its prompt |

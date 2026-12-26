@@ -39,12 +39,12 @@ OpenAI SDKs use `http://127.0.0.1:8787/v1`, and Anthropic SDKs `http://127.0.0.1
 with a RelayOrb key. Any text model works through both. Sending a request can incur
 provider charges; `GET /v1/models` does not.
 
-## Switch from LiteLLM
+## Import an existing setup
 
 `relayorb gateway import litellm config.yaml --dry-run` shows what would be converted, and
 what can't be. Without `--dry-run` it writes the configuration. `--database "$DATABASE_URL"`
-also brings keys, teams, users, budgets and spending. LiteLLM is only read. See the
-[guide](https://relayorb.com/docs/switch-from-litellm).
+also brings keys, teams, users, budgets and spending. The old setup is only read. See the
+[guide](https://relayorb.com/docs/import).
 
 ## Manage keys and budgets
 

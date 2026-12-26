@@ -12,8 +12,8 @@ import keys from "@/images/keys-light.webp";
 import { modelCount } from "@/lib/prices";
 import { providers } from "@/lib/providers";
 import { softwareApplication, website } from "@/lib/seo";
-import { importCommand, links, tryCommands } from "@/lib/site";
-import { measured } from "@/lib/versus";
+import { links, tryCommands } from "@/lib/site";
+import { measured } from "@/lib/measured";
 import { LlmGateway } from "./gateway-comparison";
 
 export const metadata: Metadata = {
@@ -60,7 +60,7 @@ export default function HomePage() {
         </div>
         <p className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm">
           <Link className={link} href="/docs">Get started</Link>
-          <Link className={link} href="/docs/switch-from-litellm">Switch from LiteLLM</Link>
+          <Link className={link} href="/docs/clients">Connect your tools</Link>
           <TrackedLink href={links.github} eventName="cta_click" eventParams={{ cta: "hero_github", location: "hero" }} className="!text-cyan-200 underline underline-offset-4">
             Source code
           </TrackedLink>
@@ -92,31 +92,13 @@ export default function HomePage() {
         <LlmGateway />
       </Section>
 
-      <Section id="measured" title="Smaller and faster than LiteLLM">
+      <Section id="measured" title="Small and fast">
         <p className="mt-4 mb-8 max-w-2xl text-slate-300">
-          Both ran on the same machine with the same fake provider, LiteLLM with its recommended settings, on{" "}
+          Measured on 4 virtual cores with a fake provider, on{" "}
           {new Date(measured.date).toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" })}.{" "}
-          <Link className={link} href="/litellm">See all the results</Link>, where LiteLLM is better, and how to run it yourself.
+          <Link className={link} href="/testing#measured">All the results</Link>.
         </p>
         <Measures />
-      </Section>
-
-      <Section id="switch" title="Switch from LiteLLM in minutes">
-        <div className="mt-6 grid gap-x-12 gap-y-6 lg:grid-cols-2">
-          <div className="space-y-4 text-slate-300">
-            <p>
-              One command converts your <code>config.yaml</code>, and brings keys, teams, users, budgets and spending from
-              LiteLLM&apos;s database. Your apps keep their keys, their model names and the port.
-            </p>
-            <p>
-              It lists everything that will be different. LiteLLM isn&apos;t touched, so you can run both and go back.{" "}
-              <Link className={link} href="/docs/switch-from-litellm">The guide</Link>.
-            </p>
-          </div>
-          <div className="min-w-0">
-            <CodeBlock title="Convert a LiteLLM setup" code={importCommand} snippetId="litellm_import" />
-          </div>
-        </div>
       </Section>
 
       <Section id="providers" title={`${providers.length} providers, ${modelCount.toLocaleString("en-US")} prices`}>

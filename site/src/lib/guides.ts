@@ -166,7 +166,7 @@ relayorb gateway usage --app codex`,
     h1: "Share one LLM gateway with a team",
     description:
       "Run a self-hosted LLM gateway in Docker, give each teammate a key and a budget, add single sign-on, and watch spending in a dashboard.",
-    keywords: ["self-hosted llm gateway", "llm gateway for teams", "llm proxy docker", "litellm alternative", "virtual keys"],
+    keywords: ["self-hosted llm gateway", "llm gateway for teams", "llm proxy docker", "virtual keys"],
     intro:
       "Instead of handing out provider API keys, run one gateway that holds them. Each person or app gets a RelayOrb key with its own models and budget, which you can revoke at any time.",
     sections: [

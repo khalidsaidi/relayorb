@@ -40,7 +40,7 @@ Most gateways add up costs after each answer. With many requests at once, all of
 
 Reservations are written to disk before a request leaves, so a crash can't lose them. After a restart, requests that were cut off count as a high estimate.
 
-The [published test](/litellm) runs 500 clients at once against one budget, with streams, hang-ups, kills and restarts.
+[Our test](/testing#measured) runs 500 clients at once against one budget, with streams, hang-ups, kills and restarts.
 
 A budget is as good as its prices. RelayOrb takes them from the providers' own pages every day, and refuses models whose price it doesn't know. See [prices](/docs/configuration#prices).
 

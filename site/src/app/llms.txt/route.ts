@@ -10,7 +10,7 @@ export const dynamic = "force-static";
 const pages = docs.map(({ slug, title, description }) => `- [${title}](${siteUrl}${slug ? `/docs/md/${slug}.md` : "/docs.md"}): ${description}`);
 const text = `# RelayOrb
 
-> RelayOrb is a free, open-source, self-hosted LLM gateway. It gives each person, app and team a key with a budget that can't be exceeded, and serves Claude Code, Codex, and the OpenAI and Anthropic SDKs from ${providers.length} providers. It is one program with SQLite, or several sharing PostgreSQL. It can import a LiteLLM Proxy setup. It also records and replays MCP tool calls.
+> RelayOrb is a free, open-source, self-hosted LLM gateway. It gives each person, app and team a key with a budget that can't be exceeded, and serves Claude Code, Codex, and the OpenAI and Anthropic SDKs from ${providers.length} providers. It is one program with SQLite, or several sharing PostgreSQL. It also records and replays MCP tool calls.
 
 ## Start
 
@@ -20,7 +20,6 @@ const text = `# RelayOrb
 - Claude Code under a budget: \`relayorb claude\`. Codex: \`relayorb codex\`.
 - OpenAI SDKs use base URL http://127.0.0.1:8787/v1, and Anthropic SDKs http://127.0.0.1:8787, with a RelayOrb key.
 - A key with a budget: \`relayorb gateway key create NAME --daily-usd 5\`
-- Switch from LiteLLM: \`relayorb gateway import litellm config.yaml --database "$DATABASE_URL"\`
 
 ## Docs
 
@@ -29,7 +28,6 @@ ${pages.join("\n")}
 
 ## Facts
 
-- [RelayOrb vs LiteLLM, measured](${siteUrl}/litellm)
 - [Prices of ${modelCount} models as JSON](${siteUrl}/prices/v2.json), compared with the providers' pages daily
 - [Test results](${siteUrl}/testing), with what isn't tested
 - [Source code](${links.github}), Apache-2.0

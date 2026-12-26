@@ -23,7 +23,7 @@ export const softwareApplication = {
   isAccessibleForFree: true,
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   keywords:
-    "LLM gateway, AI gateway, LiteLLM alternative, OpenAI, Claude, Azure OpenAI, Bedrock, Vertex AI, model routing, LLM budgets, MCP, MCP recording, MCP replay",
+    "LLM gateway, AI gateway, OpenAI, Claude, Azure OpenAI, Bedrock, Vertex AI, model routing, LLM budgets, MCP, MCP recording, MCP replay",
 };
 
 export const website = {

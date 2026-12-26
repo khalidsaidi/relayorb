@@ -15,7 +15,7 @@ npx @khalidsaidi/relayorb codex      # Codex under a budget
 
 ![The RelayOrb dashboard with spending by model and what is left of the budget](https://relayorb.com/dashboard.webp)
 
-[Get started](https://relayorb.com/docs) · [Switch from LiteLLM](https://relayorb.com/docs/switch-from-litellm) · [Providers](https://relayorb.com/docs/providers) · [Model prices](https://relayorb.com/prices) · [Test results](TESTING.md)
+[Get started](https://relayorb.com/docs) · [Providers](https://relayorb.com/docs/providers) · [Model prices](https://relayorb.com/prices) · [Test results](TESTING.md)
 
 ## Why the budgets hold
 
@@ -58,28 +58,19 @@ docker logs relayorb
 
 One gateway needs no database server. Several can share PostgreSQL and the same exact budgets. [Scale](https://relayorb.com/docs/scale)
 
-## Switch from LiteLLM
+## Small and fast
 
-```bash
-npx @khalidsaidi/relayorb gateway import litellm config.yaml --database "$DATABASE_URL"
-```
+<!-- measured:start -->
+On 4 virtual cores with a fake provider. [All the results](https://relayorb.com/testing#measured).
 
-This converts models, load balancing, fallbacks, keys, teams, users, budgets and spending, and lists what will be different. Clients keep their keys, model names and port. LiteLLM is only read, so you can go back. [The guide](https://relayorb.com/docs/switch-from-litellm)
-
-<!-- litellm:start -->
-Both on the same 4 virtual cores with the same fake provider, LiteLLM v1.115.1 with its recommended settings:
-
-| | RelayOrb | LiteLLM |
-|---|---|---|
-| Time to start | 0.7 s | 37.1 s |
-| Memory when idle | 3.6 MB | 4.4 GB |
-| Added delay, one client | 0.8 ms | 19.5 ms |
-| Most requests per second | 19,168 | 135 |
-| Budget, 500 parallel clients | held | 0.3% over |
-| Budget, clients that hang up | held | 30.4% over |
-<!-- litellm:end -->
-
-LiteLLM is the better choice for guardrails, an MCP gateway, video or realtime audio, routing by latency or cost, budgets for your own customers, or a provider that RelayOrb doesn't have. It has also been around longer. [The full comparison](https://relayorb.com/litellm), and [the test](tests/vs-litellm) to run yourself.
+| | |
+|---|---|
+| Time to start | 0.7 s |
+| Memory when idle | 3.6 MB |
+| Added delay, one client | 0.8 ms |
+| Most requests per second | 19,168 |
+| Budgets with 500 parallel clients, hang-ups, kills and restarts | all held |
+<!-- measured:end -->
 
 ## Logging
 

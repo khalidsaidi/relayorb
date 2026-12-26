@@ -1,13 +1,11 @@
 {
   "name": "@khalidsaidi/relayorb",
   "version": "0.0.0-dev",
-  "description": "LLM gateway with budgets that hold, for Claude Code, Codex and your apps. 34 providers, teams, a dashboard, and an import for LiteLLM setups.",
+  "description": "LLM gateway with budgets that hold, for Claude Code, Codex and your apps. 34 providers, teams and a dashboard.",
   "keywords": [
     "llm-gateway",
     "ai-gateway",
     "llm-proxy",
-    "litellm",
-    "litellm-alternative",
     "llm",
     "openai",
     "anthropic",

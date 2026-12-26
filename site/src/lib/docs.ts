@@ -9,7 +9,6 @@ export type Doc = { slug: string; title: string; description: string; body: stri
 const files = [
   "start",
   "clients",
-  "switch-from-litellm",
   "providers",
   "budgets",
   "teams",
@@ -17,6 +16,7 @@ const files = [
   "logging",
   "scale",
   "troubleshooting",
+  "import",
   "commands",
   "mcp",
 ];
