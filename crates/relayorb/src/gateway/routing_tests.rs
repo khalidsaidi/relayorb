@@ -121,6 +121,24 @@ async fn upstream(
             Json(json!({"error":{"message":"bad key"}})),
         )
             .into_response(),
+        "gemini" => {
+            let text = "API key not valid. Please pass a valid API key.";
+            let body = json!([{"error":{"code":400,"message":text}}]);
+            (StatusCode::BAD_REQUEST, Json(body)).into_response()
+        }
+        "xai" => {
+            let body = json!({"code":"invalid-argument","error":"Incorrect API key provided."});
+            (StatusCode::BAD_REQUEST, Json(body)).into_response()
+        }
+        "mistral" => {
+            let body = json!({"detail":"Invalid API Key"});
+            (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+        }
+        "cloudflare" => {
+            let body =
+                json!({"success":false,"errors":[{"code":10000,"message":"Authentication error"}]});
+            (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+        }
         "claude" if body["stream"] == true => {
             let event = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
             let start = event(
@@ -426,6 +444,26 @@ async fn compatible_servers_work_without_a_key_or_price() {
     assert!(!headers.contains_key("authorization"));
     assert_eq!(body["max_tokens"], 100);
     assert!(body["service_tier"].is_null() && body["max_completion_tokens"].is_null());
+}
+
+#[tokio::test]
+async fn a_wrong_key_is_a_401_with_the_providers_own_words() {
+    let names = ["cloudflare", "gemini", "mistral", "xai"];
+    let routes = names.map(|name| (name, name, name, json!({"retries":2})));
+    let gateway = Harness::start(json!({"requests_per_minute":10}), &routes).await;
+    for (name, words) in names.into_iter().zip([
+        "Authentication error",
+        "API key not valid. Please pass a valid API key.",
+        "Invalid API Key",
+        "Incorrect API key provided.",
+    ]) {
+        let response = gateway.chat(name).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["message"], words);
+    }
+    assert_eq!(gateway.servers(), names);
+    assert_eq!(gateway.ledger.totals("app").unwrap().spent_micros, 0);
 }
 
 #[tokio::test]
@@ -1123,7 +1161,8 @@ fn config_rejects_unsafe_or_dangling_routes() {
             "{url}"
         );
     }
-    assert!(config(|c| c["routes"]["one"]["key_env"] = Value::Null).is_err());
+    // OpenAI's own API then gets OPENAI_API_KEY.
+    assert!(config(|c| c["routes"]["one"]["key_env"] = Value::Null).is_ok());
     for fallbacks in [json!(["one"]), json!(["missing"]), json!(["two", "two"])] {
         assert!(config(|c| c["routes"]["one"]["fallbacks"] = fallbacks).is_err());
     }

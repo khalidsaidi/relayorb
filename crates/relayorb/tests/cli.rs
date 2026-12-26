@@ -286,3 +286,25 @@ fn check_answers_server_requests_from_the_recording() {
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(text.contains("PASS  tools/call ask"), "{text}");
 }
+
+/// Every name that a route can have, and which keys are there without showing them.
+#[test]
+fn gateway_providers_shows_which_keys_are_set() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_relayorb"));
+    command.env_clear().env("MISTRAL_API_KEY", "sk-secret");
+    let out = run(command.args(["gateway", "providers"]));
+    assert!(out.status.success());
+    let text = stdout(&out);
+    let line = |name: &str| {
+        let found = text
+            .lines()
+            .find(|line| line.split(' ').next() == Some(name));
+        found
+            .unwrap_or_else(|| panic!("no {name} in {text}"))
+            .trim_end()
+    };
+    assert!(line("mistral").contains("MISTRAL_API_KEY") && line("mistral").ends_with(" set"));
+    assert!(line("openai").contains("OPENAI_API_KEY") && line("openai").ends_with('-'));
+    assert!(!text.contains("sk-secret"));
+    line("ollama");
+}

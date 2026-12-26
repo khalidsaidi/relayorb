@@ -42,11 +42,15 @@ pub struct Credentials {
 impl Credentials {
     pub fn load(config: &Config, client: &reqwest::Client) -> Result<Self> {
         let mut keys = BTreeMap::new();
-        for route in config.routes.values() {
-            if let Some(name) = &route.key_env {
-                let mut key = HeaderValue::from_str(&config::secret(name)?)?;
+        for (alias, route) in &config.routes {
+            if let Some(name) = route.key_variable() {
+                let secret = config::secret(name).with_context(|| {
+                    let provider = route.provider.name();
+                    format!("route {alias} has no {provider} key")
+                })?;
+                let mut key = HeaderValue::from_str(&secret)?;
                 key.set_sensitive(true);
-                keys.insert(name.clone(), key);
+                keys.insert(name.to_owned(), key);
             }
         }
         let uses = |provider| {
@@ -83,8 +87,7 @@ impl Credentials {
         headers: &mut HeaderMap,
     ) -> Result<()> {
         let key = route
-            .key_env
-            .as_ref()
+            .key_variable()
             .map(|name| self.keys.get(name).context("the route's key isn't loaded"))
             .transpose()?;
         let bearer = |key: &HeaderValue| {
@@ -93,7 +96,7 @@ impl Credentials {
             anyhow::Ok(value)
         };
         match (route.provider, key) {
-            (Provider::Openai | Provider::Bedrock, Some(key)) => {
+            (Provider::Openai | Provider::Bedrock | Provider::Named(_), Some(key)) => {
                 headers.insert(header::AUTHORIZATION, bearer(key)?);
             }
             (Provider::Anthropic, Some(key)) => {
@@ -120,7 +123,7 @@ impl Credentials {
                     headers.insert(header::AUTHORIZATION, google.authorization().await?);
                 }
             }
-            (Provider::Openai | Provider::Anthropic | Provider::Azure, None) => {}
+            (_, None) => {}
         }
         Ok(())
     }
@@ -245,7 +248,7 @@ impl Charge {
         let field = match self.route.provider {
             Provider::Anthropic => "request-id",
             Provider::Bedrock => "x-amzn-requestid",
-            Provider::Openai | Provider::Azure | Provider::Vertex => "x-request-id",
+            _ => "x-request-id",
         };
         let upstream_id = headers
             .get(field)
@@ -562,7 +565,7 @@ pub async fn attempt(
             };
         }
     };
-    let status = response.status();
+    let mut status = response.status();
     if charge.annotate(status, response.headers()).is_err() {
         return internal(api).into();
     }
@@ -616,6 +619,16 @@ pub async fn attempt(
         }
     };
     let json = serde_json::from_slice::<Value>(&bytes).ok();
+    let message = json.as_ref().and_then(provider::error_message);
+    // Gemini and xAI answer a wrong key with 400, which clients read as their own mistake.
+    if status == StatusCode::BAD_REQUEST
+        && charge.route.named().is_some()
+        && message.is_some_and(|text| {
+            text.contains("valid API key") || text.contains("Incorrect API key")
+        })
+    {
+        status = StatusCode::UNAUTHORIZED;
+    }
     let answered = json.as_ref().is_some_and(|value| {
         value["error"].is_null()
             && (value["status"].is_null() || value["status"] == "completed")
@@ -722,17 +735,7 @@ pub async fn attempt(
         value => {
             let message = value
                 .as_ref()
-                .and_then(|value| {
-                    [
-                        "/error/message",
-                        "/0/error/message",
-                        "/message",
-                        "/Message",
-                        "/error",
-                    ]
-                    .iter()
-                    .find_map(|path| value.pointer(path)?.as_str())
-                })
+                .and_then(provider::error_message)
                 .unwrap_or("The model provider returned an error.");
             error(api, status, "provider_error", message)
         }
