@@ -298,7 +298,6 @@ fn provider_alerts(health: &HashMap<Arc<RouteInfo>, Health>, now: i64) -> Vec<Al
                 && now - health.last_ms < 10 * MINUTE_MS
         })
         .map(|(route, health)| {
-            let minutes = (health.last_ms - health.since_ms) / MINUTE_MS;
             let what = match health.error.as_str() {
                 "401" | "403" => "Its key may be wrong or revoked.",
                 "402" => "The account may be out of credit.",
@@ -311,8 +310,7 @@ fn provider_alerts(health: &HashMap<Arc<RouteInfo>, Health>, now: i64) -> Vec<Al
                 "provider_failing",
                 format!("Route {} keeps failing", route.alias),
                 format!(
-                    "The last {} attempts at {} ({}) failed within {minutes} minutes, most recently \
-                     with {}. {what}",
+                    "{} attempts in a row at {} ({}) failed, most recently with {}. {what}",
                     health.failures, route.provider, route.model, health.error
                 ),
             );
