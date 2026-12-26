@@ -70,7 +70,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "See CHANGELOG.md" || true
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "See CHANGELOG.md" --latest=false || true
           gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
 
   docker:
@@ -182,3 +182,20 @@ jobs:
       - name: Publish
         working-directory: npm
         run: npm publish --access public
+
+  # install.sh downloads the latest release, so a release becomes that only once it has every file.
+  latest:
+    needs: [npm, docker]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Mark as the latest release
+        run: |
+          set -euo pipefail
+          released="$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName | select(contains("-") | not)')"
+          if [[ "$TAG" != *-* && "$(printf '%s\n' "$released" "$TAG" | sort -V | tail -n 1)" == "$TAG" ]]; then
+            gh release edit "$TAG" --latest
+          fi

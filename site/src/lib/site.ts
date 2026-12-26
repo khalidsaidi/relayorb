@@ -7,8 +7,8 @@ export const links = {
 
 export const installCommand = "curl -fsSL https://relayorb.com/install.sh | sh";
 export const startCommand = "npx @khalidsaidi/relayorb start";
-export const tryCommands = `npx @khalidsaidi/relayorb start      # finds the provider keys you have
-npx @khalidsaidi/relayorb claude     # Claude Code under a budget`;
+export const tryCommands = `npx @khalidsaidi/relayorb start --background   # finds your provider keys
+npx @khalidsaidi/relayorb claude               # Claude Code under a budget`;
 export const importCommand = String.raw`npx @khalidsaidi/relayorb gateway import litellm \
   config.yaml --database "$DATABASE_URL"`;
 export const dockerCommand = String.raw`docker run -d --name relayorb -p 127.0.0.1:8787:8787 -v relayorb:/data \

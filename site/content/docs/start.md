@@ -68,7 +68,7 @@ supports_standalone_web_search = true
 
 ## Your own app {#sdk}
 
-Change the address and the key. Nothing else in your code has to change. Make a key for it first:
+Change the address and the key. Nothing else in your code has to change. Some models don't take settings such as `temperature`. RelayOrb leaves them out for those, and [names them in a header](/docs/clients#left-out) of the answer. Make a key for it first:
 
 ```sh
 relayorb gateway key create my-app --daily-usd 5

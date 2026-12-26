@@ -44,7 +44,9 @@ Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and C
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.
 
-A field that a provider doesn't have is left out when that is harmless, such as `top_k`, `cache_control`, `seed`, `logit_bias` and the penalties on Claude, or `temperature` and `top_p` on the models that refuse them: Claude 4.7 and later, and OpenAI's reasoning models at some efforts. The answer's `x-relayorb-left-out` header names what was left out. Anything that would change the answer or its price is refused with a message that says what to change.
+## Settings that a model doesn't take {#left-out}
+
+A field that a provider doesn't have is left out when that is harmless, such as `top_k`, `cache_control`, `seed`, `logit_bias` and the penalties on Claude, or `temperature` and `top_p` on the models that refuse them: Claude 4.7 and later, and OpenAI's reasoning models at some efforts. The answer's `x-relayorb-left-out` header names `temperature` and other settings that were left out. When a model turns out to refuse one, the usage list has two requests: `setting_refused`, which cost nothing, and the one that was answered. Anything that would change the answer or its price is refused with a message that says what to change.
 
 ## Images, speech and other media {#media}
 
