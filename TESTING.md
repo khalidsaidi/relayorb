@@ -19,6 +19,8 @@ stand-ins for the providers, run on Linux, macOS and Windows for every change. T
 | Upgrade from v0.5 and v0.6 | opened their configurations and ledgers, and the old versions could open them again | pass |
 | Single sign-on | a real Keycloak server in a browser: a verified user got the right role, team and budget, and leaving the group ended the team, and an unknown domain, an unverified address and a removed user were refused | pass |
 | RelayOrb 1.0.1 | the 16 budget tests, sign-on with Keycloak, and requests to OpenAI, Anthropic and Groq, one of them from Claude Code, again after its fixes | pass |
+| Switching to RelayOrb 1.0.1 | three LiteLLM configs imported by the npm package, each used with the OpenAI and Anthropic SDKs, Claude Code and Codex against the real providers: 30 of 30 | pass |
+| Images, speech, transcription, rerank and batches on 1.0.1 | real requests to OpenAI, Anthropic, Groq and Cohere, with every cost equal to the reported usage at the listed price. Chat batches were still waiting at OpenAI | pass |
 | Logging | real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver | pass |
 | Datadog and Slack | no account was available. Automated tests use stand-ins built from their documentation | not live tested |
 | Claude on Vertex | the test project had no quota for it | not live tested |

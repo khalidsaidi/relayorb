@@ -49,6 +49,16 @@
         "result": "pass"
       },
       {
+        "test": "Switching to RelayOrb 1.0.1",
+        "detail": "three LiteLLM configs imported by the npm package, each used with the OpenAI and Anthropic SDKs, Claude Code and Codex against the real providers: 30 of 30",
+        "result": "pass"
+      },
+      {
+        "test": "Images, speech, transcription, rerank and batches on 1.0.1",
+        "detail": "real requests to OpenAI, Anthropic, Groq and Cohere, with every cost equal to the reported usage at the listed price. Chat batches were still waiting at OpenAI",
+        "result": "pass"
+      },
+      {
         "test": "Logging",
         "detail": "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver",
         "result": "pass"
