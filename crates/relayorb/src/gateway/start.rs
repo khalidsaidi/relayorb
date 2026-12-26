@@ -701,7 +701,8 @@ pub fn left_today(ledger: &Ledger, name: &str) -> Result<String> {
         Some(budget) => format!(
             "{} spent today through RelayOrb, {} of {} left",
             short_usd(round(spent)),
-            short_usd(round((budget - spent - totals.held_micros).max(0))),
+            // Never more than there is.
+            short_usd((budget - spent - totals.held_micros).max(0) / 10_000 * 10_000),
             short_usd(budget)
         ),
         None => format!("{} spent today through RelayOrb", short_usd(round(spent))),

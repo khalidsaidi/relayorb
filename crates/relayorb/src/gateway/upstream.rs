@@ -30,7 +30,8 @@ use super::{
     ledger::{Finish, Grant, Ledger},
     media_requests,
     observe::{self, Listener},
-    provider::{self, Estimate, Step},
+    provider::{self, prompt_too_long, Estimate, Step},
+    translate,
     uploads::Upload,
 };
 
@@ -272,6 +273,8 @@ pub struct Attempt {
     pub response: Response,
     /// Set when the failure is temporary and another attempt could succeed.
     pub retry: Option<Retry>,
+    /// Set when the model takes this request only through the Responses API.
+    pub needs_bridge: bool,
 }
 
 pub struct Retry {
@@ -286,6 +289,7 @@ impl From<Response> for Attempt {
         Self {
             response,
             retry: None,
+            needs_bridge: false,
         }
     }
 }
@@ -310,21 +314,6 @@ fn retryable(status: StatusCode, headers: &HeaderMap) -> Option<Retry> {
         same_route: header("x-should-retry") != Some("false"),
         cool_down: true,
     })
-}
-
-/// Whether another model, with a larger context, could take the request that this one refused.
-fn prompt_too_long(reply: &Value) -> bool {
-    let text = provider::error_message(reply).unwrap_or_default();
-    reply["error"]["code"] == "context_length_exceeded"
-        || [
-            "maximum context length",
-            "prompt is too long",
-            "input is too long",
-            "exceeds the maximum number of tokens",
-            "context window",
-        ]
-        .iter()
-        .any(|phrase| text.contains(phrase))
 }
 
 fn endpoint(state: &Gateway, route: &RouteSettings, api: Api, stream: bool) -> String {
@@ -556,6 +545,9 @@ pub async fn attempt(
 ) -> Attempt {
     let started = charge.started;
     let wire = charge.route.wire();
+    // What the provider speaks, when that isn't the client's format.
+    let translation = prepared.translation.as_ref();
+    let upstream_api = translation.map_or(api, |translation| translation.sent);
     let retry = |same_route| {
         Some(Retry {
             after: None,
@@ -563,7 +555,7 @@ pub async fn attempt(
             cool_down: true,
         })
     };
-    let url = endpoint(state, &charge.route, api, prepared.stream);
+    let url = endpoint(state, &charge.route, upstream_api, prepared.stream);
     let body = prepared.body.clone();
     let sending = send(
         state,
@@ -610,6 +602,7 @@ pub async fn attempt(
             return Attempt {
                 response: error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
                 retry: retry(same_route),
+                needs_bridge: false,
             };
         }
     };
@@ -633,15 +626,7 @@ pub async fn attempt(
                 || value.starts_with("application/vnd.amazon.eventstream")
         });
     if status.is_success() && prepared.stream && streams {
-        return stream(
-            state.clone(),
-            response,
-            charge,
-            prepared.include_usage,
-            api,
-            slot,
-        )
-        .into();
+        return stream(state.clone(), response, charge, prepared, api, slot).into();
     }
     let bytes = match response.bytes().await {
         Ok(bytes) => bytes,
@@ -663,6 +648,7 @@ pub async fn attempt(
                 ),
                 // A successful status means the provider did the work and may have charged for it.
                 retry: retry(true).filter(|_| !status.is_success()),
+                needs_bridge: false,
             };
         }
     };
@@ -703,7 +689,7 @@ pub async fn attempt(
             web_searches: prepared.demand.web_searches.into(),
             ..Usage::default()
         }),
-        (Some(json), _) => provider::reported_usage(wire, api, json),
+        (Some(json), _) => provider::reported_usage(wire, upstream_api, json),
         (None, _) => None,
     };
     if let Some(json) = json.as_ref().filter(|_| status.is_success()) {
@@ -748,10 +734,17 @@ pub async fn attempt(
         .into();
     }
     if status.is_success() {
-        let body = if wire == Wire::Anthropic && api == Api::Chat {
+        let body = if wire == Wire::Anthropic && upstream_api == Api::Chat || translation.is_some()
+        {
             let completion = json
-                .as_ref()
-                .and_then(|value| provider::claude_completion(value, usage).ok());
+                .and_then(|value| match wire {
+                    Wire::Anthropic => provider::claude_completion(&value, usage).ok(),
+                    Wire::Openai => Some(value),
+                })
+                .and_then(|value| match translation {
+                    Some(translation) => translation.whole(&value, usage),
+                    None => Some(value),
+                });
             let Some(completion) = completion else {
                 return error(
                     api,
@@ -781,8 +774,28 @@ pub async fn attempt(
             .insert(header::CONTENT_TYPE, content_type);
         return output.into();
     }
+    let needs_bridge = status == StatusCode::BAD_REQUEST
+        && api == Api::Chat
+        && translation.is_none()
+        && translate::is_openai(&charge.route)
+        && message.is_some_and(translate::tools_conflict);
     // Keep a provider's error as it is when it has the shape clients expect.
     let mut output = match json {
+        Some(value) if api == Api::Messages && translation.is_some() => {
+            let message =
+                provider::error_message(&value).unwrap_or("The model provider returned an error.");
+            let message = match translation {
+                Some(translation) if prompt_too_long(&value) => translation.too_long(message),
+                _ => message.to_owned(),
+            };
+            // Claude Code takes a 413 for Anthropic's limit in bytes, and hides these words. Groq
+            // means tokens per minute.
+            let status = match status {
+                StatusCode::PAYLOAD_TOO_LARGE => StatusCode::BAD_REQUEST,
+                status => status,
+            };
+            error(api, status, "provider_error", &message)
+        }
         Some(value)
             if value["error"].is_object() && (api != Api::Messages || value["type"] == "error") =>
         {
@@ -802,6 +815,7 @@ pub async fn attempt(
     Attempt {
         response: output,
         retry: failed,
+        needs_bridge,
     }
 }
 
@@ -842,16 +856,24 @@ fn stream(
     state: std::sync::Arc<Gateway>,
     response: reqwest::Response,
     charge: Charge,
-    include_usage: bool,
+    prepared: &provider::Request,
     api: Api,
     slot: Option<CacheSlot>,
 ) -> Response {
     // These clients dispatch on the event name.
     let named = matches!(api, Api::Messages | Api::Responses);
+    let include_usage = prepared.include_usage;
+    let translation = prepared.translation.clone();
+    let sent = translation
+        .as_ref()
+        .map_or(api, |translation| translation.sent);
     let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(4);
     tokio::spawn(async move {
         let mut codec =
-            provider::Stream::new(charge.route.wire(), api, include_usage, charge.started);
+            provider::Stream::new(charge.route.wire(), sent, include_usage, charge.started);
+        let mut reply = translation
+            .as_ref()
+            .map(|translation| translate::Reply::new(translation, include_usage));
         let mut events = events(response, charge.route.provider);
         let mut transcript = slot.as_ref().map(|_| String::new());
         let mut listener = Listener::new(charge.observed.clone());
@@ -866,11 +888,18 @@ fn stream(
             let Some(Ok((name, data))) = next else {
                 break;
             };
-            let step = codec.read(data);
+            let mut step = codec.read(data);
+            if let Some(reply) = &mut reply {
+                step = step.map(|step| reply.step(step, codec.usage()));
+            }
+            let name = |data: &str| match &reply {
+                Some(_) => translate::event_name(data),
+                None => name.clone(),
+            };
             let emit = |data: String| {
                 let event = Event::default();
                 if named {
-                    event.event(&name).data(data)
+                    event.event(name(&data)).data(data)
                 } else {
                     event.data(data)
                 }
@@ -880,7 +909,7 @@ fn stream(
             {
                 for data in events {
                     if named {
-                        transcript.push_str(&format!("event: {name}\n"));
+                        transcript.push_str(&format!("event: {}\n", name(data)));
                     }
                     transcript.push_str(&format!("data: {data}\n\n"));
                 }
@@ -936,7 +965,11 @@ fn stream(
                     );
                     let _ = send
                         .send(Ok(Event::default()
-                            .event(if named { name.as_str() } else { "error" })
+                            .event(if named {
+                                name(&event)
+                            } else {
+                                "error".to_owned()
+                            })
                             .data(event)))
                         .await;
                     return;
@@ -945,6 +978,18 @@ fn stream(
             }
         }
         let _ = charge.settle("interrupted", codec.usage(), codec.estimate(&charge.route));
+        if let Some(reply) = &mut reply {
+            // A stream that was built here can still end in a way that clients understand.
+            let event = reply.fail("The model provider's answer was cut off. Try again.", false);
+            let name = match named {
+                true => translate::event_name(&event),
+                false => "error".to_owned(),
+            };
+            let _ = send
+                .send(Ok(Event::default().event(name).data(event)))
+                .await;
+            return;
+        }
         let _ = send
             .send(Err(io::Error::other("upstream stream interrupted")))
             .await;

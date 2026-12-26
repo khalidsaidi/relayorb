@@ -25,7 +25,7 @@ use super::{
     provider,
 };
 
-type Calls = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
+pub type Calls = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
 
 /// Each path is a provider with fixed behavior.
 async fn upstream(
@@ -40,6 +40,9 @@ async fn upstream(
         calls.push((path.clone(), headers, body.clone()));
         calls.iter().filter(|(name, ..)| *name == path).count()
     };
+    if let Some(reply) = super::translate_tests::upstream(&path, &body) {
+        return reply;
+    }
     let overloaded = (
         StatusCode::from_u16(529).unwrap(),
         Json(json!({"type":"error","error":{"type":"overloaded_error","message":"busy"}})),
@@ -166,7 +169,7 @@ async fn upstream(
                 json!({"type":"content_block_delta","index":0,
                 "delta":{"type":"text_delta","text":"hello"}}),
             );
-            let prompt = body["messages"][0]["content"].as_str().unwrap();
+            let prompt = body["messages"][0]["content"].as_str().unwrap_or_default();
             let (first, hang) = match prompt {
                 "hang" => (format!("{start}{}{hello}", open("text")), true),
                 "hang thinking" => (format!("{start}{}", open("thinking")), true),
@@ -199,7 +202,7 @@ async fn upstream(
 pub struct Harness {
     pub url: String,
     upstream_url: String,
-    calls: Calls,
+    pub calls: Calls,
     pub ledger: Ledger,
     pub client: reqwest::Client,
     _dir: tempfile::TempDir,
@@ -207,7 +210,7 @@ pub struct Harness {
 
 impl Harness {
     /// Routes map an alias to (provider, upstream server, extra settings).
-    async fn start(app: Value, routes: &[(&str, &str, &str, Value)]) -> Self {
+    pub async fn start(app: Value, routes: &[(&str, &str, &str, Value)]) -> Self {
         Self::start_with(json!({}), app, routes).await
     }
 
@@ -279,7 +282,7 @@ impl Harness {
             .unwrap()
     }
 
-    async fn message(&self, body: Value) -> reqwest::Response {
+    pub async fn message(&self, body: Value) -> reqwest::Response {
         self.client
             .post(format!("{}/v1/messages?beta=true", self.url))
             .header("x-api-key", "app-key")
@@ -318,7 +321,7 @@ impl Harness {
         (response.status(), response.json().await.unwrap())
     }
 
-    fn servers(&self) -> Vec<String> {
+    pub fn servers(&self) -> Vec<String> {
         self.calls
             .lock()
             .unwrap()
@@ -327,7 +330,7 @@ impl Harness {
             .collect()
     }
 
-    fn outcomes(&self) -> Vec<String> {
+    pub fn outcomes(&self) -> Vec<String> {
         let mut rows = self.ledger.report(None, 20).unwrap();
         rows.reverse();
         rows.into_iter().map(|row| row.outcome).collect()
@@ -545,10 +548,7 @@ async fn a_wrong_key_is_a_401_with_the_providers_own_words() {
 async fn native_messages_pass_through_and_settle() {
     let gateway = Harness::start(
         json!({"requests_per_minute":20}),
-        &[
-            ("claude", "anthropic", "claude", json!({})),
-            ("other", "openai", "good", json!({})),
-        ],
+        &[("claude", "anthropic", "claude", json!({}))],
     )
     .await;
     let ask = |prompt: &str, stream: bool| {
@@ -591,12 +591,11 @@ async fn native_messages_pass_through_and_settle() {
     assert_eq!(count.json::<Value>().await.unwrap()["input_tokens"], 42);
 
     let before = gateway.servers().len();
-    let mut rejected = vec![ask("hi", false); 4];
-    rejected[0]["model"] = json!("other");
-    rejected[1]["thinking"] = json!({"type":"enabled","budget_tokens":100});
-    rejected[1]["max_tokens"] = json!(101);
-    rejected[2]["speed"] = json!("fast");
-    rejected[3]["tools"] = json!([{"type":"web_search_20260209","name":"web_search"}]);
+    let mut rejected = vec![ask("hi", false); 3];
+    rejected[0]["thinking"] = json!({"type":"enabled","budget_tokens":100});
+    rejected[0]["max_tokens"] = json!(101);
+    rejected[1]["speed"] = json!("fast");
+    rejected[2]["tools"] = json!([{"type":"web_search_20260209","name":"web_search"}]);
     for body in rejected {
         let response = gateway.message(body).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -1085,12 +1084,7 @@ async fn responses_and_embeddings_settle_and_refuse_unpriced_work() {
     let gateway = Harness::start(
         json!({"requests_per_minute":30}),
         &[
-            (
-                "main",
-                "openai",
-                "busy-elsewhere",
-                json!({"fallbacks":["claude"]}),
-            ),
+            ("main", "openai", "busy-elsewhere", json!({})),
             ("claude", "anthropic", "claude", json!({})),
         ],
     )
@@ -1146,7 +1140,7 @@ async fn responses_and_embeddings_settle_and_refuse_unpriced_work() {
         json!({"input":[{"type":"additional_tools","tools":[{"type":"code_interpreter"}]}]}),
         json!({"tools":[{"type":"namespace","tools":[{"type":"mcp"}]}]}),
         json!({"prompt_cache_options":{"ttl":"12h"}}),
-        json!({"model":"claude"}),
+        json!({"model":"claude","previous_response_id":"r"}),
     ] {
         let mut body = json!({"model":"main","input":"hi"});
         merge(&mut body, extra.clone());

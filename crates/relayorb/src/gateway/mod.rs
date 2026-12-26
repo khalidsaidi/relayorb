@@ -26,6 +26,7 @@ mod provider;
 mod providers;
 mod sso;
 pub mod start;
+mod translate;
 mod uploads;
 mod upstream;
 
@@ -688,3 +689,5 @@ mod providers_tests;
 mod routing_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod translate_tests;

@@ -21,6 +21,7 @@ use super::{
     http::{error, internal},
     media::{MediaPrices, MediaUnits},
     provider::{self, Estimate, Request},
+    translate,
     uploads::Upload,
     upstream::{events, Charge},
 };
@@ -88,6 +89,9 @@ const PARTIAL_IMAGE_TOKENS: u64 = 100;
 
 /// Bounds a request by the highest price that its choices allow, and refuses what has no bound.
 pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Result<Request> {
+    if translate::needed(api, route) {
+        return translate::prepare(api, &body, route);
+    }
     if !api.is_media() {
         return provider::prepare_for(api, body, route);
     }
@@ -116,6 +120,7 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
         stream,
         include_usage,
         demand,
+        translation: None,
     })
 }
 
