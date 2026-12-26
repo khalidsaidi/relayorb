@@ -30,7 +30,7 @@ use super::{
     media_requests,
     observe::{self, Observer, Watch},
     prices::{self, Priced},
-    providers,
+    providers, translate,
     uploads::{self, Held, Refusal, Room, Upload, MIB},
     upstream::{self, CacheSlot, Charge},
 };
@@ -51,6 +51,8 @@ pub struct Gateway {
     pub(super) cache: Cache,
     pub(super) observer: Option<Arc<Observer>>,
     pub(super) uploads: Room,
+    /// The models and efforts whose chat completions with tools go through the Responses API.
+    bridged: Mutex<BTreeSet<String>>,
     #[cfg(test)]
     pub endpoints: Option<BTreeMap<&'static str, String>>,
 }
@@ -122,6 +124,7 @@ impl Gateway {
             cache: Cache::default(),
             observer,
             uploads: Room::default(),
+            bridged: Mutex::default(),
             reloading: Mutex::default(),
             file: config,
             #[cfg(test)]
@@ -163,6 +166,7 @@ impl Gateway {
             cooldowns: Cooldowns::default(),
             cache: Cache::default(),
             uploads: Room::default(),
+            bridged: Mutex::default(),
             reloading: Mutex::default(),
             endpoints: None,
         }
@@ -535,12 +539,9 @@ async fn count_tokens(
         .filter_map(|(name, _)| config.routes.get(*name))
         .find(|route| route.provider == Provider::Anthropic);
     let Some(route) = route else {
-        return error(
-            api,
-            StatusCode::NOT_FOUND,
-            "unsupported_request",
-            "Token counting requires a route with the anthropic provider.",
-        );
+        // Other providers have no such endpoint. Claude Code only needs to know roughly.
+        let tokens = translate::count_tokens(&value);
+        return Json(json!({"input_tokens":tokens})).into_response();
     };
     match upstream::count_tokens(&state, route, value, &headers).await {
         Some((status, bytes)) => (
@@ -669,7 +670,17 @@ async fn run_request(
             }
             None => continue,
         };
-        let prepared = media_requests::prepare(api, value.clone(), &files, route)
+        let bridge = (api == Api::Chat)
+            .then(|| translate::bridge_key(&value, route))
+            .flatten();
+        let bridged = || state.bridged.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_bridged = bridge.as_ref().is_some_and(|key| bridged().contains(key));
+        let prepared = if is_bridged {
+            translate::prepare_bridged(value.clone(), route)
+        } else {
+            media_requests::prepare(api, value.clone(), &files, route)
+        };
+        let prepared = prepared
             .map_err(|err| ("unsupported_request", err.to_string()))
             .and_then(|prepared| match route.prices.reserve(prepared.demand) {
                 Ok(reserve) => Ok((prepared, reserve)),
@@ -724,6 +735,12 @@ async fn run_request(
             let slot = cache_slot.clone().map(|slot| slot.for_route(alias));
             let attempted =
                 upstream::attempt(&state, &headers, api, &prepared, &files, charge, slot).await;
+            if let Some(key) = bridge.clone().filter(|_| attempted.needs_bridge) {
+                // The provider refused it before running anything, so the same route starts over.
+                bridged().insert(key);
+                queue.push_front((alias, settings));
+                break;
+            }
             let response = with_route(with_request_id(attempted.response, &id), alias);
             let Some(retry) = attempted.retry else {
                 if response.status().is_success() {

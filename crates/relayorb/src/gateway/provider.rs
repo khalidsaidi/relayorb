@@ -6,6 +6,7 @@ use std::{
 use super::{
     config::{Api, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire},
     media::MediaUnits,
+    translate::{self, Translation},
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
@@ -16,6 +17,8 @@ pub struct Request {
     pub include_usage: bool,
     /// The most this request can use, with input estimated high.
     pub demand: Demand,
+    /// Set when the provider gets another format than the client's.
+    pub translation: Option<Translation>,
 }
 
 const IGNORED_WHEN_EMPTY: [&str; 4] = ["refusal", "annotations", "audio", "function_call"];
@@ -137,7 +140,7 @@ impl Files {
 /// The output limit for a request that sets none. A server can refuse a request whose prompt and
 /// limit together pass the context window, so a long prompt leaves less. Text and code have about
 /// three to four bytes per token.
-fn default_output(body: &Value, route: &Route) -> u32 {
+pub fn default_output(body: &Value, route: &Route) -> u32 {
     let context = u64::from(route.context_tokens);
     let input = input_bound(body, route).map_or(context / 2, |bound| bound / 3);
     // Never so little that a normal reply is cut off, unless the whole window is small.
@@ -421,6 +424,7 @@ fn standard_fields(data: &mut Map<String, Value>, route: &Route, allowed: &[&str
 /// Prepares an OpenAI Responses request. Like native Anthropic requests, fields pass through
 /// unless they would add charges that token prices don't cover.
 fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
+    translate::remove_sealed(&mut body);
     let default_output = default_output(&body, route);
     let data = body.as_object_mut().context("expected a JSON object")?;
     standard_fields(data, route, &RESPONSES_FIELDS)?;
@@ -497,6 +501,7 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
         body,
         stream,
         include_usage: false,
+        translation: None,
     })
 }
 
@@ -524,6 +529,7 @@ fn prepare_search(mut body: Value, route: &Route) -> Result<Request> {
         body,
         stream: false,
         include_usage: false,
+        translation: None,
     })
 }
 
@@ -602,6 +608,7 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
         body,
         stream: false,
         include_usage: false,
+        translation: None,
     })
 }
 
@@ -609,6 +616,7 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
 /// charges that the route's token prices don't cover.
 pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
     target_messages(&mut body, route)?;
+    translate::remove_sealed(&mut body);
     let data = body.as_object_mut().context("expected a JSON object")?;
     standard_fields(data, route, &MESSAGES_FIELDS)?;
     let stream = optional_bool(data.get("stream"), false)?;
@@ -717,6 +725,7 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
         body,
         stream,
         include_usage: false,
+        translation: None,
     })
 }
 
@@ -904,6 +913,7 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         body: wire,
         stream,
         include_usage,
+        translation: None,
     })
 }
 
@@ -1229,7 +1239,7 @@ pub fn reported_usage(wire: Wire, api: Api, response: &Value) -> Option<Usage> {
     }
 }
 
-fn client_usage(usage: Usage) -> Value {
+pub fn client_usage(usage: Usage) -> Value {
     let input = usage.total_input();
     json!({"prompt_tokens":input,"completion_tokens":usage.output,
         "total_tokens":input.saturating_add(usage.output),
@@ -1307,6 +1317,21 @@ pub fn error_message(reply: &Value) -> Option<&str> {
     ]
     .iter()
     .find_map(|path| reply.pointer(path)?.as_str())
+}
+
+/// Whether another model, with a larger context, could take the request that this one refused.
+pub fn prompt_too_long(reply: &Value) -> bool {
+    let text = error_message(reply).unwrap_or_default();
+    reply["error"]["code"] == "context_length_exceeded"
+        || [
+            "maximum context length",
+            "prompt is too long",
+            "input is too long",
+            "exceeds the maximum number of tokens",
+            "context window",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase))
 }
 
 /// What a stream has shown so far, for estimating the cost of one that stops early.

@@ -26,6 +26,7 @@ mod provider;
 mod providers;
 mod sso;
 pub mod start;
+mod translate;
 mod uploads;
 mod upstream;
 
