@@ -345,6 +345,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "rate_limited" => "RelayOrb rejected the request because the app reached its rolling 60-second request limit.",
         "over_budget" => "RelayOrb rejected the request because its required reservation exceeded the app's available budget at admission.",
         "provider_rejected" => "The provider rejected the request. RelayOrb released the reservation.",
+        "setting_refused" => "The model doesn't take temperature or top_p. RelayOrb sent the request again without it, at no extra cost. The answer's x-relayorb-left-out header names the setting.",
         "provider_error" => "The provider returned an error. RelayOrb accounted for the reported usage.",
         "interrupted" => "The stream ended before completion. RelayOrb accounted for the reported usage.",
         "upstream_error" => "RelayOrb could not connect to the provider. Nothing was charged.",

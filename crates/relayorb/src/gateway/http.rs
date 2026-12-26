@@ -715,6 +715,9 @@ async fn run_request(
                 continue;
             }
         };
+        let left_out = (!api.is_media())
+            .then(|| translate::left_out(&value, &prepared.body))
+            .flatten();
         for attempt in 0..=route.retries {
             if let Some(failed) = failure.take_if(|_| client.is_closed()) {
                 return failed;
@@ -766,7 +769,10 @@ async fn run_request(
                     break;
                 }
             }
-            let response = with_route(with_request_id(attempted.response, &id), alias);
+            let mut response = with_route(with_request_id(attempted.response, &id), alias);
+            if let Some(fields) = &left_out {
+                response = with_header(response, "x-relayorb-left-out", fields);
+            }
             let Some(retry) = attempted.retry else {
                 if response.status().is_success() {
                     state.cooldowns.clear(alias);

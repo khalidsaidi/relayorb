@@ -84,6 +84,24 @@ pub fn bridge_key(body: &Value, route: &RouteSettings) -> Option<String> {
 /// The sampling settings that OpenAI's reasoning models may refuse.
 pub const SAMPLING: [&str; 2] = ["temperature", "top_p"];
 
+/// Settings that only steer the choice of words. They are left out for models without them.
+const HARMLESS: [&str; 7] = [
+    "temperature",
+    "top_p",
+    "top_k",
+    "seed",
+    "logit_bias",
+    "presence_penalty",
+    "frequency_penalty",
+];
+
+/// The settings in a client's request that aren't in the one for the provider.
+pub fn left_out(asked: &Value, sent: &Value) -> Option<String> {
+    let missing = |field: &&str| !asked[*field].is_null() && sent[*field].is_null();
+    let fields: Vec<&str> = HARMLESS.into_iter().filter(missing).collect();
+    (!fields.is_empty()).then(|| fields.join(", "))
+}
+
 /// What to remember a refusal of a sampling setting by. Some models take them only with some
 /// efforts.
 pub fn sampling_key(body: &Value, route: &RouteSettings, field: &str) -> String {

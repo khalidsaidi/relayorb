@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.2
+
+### Added
+
+- Answers name the settings that the model doesn't take in an `x-relayorb-left-out` header, such as `temperature, seed`. Before, only the documentation said that they were left out.
+
+### Changed
+
+- When a model refuses `temperature` or `top_p` and RelayOrb sends the request again without it, the usage list and dashboard show `setting_refused` for the first attempt. It used to look like a failure.
+- Renewed prices.
+
 ## v1.0.1
 
 A second review of teams, sign-on and the shared ledger found these. Update gateways that use PostgreSQL, teams or single sign-on.

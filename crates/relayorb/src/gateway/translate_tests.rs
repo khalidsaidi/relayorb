@@ -658,16 +658,37 @@ async fn sampling_that_openai_refuses_is_left_out() {
     for _ in 0..2 {
         let response = post(&gateway, "chat/completions", &body).await;
         assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()["x-relayorb-left-out"],
+            "temperature, top_p"
+        );
     }
     // Each setting is refused once, at no cost.
-    let refused = "provider_rejected";
+    let refused = "setting_refused";
     assert_eq!(
         gateway.outcomes(),
         [refused, refused, "completed", "completed"]
     );
     body["model"] = json!("old");
-    post(&gateway, "chat/completions", &body).await;
+    let response = post(&gateway, "chat/completions", &body).await;
     assert_eq!(last_body(&gateway)["temperature"], 0.2);
+    assert!(!response.headers().contains_key("x-relayorb-left-out"));
+}
+
+#[tokio::test]
+async fn answers_name_the_settings_that_claude_does_not_have() {
+    let gateway = Harness::start(plenty(), &[("claude", "anthropic", "claude", json!({}))]).await;
+    let body = json!({"model":"claude","max_completion_tokens":50,"temperature":0.2,"seed":7,
+        "messages":[{"role":"user","content":"hi"}]});
+    let response = post(&gateway, "chat/completions", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = last_body(&gateway);
+    assert!(sent["seed"].is_null());
+    let expected = match sent["temperature"].is_null() {
+        true => "temperature, seed",
+        false => "seed",
+    };
+    assert_eq!(response.headers()["x-relayorb-left-out"], expected);
 }
 
 #[tokio::test]
