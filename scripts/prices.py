@@ -622,7 +622,7 @@ def groq():
 OPENROUTER_RATES = {
     "prompt", "completion", "input_cache_read", "input_cache_write", "input_cache_write_1h",
     "web_search", "overrides", "internal_reasoning", "image", "image_token", "request",
-    "audio", "input_audio_cache",
+    "audio", "input_audio_cache", "min_prompt_tokens",
 }
 
 
@@ -652,15 +652,21 @@ def openrouter():
         # Leave out batch prices, moving aliases, routers, fees per request and prices that
         # change with the time of day: one listed price can't describe them. Perplexity's models
         # search, and charge for it, without being asked to.
+        def unclear(rates):
+            """Whether these rates have a charge that the list can't show."""
+            text, reply = Decimal(rates["prompt"]), Decimal(rates["completion"])
+            return (
+                text < 0 or reply < 0 or Decimal(rates.get("request") or 0) > 0
+                or Decimal(rates.get("internal_reasoning") or 0) > reply
+                or any(Decimal(rates.get(kind) or 0) > text for kind in ("image", "image_token"))
+                or not OPENROUTER_RATES.issuperset(name for name in rates if rates[name])
+            )
+
         if (
             item["architecture"]["output_modalities"] != ["text"]
             or item["id"].endswith(":batch") or item["id"].startswith(("~", "perplexity/"))
-            or Decimal(table["prompt"]) < 0 or Decimal(table["completion"]) < 0
-            or Decimal(table.get("request") or 0) > 0
-            or Decimal(table.get("internal_reasoning") or 0) > Decimal(table["completion"])
-            or any(Decimal(table.get(kind) or 0) > Decimal(table["prompt"]) for kind in ("image", "image_token"))
-            or not OPENROUTER_RATES.issuperset(name for name in table if table[name])
             or len(tiers) > 1 or any("min_prompt_tokens" not in tier for tier in tiers)
+            or any(unclear({**table, **tier}) for tier in [{}, *tiers])
         ):
             continue
         context = item["context_length"]

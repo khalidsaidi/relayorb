@@ -651,12 +651,18 @@ impl Prices {
                 .any(|((was, was_set), (now, now_set))| {
                     far(was, now) || was_set && now_set && far(now, was)
                 });
+        // Where the higher rates start matters as much as the rates.
+        let thresholds = self.long_context.as_ref().zip(other.long_context.as_ref());
+        let threshold = thresholds.is_some_and(|(was, now)| {
+            let (was, now) = (was.above_input_tokens.into(), now.above_input_tokens.into());
+            far(was, now) || far(now, was)
+        });
         // Without a price, search is off.
         let search = self
             .web_search_micros_per_call
             .zip(other.web_search_micros_per_call)
             .is_some_and(|(was, now)| far(was.into(), now.into()) || far(now.into(), was.into()));
-        tokens || search
+        tokens || threshold || search
     }
 
     fn standard(&self) -> Rates {

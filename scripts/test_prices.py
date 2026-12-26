@@ -140,6 +140,8 @@ class PriceScript(unittest.TestCase):
             listed("a/plain", image="0.000001"), listed("a/pictures", image_token="0.000002"),
             listed("a/thinker", internal_reasoning="0.000003"), listed("a/fee", request="0.01"),
             listed("a/novel", new_rate="0.01"), listed("perplexity/sonar", web_search="0.005"),
+            *(listed(f"a/tier-{name}", overrides=[{"min_prompt_tokens": 201, name: "0.05"}])
+              for name in ("request", "image", "utc_hours", "new_rate")),
             listed("google/gemini-x", input_cache_write="0.0000001", overrides=[
                 {"min_prompt_tokens": 201, "prompt": "0.000003", "completion": "0.000004"},
             ]),

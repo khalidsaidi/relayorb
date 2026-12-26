@@ -906,6 +906,14 @@ fn only_a_rise_makes_a_first_cache_price_a_large_move() {
         "cache_write_micros_per_million":2_500_000}),
     );
     assert!(old.moved_beyond(&typo, 3));
+    let tiered = |above: u32| {
+        prices(json!({"input_micros_per_million":800,
+        "output_micros_per_million":900,"long_context":{"above_input_tokens":above,
+        "input_micros_per_million":1600,"output_micros_per_million":1800}}))
+    };
+    assert!(!tiered(100_000).moved_beyond(&tiered(200_000), 3));
+    assert!(tiered(100_000).moved_beyond(&tiered(100_000_000), 3));
+    assert!(tiered(100_000).moved_beyond(&tiered(100), 3));
 }
 
 #[test]
@@ -1068,4 +1076,83 @@ async fn a_large_move_of_an_unused_model_waits_for_approval() {
     prices::refresh(&grown, &ledger, true).await.unwrap();
     assert_eq!(input(&saved()), right * 100);
     assert!(List::current(&ledger).unwrap().held().is_empty());
+}
+
+/// Every way a model can move, for every kind of route added after it did. Refreshes must go on,
+/// nothing may be charged at a price that wasn't accepted, and accepting must settle it.
+#[tokio::test]
+async fn held_models_never_block_refreshes_or_charge_old_prices() {
+    let list = shipped();
+    let models = list["providers"]["groq"]["models"].as_object().unwrap();
+    let id = models.keys().next().unwrap().clone();
+    let was = models[&id].clone();
+    let base = json!({"provider":"openai","base_url":"https://api.groq.com/openai/v1",
+        "model":id,"key_env":"K"});
+    let own = json!({"input_micros_per_million":5,"output_micros_per_million":5});
+    for (price, limits) in [(true, false), (false, true), (true, true)] {
+        for set in [
+            vec![],
+            vec!["prices"],
+            vec!["context_tokens"],
+            vec!["prices", "context_tokens"],
+        ] {
+            for leaves in [false, true] {
+                let case = format!("price {price}, limits {limits}, set {set:?}, leaves {leaves}");
+                let dir = tempfile::tempdir().unwrap();
+                let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+                let moved = published(|list| {
+                    let model = &mut list["providers"]["groq"]["models"][id.as_str()];
+                    if price {
+                        let input = was["prices"]["input_micros_per_million"].as_i64().unwrap();
+                        model["prices"]["input_micros_per_million"] = json!(input * 5);
+                    }
+                    if limits {
+                        for field in ["context_tokens", "max_output_tokens"] {
+                            model[field] = json!(was[field].as_i64().unwrap() / 5);
+                        }
+                    }
+                });
+                let server = ListServer::start(moved).await;
+                let before = config(dir.path(), &server.url, |_| {});
+                prices::refresh(&before, &ledger, false).await.expect(&case);
+                if leaves {
+                    server.publish(published(|list| {
+                        let models = &mut list["providers"]["groq"]["models"];
+                        models.as_object_mut().unwrap().remove(&id);
+                    }));
+                }
+                let after = config(dir.path(), &server.url, |config| {
+                    let mut route = base.clone();
+                    for field in &set {
+                        route[*field] = if *field == "prices" {
+                            own.clone()
+                        } else {
+                            was[*field].clone()
+                        };
+                    }
+                    config["routes"]["added"] = route;
+                });
+                for _ in 0..2 {
+                    prices::refresh(&after, &ledger, false).await.expect(&case);
+                    let priced = prices::Priced::load(&after, &ledger).unwrap();
+                    assert_eq!(
+                        priced.routes["added"].is_ok(),
+                        set.contains(&"prices"),
+                        "{case}"
+                    );
+                }
+                prices::refresh(&after, &ledger, true).await.expect(&case);
+                let priced = prices::Priced::load(&after, &ledger).unwrap();
+                let works = !leaves || set.contains(&"prices");
+                assert_eq!(priced.routes["added"].is_ok(), works, "{case}");
+                if let Err(reason) = &priced.routes["added"] {
+                    let reason = format!("{reason:#}");
+                    assert!(reason.contains("set prices"), "{case}: {reason}");
+                }
+                assert!(List::current(&ledger).unwrap().held().is_empty(), "{case}");
+                // And the next daily refresh has nothing left to complain about.
+                prices::refresh(&after, &ledger, false).await.expect(&case);
+            }
+        }
+    }
 }

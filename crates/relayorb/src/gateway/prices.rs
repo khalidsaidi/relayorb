@@ -291,7 +291,8 @@ impl List {
     /// The models whose new prices wait for approval.
     pub fn held(&self) -> Vec<String> {
         let models = self.providers.iter().flat_map(|(name, provider)| {
-            let held = provider.models.iter().filter(|(_, model)| model.held);
+            let models = provider.models.iter();
+            let held = models.filter(|(_, model)| model.held && !model.retired);
             held.map(move |(id, _)| format!("{name} {id}"))
         });
         models.collect()
@@ -340,7 +341,12 @@ impl List {
             None
         };
         let model = found.as_ref().map(|(_, _, model)| *model);
-        if let Some((entry, list, _)) = found.as_ref().filter(|(_, _, model)| model.held) {
+        if let Some((entry, list, model)) = found.as_ref().filter(|(_, _, model)| model.held) {
+            ensure!(
+                settings.prices.is_some() || !model.retired,
+                "{entry} left the price list before a large change to it was accepted; set prices \
+                 on the route"
+            );
             ensure!(
                 settings.prices.is_some(),
                 "the published price or limits of {entry} changed more than {BIGGEST_MOVE}-fold. \
@@ -454,11 +460,11 @@ impl List {
                     ensure!(
                         !used.iter().any(|((provider, entry), route)| {
                             // What a route sets by hand doesn't come from the list.
-                            // One that needs a held price is refused already.
-                            let affected = far && route.prices.is_none() && !old.held
+                            let affected = far && route.prices.is_none()
                                 || context && route.context_tokens.is_none()
                                 || output && route.max_output_tokens.is_none();
-                            provider == name && entry == id && affected
+                            // Nothing more changes for a model that is held already.
+                            provider == name && entry == id && affected && !old.held
                         }),
                         "the new list changes the price or limits of {name} model {id} more than \
                          {BIGGEST_MOVE}-fold. Check {} and run `relayorb gateway prices update --accept`",
