@@ -1,5 +1,30 @@
 # Changelog
 
+## v1.0.1
+
+A second review of teams, sign-on and the shared ledger found these. Update gateways that use PostgreSQL, teams or single sign-on.
+
+### Fixed
+
+- PostgreSQL: a request with an unusual character in its model name could stop a gateway from saving anything until it was restarted.
+- PostgreSQL: budgets hold whatever the database's default isolation level is, and a command no longer makes gateways wait while a backup runs.
+- A key that moves to another team or user counts toward the one whose budget was checked. Before, requests in flight could overspend one of them.
+- Requests that wait for the ledger across midnight UTC count toward the day whose budget was checked.
+- Money that was held for a batch file comes back when the client hangs up at that moment.
+- The cost of a running batch can't be corrected before the batch ends, which used to lose the real cost.
+- A change in the dashboard is refused if the role or teams of whoever sent it changed meanwhile.
+- A key's own budget counts only as far as an admin gave it once its team and user have none. Before, a member could go on with a budget they had chosen themselves.
+- Single sign-on: a verified address counts only for itself, all of the provider's addresses need https, people who leave their last group leave its team, and people whom an admin removed stay out.
+- Someone listed in `sso.admins` can't be demoted in the dashboard, because their next sign-in would undo it.
+- A key's limits can be changed after one of its routes has left the config.
+- The audit log records price changes.
+- Saving a user in the dashboard no longer undoes a change that someone else made meanwhile.
+- The session cookie is marked `Secure` behind an HTTPS proxy without single sign-on too.
+
+### Changed
+
+- Datadog and Slack are marked as beta, because they were only tested against stand-ins.
+
 ## v1.0.0
 
 ### Added
@@ -14,7 +39,7 @@
 - Users and teams with roles, and limits for each key, user, team and everything together: dollars a day, week, month or in total, requests and tokens a minute, and parallel requests.
 - Single sign-on with OpenID Connect, one-time sign-in links, and an audit log.
 - PostgreSQL for several gateways that share exact budgets. SQLite stays the default.
-- OpenTelemetry, Prometheus, Langfuse, Datadog, webhooks, and Slack alerts for budgets, failing providers and price changes. Prompts are only sent if you turn that on.
+- OpenTelemetry, Prometheus, Langfuse and webhooks, with alerts for budgets, failing providers and price changes. Datadog and Slack are in beta: they were tested against stand-ins, not the real services. Prompts are only sent if you turn that on.
 - A new dashboard for all of this, on desktop and phone, light and dark.
 - A [published test](https://relayorb.com/litellm) against LiteLLM Proxy that anyone can run.
 

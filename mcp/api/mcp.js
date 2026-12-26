@@ -79,7 +79,7 @@ function replayDenial({ receipt, budget_micros, requests_per_minute }) {
 }
 
 function createServer() {
-  const server = new McpServer({ name: "relayorb", version: "1.0.0" });
+  const server = new McpServer({ name: "relayorb", version: "1.0.1" });
 
   server.registerTool("replay_gateway_denial", {
     title: replayTitle,
@@ -144,7 +144,7 @@ function createServer() {
           apps: { [app_name]: { key_env: "RELAYORB_APP_KEY", allowed_routes: routes, requests_per_minute, budget_micros } },
           routes: selectedRoutes,
         },
-        next_step: "Save config locally, for RelayOrb 1.0.0 or newer, and set the named environment variables in your shell. Prices and context limits come from the RelayOrb price list. Check them with relayorb gateway prices --config relayorb.json, then run relayorb gateway serve --config relayorb.json.",
+        next_step: "Save config locally, for RelayOrb 1.0.1 or newer, and set the named environment variables in your shell. Prices and context limits come from the RelayOrb price list. Check them with relayorb gateway prices --config relayorb.json, then run relayorb gateway serve --config relayorb.json.",
         source: exampleUrl,
       });
     } catch {

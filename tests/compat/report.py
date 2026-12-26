@@ -76,7 +76,7 @@ GATEWAY_TESTS = [
     ("Official OpenAI and Anthropic SDKs", "10 checks on each of three imported LiteLLM configurations, with the clients' old keys", "pass"),
     ("Killed with requests in flight", "the restarted gateway counted all of them against the budget", "pass"),
     ("Upgrade from v0.5 and v0.6", "opened their configurations and ledgers, and the old versions could open them again", "pass"),
-    ("Single sign-on", "a real Keycloak server in a browser: a verified user got the right role, team and budget, and an unknown domain and an unverified address were refused", "pass"),
+    ("Single sign-on", "a real Keycloak server in a browser: a verified user got the right role, team and budget, and leaving the group ended the team, and an unknown domain, an unverified address and a removed user were refused", "pass"),
     ("Logging", "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver", "pass"),
     ("Datadog and Slack", "no account was available. Automated tests use stand-ins built from their documentation", "not live tested"),
     ("Claude on Vertex", "the test project had no quota for it", "not live tested"),

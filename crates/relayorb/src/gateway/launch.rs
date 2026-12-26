@@ -220,10 +220,17 @@ fn own_key(
     if let Some(key) = config::variable(variable) {
         if ledger.authenticate(&config::digest(&key))?.is_some() {
             if let Some(amount) = daily {
-                admin::update_key(config, ledger, &manage::TERMINAL, name, move |mut app| {
-                    app.daily_budget_micros = daily;
-                    Ok(app)
-                })?;
+                admin::update_key(
+                    config,
+                    ledger,
+                    &manage::TERMINAL,
+                    name,
+                    true,
+                    move |mut app| {
+                        app.daily_budget_micros = daily;
+                        Ok(app)
+                    },
+                )?;
                 eprintln!(
                     "The key {name} may now spend {} a day",
                     super::short_usd(amount)

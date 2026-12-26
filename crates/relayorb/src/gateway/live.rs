@@ -312,8 +312,8 @@ pub fn save<T: Addition>(
         "{name} is in the config file, so change it there"
     );
     settings.check(name, file, &List::current(ledger, Some(file))?)?;
-    let (actor, name, file) = (actor.name().to_owned(), name.to_owned(), file.clone());
-    ledger.write(move |db| {
+    let (name, file) = (name.to_owned(), file.clone());
+    ledger.write_as(actor, move |db, actor| {
         let mut managed = Managed::read(db)?;
         let other = if T::KIND == "route" { "pool" } else { "route" };
         ensure!(
@@ -342,14 +342,20 @@ pub fn save<T: Addition>(
         )?;
         let action = if before.is_none() { "add" } else { "change" };
         let detail = serde_json::json!({"before":before,"after":after});
-        record(db, &actor, &format!("{}.{action}", T::KIND), &name, &detail)
+        record(
+            db,
+            actor.name(),
+            &format!("{}.{action}", T::KIND),
+            &name,
+            &detail,
+        )
     })
 }
 
 /// Removes a route or pool that came from the dashboard.
 pub fn remove(ledger: &Ledger, actor: &Actor, kind: &'static str, name: &str) -> Result<()> {
-    let (actor, name) = (actor.name().to_owned(), name.to_owned());
-    ledger.write(move |db| {
+    let name = name.to_owned();
+    ledger.write_as(actor, move |db, actor| {
         let managed = Managed::read(db)?;
         let mut users = BTreeSet::new();
         for (other, route) in &managed.routes {
@@ -377,7 +383,7 @@ pub fn remove(ledger: &Ledger, actor: &Actor, kind: &'static str, name: &str) ->
             args![kind, &name, now_ms()],
         )?;
         let detail = serde_json::json!({"before":before});
-        record(db, &actor, &format!("{kind}.remove"), &name, &detail)
+        record(db, actor.name(), &format!("{kind}.remove"), &name, &detail)
     })
 }
 

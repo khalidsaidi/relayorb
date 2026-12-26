@@ -60,7 +60,7 @@ If other machines connect, add `--listen 0.0.0.0:4000 --allow-remote`.
 | Keys, teams, users, budgets, spending, model access | The same, with the same key values |
 | `max_budget` of the proxy | A limit on everything together |
 | Prices of your own | Prices on the route |
-| Langfuse, Datadog, OpenTelemetry, Prometheus, Slack | [Logging](/docs/logging) |
+| Langfuse, OpenTelemetry, Prometheus, Datadog (beta), Slack (beta) | [Logging](/docs/logging) |
 
 ## What is different {#different}
 

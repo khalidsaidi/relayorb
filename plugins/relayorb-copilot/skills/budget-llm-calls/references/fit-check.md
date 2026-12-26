@@ -1,6 +1,6 @@
 # Fit check
 
-These rules come from the gateway's request handling in RelayOrb 1.0.0
+These rules come from the gateway's request handling in RelayOrb 1.0.1
 (`crates/relayorb/src/gateway/provider.rs`, `http.rs` and `config.rs`). A call site fits
 only if every rule for its endpoint holds. The gateway rejects a request that breaks a
 rule with `400 unsupported_request`, before anything is sent to a provider.

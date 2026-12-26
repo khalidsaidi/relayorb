@@ -58,7 +58,8 @@ Any OpenID Connect provider works, such as Google, Microsoft Entra, Okta, Auth0 
 ```
 
 - Without `allowed_domains`, only people an admin has added can sign in.
-- `"team_groups": { "GROUP_AT_PROVIDER": "research" }` puts people in teams by their groups, and takes them out again. `groups_claim` names the claim if it isn't `groups`.
+- `"team_groups": { "GROUP_AT_PROVIDER": "research" }` puts people in teams by their groups, and takes them out again at their next sign-in, which stops their keys in those teams. Set the provider up to send the groups first: if it sends none, people are in none. `groups_claim` names the claim if it isn't `groups`.
+- Someone whom an admin removed can't sign in again until an admin adds them.
 - The provider must say that the email address is verified. Microsoft Entra doesn't, so set `"trust_unverified_email": true` there, and only for a tenant that you manage.
 
 ## Audit log {#audit}

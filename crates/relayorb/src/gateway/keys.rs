@@ -2,13 +2,14 @@
 
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    config::{digest, App},
+    config::{digest, App, Limits},
     db::{args, Db},
     ledger::Ledger,
-    people::{check_owner, record},
+    people::{check_owner, record, Actor, Role, User},
 };
 use crate::store::now_ms;
 
@@ -58,7 +59,7 @@ impl Ledger {
     /// transaction.
     pub fn create_key(
         &self,
-        actor: &str,
+        actor: &Actor,
         name: &str,
         app: &App,
         expires_ms: Option<i64>,
@@ -70,42 +71,41 @@ impl Ledger {
         );
         let key = generate();
         let digest = digest(&key);
-        let (actor, name, app) = (actor.to_owned(), name.to_owned(), app.clone());
-        self.write(move |db| {
+        let (name, app) = (name.to_owned(), app.clone());
+        self.write_as(actor, move |db, actor| {
             check(db)?;
             check_owner(db, &name, &app)?;
             let added = db.execute(
-                "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms)
-                 VALUES (?1,?2,?3,?4,?5) ON CONFLICT (name) DO NOTHING",
+                "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms, granted)
+                 VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT (name) DO NOTHING",
                 args![
                     &name,
                     &digest,
                     serde_json::to_string(&app)?,
                     now_ms(),
-                    expires_ms
+                    expires_ms,
+                    grant(actor.is_admin().then(|| app.limits()))?
                 ],
             )?;
             // Names stay taken after revocation, so a new key can't inherit old spending.
             ensure!(added == 1, "the key name {name} was already used");
             let detail = serde_json::json!({"after":app,"expires_ms":expires_ms});
-            record(db, &actor, "key.add", &name, &detail)
+            record(db, actor.name(), "key.add", &name, &detail)
         })?;
         Ok(key)
     }
 
-    pub fn key(&self, name: &str) -> Result<Option<KeyRecord>> {
-        Ok(self.keys()?.into_iter().find(|key| key.name == name))
-    }
-
-    /// Changes a key's settings. `change` gets the current ones.
+    /// Changes a key's settings. `change` gets the current ones. An admin who `sets_budget`
+    /// stands by the key's budget, also if it stays the same.
     pub fn update_key(
         &self,
-        actor: &str,
+        actor: &Actor,
         name: &str,
+        sets_budget: bool,
         change: impl FnOnce(&mut Db, App) -> Result<App> + Send + 'static,
     ) -> Result<()> {
-        let (actor, name) = (actor.to_owned(), name.to_owned());
-        self.write(move |db| {
+        let name = name.to_owned();
+        self.write_as(actor, move |db, actor| {
             let before = active(db, &name)?;
             let after = change(db, before.clone())?;
             check_owner(db, &name, &after)?;
@@ -113,42 +113,168 @@ impl Ledger {
                 "UPDATE gateway_keys SET settings=?2 WHERE name=?1",
                 args![&name, serde_json::to_string(&after)?],
             )?;
+            let differs = before.limits().budgets() != after.limits().budgets();
+            if actor.is_admin() && (sets_budget || differs) {
+                db.execute(
+                    "UPDATE gateway_keys SET granted=?2 WHERE name=?1",
+                    args![&name, grant(Some(after.limits()))?],
+                )?;
+            }
             let detail = serde_json::json!({"before":before,"after":after});
-            record(db, &actor, "key.change", &name, &detail)
+            record(db, actor.name(), "key.change", &name, &detail)
         })
     }
 
     /// Replaces a key's secret. Its settings and spending stay.
-    pub fn rotate_key(&self, actor: &str, name: &str) -> Result<String> {
+    pub fn rotate_key(&self, actor: &Actor, name: &str) -> Result<String> {
         let key = generate();
         let digest = digest(&key);
-        let (actor, name) = (actor.to_owned(), name.to_owned());
-        self.write(move |db| {
-            active(db, &name)?;
+        let name = name.to_owned();
+        self.write_as(actor, move |db, actor| {
+            let key = managed(db, actor, &name)?;
+            // Whoever rotates a key gets to use it.
+            ensure!(
+                actor.is_admin() || key.user.as_ref().is_none_or(|user| actor.is(user)),
+                "only an admin or its user can rotate this key; you can revoke it"
+            );
             db.execute(
                 "UPDATE gateway_keys SET digest=?2 WHERE name=?1",
                 args![&name, &digest],
             )?;
-            record(db, &actor, "key.rotate", &name, &serde_json::json!({}))
+            record(
+                db,
+                actor.name(),
+                "key.rotate",
+                &name,
+                &serde_json::json!({}),
+            )
         })?;
         Ok(key)
     }
 
-    pub fn revoke_key(&self, actor: &str, name: &str) -> Result<()> {
-        let (actor, name) = (actor.to_owned(), name.to_owned());
-        self.write(move |db| {
-            active(db, &name)?;
+    pub fn revoke_key(&self, actor: &Actor, name: &str) -> Result<()> {
+        let name = name.to_owned();
+        self.write_as(actor, move |db, actor| {
+            managed(db, actor, &name)?;
             db.execute(
                 "UPDATE gateway_keys SET revoked_ms=?2 WHERE name=?1",
                 args![&name, now_ms()],
             )?;
-            record(db, &actor, "key.revoke", &name, &serde_json::json!({}))
+            record(
+                db,
+                actor.name(),
+                "key.revoke",
+                &name,
+                &serde_json::json!({}),
+            )
         })
     }
 
     pub fn keys(&self) -> Result<Vec<KeyRecord>> {
         self.read(list)
     }
+}
+
+/// The budgets of its own that an admin gave a key, as stored. None if a member made the key.
+pub fn grant(limits: Option<Limits>) -> Result<String> {
+    Ok(serde_json::to_string(
+        &limits.map(|limits| limits.budgets()),
+    )?)
+}
+
+/// Whether a key's budgets are no more than what was granted, and whether that was any budget.
+pub fn compare(granted: &str, limits: &Limits) -> Result<(bool, bool)> {
+    let granted: Option<[Option<i64>; 4]> = serde_json::from_str(granted)?;
+    let Some(granted) = granted else {
+        return Ok((false, false));
+    };
+    let within = granted
+        .iter()
+        .zip(limits.budgets())
+        .all(|(most, now)| most.is_none_or(|most| now.is_some_and(|now| now <= most)));
+    Ok((within, granted.iter().any(Option::is_some)))
+}
+
+/// Whether the person or command behind an entry in the audit log was an admin at that time.
+fn was_admin(db: &mut Db, actor: &str, entry: &str) -> Result<bool> {
+    let roles = db.query(
+        "SELECT detail, CASE WHEN id < ?2 THEN 1 ELSE 0 END FROM gateway_audit
+         WHERE target=?1 AND action IN ('user.add','user.change') ORDER BY id",
+        args![actor, entry],
+    )?;
+    let mut role = None;
+    for row in &roles {
+        let detail: Value = serde_json::from_str(&row.get::<String>(0)?)?;
+        if row.get::<i64>(1)? == 1 {
+            role = Some(detail["after"]["role"].clone());
+        } else {
+            // The first change after the entry also says what was there before.
+            role = role.or_else(|| Some(detail["before"]["role"].clone()));
+            break;
+        }
+    }
+    if let Some(role) = role.filter(|role| !role.is_null()) {
+        return Ok(serde_json::from_value::<Role>(role)? == Role::Admin);
+    }
+    let now = db.query(
+        "SELECT settings FROM gateway_groups WHERE kind='user' AND name=?1",
+        args![actor],
+    )?;
+    // Only users have entries here. The admin key and the command line are not among them.
+    now.first().map_or(Ok(true), |row| {
+        let user: User = serde_json::from_str(&row.get::<String>(0)?)?;
+        Ok(user.role == Role::Admin)
+    })
+}
+
+/// Works out from the audit log what admins gave the keys that an earlier version made.
+pub fn fill_grants(db: &mut Db) -> Result<()> {
+    let open = db.query(
+        "SELECT name, settings FROM gateway_keys WHERE granted IS NULL AND revoked_ms IS NULL",
+        args![],
+    )?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    for row in open {
+        let name: String = row.get(0)?;
+        let now: App = serde_json::from_str(&row.get::<String>(1)?)?;
+        let changes = db.query(
+            "SELECT actor, detail, id FROM gateway_audit
+             WHERE target=?1 AND action IN ('key.add','key.change') ORDER BY id",
+            args![&name],
+        )?;
+        // An imported key has no entry of its own. An operator made it.
+        let mut granted = Some(now.limits());
+        for (place, change) in changes.iter().enumerate() {
+            let detail: Value = serde_json::from_str(&change.get::<String>(1)?)?;
+            let limits = |side: &str| -> Result<Option<Limits>> {
+                let app: Option<App> = serde_json::from_value(detail[side].clone())?;
+                Ok(app.map(|app| app.limits()))
+            };
+            let (before, after) = (limits("before")?, limits("after")?);
+            if place == 0 {
+                granted = before.clone();
+            }
+            let differs = before.map(|limits| limits.budgets())
+                != after.as_ref().map(|limits| limits.budgets());
+            if differs && was_admin(db, &change.get::<String>(0)?, &change.get::<String>(2)?)? {
+                granted = after;
+            }
+        }
+        db.execute(
+            "UPDATE gateway_keys SET granted=?2 WHERE name=?1",
+            args![&name, grant(granted)?],
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuses a key that the actor doesn't manage as if it didn't exist.
+fn managed(db: &mut Db, actor: &Actor, name: &str) -> Result<App> {
+    let key = active(db, name)?;
+    ensure!(actor.manages_key(&key), "no active key is named {name}");
+    Ok(key)
 }
 
 /// The settings of a key that hasn't been revoked.

@@ -32,7 +32,7 @@ export const comparison: [topic: string, relayorb: string, litellm: string][] = 
   ["Prices", "From the providers’ own pages, compared daily, updated without a restart", "Maintained list for its supported models"],
   ["Load balancing and fallbacks", "By weight, with retries and cooldown", "Also by latency, usage and cost"],
   ["Cache", "Exact match, in memory", "Exact and semantic, with Redis, S3 and others"],
-  ["Logging", "OpenTelemetry, Prometheus, Langfuse, Datadog, webhooks, Slack", "Those and many more"],
+  ["Logging", "OpenTelemetry, Prometheus, Langfuse, webhooks; Datadog and Slack in beta", "Those and many more"],
   ["Prompts in the gateway’s database", "Never", "Off by default"],
   ["Single sign-on", "Free", "Free for up to 5 users, then a paid license"],
   ["Audit log", "Free", "Paid license"],

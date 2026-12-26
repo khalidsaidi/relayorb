@@ -14,7 +14,7 @@ the worker." Or: "Record my MCP server and make CI fail when a tool's answer cha
 
 ## Requirements
 
-- The RelayOrb CLI, version 1.0.0: `npm install -g @khalidsaidi/relayorb@1.0.0`. It
+- The RelayOrb CLI, version 1.0.1: `npm install -g @khalidsaidi/relayorb@1.0.1`. It
   bundles a prebuilt binary for macOS, Linux (glibc) and Windows, and needs Node.js 18
   or newer to install. Check with `relayorb --version`.
 - For `budget-llm-calls`: Python 3 (standard library only), a POSIX `sh` and `curl`. On
@@ -32,7 +32,7 @@ the worker." Or: "Record my MCP server and make CI fail when a tool's answer cha
   and a temporary ledger, and
   checks the key, route and request-field rules against it with `curl` on loopback.
 - `skills/budget-llm-calls/assets/relayorb.example.json` is the example config from
-  RelayOrb 1.0.0.
+  RelayOrb 1.0.1.
 
 ## What it never does
 

@@ -214,7 +214,7 @@ docker exec relayorb relayorb gateway user link ana@example.com --url https://ai
         list: [
           "Single sign-on with Google, Microsoft Entra, Okta or any other OpenID Connect provider",
           "Several gateways that share budgets in PostgreSQL",
-          "Alerts in Slack when a budget is nearly used",
+          "Alerts by webhook, or in Slack (beta), when a budget is nearly used",
         ],
       },
     ],

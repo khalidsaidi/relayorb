@@ -40,7 +40,7 @@
       },
       {
         "test": "Single sign-on",
-        "detail": "a real Keycloak server in a browser: a verified user got the right role, team and budget, and an unknown domain and an unverified address were refused",
+        "detail": "a real Keycloak server in a browser: a verified user got the right role, team and budget, and leaving the group ended the team, and an unknown domain, an unverified address and a removed user were refused",
         "result": "pass"
       },
       {

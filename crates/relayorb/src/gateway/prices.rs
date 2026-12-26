@@ -1035,10 +1035,18 @@ fn adopt(text: &str, config: &Config, ledger: &Ledger, by: By) -> Result<Refresh
     for _ in 0..10 {
         let saved = ledger.price_state()?.list;
         let (new, refreshed) = merge(text, saved.as_deref(), config, by)?;
-        if ledger.save_prices(
+        let changed = new.changes_from(&List::newest(saved.as_deref(), Some(config)));
+        let actor = match by {
+            By::Gateway => "automatic update",
+            By::Person { .. } => "command line",
+        };
+        let detail = serde_json::json!({"changed":changed,"accepted":refreshed.accepted});
+        let worth_a_record = changed > 0 || !refreshed.accepted.is_empty();
+        if ledger.replace_prices(
             &serde_json::to_string(&new)?,
             &new.published,
             saved.as_deref(),
+            worth_a_record.then_some((actor, detail)),
         )? {
             return Ok(refreshed);
         }

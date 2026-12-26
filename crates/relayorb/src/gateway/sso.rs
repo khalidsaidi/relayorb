@@ -80,10 +80,7 @@ impl Sso {
         for (field, value) in [("issuer", &self.issuer), ("public_url", &self.public_url)] {
             let url = reqwest::Url::parse(value)
                 .with_context(|| format!("sso.{field} is not a valid URL"))?;
-            ensure!(
-                url.scheme() == "https" || (url.scheme() == "http" && config::is_loopback(&url)),
-                "sso.{field} must use https"
-            );
+            ensure!(is_safe(&url), "sso.{field} must use https");
             ensure!(
                 field == "issuer" || url.path() == "/",
                 "sso.public_url can't have a path; give the gateway a host name of its own"
@@ -100,10 +97,15 @@ impl Sso {
         format!("{}/admin/callback", self.public_url.trim_end_matches('/'))
     }
 
-    fn admits(&self, email: &str) -> bool {
+    /// Whether the config makes this person an admin.
+    pub fn makes_admin(&self, email: &str) -> bool {
         self.admins
             .iter()
             .any(|admin| admin.eq_ignore_ascii_case(email))
+    }
+
+    fn admits(&self, email: &str) -> bool {
+        self.makes_admin(email)
             || email.rsplit_once('@').is_some_and(|(_, domain)| {
                 self.allowed_domains
                     .iter()
@@ -139,11 +141,25 @@ async fn discover(state: &Gateway, sso: &Sso) -> Result<Provider> {
         "sso.issuer is {issuer}, but the provider there calls itself {}. Use that address",
         found.issuer
     );
+    // The ID token is trusted because it comes over TLS, and the secret travels the same way.
+    for address in [&found.authorization_endpoint, &found.token_endpoint]
+        .into_iter()
+        .chain(&found.userinfo_endpoint)
+    {
+        ensure!(
+            reqwest::Url::parse(address).is_ok_and(|url| is_safe(&url)),
+            "the sign-in provider at {issuer} names {address}, which isn't https"
+        );
+    }
     Ok(found)
 }
 
+fn is_safe(url: &reqwest::Url) -> bool {
+    url.scheme() == "https" || (url.scheme() == "http" && config::is_loopback(url))
+}
+
 /// Sends the browser to the provider.
-pub async fn login(State(state): State<Arc<Gateway>>) -> Response {
+pub async fn login(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
     let Some(sso) = &state.file.sso else {
         return back("Single sign-on isn't set up on this gateway.");
     };
@@ -178,7 +194,7 @@ pub async fn login(State(state): State<Arc<Gateway>>) -> Response {
         LOGIN,
         &format!("{state_code}.{nonce}.{verifier}"),
         600,
-        Some(sso),
+        is_secure(&headers, Some(sso)),
     )
 }
 
@@ -201,8 +217,9 @@ pub async fn callback(
     };
     match finish(&state, sso, &headers, answer).await {
         Ok(secret) => {
-            let response = with_session(Redirect::to("/admin").into_response(), &secret, Some(sso));
-            with_cookie(response, LOGIN, "", 0, Some(sso))
+            let secure = is_secure(&headers, Some(sso));
+            let response = with_session(Redirect::to("/admin").into_response(), &secret, secure);
+            with_cookie(response, LOGIN, "", 0, secure)
         }
         Err(err) => {
             eprintln!("relayorb gateway: single sign-on: {err:#}");
@@ -242,11 +259,7 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
     );
     let (ledger, config) = (state.ledger.clone(), state.config());
     let settings = sso.clone();
-    // Some providers leave groups out, which says nothing about them.
-    let groups: Option<BTreeSet<String>> = claims[&sso.groups_claim].as_array().map(|groups| {
-        let names = groups.iter().filter_map(Value::as_str);
-        names.map(str::to_owned).collect()
-    });
+    let groups = groups(sso, &claims);
     tokio::task::spawn_blocking(move || {
         let name = email.clone();
         let mut mapped = BTreeMap::new();
@@ -259,7 +272,7 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
                 );
             }
         }
-        ledger.save_user("single sign-on", &config, &email, move |user| {
+        ledger.sign_in_with_sso(&config, &email, move |user| {
             let mut user = match user {
                 Some(user) => user,
                 None if settings.admits(&name) => User {
@@ -269,11 +282,7 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
                 None => bail!("{name} has no access here yet. Ask an admin to add you."),
             };
             ensure!(!user.disabled, "{name}'s access was turned off.");
-            if settings
-                .admins
-                .iter()
-                .any(|admin| admin.eq_ignore_ascii_case(&name))
-            {
+            if settings.makes_admin(&name) {
                 user.role = Role::Admin;
             }
             if let Some(groups) = groups {
@@ -290,10 +299,40 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
                 }
             }
             Ok(user)
-        })?;
-        ledger.start_session(&email, "single sign-on")
+        })
     })
     .await?
+}
+
+fn too_many_groups(sso: &Sso, claims: &Value) -> bool {
+    !claims["_claim_names"][&sso.groups_claim].is_null()
+        || claims["hasgroups"] == true
+        || claims["hasgroups"] == "true"
+}
+
+/// The groups that the provider says someone is in. Many leave the claim out when there are none.
+/// None if it says that there are too many to list.
+fn groups(sso: &Sso, claims: &Value) -> Option<BTreeSet<String>> {
+    match &claims[&sso.groups_claim] {
+        Value::Array(groups) => Some(
+            groups
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        ),
+        Value::String(group) => Some([group.clone()].into()),
+        _ if too_many_groups(sso, claims) => {
+            if !sso.team_groups.is_empty() {
+                eprintln!(
+                    "relayorb gateway: single sign-on: the provider says someone is in too many \
+                     groups to list, so their teams stay as they are"
+                );
+            }
+            None
+        }
+        _ => Some(BTreeSet::new()),
+    }
 }
 
 /// Trades the code for an ID token and checks that it's meant for this sign-in.
@@ -382,13 +421,27 @@ async fn claims(
             let answer = state.client.get(url).bearer_auth(token).send().await;
             let more: Value = match answer.and_then(reqwest::Response::error_for_status) {
                 Ok(answer) => answer.json().await?,
+                Err(_) if wants_groups && !too_many_groups(sso, &claims) => {
+                    bail!("The sign-in provider didn't say which groups you are in. Try again.")
+                }
                 Err(_) => return Ok(claims),
             };
             ensure!(
                 more["sub"] == claims["sub"],
                 "The sign-in provider answered for someone else."
             );
-            for field in ["email", "email_verified", sso.groups_claim.as_str()] {
+            // Whether an address is verified counts only for that same address.
+            let (sent, known) = (claims["email"].as_str(), more["email"].as_str());
+            let same = sent
+                .zip(known)
+                .is_some_and(|(sent, known)| sent.eq_ignore_ascii_case(known));
+            if claims["email"].is_null() {
+                claims["email"] = more["email"].clone();
+                claims["email_verified"] = more["email_verified"].clone();
+            } else if same && claims["email_verified"].is_null() {
+                claims["email_verified"] = more["email_verified"].clone();
+            }
+            for field in [sso.groups_claim.as_str(), "_claim_names", "hasgroups"] {
                 if claims[field].is_null() {
                     claims[field] = more[field].clone();
                 }
@@ -424,13 +477,9 @@ fn with_cookie(
     name: &str,
     value: &str,
     seconds: u32,
-    sso: Option<&Sso>,
+    secure: bool,
 ) -> Response {
-    let secure = if sso.is_some_and(|sso| sso.public_url.starts_with("https:")) {
-        "; Secure"
-    } else {
-        ""
-    };
+    let secure = if secure { "; Secure" } else { "" };
     let cookie =
         format!("{name}={value}; Path=/admin; HttpOnly; SameSite=Lax; Max-Age={seconds}{secure}");
     if let Ok(cookie) = HeaderValue::from_str(&cookie) {
@@ -439,12 +488,22 @@ fn with_cookie(
     response
 }
 
-pub fn with_session(response: Response, secret: &str, sso: Option<&Sso>) -> Response {
-    with_cookie(response, SESSION, secret, 12 * 3600, sso)
+/// Whether the browser came over https, as the config or the proxy in front says.
+pub fn is_secure(headers: &HeaderMap, sso: Option<&Sso>) -> bool {
+    sso.is_some_and(|sso| sso.public_url.starts_with("https:"))
+        || headers
+            .get("x-forwarded-proto")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .is_some_and(|first| first.trim().eq_ignore_ascii_case("https"))
+}
+
+pub fn with_session(response: Response, secret: &str, secure: bool) -> Response {
+    with_cookie(response, SESSION, secret, 12 * 3600, secure)
 }
 
 pub fn without_session(response: Response) -> Response {
-    with_cookie(response, SESSION, "", 0, None)
+    with_cookie(response, SESSION, "", 0, false)
 }
 
 /// Checks the provider's address before anyone tries to sign in.

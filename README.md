@@ -83,7 +83,7 @@ LiteLLM is the better choice for guardrails, an MCP gateway, video or realtime a
 
 ## Logging
 
-Usage and costs go to OpenTelemetry, Prometheus, Langfuse, Datadog, webhooks and Slack. Prompts and answers are never logged unless you turn that on, and never written to RelayOrb's own database. [Logging](https://relayorb.com/docs/logging)
+Usage and costs go to OpenTelemetry, Prometheus, Langfuse and webhooks, and in beta to Datadog and Slack. Prompts and answers are never logged unless you turn that on, and never written to RelayOrb's own database. [Logging](https://relayorb.com/docs/logging)
 
 ## MCP recording
 

@@ -115,19 +115,26 @@ pub fn create_key(
         !config.apps.contains_key(name),
         "the config already has an app named {name}"
     );
-    check_key(config, name, app)?;
+    check_key(config, name, None, app)?;
     let (checked, owner) = (app.clone(), actor.clone());
-    ledger.create_key(actor.name(), name, app, expires_ms, move |db| {
+    ledger.create_key(actor, name, app, expires_ms, move |db| {
         people::check_grant(db, &owner, None, &checked)
     })
 }
 
-fn check_key(config: &Config, name: &str, app: &App) -> Result<()> {
+/// Checks a key. Routes that it had before may have left the config since.
+fn check_key(config: &Config, name: &str, before: Option<&App>, app: &App) -> Result<()> {
     ensure!(
         app.key_env.is_none(),
         "key_env applies only to apps in the config"
     );
-    config.validate_app(name, app)
+    let known = before.map_or(&[][..], |before| &before.allowed_routes);
+    people::check_routes(&app.allowed_routes, known, config)?;
+    let mut rest = app.clone();
+    if !rest.allowed_routes.is_empty() {
+        rest.allowed_routes = vec!["*".to_owned()];
+    }
+    config.validate_app(name, &rest)
 }
 
 pub fn update_key(
@@ -135,19 +142,15 @@ pub fn update_key(
     ledger: &Ledger,
     actor: &Actor,
     name: &str,
+    sets_budget: bool,
     change: impl FnOnce(App) -> Result<App> + Send + 'static,
 ) -> Result<()> {
-    let (config, actor_name, actor, key) = (
-        config.clone(),
-        actor.name().to_owned(),
-        actor.clone(),
-        name.to_owned(),
-    );
-    ledger.update_key(&actor_name, name, move |db, before| {
-        ensure!(actor.manages_key(&before), "no active key is named {key}");
+    let (config, owner, key) = (config.clone(), actor.clone(), name.to_owned());
+    ledger.update_key(actor, name, sets_budget, move |db, before| {
+        ensure!(owner.manages_key(&before), "no active key is named {key}");
         let after = change(before.clone())?;
-        check_key(&config, &key, &after)?;
-        people::check_grant(db, &actor, Some(&before), &after)?;
+        check_key(&config, &key, Some(&before), &after)?;
+        people::check_grant(db, &owner, Some(&before), &after)?;
         Ok(after)
     })
 }
@@ -327,24 +330,18 @@ struct Link {
 }
 
 /// Signs in with a link that an admin made.
-async fn sign_in(State(state): State<Arc<Gateway>>, body: Bytes) -> Response {
+async fn sign_in(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
     let Link { link } = match parse(&body) {
         Ok(link) => link,
         Err(refused) => return *refused,
     };
     let ledger = state.ledger.clone();
-    let session = database(move || {
-        ledger
-            .use_link(&link)?
-            .map(|user| ledger.start_session(&user, "link"))
-            .transpose()
-    })
-    .await;
+    let session = database(move || ledger.sign_in_with_link(&link)).await;
     match session {
         Ok(Some(secret)) => sso::with_session(
             Json(json!({})).into_response(),
             &secret,
-            state.file.sso.as_ref(),
+            sso::is_secure(&headers, state.file.sso.as_ref()),
         ),
         Ok(None) => failure(
             StatusCode::UNAUTHORIZED,
@@ -441,7 +438,7 @@ async fn reconcile(
         Err(refused) => return *refused,
     };
     change(StatusCode::OK, move || {
-        state.ledger.reconcile(actor.name(), &id, cost_micros)?;
+        state.ledger.reconcile(&actor, &id, cost_micros)?;
         Ok(json!({"id":id}))
     })
     .await
@@ -504,7 +501,9 @@ async fn update(
         Err(refused) => return *refused,
     };
     change(StatusCode::OK, move || {
-        update_key(&state.config(), &state.ledger, &actor, &name, |app| {
+        let sets_budget = fields.keys().any(|field| field.ends_with("budget_micros"));
+        let config = state.config();
+        update_key(&config, &state.ledger, &actor, &name, sets_budget, |app| {
             let mut settings = json!(app);
             for (field, value) in fields {
                 settings[field] = value;
@@ -516,28 +515,13 @@ async fn update(
     .await
 }
 
-/// Refuses a key that the actor doesn't manage as if it didn't exist.
-fn managed(ledger: &Ledger, actor: &Actor, name: &str) -> Result<App> {
-    ledger
-        .key(name)?
-        .filter(|key| actor.manages_key(&key.settings))
-        .map(|key| key.settings)
-        .with_context(|| format!("no active key is named {name}"))
-}
-
 async fn rotate(
     State(state): State<Arc<Gateway>>,
     Extension(actor): Extension<Actor>,
     Path(name): Path<String>,
 ) -> Response {
     change(StatusCode::OK, move || {
-        let key = managed(&state.ledger, &actor, &name)?;
-        // Whoever rotates a key gets to use it.
-        ensure!(
-            actor.is_admin() || key.user.as_ref().is_none_or(|user| actor.is(user)),
-            "only an admin or its user can rotate this key; you can revoke it"
-        );
-        let key = state.ledger.rotate_key(actor.name(), &name)?;
+        let key = state.ledger.rotate_key(&actor, &name)?;
         Ok(json!({"name":name,"key":key}))
     })
     .await
@@ -549,8 +533,7 @@ async fn revoke(
     Path(name): Path<String>,
 ) -> Response {
     change(StatusCode::OK, move || {
-        managed(&state.ledger, &actor, &name)?;
-        state.ledger.revoke_key(actor.name(), &name)?;
+        state.ledger.revoke_key(&actor, &name)?;
         Ok(json!({"name":name}))
     })
     .await
@@ -597,7 +580,7 @@ async fn put_group<G: Group>(
     change(StatusCode::OK, move || {
         state
             .ledger
-            .save_group(actor.name(), &state.config(), &name, |_| Ok(settings))?;
+            .save_group(&actor, &state.config(), &name, |_| Ok(settings))?;
         Ok(json!({"name":name}))
     })
     .await
@@ -625,7 +608,7 @@ async fn remove<G: Group>(state: Arc<Gateway>, actor: Actor, name: String) -> Re
         return forbidden();
     }
     change(StatusCode::OK, move || {
-        state.ledger.remove_group::<G>(actor.name(), &name)?;
+        state.ledger.remove_group::<G>(&actor, &name)?;
         Ok(json!({"name":name}))
     })
     .await
@@ -688,7 +671,7 @@ async fn member(
         let changed = name.clone();
         state
             .ledger
-            .save_user(actor.name(), &state.config(), &name, move |user| {
+            .save_user(&actor, &state.config(), &name, move |user| {
                 let mut user = user.with_context(|| {
                     format!("no user is named {changed}; an admin can add them")
                 })?;
@@ -721,14 +704,27 @@ async fn put_user(
     if !actor.is_admin() {
         return forbidden();
     }
-    let user: User = match parse(&body) {
-        Ok(user) => user,
+    // `was` holds the settings that the change started from, so that it can't undo another one.
+    let mut sent: Value = match parse(&body) {
+        Ok(sent) => sent,
         Err(refused) => return *refused,
+    };
+    let was = sent.as_object_mut().and_then(|sent| sent.remove("was"));
+    let settings = |value: Value| serde_json::from_value::<User>(value);
+    let (user, was) = match (settings(sent), was.map(settings).transpose()) {
+        (Ok(user), Ok(was)) => (user, was),
+        (Err(err), _) | (_, Err(err)) => return failure(StatusCode::BAD_REQUEST, &err.to_string()),
     };
     change(StatusCode::OK, move || {
         state
             .ledger
-            .save_user(actor.name(), &state.config(), &name, |_| Ok(user))?;
+            .save_user(&actor, &state.config(), &name, move |now| {
+                ensure!(
+                    was.is_none() || was == now,
+                    "someone else changed this user meanwhile; open it again"
+                );
+                Ok(user)
+            })?;
         Ok(json!({"name":name}))
     })
     .await
@@ -744,7 +740,7 @@ async fn link(
         return forbidden();
     }
     change(StatusCode::CREATED, move || {
-        let secret = state.ledger.sign_in_link(actor.name(), &name)?;
+        let secret = state.ledger.sign_in_link(&actor, &name)?;
         Ok(json!({"name":name,"path":link_path(&secret)}))
     })
     .await

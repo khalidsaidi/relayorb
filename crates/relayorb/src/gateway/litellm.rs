@@ -1902,10 +1902,11 @@ fn save(ledger: &Ledger, people: People, limits: Option<Limits>) -> Result<()> {
         for key in &people.keys {
             if !key.keep {
                 db.execute(
-                    "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms)
-                     VALUES (?1,?2,?3,?4,?5) ON CONFLICT (digest) DO UPDATE
-                     SET settings=excluded.settings, expires_ms=excluded.expires_ms",
-                    args![&key.name, &key.digest, serde_json::to_string(&key.app)?, now, key.expires_ms],
+                    "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms, granted)
+                     VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT (digest) DO UPDATE
+                     SET settings=excluded.settings, granted=excluded.granted, expires_ms=excluded.expires_ms",
+                    args![&key.name, &key.digest, serde_json::to_string(&key.app)?, now, key.expires_ms,
+                        super::keys::grant(Some(key.app.limits()))?],
                 )
                 .with_context(|| format!("another key is already named {}", key.name))?;
             }

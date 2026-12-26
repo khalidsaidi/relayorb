@@ -423,7 +423,9 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
     let (latest, holds) = Ledger::diagnose(&path, Some("client")).unwrap();
     assert_eq!(latest.unwrap().id, id);
     assert!(holds.is_empty());
-    reopened.reconcile("test", &id, 15).unwrap();
+    reopened
+        .reconcile(&super::manage::TERMINAL, &id, 15)
+        .unwrap();
     let totals = reopened.totals("client").unwrap();
     assert_eq!((totals.spent_micros, totals.held_micros), (102, 0));
 }

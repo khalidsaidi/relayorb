@@ -716,7 +716,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             request_id,
             cost_micros,
         } => {
-            Ledger::open(&db)?.reconcile(TERMINAL.name(), &request_id, cost_micros)?;
+            Ledger::open(&db)?.reconcile(&TERMINAL, &request_id, cost_micros)?;
             println!("Reconciled {request_id} at {}", usd(cost_micros));
         }
         Action::Diagnose { app, json } => {
