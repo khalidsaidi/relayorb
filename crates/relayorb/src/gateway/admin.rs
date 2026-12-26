@@ -9,7 +9,7 @@ use axum::{
     extract::{Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::{get, patch, post, put},
     Extension, Json, Router,
 };
@@ -25,8 +25,8 @@ use super::{
 };
 use crate::store::now_ms;
 
-const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; \
-    style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; \
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
+    style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; \
     form-action 'none'; frame-ancestors 'none'";
 /// Browsers send a page's own headers across sites only after asking, which this server refuses.
 const SAME_SITE_PROOF: &str = "x-relayorb-request";
@@ -175,6 +175,8 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
         .route_layer(middleware::from_fn_with_state(state, identify));
     Router::new()
         .route("/admin", get(page))
+        .route("/admin/dashboard.css", get(style))
+        .route("/admin/dashboard.js", get(script))
         .route("/admin/api/session", post(sign_in).delete(sign_out))
         .route("/admin/api/sign-in", get(ways_to_sign_in))
         .route("/admin/login", get(sso::login))
@@ -182,17 +184,40 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
         .merge(api)
 }
 
-async fn page() -> Response {
+/// A part of the dashboard, which loads nothing from anywhere else.
+fn part(kind: &'static str, content: &'static str) -> Response {
     (
         [
+            (header::CONTENT_TYPE, kind),
             (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "no-referrer"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        Html(include_str!("dashboard.html")),
+        content,
     )
         .into_response()
+}
+
+async fn page() -> Response {
+    part(
+        "text/html; charset=utf-8",
+        include_str!("dashboard/index.html"),
+    )
+}
+
+async fn style() -> Response {
+    part(
+        "text/css; charset=utf-8",
+        include_str!("dashboard/style.css"),
+    )
+}
+
+async fn script() -> Response {
+    part(
+        "text/javascript; charset=utf-8",
+        include_str!("dashboard/app.js"),
+    )
 }
 
 async fn identify(

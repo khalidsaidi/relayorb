@@ -1253,12 +1253,12 @@ fn save(ledger: &Ledger, people: People, limits: Limits) -> Result<()> {
         }
         // Keys that are gone left spending with their team and user.
         for (name, _, spent) in &people.teams {
-            let rest = spent - in_teams.get(name).copied().unwrap_or_default();
-                carry(db, &format!("litellm-team-{name}"), "(earlier keys)", Some(name), None, rest)?;
+            let rest = (spent - in_teams.get(name).copied().unwrap_or_default()).max(0);
+            carry(db, &format!("litellm-team-{name}"), "(earlier keys)", Some(name), None, rest)?;
         }
         for (name, _, spent) in &people.users {
-            let rest = spent - in_users.get(name).copied().unwrap_or_default();
-                carry(db, &format!("litellm-user-{name}"), "(earlier keys)", None, Some(name), rest)?;
+            let rest = (spent - in_users.get(name).copied().unwrap_or_default()).max(0);
+            carry(db, &format!("litellm-user-{name}"), "(earlier keys)", None, Some(name), rest)?;
         }
         let detail = json!({"keys":people.keys.len(),"teams":people.teams.len(),"users":people.users.len()});
         record(db, TERMINAL.name(), "import", "litellm", &detail)
