@@ -123,6 +123,10 @@ legend { font-weight: 650; padding: 0; margin-bottom: 8px; }
 .field .hint { font-weight: 400; }
 .checks { display: flex; flex-wrap: wrap; gap: 6px 20px; max-height: 190px; overflow-y: auto; }
 .checks label { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; }
+.picked .row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 4px 0; }
+.picked .row > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.add { display: flex; align-items: flex-end; gap: 12px; }
+.add .field { flex: 1; }
 .checks input { min-height: 0; width: 17px; height: 17px; accent-color: var(--accent); }
 .copy { display: grid; gap: 6px; }
 .copy pre { margin: 0; padding: 12px 14px; background: var(--page); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -107,12 +107,7 @@ fn key_files() -> Vec<(PathBuf, BTreeMap<String, String>)> {
     };
     let claude = home().join(".claude").join("settings.json");
     if let Some(settings) = read(&claude) {
-        let mut found: BTreeMap<String, String> = strings(&settings["env"]);
-        // With another address, the key is for something else.
-        if found.contains_key("ANTHROPIC_BASE_URL") {
-            found.remove("ANTHROPIC_API_KEY");
-        }
-        files.push((claude, found));
+        files.push((claude, strings(&settings["env"])));
     }
     let codex = env::var_os("CODEX_HOME").map_or_else(|| home().join(".codex"), PathBuf::from);
     let codex = codex.join("auth.json");
@@ -122,17 +117,41 @@ fn key_files() -> Vec<(PathBuf, BTreeMap<String, String>)> {
     files
 }
 
+/// Where a source sends this provider's requests, if that isn't the provider itself. Its key is
+/// then for that server.
+fn elsewhere(provider: &str, value: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let names: &[&str] = match provider {
+        "openai" => &["OPENAI_BASE_URL", "OPENAI_API_BASE"],
+        "anthropic" => &["ANTHROPIC_BASE_URL"],
+        _ => &[],
+    };
+    let url = names.iter().find_map(|name| value(name))?;
+    let host = reqwest::Url::parse(&url).ok()?.host_str()?.to_owned();
+    (providers::hosted_at(&host) != Some(provider)).then_some(host)
+}
+
 fn find_keys() -> Vec<Found> {
     let files = key_files();
     let mut all = Vec::new();
     for (provider, title, variable) in hosted() {
         let usable = |key: &String| !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic());
+        let ours = |host: Option<String>, place: &str| {
+            if let Some(host) = &host {
+                eprintln!("  {title}: skipped {variable} {place}, because it goes with {host}");
+            }
+            host.is_none()
+        };
         let set = config::variable(variable)
             .filter(usable)
+            .filter(|_| ours(elsewhere(provider, config::variable), "in the environment"))
             .map(|key| (key, None));
         let found = set.or_else(|| {
             files.iter().find_map(|(path, variables)| {
                 let key = variables.get(variable).filter(|key| usable(key))?;
+                let host = elsewhere(provider, |name| variables.get(name).cloned());
+                if !ours(host, &format!("in {}", path.display())) {
+                    return None;
+                }
                 Some((key.clone(), Some(path.clone())))
             })
         });
@@ -211,7 +230,8 @@ async fn works(client: &reqwest::Client, found: &Found) -> Option<bool> {
     };
     let response = request.send().await.ok()?;
     match response.status().as_u16() {
-        401 | 403 => Some(false),
+        // With 403 the key may only lack the right to list models.
+        401 => Some(false),
         200 => Some(true),
         _ => None,
     }
@@ -301,26 +321,36 @@ pub fn remember(config: &Path, variables: &[(&str, &str)]) -> Result<()> {
     options.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let earlier = fs::read(&path).unwrap_or_default();
     let mut file = options
         .open(&path)
         .with_context(|| format!("write {}", path.display()))?;
-    let lines: String = variables
-        .iter()
-        .map(|(name, value)| format!("{name}={value}\n"))
-        .collect();
+    // The mode above only counts for a new file.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    let mut lines = String::new();
+    if earlier.last().is_some_and(|last| *last != b'\n') {
+        lines.push('\n');
+    }
+    for (name, value) in variables {
+        lines += &format!("{name}={value}\n");
+    }
     file.write_all(lines.as_bytes())?;
     Ok(())
 }
 
-/// The config to use: the one that was named, one in this folder, or the one in the home folder.
+pub fn usual_config() -> PathBuf {
+    home().join(".relayorb").join("relayorb.json")
+}
+
+/// The config to use. One that lies in this folder is only used when it's named, because it
+/// decides which servers get the keys, and the folder may be somebody else's project.
 pub fn config_path(named: Option<PathBuf>) -> PathBuf {
     named.unwrap_or_else(|| {
-        let here = PathBuf::from("relayorb.json");
-        if here.exists() {
-            here
-        } else {
-            home().join(".relayorb").join("relayorb.json")
+        if Path::new("relayorb.json").exists() {
+            eprintln!("To use the relayorb.json in this folder, add --config relayorb.json");
         }
+        usual_config()
     })
 }
 
@@ -332,9 +362,12 @@ pub async fn set_up(
     check_keys: bool,
     daily: i64,
 ) -> Result<()> {
+    ensure!(daily > 0, "--daily-usd must be more than 0");
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
+    // What an earlier try left.
+    config::load_variables(path)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(4))
         .build()?;
@@ -392,12 +425,6 @@ pub async fn set_up(
         .collect();
     let list = List::current(&ledger, None)?;
     let config = starting_config(&list, price_updates, &usable, &models)?;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
-    file.write_all((serde_json::to_string_pretty(&config)? + "\n").as_bytes())?;
     let admin = keys::generate();
     let mut variables = copied;
     if config::variable(ADMIN_KEY).is_none() {
@@ -413,6 +440,13 @@ pub async fn set_up(
         variables.push((FIRST_KEY, key));
     }
     remember(path, &variables)?;
+    // The last thing, so that a setup that stopped half way starts over.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("create {}", path.display()))?;
+    file.write_all((serde_json::to_string_pretty(&config)? + "\n").as_bytes())?;
     eprintln!(
         "\nWrote {} and, with the secrets, {}",
         path.display(),
@@ -454,18 +488,38 @@ pub fn reachable(address: SocketAddr) -> SocketAddr {
     }
 }
 
-/// Says how to use a gateway that is running.
-pub fn explain(config: &Config, address: SocketAddr, first: Option<String>) {
+/// A secret to show, or where it is. Logs of services and containers are read by others, so only
+/// a terminal shows one again after it was made.
+fn shown(variable: &str, key: String, new: bool) -> String {
+    if env::var(variable).is_ok() {
+        format!("the one in {variable}")
+    } else if new || std::io::stderr().is_terminal() {
+        key
+    } else {
+        format!("{variable} in the .env file next to the config")
+    }
+}
+
+/// Says how to use a gateway that is running. `new` means that its keys were just made.
+pub fn explain(config: &Config, address: SocketAddr, first: Option<String>, new: bool) {
     let at = reachable(address);
     let run = command();
     eprintln!("\nRelayOrb is ready\n");
     if let Some(key) = config.admin_key_env.as_deref().and_then(config::variable) {
+        let name = config.admin_key_env.as_deref().unwrap_or_default();
+        let key = shown(name, key, new);
         eprintln!("  Dashboard        http://{at}/admin\n  Admin key        {key}");
     }
-    let Some(key) = first.or_else(|| config::variable(FIRST_KEY)) else {
+    let new = new || first.is_some();
+    let key = first
+        .or_else(|| config::variable(FIRST_KEY))
+        .map(|key| shown(FIRST_KEY, key, new));
+    let Some(key) = key else {
         eprintln!("\n  Make a key with  {run} gateway key create NAME --daily-usd 5\n");
         return;
     };
+    let line = &key;
+    let key = if key.contains(' ') { "YOUR_KEY" } else { &key };
     // This program can't start tools that are outside its container.
     let (claude, codex) = if Path::new("/.dockerenv").exists() {
         (
@@ -476,7 +530,7 @@ pub fn explain(config: &Config, address: SocketAddr, first: Option<String>) {
         (format!("{run} claude"), format!("{run} codex"))
     };
     eprintln!(
-        "  Your key         {key}\n\n  \
+        "  Your key         {line}\n\n  \
          Claude Code      {claude}\n  \
          Codex            {codex}\n  \
          OpenAI SDKs      OPENAI_BASE_URL=http://{at}/v1 OPENAI_API_KEY={key}\n  \
@@ -514,7 +568,12 @@ pub fn port_taken(address: SocketAddr) -> anyhow::Error {
 }
 
 /// Serves in the background, and returns once it answers.
-pub async fn in_background(path: &Path, db: &Path, address: SocketAddr) -> Result<()> {
+pub async fn in_background(
+    path: &Path,
+    db: &Path,
+    address: SocketAddr,
+    flags: &[&str],
+) -> Result<()> {
     let log = path.with_extension("log");
     let mut options = fs::OpenOptions::new();
     options.create(true).append(true);
@@ -525,11 +584,12 @@ pub async fn in_background(path: &Path, db: &Path, address: SocketAddr) -> Resul
         .with_context(|| format!("write {}", log.display()))?;
     let mut serve = std::process::Command::new(env::current_exe()?);
     serve
-        .arg("--db")
-        .arg(db)
+        // Everyone on this machine can see arguments, and the address of a database has a password.
+        .env("RELAYORB_DB", db)
         .args(["gateway", "serve", "--config"])
         .arg(path)
         .args(["--listen", &address.to_string()])
+        .args(flags)
         .stdin(Stdio::null())
         .stdout(file.try_clone()?)
         .stderr(file);
@@ -564,9 +624,9 @@ fn pid_file(db: &Path) -> PathBuf {
 pub struct Running(PathBuf);
 
 impl Running {
-    pub fn note(db: &Path) -> Self {
+    pub fn note(db: &Path, address: SocketAddr) -> Self {
         let path = pid_file(db);
-        let _ = fs::write(&path, std::process::id().to_string());
+        let _ = fs::write(&path, format!("{}\n{address}\n", std::process::id()));
         Self(path)
     }
 }
@@ -577,20 +637,31 @@ impl Drop for Running {
     }
 }
 
+fn is_free(db: &Path) -> bool {
+    fs::File::open(db.with_extension("gateway.lock")).is_ok_and(|lock| lock.try_lock().is_ok())
+        || !db.with_extension("gateway.lock").exists()
+}
+
+/// The address of the gateway that serves this ledger, if one does.
+pub fn running_at(db: &Path) -> Option<SocketAddr> {
+    let noted = fs::read_to_string(pid_file(db)).ok()?;
+    let address = noted.lines().nth(1)?.parse().ok()?;
+    (!is_free(db)).then_some(address)
+}
+
 pub async fn stop(db: &Path) -> Result<()> {
-    let is_free = || -> Result<bool> {
-        match fs::File::open(db.with_extension("gateway.lock")) {
-            Ok(lock) => Ok(lock.try_lock().is_ok()),
-            Err(_) => Ok(true),
-        }
-    };
-    if is_free()? {
+    ensure!(
+        !db.to_string_lossy().starts_with("postgres"),
+        "gateways on PostgreSQL can run anywhere. Stop each one where it was started"
+    );
+    if is_free(db) {
         eprintln!("No gateway is running.");
         return Ok(());
     }
     let pid = fs::read_to_string(pid_file(db)).context(
         "the gateway that is running was started by an older version. Stop it where it was started",
     )?;
+    let pid = pid.lines().next().unwrap_or_default();
     let pid: u32 = pid
         .trim()
         .parse()
@@ -610,7 +681,7 @@ pub async fn stop(db: &Path) -> Result<()> {
     );
     // Requests that are running may finish first.
     for _ in 0..300 {
-        if is_free()? {
+        if is_free(db) {
             eprintln!("Stopped.");
             return Ok(());
         }
@@ -646,6 +717,45 @@ fn round(micros: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_join_the_private_file_without_harm() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, file) = (
+            dir.path().join("relayorb.json"),
+            dir.path().join("relayorb.env"),
+        );
+        fs::write(&file, "OPENAI_API_KEY=sk-abc").unwrap();
+        remember(&config, &[("A", "1"), ("B", "2")]).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "OPENAI_API_KEY=sk-abc\nA=1\nB=2\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_key_for_another_server_stays_there() {
+        let at = |url: &'static str| {
+            elsewhere("openai", move |name| {
+                (name == "OPENAI_BASE_URL").then(|| url.to_owned())
+            })
+        };
+        assert_eq!(
+            at("https://llm.corp.example/v1").as_deref(),
+            Some("llm.corp.example")
+        );
+        assert_eq!(at("https://eu.api.openai.com/v1"), None);
+        assert_eq!(
+            elsewhere("groq", |_| Some("https://x.example".into())),
+            None
+        );
+    }
 
     #[test]
     fn starting_configs_cover_the_providers_found() {

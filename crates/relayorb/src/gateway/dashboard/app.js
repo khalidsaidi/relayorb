@@ -226,6 +226,38 @@ function readModels(fields, everything) {
   return chosen;
 }
 
+// Every model by name, with those that a pattern stands for.
+const singleModels = () => [...new Set(data.routes.flatMap((route) => route.models || [route.name]))].sort();
+// A list of models to choose from, which can be hundreds. `weight` adds a number to each.
+function picker(title, name, chosen, options, hint, weight = false) {
+  const known = el("datalist", { id: `${name}-models` }, options.map((value) => el("option", { value })));
+  const rows = el("div", { className: "picked" });
+  const add = (model, share = 1) => {
+    if ([...rows.children].some((row) => row.dataset.model === model)) return;
+    const row = el("div", { className: "row", "data-model": model }, weight
+      ? field(model, name, { type: "number", min: 1, step: 1, required: true, value: share, "data-model": model })
+      : el("span", {}, el("input", { type: "hidden", name, value: 1, "data-model": model }), model),
+    button("Remove", () => { row.remove(); $("input", entry).focus(); }, "plain"));
+    row.querySelector("button").setAttribute("aria-label", `Remove ${model}`);
+    rows.append(row);
+  };
+  const entry = field("Add a model", `${name}_add`, { autocomplete: "off" });
+  const input = $("input", entry);
+  input.setAttribute("list", known.id);
+  const take = () => {
+    const model = input.value.trim();
+    if (!model) return;
+    input.setCustomValidity(options.includes(model) ? "" : "There is no model with this name.");
+    if (input.reportValidity()) { add(model); input.value = ""; }
+  };
+  input.addEventListener("input", () => input.setCustomValidity(""));
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); take(); } });
+  for (const [model, share] of chosen) add(model, share);
+  return el("fieldset", {}, text("legend", title), hint ? text("p", hint, "hint") : null, rows, known,
+    el("div", { className: "add" }, entry, button("Add", take)));
+}
+const picked = (name) => [...document.querySelectorAll(`dialog [name=${name}]`)].map((input) => [input.dataset.model, Number(input.value)]);
+
 function copyable(title, value) {
   const copy = button("Copy", async () => {
     try {
@@ -679,7 +711,7 @@ async function modelsPage() {
 async function routeForm(route) {
   const providers = await api("providers");
   const now = route?.settings || { provider: providers.find((one) => one.ready)?.name || providers[0].name };
-  const others = data.routes.map((one) => one.name).filter((name) => name !== route?.name);
+  const others = singleModels().filter((name) => name !== route?.name);
   const price = now.prices || {};
   const known = el("datalist", { id: "known-models" });
   const provider = field("Provider", "provider", { value: now.provider, options: providers.map((one) => [one.name, one.title + (one.ready ? "" : " (no key found)")]) });
@@ -704,16 +736,20 @@ async function routeForm(route) {
       field("Price in, $ per million", "price_in", number(price.input_micros_per_million === undefined ? "" : price.input_micros_per_million / 1e6), "Empty uses the price list"),
       field("Price out, $ per million", "price_out", number(price.output_micros_per_million === undefined ? "" : price.output_micros_per_million / 1e6)),
       field("Retries", "retries", { type: "number", min: 0, max: 5, value: now.retries ?? 1 })),
-      others.length ? el("fieldset", {}, text("legend", "If it fails, try"), el("div", { className: "checks" }, others.map((name) => el("label", {},
-        el("input", { type: "checkbox", name: "fallback", value: name, checked: now.fallbacks?.includes(name) || false }), name)))) : null),
+      others.length ? picker("If it fails, try", "fallback", (now.fallbacks || []).map((name) => [name]), others) : null),
   ], route ? "Save changes" : "Add model", async (fields) => {
     const name = route?.name || fields.name.value.trim() || fields.model.value.trim();
+    // Prices that this form doesn't show stay, such as those for images.
+    const prices = { ...price }, micros = (input) => Math.round(Number(input.value) * 1e6);
+    for (const [input, name] of [[fields.price_in, "input_micros_per_million"], [fields.price_out, "output_micros_per_million"]]) {
+      if (input.value === "") delete prices[name]; else prices[name] = micros(input);
+    }
+    const one = (fields.price_in.value === "") !== (fields.price_out.value === "");
+    if (one && !(price.input_micros_per_million !== undefined && price.output_micros_per_million === undefined)) throw new Error("Set both prices, or neither to use the price list.");
     const settings = { ...now, provider: fields.provider.value, model: fields.model.value.trim(),
-      key_env: fields.key_env.value.trim() || chosen().key_env || null, base_url: fields.base_url.value.trim() || null, region: fields.region.value.trim() || null,
+      key_env: fields.key_env.value.trim() || null, base_url: fields.base_url.value.trim() || null, region: fields.region.value.trim() || null,
       project: fields.project.value.trim() || null, price_as: fields.price_as.value.trim() || null, context_tokens: whole(fields.context), max_output_tokens: whole(fields.output),
-      retries: Number(fields.retries.value), fallbacks: [...document.querySelectorAll("dialog [name=fallback]:checked")].map((box) => box.value),
-      prices: fields.price_in.value !== "" && fields.price_out.value !== "" ? { ...price,
-        input_micros_per_million: Math.round(Number(fields.price_in.value) * 1e6), output_micros_per_million: Math.round(Number(fields.price_out.value) * 1e6) } : null };
+      retries: Number(fields.retries.value), fallbacks: picked("fallback").map(([model]) => model), prices: Object.keys(prices).length ? prices : null };
     await api(`routes/${path(name)}`, "PUT", settings);
     say(`Saved ${name}`);
   });
@@ -721,16 +757,16 @@ async function routeForm(route) {
 }
 function poolForm(name) {
   const pool = name ? data.pools[name] : { routes: {}, fallbacks: [] };
-  const weights = data.routes.map((route) => el("div", { className: "fields" }, field(route.name, "weight", { type: "number", min: 0, step: 1, value: pool.routes[route.name] || 0, "data-route": route.name })));
+  const models = singleModels();
   form(name ? `Edit ${name}` : "New group", [
     name ? null : field("Name", "name", { required: true, autocomplete: "off" }),
-    el("fieldset", {}, text("legend", "Share of requests"), text("p", "Models with twice the number get twice the requests. 0 leaves a model out.", "hint"), weights),
-    el("fieldset", {}, text("legend", "If all of them fail, try"), el("div", { className: "checks" }, data.routes.map((route) => el("label", {},
-      el("input", { type: "checkbox", name: "fallback", value: route.name, checked: pool.fallbacks?.includes(route.name) || false }), route.name)))),
+    picker("Share of requests", "weight", Object.entries(pool.routes), models, "Models with twice the number get twice the requests.", true),
+    picker("If all of them fail, try", "fallback", (pool.fallbacks || []).map((model) => [model]), models),
   ], name ? "Save changes" : "Add group", async (fields) => {
-    const routes = Object.fromEntries([...document.querySelectorAll("dialog [name=weight]")].map((input) => [input.dataset.route, Number(input.value)]).filter(([, weight]) => weight > 0));
+    const routes = Object.fromEntries(picked("weight"));
+    if (!Object.keys(routes).length) throw new Error("Add at least one model.");
     const title = name || fields.name.value.trim();
-    await api(`pools/${path(title)}`, "PUT", { routes, fallbacks: [...document.querySelectorAll("dialog [name=fallback]:checked")].map((box) => box.value) });
+    await api(`pools/${path(title)}`, "PUT", { routes, fallbacks: picked("fallback").map(([model]) => model) });
     say(`Saved ${title}`);
   });
 }

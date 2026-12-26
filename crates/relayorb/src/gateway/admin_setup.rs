@@ -55,6 +55,7 @@ pub fn models(state: &Gateway, actor: &Actor) -> Result<Value> {
             "cooling": state.cooldowns.active(name),
             "managed": own,
             "stands_for": live.patterns.get(name).map(Vec::len),
+            "models": live.patterns.get(name),
             "settings": (own && actor.is_admin()).then_some(route),
         })
     };

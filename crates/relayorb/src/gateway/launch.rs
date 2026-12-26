@@ -2,12 +2,13 @@
 //! their own. Nothing in the tools' own settings changes.
 
 use std::{
+    io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::Command,
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 
 use super::{
     config::{self, Config, Wire},
@@ -97,19 +98,22 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
         );
     }
     let key = own_key(tool, &path, &all, &ledger, launch.daily)?;
-    let address = config.listen;
+    let address = start::running_at(db).unwrap_or(config.listen);
     match start::ask(address).await {
         Answer::Gateway => {}
         Answer::Another => return Err(start::port_taken(address)),
         Answer::Nothing => {
-            start::in_background(&path, db, address).await?;
+            start::in_background(&path, db, address, &[]).await?;
             eprintln!(
                 "Started RelayOrb in the background. Stop it with: {} stop",
                 start::command()
             );
         }
     }
-    let status = command(tool, address, &key, &launch.args).status();
+    if tool == Tool::Claude {
+        claude_settings(&path, address, &key, &launch.args)?;
+    }
+    let status = command(tool, &path, address, &key, &launch.args).status();
     let status = match status {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => bail!(
             "{} isn't installed. Install it with: {}",
@@ -169,7 +173,50 @@ fn own_key(
     Ok(key)
 }
 
-fn command(tool: Tool, address: SocketAddr, key: &str, args: &[String]) -> Command {
+/// These send Claude Code's requests around the gateway.
+const OTHER_WAYS: [&str; 7] = [
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_VERTEX",
+];
+
+fn settings_file(config: &Path) -> PathBuf {
+    config.with_extension("claude.json")
+}
+
+/// What a user's own Claude Code settings say about servers and keys wins over the environment.
+/// Only settings named on the command line win over those.
+fn claude_settings(config: &Path, address: SocketAddr, key: &str, args: &[String]) -> Result<()> {
+    ensure!(
+        !args.iter().any(|arg| arg.starts_with("--settings")),
+        "relayorb claude needs --settings for itself, to send everything through the gateway. Put \
+         yours in .claude/settings.local.json"
+    );
+    let mut variables = serde_json::Map::new();
+    let at = format!("http://{}", start::reachable(address));
+    variables.insert("ANTHROPIC_BASE_URL".into(), at.into());
+    variables.insert("ANTHROPIC_AUTH_TOKEN".into(), key.into());
+    for name in OTHER_WAYS.iter().chain(&["ANTHROPIC_API_KEY"]) {
+        variables.insert((*name).into(), "".into());
+    }
+    let path = settings_file(config);
+    let _ = std::fs::remove_file(&path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(&path)
+        .with_context(|| format!("write {}", path.display()))?;
+    let settings = serde_json::json!({ "env": variables });
+    Ok(file.write_all(settings.to_string().as_bytes())?)
+}
+
+fn command(tool: Tool, config: &Path, address: SocketAddr, key: &str, args: &[String]) -> Command {
     let at = format!("http://{}", start::reachable(address));
     let mut command = Command::new(spawn::program(tool.program()));
     match tool {
@@ -179,8 +226,11 @@ fn command(tool: Tool, address: SocketAddr, key: &str, args: &[String]) -> Comma
                 .env("ANTHROPIC_AUTH_TOKEN", key)
                 // Claude Code would ask which of the two to use, or go around the gateway.
                 .env_remove("ANTHROPIC_API_KEY")
-                .env_remove("CLAUDE_CODE_USE_BEDROCK")
-                .env_remove("CLAUDE_CODE_USE_VERTEX");
+                .arg("--settings")
+                .arg(settings_file(config));
+            for name in OTHER_WAYS {
+                command.env_remove(name);
+            }
         }
         Tool::Codex => {
             let provider = format!(
@@ -207,8 +257,9 @@ mod tests {
     #[test]
     fn tools_get_the_gateway_and_their_own_key_without_the_providers() {
         let address = "0.0.0.0:9000".parse().unwrap();
+        let config = Path::new("/c/relayorb.json");
         let args = ["-p".to_owned(), "hi".to_owned()];
-        let claude = command(Tool::Claude, address, "rk-1", &args);
+        let claude = command(Tool::Claude, config, address, "rk-1", &args);
         let variables: Vec<_> = claude.get_envs().collect();
         let set = |name: &str| {
             let (_, value) = variables.iter().find(|(key, _)| *key == name).unwrap();
@@ -217,8 +268,11 @@ mod tests {
         assert_eq!(set("ANTHROPIC_BASE_URL").unwrap(), "http://127.0.0.1:9000");
         assert_eq!(set("ANTHROPIC_AUTH_TOKEN").unwrap(), "rk-1");
         assert_eq!(set("ANTHROPIC_API_KEY"), None);
-        assert_eq!(claude.get_args().collect::<Vec<_>>(), ["-p", "hi"]);
-        let codex = command(Tool::Codex, address, "rk-2", &args);
+        assert_eq!(
+            claude.get_args().collect::<Vec<_>>(),
+            ["--settings", "/c/relayorb.claude.json", "-p", "hi"]
+        );
+        let codex = command(Tool::Codex, config, address, "rk-2", &args);
         let text = format!("{:?}", codex.get_args().collect::<Vec<_>>());
         assert!(text.contains("http://127.0.0.1:9000/v1") && !text.contains("rk-2"));
     }

@@ -1438,6 +1438,13 @@ impl Config {
 
     /// Reads a config with the command line's address in place of its own.
     pub fn read_with(path: &Path, listen: Option<SocketAddr>, allow_remote: bool) -> Result<Self> {
+        // The default name, for commands that go with `relayorb start`.
+        let usual = super::start::usual_config();
+        let path = if path == Path::new("relayorb.json") && !path.exists() && usual.exists() {
+            &usual
+        } else {
+            path
+        };
         let mut config = Self::parse(path)?;
         load_variables(path)?;
         config.listen = listen.unwrap_or(config.listen);
@@ -1708,7 +1715,7 @@ impl Config {
 /// Variables from the file next to the config, such as `relayorb.env` for `relayorb.json`.
 static FROM_FILE: OnceLock<BTreeMap<String, String>> = OnceLock::new();
 
-fn load_variables(config: &Path) -> Result<()> {
+pub fn load_variables(config: &Path) -> Result<()> {
     let path = config.with_extension("env");
     let text = match fs::read_to_string(&path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),

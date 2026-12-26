@@ -512,8 +512,17 @@ impl<'a> Converter<'a> {
                 self.value("OLLAMA_API_BASE")
                     .unwrap_or_else(|| "http://localhost:11434".to_owned()),
             ),
-            None if from == "hosted_vllm" => {
-                self.resolve("os.environ/HOSTED_VLLM_API_BASE".to_owned())
+            // Without its address, the prompts would go to OpenAI.
+            None if own_server => {
+                let start = from.trim_start_matches("hosted_").to_uppercase();
+                let named = format!("{}_API_BASE", from.to_uppercase());
+                let found = self
+                    .value(&named)
+                    .or_else(|| self.value(&format!("{start}_API_BASE")));
+                Some(match found {
+                    Some(base) => base,
+                    None => self.resolve(format!("os.environ/{named}"))?,
+                })
             }
             None if from == "azure_ai" => self.resolve("os.environ/AZURE_AI_API_BASE".to_owned()),
             None if from == "cloudflare" => {
@@ -625,19 +634,53 @@ impl<'a> Converter<'a> {
             let output = number(source, "output_cost_per_token");
             let read = number(source, "cache_read_input_token_cost");
             let write = number(source, "cache_creation_input_token_cost");
-            if let (Some(input), Some(output)) = (input, output) {
-                let rate = |dollars: f64| micros(dollars * 1e6);
-                let mut prices = json!({"input_micros_per_million":rate(input),
-                    "output_micros_per_million":rate(output)});
-                for (field, cost) in [
-                    ("cache_read_micros_per_million", read),
-                    ("cache_write_micros_per_million", write),
-                ] {
-                    if let Some(cost) = cost {
-                        prices[field] = json!(rate(cost));
+            if input.is_some() || output.is_some() {
+                let rates = |input: Option<f64>, output, read, write| {
+                    let mut prices = json!({});
+                    for (field, cost) in [
+                        ("input_micros_per_million", input),
+                        ("output_micros_per_million", output),
+                        ("cache_read_micros_per_million", read),
+                        ("cache_write_micros_per_million", write),
+                    ] {
+                        if let Some(cost) = cost {
+                            prices[field] = json!(micros(cost * 1e6));
+                        }
                     }
+                    prices
+                };
+                let mut prices = rates(input, output, read, write);
+                // `input_cost_per_token_above_200k_tokens` and the like.
+                let above = source.keys().find_map(|name| {
+                    let size = name.strip_prefix("input_cost_per_token_above_")?;
+                    size.strip_suffix("k_tokens")?.parse::<u32>().ok()
+                });
+                if let Some(above) = above {
+                    let mut long =
+                        |kind: &str| number(source, &format!("{kind}_above_{above}k_tokens"));
+                    let mut long = rates(
+                        long("input_cost_per_token"),
+                        long("output_cost_per_token").or(output),
+                        long("cache_read_input_token_cost"),
+                        long("cache_creation_input_token_cost"),
+                    );
+                    long["above_input_tokens"] = json!(above * 1_000);
+                    prices["long_context"] = long;
                 }
                 route["prices"] = prices;
+            }
+            let costs: Vec<String> = source
+                .iter()
+                .filter(|(field, value)| field.contains("cost") && !value.is_null())
+                .map(|(field, _)| field.clone())
+                .collect();
+            for field in costs {
+                source.shift_remove(&field);
+                self.notes.add(
+                    &field,
+                    name,
+                    "isn't used; budgets count `prices` on the route instead",
+                );
             }
         }
         if own_server && route["prices"].is_null() {
@@ -1289,6 +1332,8 @@ struct People {
     keys: Vec<ImportedKey>,
     teams: Vec<(String, Team, i64)>,
     users: Vec<(String, User, i64)>,
+    /// Keys that no longer work in LiteLLM.
+    stopped: Vec<[u8; 32]>,
 }
 
 struct ImportedKey {
@@ -1334,25 +1379,97 @@ impl PeopleConverter<'_> {
                 );
             }
         }
-        for field in [
-            "model_max_budget",
-            "budget_limits",
-            "tpd_limit",
-            "soft_budget",
-            "allowed_ips",
-            "aliases",
-        ] {
-            let set = row.get(field).is_some_and(|value| match value {
-                Value::Null => false,
-                Value::Object(fields) => !fields.is_empty(),
-                Value::Array(items) => !items.is_empty(),
-                _ => true,
-            });
-            if set {
-                self.notes.add(field, place, "isn't enforced here");
-            }
+        // These only describe the row, or are read elsewhere.
+        const PLAIN: [&str; 38] = [
+            "admins",
+            "agent_id",
+            "auto_rotate",
+            "blocked",
+            "budget_id",
+            "budget_reset_at",
+            "config",
+            "created_at",
+            "created_by",
+            "default_team_member_models",
+            "key_id",
+            "key_name",
+            "key_rotation_at",
+            "key_type",
+            "last_active",
+            "last_breach_check_at",
+            "last_rotation_at",
+            "members",
+            "members_with_roles",
+            "metadata",
+            "model_id",
+            "model_spend",
+            "models",
+            "organization_id",
+            "password",
+            "rotation_count",
+            "rotation_interval",
+            "settings_updated_at",
+            "soft_budget_cooldown",
+            "spend",
+            "sso_user_id",
+            "team_id",
+            "teams",
+            "total_spend",
+            "updated_at",
+            "updated_by",
+            "user_alias",
+            "user_id",
+        ];
+        let is_set = |value: &Value| match value {
+            Value::Null | Value::Bool(false) => false,
+            Value::Object(fields) => !fields.is_empty(),
+            Value::Array(items) => !items.is_empty(),
+            Value::Number(number) => number.as_f64() != Some(0.0),
+            Value::String(text) => !text.is_empty(),
+            Value::Bool(true) => true,
+        };
+        let known = ["expires", "token", "user_email", "user_role", "project_id"];
+        let left = row
+            .iter()
+            .filter(|(name, _)| !PLAIN.contains(&name.as_str()) && !known.contains(&name.as_str()));
+        let within = row.get("metadata").and_then(Value::as_object);
+        let within = within.into_iter().flatten().filter(|(name, _)| {
+            [
+                "limit",
+                "budget",
+                "guardrail",
+                "tags",
+                "allowed",
+                "rpm",
+                "tpm",
+            ]
+            .iter()
+            .any(|part| name.contains(part))
+        });
+        for (field, _) in left.chain(within).filter(|(_, value)| is_set(value)) {
+            self.notes.add(field, place, "isn't enforced here");
         }
         limits
+    }
+
+    /// Whether LiteLLM lets this row send nothing at all.
+    fn is_stopped(row: &Fields) -> bool {
+        ["rpm_limit", "tpm_limit", "max_parallel_requests"]
+            .iter()
+            .any(|name| row.get(*name).and_then(Value::as_f64) == Some(0.0))
+    }
+
+    /// Whether a key may call models. LiteLLM can limit keys to other parts of its API.
+    fn calls_models(row: &Fields) -> bool {
+        let routes = row.get("allowed_routes").and_then(Value::as_array);
+        routes.is_none_or(|routes| {
+            routes.is_empty()
+                || routes.iter().filter_map(Value::as_str).any(|route| {
+                    route == "llm_api_routes" || route == "openai_routes" || {
+                        route.starts_with('/') && !route.contains("info")
+                    }
+                })
+        })
     }
 
     /// The names in `models`, which LiteLLM also uses for groups and for everything.
@@ -1400,7 +1517,7 @@ impl PeopleConverter<'_> {
             };
             let alias = text(&mut row, "team_alias").unwrap_or_else(|| id.clone());
             let name = unused(simple_name(&alias), &mut team_names);
-            if row.get("blocked") == Some(&Value::Bool(true)) {
+            if row.get("blocked") == Some(&Value::Bool(true)) || Self::is_stopped(&row) {
                 closed.insert(id);
                 self.notes
                     .add("blocked teams", &name, "were left out with their keys");
@@ -1448,8 +1565,17 @@ impl PeopleConverter<'_> {
             let role = match text(&mut row, "user_role").as_deref() {
                 Some("proxy_admin") => Role::Admin,
                 Some("proxy_admin_viewer") => Role::Viewer,
+                Some("internal_user_viewer") => {
+                    self.notes.add(
+                        "read-only users",
+                        &name,
+                        "can make keys here, within their own limits; remove those who shouldn't",
+                    );
+                    Role::Member
+                }
                 _ => Role::Member,
             };
+            let disabled = Self::is_stopped(&row);
             let user = User {
                 role,
                 limits: self.limits(&mut row, &place),
@@ -1459,7 +1585,7 @@ impl PeopleConverter<'_> {
                     .filter(|(user, ..)| *user == id)
                     .map(|(_, team, role)| (team.clone(), *role))
                     .collect(),
-                disabled: false,
+                disabled,
             };
             let spent = micros(number(&mut row, "spend").unwrap_or_default());
             users.insert(id, name.clone());
@@ -1486,10 +1612,13 @@ impl PeopleConverter<'_> {
             let team = text(&mut row, "team_id");
             let blocked = row.get("blocked") == Some(&Value::Bool(true))
                 || expires_ms.is_some_and(|expires| expires <= now_ms())
-                || team.as_ref().is_some_and(|team| closed.contains(team));
+                || team.as_ref().is_some_and(|team| closed.contains(team))
+                || Self::is_stopped(&row)
+                || !Self::calls_models(&row);
             if blocked {
+                people.stopped.push(digest);
                 self.notes
-                    .add("blocked and expired keys", &name, "were left out");
+                    .add("keys that may not call models", &name, "were left out");
                 continue;
             }
             let place = format!("key {name}");
@@ -1592,9 +1721,112 @@ fn carry(
     Ok(())
 }
 
-fn save(ledger: &Ledger, people: People, limits: Limits) -> Result<()> {
+/// Fits an import into a ledger that is already in use. Without `replace`, nothing that is there
+/// changes.
+fn fit(
+    ledger: &Ledger,
+    people: &mut People,
+    limits: &mut Option<Limits>,
+    replace: bool,
+    notes: &mut Notes,
+) -> Result<()> {
+    let keys: BTreeMap<[u8; 32], String> = ledger.read(|db: &mut Db| {
+        db.query("SELECT digest, name FROM gateway_keys", args![])?
+            .iter()
+            .map(|row| {
+                let digest: Vec<u8> = row.get(0)?;
+                let digest = digest.try_into().ok().context("a damaged key")?;
+                Ok((digest, row.get(1)?))
+            })
+            .collect()
+    })?;
+    let mut taken: BTreeSet<String> = keys.values().cloned().collect();
+    taken.extend(people.keys.iter().map(|key| key.name.clone()));
+    for key in &mut people.keys {
+        if let Some(name) = keys.get(&key.digest) {
+            key.name.clone_from(name);
+        } else if keys.values().any(|name| *name == key.name) {
+            let name = unused(key.name.clone(), &mut taken);
+            let note = format!("exists here already, so LiteLLM's became {name}");
+            notes.add("a key's name", &key.name, note);
+            key.name = name;
+        }
+    }
+    // Deleted there since an earlier import. They may also come from another LiteLLM.
+    let known = |digest: &[u8; 32]| {
+        people.keys.iter().any(|key| key.digest == *digest) || people.stopped.contains(digest)
+    };
+    let earlier: Vec<Value> = ledger.read(|db: &mut Db| {
+        db.query(
+            "SELECT detail FROM gateway_audit WHERE action='import'",
+            args![],
+        )?
+        .iter()
+        .map(|row| Ok(serde_json::from_str(&row.get::<String>(0)?)?))
+        .collect()
+    })?;
+    for (_, name) in keys.iter().filter(|(digest, _)| !known(digest)) {
+        if earlier.iter().any(|import| {
+            let names = import["names"].as_array();
+            names.is_some_and(|names| names.iter().any(|other| other == name))
+        }) {
+            notes.add(
+                "keys from an earlier import that aren't in LiteLLM any more",
+                name,
+                "still work here; end one with `relayorb gateway key revoke NAME`",
+            );
+        }
+    }
+    if replace {
+        return Ok(());
+    }
+    let here: BTreeMap<(String, String), String> = ledger.read(|db: &mut Db| {
+        db.query("SELECT kind, name, settings FROM gateway_groups", args![])?
+            .iter()
+            .map(|row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)))
+            .collect()
+    })?;
+    let differs = |kind: &str, name: &str, settings: String| {
+        here.get(&(kind.to_owned(), name.to_owned()))
+            .is_some_and(|now| *now != settings)
+    };
+    let mut clashes = Vec::new();
+    for (name, team, _) in &people.teams {
+        if differs("team", name, serde_json::to_string(team)?) {
+            clashes.push(format!("team {name}"));
+        }
+    }
+    for (name, user, _) in &people.users {
+        if differs("user", name, serde_json::to_string(user)?) {
+            clashes.push(format!("user {name}"));
+        }
+    }
+    ensure!(
+        clashes.is_empty(),
+        "this ledger already has {}. Nothing was changed. --replace gives them LiteLLM's settings, \
+         and --db names another ledger",
+        clashes.join(", ")
+    );
+    if here.contains_key(&("all".to_owned(), String::new())) {
+        *limits = None;
+        notes.add(
+            "limits on the whole gateway",
+            "",
+            "stay as they were here; --replace changes them",
+        );
+    }
+    Ok(())
+}
+
+fn save(ledger: &Ledger, people: People, limits: Option<Limits>) -> Result<()> {
     ledger.write(move |db| {
         let now = now_ms();
+        for digest in &people.stopped {
+            db.execute(
+                "UPDATE gateway_keys SET revoked_ms=?2 WHERE digest=?1 AND revoked_ms IS NULL",
+                args![digest, now],
+            )?;
+        }
         let mut put = |kind: &str, name: &str, settings: String| {
             db.execute(
                 "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,?4)
@@ -1602,7 +1834,9 @@ fn save(ledger: &Ledger, people: People, limits: Limits) -> Result<()> {
                 args![kind, name, settings, now],
             )
         };
-        put("all", "", serde_json::to_string(&Whole { limits })?)?;
+        if let Some(limits) = limits {
+            put("all", "", serde_json::to_string(&Whole { limits })?)?;
+        }
         for (name, team, _) in &people.teams {
             put("team", name, serde_json::to_string(team)?)?;
         }
@@ -1637,7 +1871,8 @@ fn save(ledger: &Ledger, people: People, limits: Limits) -> Result<()> {
             let rest = (spent - in_users.get(name).copied().unwrap_or_default()).max(0);
             carry(db, &format!("litellm-user-{name}"), "(earlier keys)", None, Some(name), rest)?;
         }
-        let detail = json!({"keys":people.keys.len(),"teams":people.teams.len(),"users":people.users.len()});
+        let detail = json!({"keys":people.keys.len(),"teams":people.teams.len(),"users":people.users.len(),
+            "names":people.keys.iter().map(|key| &key.name).collect::<Vec<_>>()});
         record(db, TERMINAL.name(), "import", "litellm", &detail)
     })
 }
@@ -1658,7 +1893,39 @@ fn write_file(path: &Path, text: &str, replace: bool, private: bool) -> Result<(
     let mut file = options
         .open(path)
         .with_context(|| format!("write {}; --replace overwrites it", path.display()))?;
+    // The mode above only counts for a new file.
+    #[cfg(unix)]
+    if private {
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    }
     Ok(file.write_all(text.as_bytes())?)
+}
+
+/// Takes out models and groups that the gateway would refuse to start with.
+fn leave_out_broken(config: &mut Config, notes: &mut Notes) {
+    loop {
+        let broken = config
+            .routes
+            .keys()
+            .chain(config.pools.keys())
+            .find_map(|name| Some((name.clone(), config.check(name).err()?)));
+        let Some((name, err)) = broken else {
+            return;
+        };
+        notes.add(&name, "", format!("was left out: {err:#}"));
+        config.routes.remove(&name);
+        config.pools.remove(&name);
+        for route in config.routes.values_mut() {
+            route.fallbacks.retain(|other| *other != name);
+        }
+        for pool in config.pools.values_mut() {
+            pool.routes.remove(&name);
+            pool.fallbacks.retain(|other| *other != name);
+        }
+        for app in config.apps.values_mut() {
+            app.allowed_routes.retain(|other| *other != name);
+        }
+    }
 }
 
 pub fn run(import: Import, db: &Path) -> Result<()> {
@@ -1666,14 +1933,15 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
     let list = List::shipped();
     let converter = Converter::new(&list);
     let (converted, mut notes) = converter.convert(file, import.monthly_usd)?;
-    let config: Config = serde_json::from_value(converted.config.clone())?;
+    let mut config: Config = serde_json::from_value(converted.config.clone())?;
+    leave_out_broken(&mut config, &mut notes);
     config.validate()?;
     for (name, settings) in &live::expand(config.clone(), &list).0.routes {
         if let Err(err) = list.resolve(settings, super::prices::today()) {
             notes.add(&format!("{name} refuses requests"), "", format!("{err:#}"));
         }
     }
-    let people = match import.database {
+    let mut people = match import.database {
         Some(url) => {
             let tables = read_tables(url)?;
             let budgets = tables.budgets.clone();
@@ -1689,7 +1957,24 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
     let secrets_path = import.out.with_extension("env");
     let counts = (people.keys.len(), people.teams.len(), people.users.len());
     if !import.dry_run {
+        for path in [&import.out, &secrets_path] {
+            ensure!(
+                import.replace || !path.exists(),
+                "{} exists. Nothing was changed. --replace overwrites it, and --out names another \
+                 file",
+                path.display()
+            );
+        }
         let ledger = Ledger::open(db)?;
+        let mut limits = Some(converted.limits.clone());
+        fit(
+            &ledger,
+            &mut people,
+            &mut limits,
+            import.replace,
+            &mut notes,
+        )?;
+        save(&ledger, people, limits)?;
         let text = serde_json::to_string_pretty(&config)? + "\n";
         write_file(&import.out, &text, import.replace, false)?;
         let secrets: String = converted
@@ -1698,7 +1983,6 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
             .map(|(name, value)| format!("{name}={value}\n"))
             .collect();
         write_file(&secrets_path, &secrets, import.replace, true)?;
-        save(&ledger, people, converted.limits.clone())?;
     }
     let count = |number, thing| format!("{number} {thing}{}", if number == 1 { "" } else { "s" });
     let verb = if import.dry_run {
@@ -1866,6 +2150,123 @@ mod tests {
         assert!(!converted.config.to_string().contains("secret-for-google"));
     }
 
+    #[test]
+    fn a_model_that_cannot_run_here_is_left_out_and_said() {
+        let yaml = "model_list:\n\
+            - {model_name: good, litellm_params: {model: openai/gpt-4o-mini, api_key: sk-1}}\n\
+            - {model_name: inside, litellm_params: {model: hosted_vllm/m, api_base: 'http://vllm:8000/v1', api_key: sk-2}}\n\
+            - {model_name: tiers, litellm_params: {model: openai/x, api_base: 'https://h.example/v1', api_key: sk-3}, \
+               model_info: {input_cost_per_token: 0.000001, output_cost_per_token: 0.000002, \
+               input_cost_per_token_above_200k_tokens: 0.000003, output_cost_per_token_above_200k_tokens: 0.000004, \
+               input_cost_per_audio_token: 0.1}}\n\
+            - {model_name: vectors, litellm_params: {model: openai/e, api_base: 'https://h.example/v1', api_key: sk-3, input_cost_per_token: 0.000001}}\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, yaml).unwrap();
+        let list = List::shipped();
+        let (converted, mut notes) = Converter::new(&list)
+            .convert(read_yaml(&path).unwrap(), 100_000_000)
+            .unwrap();
+        let mut config: Config = serde_json::from_value(converted.config).unwrap();
+        leave_out_broken(&mut config, &mut notes);
+        config.validate().unwrap();
+        let lost = "model_list: [{model_name: lost, litellm_params: {model: lm_studio/qwen3}}]";
+        fs::write(&path, lost).unwrap();
+        let refused = Converter::new(&list).convert(read_yaml(&path).unwrap(), 1);
+        let refused = refused.err().unwrap().to_string();
+        assert!(refused.contains("LM_STUDIO_API_BASE"), "{refused}");
+        let names: Vec<_> = config.routes.keys().map(String::as_str).collect();
+        assert_eq!(names, ["good", "tiers", "vectors"]);
+        assert!(notes.open["inside"].0.contains("https"));
+        let long = config.routes["tiers"].prices.as_ref().unwrap();
+        let long = long.long_context.as_ref().unwrap();
+        assert_eq!(
+            (
+                long.above_input_tokens,
+                long.input_micros_per_million,
+                long.output_micros_per_million
+            ),
+            (200_000, 3_000_000, 4_000_000)
+        );
+        assert!(notes.open.contains_key("input_cost_per_audio_token"));
+        assert!(!config.routes["vectors"]
+            .prices
+            .as_ref()
+            .unwrap()
+            .has_output());
+    }
+
+    #[test]
+    fn an_import_changes_nothing_that_is_there_unless_asked() {
+        let (converted, _, _) = convert(include_str!("../../tests/litellm/small.yaml"));
+        let token = |key: &str| hex::encode(super::super::config::digest(key));
+        let import = |ledger: &Ledger, keys: Value, team_budget: i64, replace| {
+            let mut notes = Notes::default();
+            let budgets = BTreeMap::new();
+            let tables = Tables {
+                teams: rows(
+                    json!([{"team_id":"t","team_alias":"growth","max_budget":team_budget}]),
+                ),
+                users: Vec::new(),
+                keys: rows(keys),
+                budgets: BTreeMap::new(),
+                models: Vec::new(),
+                member_budgets: 0,
+                organizations: 0,
+            };
+            let mut people = PeopleConverter {
+                converted: &converted,
+                budgets: &budgets,
+                notes: &mut notes,
+            }
+            .run(tables);
+            let mut limits = Some(converted.limits.clone());
+            fit(ledger, &mut people, &mut limits, replace, &mut notes)?;
+            save(ledger, people, limits)?;
+            anyhow::Ok(notes)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&test_path(dir.path())).unwrap();
+        let works = |key: &str| {
+            let digest = super::super::config::digest(key);
+            ledger.authenticate(&digest).unwrap()
+        };
+        let named = |key: &str, more: Value| {
+            let mut row = json!({"token":token(key),"key_alias":"default"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            row
+        };
+        // Keys that LiteLLM stopped with a limit of 0, or that only read information.
+        let notes = import(
+            &ledger,
+            json!([
+                named("sk-1", json!({"metadata":{"model_rpm_limit":{"gpt-4":1}}})),
+                named("sk-paused", json!({"rpm_limit":0})),
+                named("sk-info", json!({"allowed_routes":["info_routes"]})),
+            ]),
+            10,
+            false,
+        )
+        .unwrap();
+        assert!(works("sk-1").is_some());
+        assert!(works("sk-paused").is_none() && works("sk-info").is_none());
+        assert!(notes.open.contains_key("model_rpm_limit"));
+        // Another key of the same name gets a free one.
+        import(&ledger, json!([named("sk-2", json!({}))]), 10, false).unwrap();
+        assert_ne!(works("sk-1").unwrap().name, works("sk-2").unwrap().name);
+        let refused = import(&ledger, json!([]), 99, false).err().unwrap();
+        assert!(refused.to_string().contains("team growth"), "{refused}");
+        // Blocked in LiteLLM since the last import.
+        let blocked = json!([named("sk-1", json!({"blocked":true}))]);
+        let notes = import(&ledger, blocked, 99, true).unwrap();
+        assert!(works("sk-1").is_none() && works("sk-2").is_some());
+        assert!(notes
+            .open
+            .contains_key("keys from an earlier import that aren't in LiteLLM any more"));
+    }
+
     fn rows(value: Value) -> Vec<Fields> {
         serde_json::from_value(value).unwrap()
     }
@@ -1916,7 +2317,7 @@ mod tests {
         let ledger = Ledger::open(&test_path(dir.path())).unwrap();
         for spend in [0.5, 0.75] {
             let people = import(spend, &mut notes);
-            save(&ledger, people, converted.limits.clone()).unwrap();
+            save(&ledger, people, Some(converted.limits.clone())).unwrap();
         }
 
         let caller = ledger
@@ -1949,7 +2350,7 @@ mod tests {
         for note in [
             "budgets of members within a team",
             "models added in LiteLLM's dashboard",
-            "blocked and expired keys",
+            "keys that may not call models",
         ] {
             assert!(notes.open.contains_key(note), "{note}");
         }

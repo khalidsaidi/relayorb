@@ -373,8 +373,8 @@ async fn serve(
         .await
         .with_context(|| format!("listen on {}", server.file.listen))?;
     ledger.recover()?;
-    let _running = (!ledger.is_shared()).then(|| start::Running::note(db));
     let address = listener.local_addr()?;
+    let _running = (!ledger.is_shared()).then(|| start::Running::note(db, address));
     if server.file.apps.is_empty() && server.admin_key.is_none() && ledger.keys()?.is_empty() {
         eprintln!(
             "No keys exist yet. Create one with: relayorb gateway key create NAME --daily-usd 5"
@@ -426,19 +426,23 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
         no_price_updates,
         no_key_check,
     } = options;
-    if !config.exists() {
+    let new = !config.exists();
+    if new {
         eprintln!("Looking for provider keys:\n");
         start::set_up(&config, db, !no_price_updates, !no_key_check, daily_usd).await?;
     }
     let path = config;
     let mut config = Config::read_with(&path, address.listen, address.allow_remote)?;
     config.price_updates &= !no_price_updates;
+    if let (None, Some(running)) = (address.listen, start::running_at(db)) {
+        config.listen = running;
+    }
     if config.listen.port() != 0 {
         match start::ask(config.listen).await {
             start::Answer::Nothing => {}
             start::Answer::Another => return Err(start::port_taken(config.listen)),
             start::Answer::Gateway => {
-                start::explain(&config, config.listen, None);
+                start::explain(&config, config.listen, None, new);
                 eprintln!(
                     "It was running already. Stop it with: {} stop",
                     start::command()
@@ -459,8 +463,15 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
         }
     };
     if background {
-        start::in_background(&path, db, config.listen).await?;
-        start::explain(&config, config.listen, first);
+        let mut flags = Vec::new();
+        if address.allow_remote {
+            flags.push("--allow-remote");
+        }
+        if no_price_updates {
+            flags.push("--no-price-updates");
+        }
+        start::in_background(&path, db, config.listen, &flags).await?;
+        start::explain(&config, config.listen, first, new);
         eprintln!(
             "It runs in the background. Stop it with: {} stop",
             start::command()
@@ -476,7 +487,7 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
         db,
         chosen.or(generated),
         move |config, _, address| {
-            start::explain(config, address, first);
+            start::explain(config, address, first, new);
             if let Some(key) = shown {
                 eprintln!(
                     "  Dashboard        http://{}/admin\n  Admin key        {key} (until this \
