@@ -75,7 +75,7 @@ def _positive_int(value):
 
 
 def with_prices(config, listed):
-    """The config, with each route's prices and limits as the gateway resolved them."""
+    """The config, with the prices and limits that its routes leave out filled in."""
     routes = {}
     for name, route in (config.get("routes") or {}).items():
         found = listed.get(name)
@@ -84,7 +84,12 @@ def with_prices(config, listed):
         if "error" in found:
             raise ConfigError(f"route {name}: {found['error']}")
         fields = ("context_tokens", "max_output_tokens", "prices")
-        routes[name] = {**route, **{field: found[field] for field in fields}}
+        # What the config sets wins, as in the gateway, also if it changed since the export.
+        filled = {field: found[field] for field in fields if route.get(field) is None}
+        routes[name] = {**route, **filled}
+        if "max_output_tokens" in filled and _positive_int(routes[name]["context_tokens"]):
+            limit = min(filled["max_output_tokens"], routes[name]["context_tokens"])
+            routes[name]["max_output_tokens"] = limit
     return {**config, "routes": routes}
 
 

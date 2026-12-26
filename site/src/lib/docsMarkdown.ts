@@ -175,8 +175,8 @@ ${priceCommands}
 
 If a refresh fails or the list is damaged, the last good list stays in use. When a price
 moves more than threefold, the higher of the two counts and you get a warning. After checking a large change yourself, accept
-it with \`relayorb gateway prices update --accept\`. Prices not checked for two weeks
-get a warning. The refresh sends nothing about you. Turn it off with
+it with \`relayorb gateway prices update --accept\`. A model that leaves the list keeps its last known price, with a warning.
+Prices not checked for two weeks get a warning too. The refresh sends nothing about you. Turn it off with
 \`"price_updates": false\` in the config or \`--no-price-updates\`.
 
 ### Load balancing and fallbacks

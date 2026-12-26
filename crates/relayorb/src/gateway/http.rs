@@ -166,11 +166,6 @@ impl Gateway {
                 match prices::refresh(&self.config, &self.ledger, false).await {
                     Ok(refreshed) => {
                         eprintln!("Checked prices against the list of {}", refreshed.published);
-                        for change in refreshed.large {
-                            eprintln!(
-                                "Waiting for `relayorb gateway prices update --accept`: {change}"
-                            );
-                        }
                     }
                     Err(err) => eprintln!("Kept the last good prices: {err:#}"),
                 }

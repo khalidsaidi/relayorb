@@ -384,7 +384,9 @@ async fn a_refresh_replaces_prices_and_reveals_nothing() {
     assert!(old.is_some());
     assert_eq!(input("old"), old);
     let priced = gateway.priced();
-    let listing = priced.route("old").unwrap().listing.clone().unwrap();
+    let left = priced.route("old").unwrap();
+    assert!(left.warning.as_ref().unwrap().contains("no longer on"));
+    let listing = left.listing.clone().unwrap();
     assert_eq!(listing.checked, shipped()["providers"]["openai"]["checked"]);
     assert!(!prices::due(&gateway.config, &ledger).unwrap());
 
@@ -911,6 +913,71 @@ fn an_upgrade_does_not_accept_a_large_change() {
     assert!(route.warning.is_some());
 }
 
+#[tokio::test]
+async fn accepting_an_upgraded_price_works_while_the_site_has_an_older_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let older = published(|list| {
+        list["revised"] = json!("2020-01-01T00:00:00Z");
+        scale(list, "input_micros_per_million", 10.0);
+    });
+    let server = ListServer::start(older.clone()).await;
+    let config = config(dir.path(), &server.url, |_| {});
+    ledger
+        .save_prices(&older, "2026-01-01T00:00:00Z", None)
+        .unwrap();
+    let input = || {
+        let priced = prices::Priced::load(&config, &ledger).unwrap();
+        let route = priced.route("luna").unwrap();
+        (
+            route.prices.input_micros_per_million,
+            route.warning.is_some(),
+        )
+    };
+    let held = (shipped_input() * 10, true);
+    assert_eq!(input(), held);
+    prices::refresh(&config, &ledger, false).await.unwrap();
+    assert_eq!(input(), held);
+    prices::refresh(&config, &ledger, true).await.unwrap();
+    assert_eq!(input(), (shipped_input(), false));
+    // It stays accepted.
+    prices::refresh(&config, &ledger, false).await.unwrap();
+    assert_eq!(input(), (shipped_input(), false));
+}
+
+#[tokio::test]
+async fn a_running_route_that_no_longer_works_still_gets_new_prices() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+    let models = shipped()["providers"]["anthropic"]["models"].clone();
+    let (id, model) = models.as_object().unwrap().iter().next().unwrap();
+    let was = model["prices"]["input_micros_per_million"]
+        .as_i64()
+        .unwrap();
+    let id = id.clone();
+    let server = ListServer::start(published(|list| {
+        let prices = &mut list["providers"]["anthropic"]["models"][&id]["prices"];
+        prices["input_micros_per_million"] = json!(was * 2);
+        let prices = prices.as_object_mut().unwrap();
+        prices.remove("cache_write_micros_per_million");
+        prices.remove("cache_write_1h_micros_per_million");
+    }))
+    .await;
+    let config = config(dir.path(), &server.url, |config| {
+        config["routes"]["luna"] = json!({"provider":"anthropic","model":id,"key_env":"K",
+            "cache_prompt":true});
+    });
+    let gateway = gateway(config, &ledger, String::new());
+    prices::refresh(&gateway.config, &ledger, true)
+        .await
+        .unwrap();
+    gateway.reload_prices().unwrap();
+    let priced = gateway.priced();
+    let route = priced.route("luna").unwrap();
+    assert!(route.warning.is_some());
+    assert_eq!(route.prices.input_micros_per_million, was * 2);
+}
+
 #[test]
 fn a_mirror_address_cannot_hold_a_password() {
     for (url, valid) in [
@@ -1218,7 +1285,12 @@ async fn large_changes_wait_without_stopping_anything() {
                     let taken = !price_ok && !by_hand("prices")
                         || !(limits_ok
                             || by_hand("context_tokens") && by_hand("max_output_tokens"));
-                    assert_eq!(route.warning.is_some(), waiting && taken, "{case}");
+                    let warning = route.warning.as_deref().unwrap_or_default();
+                    assert_eq!(
+                        warning.contains("Until you accept"),
+                        waiting && taken,
+                        "{case}"
+                    );
                 };
                 let first = if early { &with } else { &without };
                 prices::refresh(first, &ledger, false).await.expect(&case);

@@ -143,6 +143,20 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("route claude: no known price", result.stderr)
 
+    def test_limits_in_the_config_win_over_an_older_export(self):
+        config = json.loads(support.EXAMPLE.read_text())
+        self.listed["claude"]["max_output_tokens"] = 1
+        config["routes"]["claude"]["max_output_tokens"] = 32_000
+        with tempfile.TemporaryDirectory() as work:
+            path = support.write_json(Path(work) / "relayorb.json", config)
+            support.write_json(self.prices, {"routes": self.listed})
+            result = run(path, "--prices", self.prices, "--json")
+            config["routes"]["claude"]["max_output_tokens"] = 1
+            path = support.write_json(Path(work) / "relayorb.json", config)
+            smaller = run(path, "--prices", self.prices, "--json")
+        holds = [json.loads(done.stdout)[0]["routes"]["claude"] for done in (result, smaller)]
+        self.assertGreater(holds[0], holds[1])
+
     def test_example_with_three_concurrent_requests_is_too_small(self):
         result = self.example("--app", "my-app=3")
         self.assertEqual(result.returncode, 1, result.stderr)

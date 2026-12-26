@@ -29,6 +29,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -46,9 +47,11 @@ jobs:
           pending=()
           if [ -n "$open" ]; then
             # Its changes from a source that can't be read today stay in the pull request.
-            git fetch --depth 1 origin "$BRANCH"
-            git show FETCH_HEAD:crates/relayorb/src/gateway/prices.json > "$RUNNER_TEMP/pending.json"
-            pending=(--pending "$RUNNER_TEMP/pending.json")
+            list=crates/relayorb/src/gateway/prices.json
+            git fetch origin "$BRANCH"
+            git show "FETCH_HEAD:$list" > "$RUNNER_TEMP/pending.json"
+            git show "$(git merge-base HEAD FETCH_HEAD):$list" > "$RUNNER_TEMP/base.json"
+            pending=(--pending "$RUNNER_TEMP/pending.json" "$RUNNER_TEMP/base.json")
           fi
           # The script fails when it couldn't read a source. Report that after the pull request.
           python3 scripts/prices.py update --summary "$RUNNER_TEMP/summary.md" "${pending[@]}" \

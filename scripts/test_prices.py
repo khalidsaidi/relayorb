@@ -221,15 +221,25 @@ class PriceScript(unittest.TestCase):
         waiting["providers"]["openai"]["models"]["b"] = entry(555)
         pending, summary = self.folder / "pending.json", self.folder / "summary.md"
         pending.write_text(json.dumps(waiting))
+        base = self.folder / "base.json"
+        base.write_text(json.dumps(self.committed))
         del self.found["groq"]
         self.errors["groq"] = "Changed: the table moved"
         self.found["openai"][0]["b"] = entry(999)
-        self.assertEqual(self.run_command(prices.update, summary, pending), (1, "changed"))
+        self.assertEqual(self.run_command(prices.update, summary, [pending, base]), (1, "changed"))
         providers = json.loads(self.list.read_text())["providers"]
         self.assertEqual(providers["groq"], waiting["providers"]["groq"])
         self.assertEqual(providers["openai"]["models"]["b"], entry(999))
         self.assertIn("From an earlier run", summary.read_text())
         self.assertIn("`c`", summary.read_text())
+
+        # A correction on main is newer than the pending list.
+        fixed = copy.deepcopy(self.committed)
+        fixed["providers"]["groq"]["models"]["c"] = entry(888)
+        self.list.write_text(json.dumps(fixed))
+        self.run_command(prices.update, summary, [pending, base])
+        providers = json.loads(self.list.read_text())["providers"]
+        self.assertEqual(providers["groq"], fixed["providers"]["groq"])
 
     def test_an_announced_price_that_arrived_is_not_a_change(self):
         later = entry(200)["prices"]

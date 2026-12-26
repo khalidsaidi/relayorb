@@ -103,6 +103,20 @@ pub struct Listing {
     pub stale: bool,
 }
 
+impl Listing {
+    fn new(entry: String, list: &ProviderList, model: &Model, day: i64) -> Self {
+        let checked = model.checked.as_ref().unwrap_or(&list.checked);
+        let age_days = (day - day_number(checked).unwrap_or(0)).max(0);
+        Self {
+            entry,
+            source: list.source.clone(),
+            checked: checked.clone(),
+            age_days,
+            stale: age_days > STALE_DAYS,
+        }
+    }
+}
+
 /// Days since 1970 for a `YYYY-MM-DD` date.
 fn day_number(date: &str) -> Option<i64> {
     let bytes = date.as_bytes();
@@ -484,6 +498,17 @@ impl List {
     }
 
     /// Fills in what a route left out. Values set by hand always win.
+    /// The price and its source for a route that takes them from the list, whatever else is wrong
+    /// with the route.
+    fn price(&self, settings: &RouteSettings, day: i64) -> Option<(Prices, Listing)> {
+        if settings.prices.is_some() {
+            return None;
+        }
+        let (entry, list, model) = self.find(settings).ok()?;
+        let prices = model.prices_on(day).clone();
+        Some((prices, Listing::new(entry, list, model, day)))
+    }
+
     pub fn resolve(&self, settings: &RouteSettings, day: i64) -> Result<Route> {
         let found = if settings.uses_list() {
             Some(self.find(settings)?)
@@ -514,6 +539,14 @@ impl List {
                 )
             })
         });
+        let gone = found.as_ref().filter(|(_, _, model)| model.retired);
+        let warning = warning.or(gone.map(|(entry, list, _)| {
+            format!(
+                "{entry} is no longer on the price list, so its last known price and limits stay. \
+                 Its real price may differ. Check {} and set them by hand",
+                list.source
+            )
+        }));
         let known = "a complete route or a listed model";
         let context_tokens = settings
             .context_tokens
@@ -530,17 +563,7 @@ impl List {
             .context(known)?;
         let listing = found
             .filter(|_| settings.prices.is_none())
-            .map(|(entry, list, model)| {
-                let checked = model.checked.as_ref().unwrap_or(&list.checked);
-                let age_days = (day - day_number(checked).unwrap_or(0)).max(0);
-                Listing {
-                    entry,
-                    source: list.source.clone(),
-                    checked: checked.clone(),
-                    age_days,
-                    stale: age_days > STALE_DAYS,
-                }
-            });
+            .map(|(entry, list, model)| Listing::new(entry, list, model, day));
         let mut route = Route::new(
             settings.clone(),
             context_tokens,
@@ -671,25 +694,22 @@ impl Priced {
             };
             let mut kept = last.clone();
             kept.warning = Some(format!(
-                "The current price list would turn this route off, so its last limits stay until \
-                 the gateway restarts: {reason}"
+                "The current price list would turn this route off, so its last settings stay, \
+                 with the new prices, until the gateway restarts: {reason}"
             ));
-            let listed = RouteSettings {
-                context_tokens: None,
-                max_output_tokens: None,
-                ..config.routes[name].clone()
-            };
-            if let Ok(listed) = list.resolve(&listed, new.basis.1) {
-                kept.prices = listed.prices;
-                kept.listing = listed.listing;
-            }
-            if kept.warning != last.warning {
-                eprintln!(
-                    "Route {name}: {}",
-                    kept.warning.as_deref().unwrap_or_default()
-                );
+            if let Some((prices, listing)) = list.price(&config.routes[name], new.basis.1) {
+                kept.prices = prices;
+                kept.listing = Some(listing);
             }
             *route = Ok(kept);
+        }
+        for (name, route) in &new.routes {
+            let warning = |route: &Result<Route, String>| route.as_ref().ok()?.warning.clone();
+            if let Some(text) = warning(route) {
+                if self.routes.get(name).and_then(warning).as_ref() != Some(&text) {
+                    eprintln!("Route {name}: {text}");
+                }
+            }
         }
         Ok(new)
     }
@@ -864,7 +884,18 @@ fn merge(
         moves.check()?;
     }
     let moves = moves.large;
-    let new = new.with_models_from(&current);
+    let new = if new.revised < current.revised {
+        // The list in this binary is newer than the one online, so its prices apply. The time is
+        // that of the check.
+        let published = new.published.clone();
+        List {
+            published,
+            ..current.clone()
+        }
+        .with_models_from(&new)
+    } else {
+        new.with_models_from(&current)
+    };
     let new = if accept {
         new.accepting()
     } else {

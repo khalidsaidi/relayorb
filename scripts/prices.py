@@ -746,12 +746,30 @@ def describe(entry):
     return text
 
 
+def carried(name, main, pending, base):
+    """The provider as in `main`, with the changes that `pending` made to it since `base`."""
+    ours, theirs, start = ((of["providers"].get(name) or {}) for of in (main, pending, base))
+    merged = {**theirs, **ours}
+    models = dict(ours.get("models", {}))
+    for model in models.keys() | theirs.get("models", {}).keys():
+        was, now, here = (of.get("models", {}).get(model) for of in (start, theirs, ours))
+        if now != was and here == was:
+            # A change on main is newer than the pending one.
+            models.pop(model, None)
+            if now:
+                models[model] = now
+            merged["checked"] = theirs["checked"]
+    if theirs.get("quickstart") != start.get("quickstart") == ours.get("quickstart"):
+        merged["quickstart"] = theirs.get("quickstart", [])
+    return {**merged, "models": models} if models else None
+
+
 def update(summary, pending=None):
-    """`pending` is a list that waits for review. Its changes to a provider that can't be read today
-    stay in the new one."""
+    """`pending` is a list that waits for review and the one it started from. Its changes to a
+    provider that can't be read today stay in the new one."""
     today = now().date().isoformat()
     old = json.loads(LIST.read_text()) if LIST.exists() else {"providers": {}}
-    waiting = json.loads(pathlib.Path(pending).read_text())["providers"] if pending else {}
+    waiting = [json.loads(pathlib.Path(path).read_text()) for path in pending or []]
     found, errors = collect(today)
     providers, lines = {}, []
     for provider, source in SOURCES.items():
@@ -762,8 +780,7 @@ def update(summary, pending=None):
             entry = {"source": source, "checked": today, "models": models}
             if start:
                 entry["quickstart"] = start
-        elif provider in waiting:
-            entry = waiting[provider]
+        elif waiting and (entry := carried(provider, old, *waiting)):
             models = {name: current(of, today) for name, of in entry["models"].items()}
             start = entry.get("quickstart", [])
             note = "\nFrom an earlier run, because the source couldn't be read today.\n"
@@ -868,7 +885,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     compare = commands.add_parser("update")
     compare.add_argument("--summary")
-    compare.add_argument("--pending", help="a list with changes that wait for review")
+    compare.add_argument(
+        "--pending", nargs=2, metavar=("LIST", "BASE"),
+        help="a list with changes that wait for review, and the list they started from",
+    )
     commands.add_parser("stamp").add_argument("out")
     args = parser.parse_args()
     return update(args.summary, args.pending) if args.command == "update" else stamp(args.out)
