@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use super::{
     config::{Api, CacheWrites, Route},
+    provider,
     routing_tests::Harness,
     translate,
 };
@@ -749,6 +750,7 @@ fn reasoning_effort_is_what_each_model_takes() {
         ("openai", "gpt-5-pro", Some("max"), Some("high")),
         ("openai", "gpt-5-chat-latest", Some("high"), None),
         ("openai", "gpt-5-prod", Some("medium"), Some("medium")),
+        ("openai", "gpt-5.4-pro:data-zone-us", Some("medium"), None),
         ("groq", "openai/gpt-oss-120b", Some("xhigh"), Some("high")),
         ("groq", "qwen/qwen3.8-27b", Some("high"), None),
         ("gemini", "gemini-3.5-flash-lite", Some("max"), Some("high")),
@@ -844,7 +846,58 @@ fn only_openais_models_on_azure_use_the_responses_api() {
     for model in ["chat-prod", "gpt-6-luna", "voice-command"] {
         assert!(azure(model), "{model}");
     }
-    for model in ["Mistral-Large-3", "our-llama4", "Codestral-2501", "Phi-4"] {
+    for model in [
+        "Mistral-Large-3",
+        "our-llama4",
+        "Codestral-2501",
+        "Phi-4",
+        "prod-phi-4",
+        "team-glm-5",
+        "my-command-r",
+    ] {
         assert!(!azure(model), "{model}");
     }
+}
+
+#[test]
+fn harmless_fields_dont_stop_a_chat_completion() {
+    let route = |provider: &str, model: &str| {
+        let settings = serde_json::from_value(json!({
+            "provider":provider,"model":model,"context_tokens":200_000,"max_output_tokens":1000,
+            "prices":{"input_micros_per_million":1,"output_micros_per_million":1}
+        }));
+        super::prices::List::shipped()
+            .resolve(&settings.unwrap(), super::prices::today())
+            .unwrap()
+    };
+    let ask = |extra: Value| {
+        let mut body =
+            json!({"model":"m","max_tokens":10,"messages":[{"role":"user","content":"hi"}]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let steering = json!({"seed":4,"frequency_penalty":0.5,"presence_penalty":1,"logit_bias":{"5":1},
+        "metadata":{"a":"b"},"store":false,"verbosity":"low"});
+    let claude = route("anthropic", "claude-haiku-5-5");
+    let sent = provider::prepare(ask(steering.clone()), &claude)
+        .unwrap()
+        .body;
+    for field in steering.as_object().unwrap().keys() {
+        assert!(sent.get(field).is_none(), "{field}");
+    }
+    let sent = provider::prepare(ask(steering), &route("openai", "gpt-6-luna")).unwrap();
+    assert_eq!(
+        (&sent.body["seed"], &sent.body["store"]),
+        (&json!(4), &json!(false))
+    );
+    let refused = |extra, route: &_| {
+        provider::prepare(ask(extra), route)
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    assert!(refused(json!({"logprobs":true}), &claude).contains("logprobs"));
+    assert!(refused(json!({"made_up":1}), &claude).contains("made_up"));
 }

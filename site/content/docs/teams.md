@@ -25,10 +25,10 @@ With a proxy on the same machine, leave out `--listen` and `--allow-remote`.
 ```sh
 relayorb gateway team set research --monthly-usd 500
 relayorb gateway user set ana@example.com --team research:lead --daily-usd 20
-relayorb gateway user link ana@example.com
+relayorb gateway user link ana@example.com --url https://ai.example.com
 ```
 
-The last command prints a link that signs Ana in to the dashboard once, within 24 hours. There Ana can make keys. A request with a key that belongs to a user and a team must fit the limits of the key, the user, the team and the whole gateway.
+The last command prints a link that signs Ana in to the dashboard once, within 24 hours. `--url` is the address where people reach the gateway. There Ana can make keys. A request with a key that belongs to a user and a team must fit the limits of the key, the user, the team and the whole gateway.
 
 | Role | Can |
 |---|---|

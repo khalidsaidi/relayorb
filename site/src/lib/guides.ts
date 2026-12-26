@@ -205,7 +205,7 @@ docker logs relayorb`,
           title: "On the server",
           code: `docker exec relayorb relayorb gateway team set research --monthly-usd 500
 docker exec relayorb relayorb gateway user set ana@example.com --team research --daily-usd 20
-docker exec relayorb relayorb gateway user link ana@example.com`,
+docker exec relayorb relayorb gateway user link ana@example.com --url https://ai.example.com`,
         },
       },
       {

@@ -1322,7 +1322,7 @@ fn chat_options_translate_to_claude() {
         json!({"effort":"low","format":{"type":"json_schema","schema":{"type":"object"}}})
     );
     assert_eq!(body["metadata"]["user_id"], "u1");
-    assert!(prepare(json!({"seed":1})).is_err());
+    assert!(prepare(json!({"seed":1})).is_ok());
     assert!(prepare(json!({"response_format":{"type":"json_object"}})).is_err());
 }
 

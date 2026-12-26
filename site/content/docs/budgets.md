@@ -46,7 +46,7 @@ A budget is as good as its prices. RelayOrb takes them from the providers' own p
 
 ## A request was refused, but there is money left {#reserved}
 
-The request could have cost more than what is left. Set a lower `max_tokens` in the request, or a lower `max_output_tokens` on the route, and RelayOrb reserves less. The message names the budget that was too small.
+The request could have cost more than what is left. Set a lower `max_tokens` in the request, or a lower `max_output_tokens` on the route, and RelayOrb reserves less. For Claude Code, set `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The message names the budget that was too small.
 
 ## Usage {#usage}
 

@@ -135,23 +135,29 @@ pub fn claude_setting(name: &str) -> Option<String> {
     })
 }
 
-/// Where a source sends this provider's requests, if that isn't the provider itself. Its key is
-/// then for that server.
-fn elsewhere(provider: &str, value: impl Fn(&str) -> Option<String>) -> Option<String> {
+/// Where a source sends this provider's requests, if it says so.
+fn base_url(provider: &str, value: impl Fn(&str) -> Option<String>) -> Option<String> {
     let names: &[&str] = match provider {
         "openai" => &["OPENAI_BASE_URL", "OPENAI_API_BASE"],
         "anthropic" => &["ANTHROPIC_BASE_URL"],
         _ => &[],
     };
-    let url = names
-        .iter()
-        .find_map(|name| value(name).filter(|url| !url.is_empty()))?;
-    // What isn't a whole address, such as `localhost:4000`, isn't the provider's either.
-    let host = reqwest::Url::parse(&url)
-        .ok()
-        .and_then(|url| Some(url.host_str()?.to_owned()))
-        .unwrap_or(url);
-    (providers::hosted_at(&host) != Some(provider)).then_some(host)
+    let mut urls = names.iter().filter_map(|name| value(name));
+    urls.find(|url| !url.is_empty())
+}
+
+/// The other server that a key is for, if it isn't for the provider itself. What the key's own
+/// source says decides. If it says nothing, one address elsewhere in the others is enough.
+fn elsewhere(provider: &str, own: Option<String>, others: Vec<String>) -> Option<String> {
+    let urls = own.map_or(others, |own| vec![own]);
+    urls.into_iter().find_map(|url| {
+        // What isn't a whole address, such as `localhost:4000`, isn't the provider's either.
+        let host = reqwest::Url::parse(&url)
+            .ok()
+            .and_then(|url| Some(url.host_str()?.to_owned()))
+            .unwrap_or(url);
+        (providers::hosted_at(&host) != Some(provider)).then_some(host)
+    })
 }
 
 fn find_keys() -> Vec<Found> {
@@ -170,29 +176,28 @@ fn find_keys() -> Vec<Found> {
             let name = path.file_name().unwrap_or_default();
             name.to_string_lossy().starts_with(".env")
         };
-        let around = |name: &str| {
-            let mut near = files.iter().filter(|(path, _)| is_env(path));
-            near.find_map(|(_, variables)| variables.get(name).cloned())
-                .filter(|value| !value.is_empty())
-                .or_else(|| config::variable(name))
-        };
+        let in_environment = base_url(provider, config::variable);
+        let near: Vec<String> = files
+            .iter()
+            .filter(|(path, _)| is_env(path))
+            .filter_map(|(_, variables)| base_url(provider, |name| variables.get(name).cloned()))
+            .collect();
         let set = config::variable(variable)
             .filter(usable)
-            .filter(|_| ours(elsewhere(provider, around), "in the environment"))
+            .filter(|_| {
+                let host = elsewhere(provider, in_environment.clone(), near.clone());
+                ours(host, "in the environment")
+            })
             .map(|key| (key, None));
         let found = set.or_else(|| {
             files.iter().find_map(|(path, variables)| {
                 let key = variables.get(variable).filter(|key| usable(key))?;
-                let host = elsewhere(provider, |name| {
-                    let own = variables.get(name).cloned();
-                    own.or_else(|| {
-                        if is_env(path) {
-                            around(name)
-                        } else {
-                            config::variable(name)
-                        }
-                    })
-                });
+                let own = base_url(provider, |name| variables.get(name).cloned());
+                let mut others: Vec<String> = in_environment.clone().into_iter().collect();
+                if is_env(path) {
+                    others.extend(near.clone());
+                }
+                let host = elsewhere(provider, own, others);
                 if !ours(host, &format!("in {}", path.display())) {
                     return None;
                 }
@@ -424,7 +429,9 @@ pub async fn set_up(
         !found.is_empty() || !local.is_empty(),
         "no provider key found. Set one and run this again, for example:\n\n  \
          export ANTHROPIC_API_KEY=sk-ant-...\n  export OPENAI_API_KEY=sk-...\n\n\
-         It also reads .env in this folder. `relayorb gateway providers` lists all the variables."
+         It also reads .env in this folder. `relayorb gateway providers` lists all the variables. \
+         Azure, Bedrock, Vertex and Cloudflare need a few more settings: \
+         https://relayorb.com/docs/providers"
     );
     let checks = found.iter().map(|one| async {
         if check_keys {
@@ -503,6 +510,17 @@ pub async fn set_up(
     Ok(())
 }
 
+/// Makes the admin key that a config written by hand names and nobody has set yet.
+pub fn make_admin_key(path: &Path) -> Result<bool> {
+    config::load_variables(path)?;
+    let named = Config::read(path)?.admin_key_env;
+    if named.as_deref() != Some(ADMIN_KEY) || config::variable(ADMIN_KEY).is_some() {
+        return Ok(false);
+    }
+    remember(path, &[(ADMIN_KEY, &keys::generate())])?;
+    Ok(true)
+}
+
 /// Makes a key for every model, with a daily budget.
 pub fn new_key(config: &Config, ledger: &Ledger, name: &str, daily: i64) -> Result<String> {
     let app = App {
@@ -544,6 +562,11 @@ fn shown(variable: &str, key: String, new: bool) -> String {
     }
 }
 
+fn installed(tool: &str) -> bool {
+    let folders = env::var_os("PATH").unwrap_or_default();
+    env::split_paths(&folders).any(|folder| folder.join(tool).is_file())
+}
+
 /// Says how to use a gateway that is running. `new` means that its keys were just made.
 pub fn explain(config: &Config, address: SocketAddr, first: Option<String>, new: bool) {
     let at = reachable(address);
@@ -563,11 +586,11 @@ pub fn explain(config: &Config, address: SocketAddr, first: Option<String>, new:
         return;
     };
     let line = &key;
-    let key = if key.contains(' ') { "YOUR_KEY" } else { &key };
     // This program can't start tools that are outside its container.
-    let (claude, codex) = if Path::new("/.dockerenv").exists() {
+    let outside = Path::new("/.dockerenv").exists() && !(installed("claude") || installed("codex"));
+    let (claude, codex) = if outside {
         (
-            format!("ANTHROPIC_BASE_URL=http://{at} ANTHROPIC_AUTH_TOKEN={key} claude"),
+            format!("ANTHROPIC_BASE_URL=http://{at} ANTHROPIC_AUTH_TOKEN=YOUR_KEY claude"),
             "https://relayorb.com/docs#codex".to_owned(),
         )
     } else {
@@ -577,8 +600,8 @@ pub fn explain(config: &Config, address: SocketAddr, first: Option<String>, new:
         "  Your key         {line}\n\n  \
          Claude Code      {claude}\n  \
          Codex            {codex}\n  \
-         OpenAI SDKs      OPENAI_BASE_URL=http://{at}/v1 OPENAI_API_KEY={key}\n  \
-         Anthropic SDKs   ANTHROPIC_BASE_URL=http://{at} ANTHROPIC_API_KEY={key}\n"
+         OpenAI SDKs      base URL http://{at}/v1 with your key\n  \
+         Anthropic SDKs   base URL http://{at} with your key\n"
     );
 }
 
@@ -786,11 +809,7 @@ mod tests {
 
     #[test]
     fn a_key_for_another_server_stays_there() {
-        let at = |url: &'static str| {
-            elsewhere("openai", move |name| {
-                (name == "OPENAI_BASE_URL").then(|| url.to_owned())
-            })
-        };
+        let at = |url: &str| elsewhere("openai", Some(url.to_owned()), Vec::new());
         assert_eq!(
             at("https://llm.corp.example/v1").as_deref(),
             Some("llm.corp.example")
@@ -805,10 +824,23 @@ mod tests {
         assert_eq!(blank["E"], "f # g");
         // Without a scheme it isn't a whole address, but it still isn't OpenAI's.
         assert!(at("localhost:4000").is_some() && at("proxy").is_some());
-        assert_eq!(
-            elsewhere("groq", |_| Some("https://x.example".into())),
-            None
-        );
+        // What goes with the key decides, and otherwise any other server that is named.
+        let (own, proxy) = ("https://api.openai.com/v1", "https://llm.corp.example/v1");
+        let others = |urls: &[&str]| urls.iter().map(|url| (*url).to_owned()).collect();
+        let own_key = |own: Option<&str>, all| elsewhere("openai", own.map(str::to_owned), all);
+        assert_eq!(own_key(Some(own), others(&[proxy])), None);
+        assert!(own_key(Some(proxy), others(&[own])).is_some());
+        assert!(own_key(None, others(&[own, proxy])).is_some());
+        assert_eq!(own_key(None, Vec::new()), None);
+        // A blank value says nothing.
+        let named = |blank: &str| {
+            let value = blank.to_owned();
+            base_url("openai", move |name| {
+                (name == "OPENAI_BASE_URL").then(|| value.clone())
+            })
+        };
+        assert_eq!(named(""), None);
+        assert_eq!(base_url("groq", |_| Some(proxy.into())), None);
     }
 
     #[test]

@@ -36,13 +36,17 @@ pub fn is_openai(route: &RouteSettings) -> bool {
             // Azure also hosts others' models, and not all of them have the Responses API.
             let model = route.price_as.as_deref().unwrap_or(&route.model);
             let model = model.to_ascii_lowercase();
-            let is_other = ["command", "glm", "mai", "phi"]
-                .iter()
-                .any(|name| model.split('-').next() == Some(name))
-                || model
-                    .split(|c: char| !c.is_ascii_alphanumeric())
-                    .any(|part| OTHERS_ON_AZURE.iter().any(|name| part.starts_with(name)));
-            !is_other
+            let parts: Vec<&str> = model.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+            // Short names are other words too, as in `voice-command`.
+            let is_command = parts
+                .windows(2)
+                .any(|pair| pair[0] == "command" && ["a", "r", "r7b", "light"].contains(&pair[1]));
+            !is_command
+                && !parts.iter().any(|part| {
+                    ["glm", "mai", "phi"].contains(part)
+                        || ["phi3", "phi4", "glm4", "glm5"].contains(part)
+                        || OTHERS_ON_AZURE.iter().any(|name| part.starts_with(name))
+                })
         }
         _ => false,
     }
@@ -842,7 +846,7 @@ fn effort(route: &Route, wanted: Option<&str>) -> Option<&'static str> {
     }
     if let Some(version) = openai_version(route) {
         // Chat models decide for themselves, and pro models know only the highest levels.
-        let has = |part| model.split('-').any(|other| other == part);
+        let has = |part| model.split(['-', ':']).any(|other| other == part);
         if has("chat") {
             return None;
         }

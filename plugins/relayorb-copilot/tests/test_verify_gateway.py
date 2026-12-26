@@ -68,7 +68,7 @@ class VerifyGatewayTest(unittest.TestCase):
         field = {
             "model": "openai",
             "messages": [{"role": "user", "content": "Say hello."}],
-            "logprobs": True,
+            "prediction": {},
         }
         limit = {
             "model": "openai",
@@ -81,8 +81,8 @@ class VerifyGatewayTest(unittest.TestCase):
             self.path, "RELAYORB_APP_KEY",
         )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("unsupported request field for priced chat completions", result.stdout)
-        self.assertIn("output limit is outside the configured route range", result.stdout)
+        self.assertIn("in chat completions. Leave it out", result.stdout)
+        self.assertIn("the output limit must be from 1 to", result.stdout)
 
     def test_other_apis_budgets_and_servers(self):
         app = self.config["apps"]["my-app"]

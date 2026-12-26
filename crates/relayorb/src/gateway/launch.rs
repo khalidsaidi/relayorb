@@ -12,9 +12,10 @@ use std::{
 use anyhow::{bail, ensure, Context, Result};
 
 use super::{
+    admin,
     config::{self, App, Config, Route, Wire},
     ledger::Ledger,
-    live,
+    live, manage,
     prices::{List, Priced},
     start::{self, Answer},
     translate,
@@ -164,9 +165,19 @@ async fn wait(command: Command) -> std::io::Result<std::process::ExitStatus> {
                 status = child.wait() => return status,
                 _ = interrupt.recv() => {}
                 _ = hang_up.recv() => {}
-                _ = terminate.recv() => if let Some(id) = child.id() {
-                    send_signal("-TERM", id);
-                },
+                _ = terminate.recv() => {
+                    if let Some(id) = child.id() {
+                        send_signal(libc::SIGTERM, id);
+                    }
+                    let patience = std::time::Duration::from_secs(10);
+                    return match tokio::time::timeout(patience, child.wait()).await {
+                        Ok(status) => status,
+                        Err(_) => {
+                            child.start_kill()?;
+                            child.wait().await
+                        }
+                    };
+                }
             }
         }
     }
@@ -179,13 +190,15 @@ async fn wait(command: Command) -> std::io::Result<std::process::ExitStatus> {
     }
 }
 
-/// Whether the process exists and got the signal. `-0` only asks.
+/// Sends a signal, and tells whether there is such a process. Signal 0 only asks.
 #[cfg(unix)]
-fn send_signal(signal: &str, process: u32) -> bool {
-    let mut kill = Command::new("kill");
-    kill.args([signal, &process.to_string()])
-        .stderr(std::process::Stdio::null());
-    kill.status().is_ok_and(|status| status.success())
+fn send_signal(signal: i32, process: u32) -> bool {
+    let Ok(process) = libc::pid_t::try_from(process) else {
+        return false;
+    };
+    // SAFETY: `kill` takes two numbers and touches no memory of this program.
+    let sent = unsafe { libc::kill(process, signal) };
+    sent == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 /// The tool's key: the one it had, or a new one.
@@ -200,12 +213,10 @@ fn own_key(
     if let Some(key) = config::variable(variable) {
         if ledger.authenticate(&config::digest(&key))?.is_some() {
             if daily.is_some() {
-                eprintln!(
-                    "{} has a key already. Change its budget with: {} gateway key update {name} \
-                     --daily-usd AMOUNT",
-                    tool.title(),
-                    start::command()
-                );
+                admin::update_key(config, ledger, &manage::TERMINAL, name, move |mut app| {
+                    app.daily_budget_micros = daily;
+                    Ok(app)
+                })?;
             }
             return Ok(key);
         }
@@ -268,7 +279,7 @@ impl Settings {
             let process = name.strip_prefix("claude-");
             let process = process.and_then(|name| name.strip_suffix(".json")?.parse().ok());
             #[cfg(unix)]
-            let is_left = process.is_some_and(|process| !send_signal("-0", process));
+            let is_left = process.is_some_and(|process| process > 0 && !send_signal(0, process));
             #[cfg(not(unix))]
             let is_left = {
                 let _: Option<u32> = process;

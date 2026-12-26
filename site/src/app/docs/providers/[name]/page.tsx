@@ -36,7 +36,7 @@ export default async function ProviderPage({ params }: Props) {
   const provider = getProvider((await params).name);
   if (!provider) notFound();
   const { name, title, local, live, live_note, not_live, notes, responses, embeddings, docs } = provider;
-  const { key, config, alias } = providerSteps(provider);
+  const { key, config, alias, byHand } = providerSteps(provider);
   const prices = priceList.providers[name];
   const path = `/docs/providers/${name}`;
   const isClaude = name === "anthropic" || name === "bedrock";
@@ -55,21 +55,27 @@ export default async function ProviderPage({ params }: Props) {
             <code>relayorb start</code> finds {name === "ollama" || name === "lm_studio" ? "a running server and its models by itself" : "hosted keys, and this server is added by hand"}.
             It listens at <code>{provider.base_url}</code> by default, needs no key and costs nothing.
           </p>
-        ) : key ? (
+        ) : byHand ? (
           <>
-            <p>
-              Set the key and start RelayOrb.{" "}
-              {["bedrock", "vertex", "cloudflare"].includes(name) ? "Then add a route as below." : "It adds the models for you."}
-            </p>
-            <CodeBlock title="Terminal" code={`${key}\nnpx @khalidsaidi/relayorb start`} snippetId={`provider_${name}`} />
+            <p>Save this as <code>relayorb.json</code>, with your own values:</p>
+            <CodeBlock title="relayorb.json" code={byHand} snippetId={`provider_${name}_config`} />
+            <p>Then set the key and start RelayOrb. It prints a dashboard address and a first key.</p>
+            <CodeBlock title="Terminal" code={`${key}\nnpx @khalidsaidi/relayorb start --config relayorb.json`} snippetId={`provider_${name}`} />
           </>
         ) : (
-          <p>Add a route for each deployment.</p>
+          <>
+            <p>Set the key and start RelayOrb. It adds the models for you.</p>
+            <CodeBlock title="Terminal" code={`${key}\nnpx @khalidsaidi/relayorb start`} snippetId={`provider_${name}`} />
+          </>
         )}
-        <p>
-          If the gateway is set up already, add the provider in the dashboard, or a route in <code>relayorb.json</code>:
-        </p>
-        <CodeBlock title="relayorb.json" code={config} snippetId={`provider_${name}_route`} />
+        {!byHand && (
+          <>
+            <p>
+              If the gateway is set up already, add the provider in the dashboard, or a route in <code>relayorb.json</code>:
+            </p>
+            <CodeBlock title="relayorb.json" code={config} snippetId={`provider_${name}_route`} />
+          </>
+        )}
         <p>
           Clients then use <code>{alias}</code> as the model. See <Link href="/docs/configuration">configuration</Link> for load
           balancing and fallbacks, and <Link href="/docs/budgets">budgets</Link> for keys.

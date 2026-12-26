@@ -773,11 +773,23 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         "presence_penalty",
         "seed",
         "user",
+        "logit_bias",
+        "logprobs",
+        "top_logprobs",
+        "verbosity",
     ];
-    ensure!(
-        data.keys().all(|key| allowed.contains(&key.as_str())),
-        "unsupported request field for priced chat completions"
-    );
+    // OpenAI's own records and caches. They cost nothing, and other servers can refuse them.
+    let of_openai = ["metadata", "prompt_cache_key", "safety_identifier", "store"];
+    if !(route.first_party() && route.wire() == Wire::Openai || route.provider == Provider::Azure) {
+        data.retain(|key, _| !of_openai.contains(&key.as_str()));
+    }
+    data.retain(|key, value| !value.is_null() || allowed.contains(&key.as_str()));
+    if let Some(other) = data
+        .keys()
+        .find(|key| !allowed.contains(&key.as_str()) && !of_openai.contains(&key.as_str()))
+    {
+        bail!("this gateway doesn't support {other} in chat completions. Leave it out");
+    }
     let stream = optional_bool(data.get("stream"), false)?;
     let include_usage = match data.remove("stream_options") {
         Some(Value::Object(options)) => {
@@ -803,7 +815,10 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
             .as_u64()
             .and_then(|tokens| u32::try_from(tokens).ok())
             .filter(|tokens| *tokens > 0 && *tokens <= route.max_output_tokens)
-            .context("output limit is outside the configured route range")?
+            .with_context(|| {
+                let most = route.max_output_tokens;
+                format!("the output limit must be from 1 to {most} tokens on this route")
+            })?
     } else {
         default_output
     };
@@ -1085,14 +1100,12 @@ fn claude_body(
     if route.cache_prompt {
         body["cache_control"] = json!({"type":"ephemeral"});
     }
-    for key in ["frequency_penalty", "presence_penalty", "seed"] {
-        ensure!(
-            data.get(key).is_none_or(
-                |value| value.is_null() || (key != "seed" && value.as_f64() == Some(0.0))
-            ),
-            "{key} is unsupported on Claude routes"
-        );
-    }
+    // Claude has nothing like seed, logit_bias and the penalties. They only steer the choice of
+    // words, so a client that sends them to every model still gets its answer.
+    ensure!(
+        !optional_bool(data.get("logprobs"), false)?,
+        "Claude has no logprobs. Leave logprobs out"
+    );
     if let Some(user) = data.get("user").filter(|value| !value.is_null()) {
         body["metadata"] = json!({"user_id":string(user, "user")?});
     }

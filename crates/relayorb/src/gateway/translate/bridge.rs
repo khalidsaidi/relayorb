@@ -26,9 +26,20 @@ pub fn can_bridge(body: &Value) -> bool {
         .flatten()
         .filter_map(|message| message["content"].as_array())
         .flatten();
-    ["stop", "seed", "frequency_penalty", "presence_penalty"]
-        .iter()
-        .all(|field| body[*field].is_null() || body[*field].as_f64() == Some(0.0))
+    let absent = |field: &str| {
+        let value = &body[field];
+        value.is_null() || value == false || value.as_f64() == Some(0.0)
+    };
+    [
+        "stop",
+        "seed",
+        "frequency_penalty",
+        "presence_penalty",
+        "logit_bias",
+        "logprobs",
+    ]
+    .into_iter()
+    .all(absent)
         && parts.all(|part| part["type"] == "text" || part["type"] == "image_url")
 }
 

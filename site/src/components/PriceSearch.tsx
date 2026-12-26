@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { pricesOn } from "@/lib/pricesOn";
 
 type Prices = { input_micros_per_million?: number; output_micros_per_million?: number; media?: object };
-type List = { providers: Record<string, { models: Record<string, { prices: Prices }> }> };
+type Model = { prices: Prices; changes?: { from: string; prices: Prices }[] };
+type List = { published: string; providers: Record<string, { models: Record<string, Model> }> };
 type Row = { provider: string; model: string; prices: Prices };
 
 const shown = 40;
@@ -27,7 +29,7 @@ export function PriceSearch({ names }: { names: Record<string, string> }) {
       const list: List = await response.json();
       setRows(
         Object.entries(list.providers).flatMap(([provider, { models }]) =>
-          Object.entries(models).map(([model, { prices }]) => ({ provider, model, prices })),
+          Object.entries(models).map(([model, entry]) => ({ provider, model, prices: pricesOn(entry, list.published) })),
         ),
       );
       setFailed(false);

@@ -8,8 +8,8 @@ Add `--help` to any command for all of its options.
 |---|---|
 | `relayorb start [--background] [--listen ADDRESS] [--daily-usd 20]` | Set up a gateway from the keys on this machine, and run it |
 | `relayorb stop` | Stop the gateway on this machine |
-| `relayorb claude [ARGUMENTS]` | Run Claude Code through the gateway, with a budget of its own |
-| `relayorb codex [ARGUMENTS]` | Run Codex through the gateway, with a budget of its own |
+| `relayorb claude [--daily-usd 20] [--model NAME] [ARGUMENTS]` | Run Claude Code through the gateway, with a budget of its own |
+| `relayorb codex [--daily-usd 20] [--model NAME] [ARGUMENTS]` | Run Codex through the gateway, with a budget of its own |
 
 These manage a gateway while it runs. They use `relayorb.json` in this folder, or else the one in `~/.relayorb`. Name another with `--config`, and another database with `--db`.
 

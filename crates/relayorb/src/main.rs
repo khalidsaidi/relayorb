@@ -24,7 +24,7 @@ use clap::{Parser, Subcommand};
     name = "relayorb",
     version,
     about = "LLM gateway with budgets that hold, and a recorder for MCP servers.",
-    after_help = "Example (MCP client config):\n  \"command\": \"relayorb\",\n  \"args\": [\"record\", \"--name\", \"fs\", \"--\", \"npx\", \"-y\", \"@modelcontextprotocol/server-filesystem\", \"/tmp\"]"
+    after_help = "Examples:\n  relayorb start                                      set up a gateway and run it\n  relayorb claude --daily-usd 5                       Claude Code under a budget\n  relayorb gateway key create alice --daily-usd 5     a key for a person or an app\n  relayorb gateway import litellm config.yaml         convert a LiteLLM setup\n  relayorb record --name fs -- SERVER_COMMAND         record an MCP server\n\nDocs: https://relayorb.com/docs"
 )]
 struct Cli {
     /// Database path [defaults: ~/.relayorb/gateway.db or ~/.relayorb/recordings.db]
@@ -145,6 +145,15 @@ struct Tool {
 }
 
 fn main() {
+    // `relayorb gateway usage | head` closes the pipe early, which isn't worth a message.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info.payload().downcast_ref::<String>();
+        if text.is_some_and(|text| text.starts_with("failed printing to stdout")) {
+            std::process::exit(0);
+        }
+        report(info);
+    }));
     let cli = Cli::parse();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

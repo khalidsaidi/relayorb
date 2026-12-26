@@ -95,7 +95,7 @@ class Relayorb:
         db = [] if len(self.containers) > 1 else ["--db", "/data/gateway.db"]
         out = docker("exec", f"vs-{member}", "relayorb", *db, "gateway", "usage", "--config", "/relayorb.json", "--app", name)
         line = next(line for line in out.splitlines() if line.startswith(name))
-        return float(line.split("estimated spend $")[1].split()[0])
+        return float(line.split("  spent $")[1].split()[0])
 
     names = {}
 

@@ -15,7 +15,7 @@
       },
       {
         "test": "Claude Code",
-        "detail": "tool calls, streaming and web search on Claude, and on models from OpenAI, Gemini and DeepSeek",
+        "detail": "tool calls and streaming on models from Anthropic, OpenAI, Gemini and DeepSeek, and web search on Claude",
         "result": "pass"
       },
       {

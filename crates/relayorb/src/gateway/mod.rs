@@ -429,10 +429,12 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
         no_price_updates,
         no_key_check,
     } = options;
-    let new = !config.exists();
+    let mut new = !config.exists();
     if new {
         eprintln!("Looking for provider keys:\n");
         start::set_up(&config, db, !no_price_updates, !no_key_check, daily_usd).await?;
+    } else {
+        new = start::make_admin_key(&config)?;
     }
     let path = config;
     let mut config = Config::read_with(&path, address.listen, address.allow_remote)?;
@@ -587,7 +589,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                     .filter_map(|(label, budget)| Some(format!("  {label} {}", usd(budget?))))
                     .collect();
                     println!(
-                        "{}{budgets}  estimated spend {}  reserved {}  available {}",
+                        "{}{budgets}  spent {}  reserved {}  available {}",
                         row.app,
                         usd(row.totals.spent_micros),
                         usd(row.reserved_micros),

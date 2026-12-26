@@ -12,7 +12,7 @@ stand-ins for the providers, run on Linux, macOS and Windows for every change. T
 |---|---|---|
 | OpenAI, Anthropic, Azure OpenAI, Google Cloud Vertex AI, Cohere, DeepSeek, Google Gemini API, Groq, xAI | chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage | pass |
 | Images, speech, transcription, reranking, embeddings and batches | with OpenAI, Gemini, Groq and Cohere, each where it has the API | pass |
-| Claude Code | tool calls, streaming and web search on Claude, and on models from OpenAI, Gemini and DeepSeek | pass |
+| Claude Code | tool calls and streaming on models from Anthropic, OpenAI, Gemini and DeepSeek, and web search on Claude | pass |
 | Codex | tool calls, streaming and web search on OpenAI models, and tool calls on Claude | pass |
 | Official OpenAI and Anthropic SDKs | 10 checks on each of three imported LiteLLM configurations, with the clients' old keys | pass |
 | Killed with requests in flight | the restarted gateway counted all of them against the budget | pass |

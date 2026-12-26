@@ -107,7 +107,12 @@ pub enum UserAction {
         limits: LimitArgs,
     },
     /// Make a link that signs a user in to the dashboard once, within 24 hours
-    Link { name: String },
+    Link {
+        name: String,
+        /// The address that people use, such as https://ai.example.com, if it isn't this machine
+        #[arg(long)]
+        url: Option<String>,
+    },
     /// Remove a user and revoke their keys
     Remove { name: String },
     /// Show every user with their limits, spending and teams
@@ -209,6 +214,20 @@ fn show_limits(limits: &Limits, totals: &Totals) {
 
 pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
     let ledger = Ledger::open(db)?;
+    let name = match &action {
+        KeyAction::Update { name, .. }
+        | KeyAction::Rotate { name }
+        | KeyAction::Revoke { name } => Some(name),
+        KeyAction::Create { .. } | KeyAction::List => None,
+    };
+    let fixed = Config::read(config).map(|config| config.apps);
+    let fixed = fixed.unwrap_or_default();
+    if let Some(name) = name.filter(|name| fixed.contains_key(*name)) {
+        bail!(
+            "{name} is set in {}. Change it there and restart the gateway",
+            config.display()
+        );
+    }
     match action {
         KeyAction::Create {
             name,
@@ -226,7 +245,6 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
                 } else {
                     routes
                 },
-                requests_per_minute: Some(60),
                 cache_ttl_seconds: cache.cache_ttl.unwrap_or(0),
                 team,
                 user,
@@ -289,6 +307,15 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
                     key.settings.allowed_routes.join(",")
                 );
                 show_limits(&key.settings.limits(), &totals);
+            }
+            let scopes = fixed.keys().cloned().map(Scope::Key).collect();
+            for ((name, app), totals) in fixed.iter().zip(ledger.all_totals(scopes)?) {
+                println!(
+                    "{name}  active, set in {}  routes {}",
+                    config.display(),
+                    app.allowed_routes.join(",")
+                );
+                show_limits(&app.limits(), &totals);
             }
         }
     }
@@ -377,13 +404,12 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
             })?;
             println!("Saved user {name}");
         }
-        UserAction::Link { name } => {
+        UserAction::Link { name, url } => {
             let config = live::config(&Config::read(config)?, &ledger)?;
             let secret = ledger.sign_in_link(TERMINAL.name(), &name)?;
-            let base = config.sso.as_ref().map_or_else(
-                || format!("http://127.0.0.1:{}", config.listen.port()),
-                |sso| sso.public_url.trim_end_matches('/').to_owned(),
-            );
+            let url = url.or_else(|| Some(config.sso.as_ref()?.public_url.clone()));
+            let base = url.unwrap_or_else(|| format!("http://127.0.0.1:{}", config.listen.port()));
+            let base = base.trim_end_matches('/');
             eprintln!("This link signs {name} in once, within 24 hours:");
             println!("{base}{}", admin::link_path(&secret));
         }

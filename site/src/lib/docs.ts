@@ -43,14 +43,25 @@ export const docs = files.map(read);
 
 export const docPath = (slug: string) => (slug ? `/docs/${slug}` : "/docs");
 
+const MANUAL = ["azure", "bedrock", "cloudflare", "vertex"];
+const wholeConfig = (alias: string, route: object) =>
+  JSON.stringify({ admin_key_env: "RELAYORB_ADMIN_KEY", routes: { [alias]: route } }, null, 2);
+
 export function providerSteps(provider: Provider) {
   const { route, needsKey } = exampleRoute(provider);
   const alias = provider.name === "azure" ? "luna-azure" : "my-model";
-  const keys = provider.name === "bedrock" ? [provider.key, "AWS_SECRET_ACCESS_KEY"] : [provider.key];
+  const keys =
+    provider.name === "azure"
+      ? ["AZURE_OPENAI_API_KEY"]
+      : provider.name === "bedrock"
+        ? [provider.key, "AWS_SECRET_ACCESS_KEY"]
+        : [provider.key];
   return {
-    key: needsKey ? keys.map(name => `export ${name}=...`).join("\n") : null,
+    key: needsKey || provider.name === "azure" ? keys.map(name => `export ${name}=...`).join("\n") : null,
     config: `"routes": {\n  "${alias}": ${JSON.stringify(route, null, 2).replaceAll("\n", "\n  ")}\n}`,
     alias,
+    // `relayorb start` finds one key for the others. These also need a region, project or address.
+    byHand: provider.local ? null : MANUAL.includes(provider.name) ? wholeConfig(alias, route) : null,
   };
 }
 

@@ -12,7 +12,7 @@ import keys from "@/images/keys-light.webp";
 import { modelCount } from "@/lib/prices";
 import { providers } from "@/lib/providers";
 import { softwareApplication, website } from "@/lib/seo";
-import { importCommand, links, startCommand } from "@/lib/site";
+import { importCommand, links, tryCommands } from "@/lib/site";
 import { measured } from "@/lib/versus";
 import { LlmGateway } from "./gateway-comparison";
 
@@ -55,8 +55,8 @@ export default function HomePage() {
           Give each person, app and team a key with a spending limit. It works with Claude Code, Codex and the OpenAI and
           Anthropic SDKs, on models from {providers.length} providers. Free, open source, and one file to run.
         </p>
-        <div className="mt-8 max-w-xl">
-          <CodeBlock title="Finds the provider keys you already have" code={startCommand} snippetId="gateway_install" />
+        <div className="mt-8 max-w-2xl">
+          <CodeBlock title="Try it" code={tryCommands} snippetId="gateway_install" />
         </div>
         <p className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm">
           <Link className={link} href="/docs">Get started</Link>
@@ -83,15 +83,6 @@ export default function HomePage() {
         </figure>
       </section>
 
-      <Section id="measured" title="Smaller and faster than LiteLLM">
-        <p className="mt-4 mb-8 max-w-2xl text-slate-300">
-          Both ran on the same machine with the same fake provider, LiteLLM with its recommended settings, on{" "}
-          {new Date(measured.date).toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" })}.{" "}
-          <Link className={link} href="/litellm">See all the results</Link>, where LiteLLM is better, and how to run it yourself.
-        </p>
-        <Measures />
-      </Section>
-
       <Section id="budgets" title="Why a budget can’t be exceeded">
         <p className="mt-4 mb-8 max-w-2xl text-slate-300">
           Before a request leaves, RelayOrb sets aside the most it could cost. If that doesn&apos;t fit the budget, nothing is
@@ -99,6 +90,15 @@ export default function HomePage() {
           <Link className={link} href="/docs/budgets">How it works</Link>.
         </p>
         <LlmGateway />
+      </Section>
+
+      <Section id="measured" title="Smaller and faster than LiteLLM">
+        <p className="mt-4 mb-8 max-w-2xl text-slate-300">
+          Both ran on the same machine with the same fake provider, LiteLLM with its recommended settings, on{" "}
+          {new Date(measured.date).toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" })}.{" "}
+          <Link className={link} href="/litellm">See all the results</Link>, where LiteLLM is better, and how to run it yourself.
+        </p>
+        <Measures />
       </Section>
 
       <Section id="switch" title="Switch from LiteLLM in minutes">

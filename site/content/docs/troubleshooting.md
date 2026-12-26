@@ -15,7 +15,7 @@ relayorb gateway diagnose
 | Another program uses the address | `relayorb start --listen 127.0.0.1:8788` |
 | Another gateway is serving this ledger | It runs already. Use it, or run `relayorb stop` first |
 | Set the … environment variable | The configuration names a key that isn't set in this terminal. Set it, or put it in `relayorb.env` next to the file |
-| Invalid gateway config at line … | Fix that place in `relayorb.json` |
+| `relayorb.json` line …, column … | Fix that place in the file |
 | `relayorb`: command not found | Use `npx @khalidsaidi/relayorb`, or open a new terminal after installing |
 
 ## A request is refused {#requests}

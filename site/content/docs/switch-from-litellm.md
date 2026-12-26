@@ -37,7 +37,7 @@ It listens on port 4000, as LiteLLM does.
 ## 2. Import and start {#import}
 
 ```sh
-npm install -g @khalidsaidi/relayorb
+npm install -g @khalidsaidi/relayorb   # or write npx @khalidsaidi/relayorb below
 relayorb gateway import litellm config.yaml --database "$DATABASE_URL"
 relayorb gateway serve --config relayorb.json --listen 127.0.0.1:4001
 ```

@@ -861,7 +861,7 @@ fn cannot_use(config: &Config, app: &App, model: &str) -> String {
         if !near.is_empty() {
             text += &format!(" Did you mean {}?", near.join(" or "));
         }
-        text += &format!(" GET /v1/models lists the {} it can use.", names.len());
+        text += " GET /v1/models lists the ones it can use.";
     }
     text
 }

@@ -1293,6 +1293,7 @@ dependencies = [
  "eventsource-stream",
  "futures-util",
  "hex",
+ "libc",
  "reqwest",
  "ring",
  "rpassword",

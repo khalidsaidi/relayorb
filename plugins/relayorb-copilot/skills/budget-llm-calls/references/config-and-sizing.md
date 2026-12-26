@@ -5,7 +5,7 @@
 `relayorb.json` is read by `relayorb gateway serve --config relayorb.json`. The bundled
 [example](../assets/relayorb.example.json) is a copy of
 `site/public/gateway.example.json` from RelayOrb 1.0.0. Unknown fields are refused
-("invalid gateway config at line L, column C"), and JSON has no comments, so the file
+("relayorb.json line L, column C: …"), and JSON has no comments, so the file
 cannot carry notes.
 
 | Field | Meaning |
@@ -16,12 +16,12 @@ cannot carry notes.
 | `apps.<name>.key_env` | Name of the variable holding this app's key. Each app needs a different key value |
 | `apps.<name>.allowed_routes` | Route aliases this app may use. Each must exist under `routes` |
 | `apps.<name>.requests_per_minute` | Admitted requests allowed in any 60 seconds. Greater than 0 |
-| `apps.<name>.budget_micros` | Lifetime budget in USD micros. 1 dollar is 1,000,000. At least one budget is required |
+| `apps.<name>.budget_micros` | Lifetime budget in USD micros. 1 dollar is 1,000,000. The app, its team, its user or the gateway needs a budget |
 | `apps.<name>.daily_budget_micros`, `weekly_budget_micros`, `monthly_budget_micros` | Optional budgets for each UTC day, week from Monday, and month |
 | `apps.<name>.cache_ttl_seconds` | Optional. Answers identical requests from memory for this long |
-| `routes.<alias>.provider` | `openai`, `anthropic`, `azure`, `bedrock` or `vertex` |
+| `routes.<alias>.provider` | One of the 34 [providers](https://relayorb.com/docs/providers), such as `openai`, `anthropic`, `gemini` or `groq` |
 | `routes.<alias>.model` | The provider's model ID, or the Azure deployment name |
-| `routes.<alias>.key_env` | Name of the variable holding the provider key. Not used by `vertex`; optional for `bedrock` and local servers |
+| `routes.<alias>.key_env` | Name of the variable holding the provider key. Optional when it is the usual one, such as `OPENAI_API_KEY`. Not used by `vertex` and local servers |
 | `routes.<alias>.base_url` | Required for `azure`. Optional for other servers that speak the provider's API; include `/v1` for OpenAI-style ones |
 | `routes.<alias>.region`, `project` | `bedrock` needs `region`; `vertex` needs `project` |
 | `routes.<alias>.retries`, `cooldown_seconds`, `fallbacks` | Optional. Default 1, 30 and none |

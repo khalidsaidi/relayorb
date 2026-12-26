@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pricesOn } from "@/lib/pricesOn";
 
 export type Rates = {
   input_micros_per_million?: number;
@@ -37,12 +38,10 @@ export const priceList: { published: string; providers: Record<string, PriceSour
   readFileSync(join(process.cwd(), "public/prices/v2.json"), "utf8"),
 );
 
-// An announced price becomes the price on its day.
 const published = priceList.published.slice(0, 10);
 for (const { models } of Object.values(priceList.providers)) {
   for (const model of Object.values(models)) {
-    const started = model.changes?.filter(change => change.from <= published) ?? [];
-    model.prices = started.at(-1)?.prices ?? model.prices;
+    model.prices = pricesOn(model, published);
     model.changes = model.changes?.filter(change => change.from > published);
   }
 }
