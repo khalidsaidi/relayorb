@@ -1,6 +1,10 @@
 ---
 name: relayorb
-description: Set up the RelayOrb LLM gateway for Claude Code, Codex or an app, manage keys, budgets, providers and fallbacks, diagnose refused requests, and record or replay a local stdio MCP server.
+description: >-
+  Set up and run RelayOrb, a local gateway that limits what AI tools can spend. Use when someone wants a daily or monthly dollar limit for Claude Code, Codex, an app, an agent or a teammate;
+  fears or got a surprise bill for model APIs, or has agents that loop;
+  wants to share a provider key without handing it out; wants one endpoint for several model providers with fallbacks and cost tracking;
+  or mentions RelayOrb, its keys, or a request it refused. Also covers MCP tools, A2A agents, guardrails and recording MCP servers.
 ---
 
 # RelayOrb
@@ -23,7 +27,9 @@ recordings out of hosted tool inputs.
 2. For Claude Code or Codex, run `relayorb claude` or `relayorb codex`. It finds the
    user's provider keys, starts a gateway in the background and gives the tool a key with
    its own budget. `--daily-usd 10` sets the budget, and `--model NAME` picks a model.
-   The tool's own settings aren't changed.
+   The tool's own settings aren't changed, so only sessions started this way are limited.
+   This needs an API key from a provider. Someone signed in with a Claude or ChatGPT plan
+   pays through the plan, which RelayOrb doesn't limit.
 3. For everything else, run `relayorb start`. It prints the dashboard address, the admin key
    and a first key with $20 a day once, and serves on `127.0.0.1:8787`. The configuration
    is `~/.relayorb/relayorb.json`, and `relayorb stop` stops the gateway.
@@ -69,6 +75,23 @@ and tools it may use. See the [MCP gateway](https://relayorb.com/docs/tools).
 from models, blocks prompt attacks, limits what tools are called with, and asks checks of the
 user's own. `relayorb gateway guardrail try "TEXT"` shows what they do without a model. See
 [guardrails](https://relayorb.com/docs/guardrails).
+
+## Put agents behind the gateway
+
+`agents` in the config, or **Agents** in the dashboard, puts agents that speak A2A 1.0 or 0.3
+behind `/a2a/NAME`, with the same keys. See [agents](https://relayorb.com/docs/agents).
+
+- `relayorb gateway agent` lists the agents and says which ones answer.
+- A key can use no agent until its own list, its team's or its user's names one:
+  `relayorb gateway key create NAME --agent research --daily-usd 5`.
+- What an agent may use for its callers is in its `models`, `mcp` and `agents`. It then gets a
+  pass in the `x-relayorb-pass` header of each message, and uses it as its RelayOrb key. All it
+  does with the pass counts toward the first caller's budget. A key of the agent's own needs
+  `--needs-pass`, or the agent could spend outside that budget.
+- `max_cost_micros` limits what one message may cost with all it leads to. Loops stop at
+  `a2a.max_depth` (8) and `a2a.max_calls` (250).
+- `relayorb gateway chain REQUEST_ID` shows each step of a chain and its cost. A refused
+  message is a JSON-RPC error with status 200, and its `reason` says why.
 
 ## Diagnose
 

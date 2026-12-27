@@ -10,16 +10,16 @@
   "homepage": "https://relayorb.com",
   "repository": "https://github.com/khalidsaidi/relayorb",
   "license": "Apache-2.0",
-  "keywords": ["llm-gateway", "model-routing", "mcp"],
+  "keywords": ["llm-gateway", "model-routing", "mcp", "a2a"],
   "extensions": {
     "com.openai": {
       "interface": {
         "displayName": "RelayOrb",
         "shortDescription": "Replay blocked gateway calls",
-        "longDescription": "When your local RelayOrb gateway denies a call for budget or rate, export the denial as a JSON receipt. RelayOrb replays the decision against the budget, existing holds and request count recorded at the time. Test a proposed app budget or requests-per-minute limit and see whether the same request would pass, without calling a model or changing your gateway. The separate RelayOrb CLI records the receipt locally and omits prompts, credentials, and identifiers from the export.",
+        "longDescription": "RelayOrb is an open-source, self-hosted gateway that keeps spending on AI models, tools and agents within a budget. This plugin helps you run it and find out why it refused a call. When your local RelayOrb gateway denies a call for budget or rate, export the denial as a JSON receipt. RelayOrb replays the decision against the budget, existing holds and request count recorded at the time. Test a proposed app budget or requests-per-minute limit and see whether the same request would pass, without calling a model or changing your gateway. The separate RelayOrb CLI records the receipt locally and omits prompts, credentials, and identifiers from the export. The skill also covers keys, teams, budgets, MCP tools, A2A agents and guardrails.",
         "developerName": "Khalid Saidi",
         "category": "Developer Tools",
-        "capabilities": ["Explain recorded gateway denials", "Replay a denial with a different budget or rate limit", "Generate local gateway configuration"],
+        "capabilities": ["Explain recorded gateway denials", "Replay a denial with a different budget or rate limit", "Generate local gateway configuration", "Set up budgets, teams, MCP tools and A2A agents"],
         "websiteURL": "https://relayorb.com",
         "supportURL": "https://github.com/khalidsaidi/relayorb/issues",
         "privacyPolicyURL": "https://relayorb.com/privacy",
@@ -29,7 +29,7 @@
           "I have a RelayOrb denial receipt. Can you tell me what blocked the request?",
           "Would changing my app's budget have let this recorded request pass?"
         ],
-        "brandColor": "#0E7490",
+        "brandColor": "#006A61",
         "composerIcon": "./assets/icon.svg",
         "logo": "./assets/icon.svg"
       },
@@ -89,7 +89,7 @@
         }
       },
       "publication": {
-        "release_notes": "Adds read-only replay of RelayOrb budget and rate denials using a receipt captured by the running gateway."
+        "release_notes": "Brings the skill up to RelayOrb 1.2.2: teams and users, sharing MCP tools, guardrails, A2A agents with one budget for a whole chain, and importing an existing setup. New icon. The hosted tools are the same three read-only ones."
       }
     }
   }
