@@ -523,6 +523,15 @@ impl Access {
         self.0.extend(list);
     }
 
+    /// Narrows this to one more list, whether or not there was one before.
+    pub fn within(&mut self, list: &[String]) {
+        if self.0.is_empty() {
+            // Without a list there is only what everyone may use. This one names nothing else.
+            self.0.push(vec![String::new()]);
+        }
+        self.0.push(list.to_vec());
+    }
+
     /// Whether any tool of this server may be used.
     pub fn sees(&self, name: &str, server: &Server) -> bool {
         self.all(server, |grant| {

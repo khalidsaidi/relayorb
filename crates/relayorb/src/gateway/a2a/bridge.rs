@@ -299,7 +299,10 @@ impl Told {
 async fn write(visit: Visit, mut flow: Flow, out: mpsc::Sender<Result<String, Problem>>) {
     let mut tally = Tally::default();
     let mut told = Told::default();
-    while let Some(answer) = flow.events.recv().await {
+    while let Some(answer) = tokio::select! {
+        answer = flow.events.recv() => answer,
+        () = out.closed() => return,
+    } {
         let event = match answer {
             Ok(event) => event,
             Err(problem) => {

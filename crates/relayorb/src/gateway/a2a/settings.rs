@@ -28,6 +28,8 @@ pub struct Handling {
     /// Lets clients have news about tasks sent to addresses in private networks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_private_webhooks: bool,
+    /// Lets every agent use only what its caller may use too.
+    pub callers_access: bool,
 }
 
 impl Default for Handling {
@@ -37,6 +39,7 @@ impl Default for Handling {
             max_calls: 250,
             task_hours: 24,
             allow_private_webhooks: false,
+            callers_access: false,
         }
     }
 }

@@ -1313,6 +1313,8 @@ impl Guard {
             for (_, text) in walk::ends(event) {
                 text.truncate(self.settled(text));
             }
+            // Half a file is no use to anyone, so it waits as a whole.
+            walk::open_files(event, |text| self.settled(text) == text.len());
         }
         let Some(mut whole) = whole else {
             return self.walk(event, walk::agent_answer, false).await;

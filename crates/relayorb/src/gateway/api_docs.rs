@@ -965,6 +965,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("max_calls", "integer", "How many calls one call of an agent can lead to"),
             ("task_hours", "integer", "How long an agent can go on with a task"),
             ("allow_private_webhooks", "boolean", ""),
+            ("callers_access", "boolean", "Lets every agent use only what its caller may use too"),
         ]],
     ),
     (

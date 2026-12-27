@@ -57,7 +57,7 @@ curl http://127.0.0.1:8787/a2a/research \
 ```
 
 - Streaming, long tasks, `GetTask`, `ListTasks`, `CancelTask`, following a task again and news by webhook work as in the protocol. Webhooks go only to public addresses, unless `"a2a": {"allow_private_webhooks": true}`, and can have a token once the gateway has an [admin key](/docs/configuration).
-- A refused message is an error in JSON-RPC with HTTP status 200, as the SDKs expect. Its `reason` says why, such as `OVER_BUDGET`. Over plain HTTP it has a status such as 402.
+- A refused message is an error in JSON-RPC with HTTP status 200, as the SDKs expect. Its `reason` says why, such as `OVER_BUDGET`, and a rate limit has a `retryDelay`. Over plain HTTP it has a status such as 402.
 - `GET /a2a` lists the agents that a key may use, with their cards.
 - A key sees only the tasks and conversations that it began.
 - Chat apps and OpenAI SDKs can use an agent as a model: `"model": "a2a/research"` in chat completions.
@@ -90,7 +90,7 @@ That's all an agent has to do. What it asks for with the pass:
 - is only what `models`, `mcp` and `agents` of that agent allow,
 - stops working a minute after the call ends.
 
-So an agent can use a model that its caller can't use directly. If that isn't what you want, set `"callers_access": true` on the agent, and it can use only what its caller may use too.
+So an agent can use a model that its caller can't use directly. If that isn't what you want, set `"callers_access": true` on the agent, and it can use only what its caller may use too. `"a2a": {"callers_access": true}` in the config file does that for every agent. With it on just one agent, an agent that this one calls still goes by its own setting.
 
 An agent that also has a key of its own could go around this. Give that key `--needs-pass`, and it's refused unless the pass comes along.
 
@@ -210,7 +210,7 @@ For agents on Google Cloud or AWS, the gateway can sign in with its own account.
 
 [Guardrails](/docs/guardrails) check messages, answers, tasks and text files, also while an agent streams and when a task is read later. While an agent is still writing, the end of its text waits if it could be the beginning of something to hide. Those that check every request check agents too. `"guardrails": ["privacy"]` on an agent adds optional ones.
 
-Personal data in answers is only hidden if the guardrail's `check` has `answers`. Files that aren't plain text, such as PDFs, can't be read: a message with one is refused while a guardrail that blocks or hides is on, unless that guardrail has `"if_unreadable": "allow"`. In answers they pass.
+Personal data in answers is only hidden if the guardrail's `check` has `answers`. A text file that arrives in pieces is checked and sent as a whole. Files that aren't text in UTF-8, such as PDFs, can't be read: a message with one is refused while a guardrail that blocks or hides is on, unless that guardrail has `"if_unreadable": "allow"`. In answers they pass.
 
 ## All settings {#settings}
 

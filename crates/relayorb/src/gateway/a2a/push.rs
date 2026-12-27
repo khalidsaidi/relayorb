@@ -23,7 +23,6 @@ use crate::{
     gateway::{
         config::digest,
         http::{complain, Gateway},
-        mcp::settings::Access,
     },
     store::now_ms,
 };
@@ -216,6 +215,7 @@ pub async fn follow(visit: &Visit, task: &str) {
             seen: String::new(),
             tries: 0,
             until_ms: now_ms() + i64::from(visit.handling().task_hours) * 3_600_000,
+            next_ms: 0,
         };
         let ledger = &visit.state.ledger;
         ledger
@@ -295,6 +295,7 @@ pub async fn add(visit: &Visit, task: &str, config: Value) -> Result<Value, Prob
         seen: String::new(),
         tries: 0,
         until_ms: now_ms() + i64::from(visit.handling().task_hours) * 3_600_000,
+        next_ms: 0,
     };
     let shown = shown(&webhook, &subscriber);
     let has_room = visit
@@ -450,15 +451,17 @@ async fn news(state: &Arc<Gateway>, webhook: &mut Webhook) -> Result<bool> {
         return Ok(true);
     }
     // An agent that made the task has the access of agents, not that of the key it works for.
-    let access = match webhook.owner.split_once('\n') {
-        Some((_, name)) => match config.agents.get(name) {
-            Some(agent) if !agent.blocked => Access(vec![agent.agents.clone()]),
-            _ => return Ok(false),
-        },
-        None => caller.agents.clone(),
-    };
+    let mut maker = caller.clone();
+    let way = task
+        .link
+        .agents
+        .split_last()
+        .map_or(&[][..], |(_, way)| way);
     // It can be allowed again, and then the news goes on.
-    if settings.blocked || !settings.is_open_to(&webhook.agent, &access) {
+    if !maker.act_as(way, &config)
+        || settings.blocked
+        || !settings.is_open_to(&webhook.agent, &maker.agents)
+    {
         return Ok(false);
     }
     let mut headers = HeaderMap::new();

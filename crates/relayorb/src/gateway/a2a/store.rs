@@ -549,10 +549,25 @@ pub fn lose(db: &mut Db, agent: &str, id: &str) -> Result<()> {
 
 /// Lets the requests about a task keep the most that they could cost, as nobody will know better.
 fn give_up(db: &mut Db, agent: &str, id: &str) -> Result<()> {
+    // Written first, the row belongs to this gateway until the end.
+    db.execute(
+        "UPDATE gateway_agent_tasks SET updated_ms=updated_ms WHERE agent=?1 AND id=?2",
+        args![agent, id],
+    )?;
     let Some(mut task) = find(db, agent, id)? else {
         return Ok(());
     };
-    for (request, _) in std::mem::take(&mut task.account.open) {
+    for (request, said) in std::mem::take(&mut task.account.open) {
+        let row = db.query(
+            "SELECT outcome FROM gateway_requests WHERE id=?1",
+            args![&request],
+        )?;
+        let outcome: Option<String> = row.first().map(|row| row.get(0)).transpose()?;
+        if outcome.as_deref() == Some("pending") {
+            // It's still being answered, and settles itself.
+            task.account.open.push((request, said));
+            continue;
+        }
         db.execute(
             "UPDATE gateway_requests SET outcome='interrupted_estimate'
              WHERE id=?1 AND outcome='task_open'",
@@ -628,9 +643,11 @@ pub struct Webhook {
     pub seen: String,
     pub tries: u32,
     pub until_ms: i64,
+    /// When its turn is, if nobody changes it meanwhile.
+    pub next_ms: i64,
 }
 
-const WEBHOOK: &str = "SELECT agent, task, id, owner, settings, seen, tries, until_ms
+const WEBHOOK: &str = "SELECT agent, task, id, owner, settings, seen, tries, until_ms, next_ms
     FROM gateway_agent_webhooks";
 
 fn webhook(row: &crate::gateway::db::Row) -> Result<Webhook> {
@@ -643,6 +660,7 @@ fn webhook(row: &crate::gateway::db::Row) -> Result<Webhook> {
         seen: row.get(5)?,
         tries: row.get(6)?,
         until_ms: row.get(7)?,
+        next_ms: row.get(8)?,
     })
 }
 
@@ -692,11 +710,12 @@ pub fn due_webhooks(db: &mut Db, lease_ms: i64, most: usize) -> Result<Vec<Webho
     let found = db.query(&sql, args![now, most as u64])?;
     let mut mine = Vec::new();
     for row in &found {
-        let it = webhook(row)?;
+        let mut it = webhook(row)?;
+        it.next_ms = now + lease_ms;
         let taken = db.execute(
             "UPDATE gateway_agent_webhooks SET next_ms=?4
              WHERE agent=?1 AND task=?2 AND id=?3 AND next_ms<=?5",
-            args![&it.agent, &it.task, &it.id, now + lease_ms, now],
+            args![&it.agent, &it.task, &it.id, it.next_ms, now],
         )?;
         if taken > 0 {
             mine.push(it);
@@ -705,18 +724,19 @@ pub fn due_webhooks(db: &mut Db, lease_ms: i64, most: usize) -> Result<Vec<Webho
     Ok(mine)
 }
 
-/// Notes what a webhook got, and when it's next.
+/// Notes what a webhook got, and when it's next, unless someone has set it anew since.
 pub fn webhook_heard(db: &mut Db, it: &Webhook, wait_ms: i64) -> Result<()> {
     db.execute(
         "UPDATE gateway_agent_webhooks SET seen=?4, tries=?5, next_ms=?6
-         WHERE agent=?1 AND task=?2 AND id=?3",
+         WHERE agent=?1 AND task=?2 AND id=?3 AND next_ms=?7",
         args![
             &it.agent,
             &it.task,
             &it.id,
             &it.seen,
             it.tries,
-            now_ms() + wait_ms
+            now_ms() + wait_ms,
+            it.next_ms,
         ],
     )?;
     Ok(())

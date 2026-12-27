@@ -374,21 +374,11 @@ impl Gateway {
             return Ok(None);
         };
         let live = self.live();
-        let at_work = caller.link.as_ref().and_then(|link| link.agents.last());
-        if let Some(name) = at_work {
+        let agents = caller.link.as_ref().map(|link| link.agents.clone());
+        if let Some(agents) = agents.filter(|agents| !agents.is_empty()) {
             // It has a pass, and what that is good for can change while it works.
-            let Some(agent) = live.config.agents.get(name).filter(|agent| !agent.blocked) else {
+            if !caller.act_as(&agents, &live.config) {
                 return Ok(None);
-            };
-            if agent.callers_access {
-                caller.bounds.push(agent.models.clone());
-                caller.tools.0.push(agent.mcp.clone());
-                caller.agents.0.push(agent.agents.clone());
-            } else {
-                caller.bounds.clear();
-                caller.app.allowed_routes = agent.models.clone();
-                caller.tools = Access(vec![agent.mcp.clone()]);
-                caller.agents = Access(vec![agent.agents.clone()]);
             }
         } else if caller.app.needs_pass {
             return Ok(None);
@@ -2086,7 +2076,8 @@ pub(super) fn unauthorized(api: Api) -> Response {
         StatusCode::UNAUTHORIZED,
         "invalid_api_key",
         "Supply a valid RelayOrb app key in the Authorization or x-api-key header. This one is \
-         missing, unknown or blocked, or it's the pass of an agent whose call is over.",
+         missing, unknown or blocked, it's the pass of an agent whose call is over, or it only \
+         works along with such a pass.",
     );
     response
         .headers_mut()

@@ -143,7 +143,8 @@ async fn caller(state: &Gateway, headers: &HeaderMap) -> Result<Caller, Problem>
             "invalid_api_key",
             StatusCode::UNAUTHORIZED,
             "Send a RelayOrb key in the Authorization header: Bearer rk-… This one is missing, \
-             unknown or blocked, or it's the pass of an agent whose call is over.",
+             unknown or blocked, it's the pass of an agent whose call is over, or it only works \
+             along with such a pass.",
         )),
         Err(err) => {
             complain(&format!("{err:#}"));

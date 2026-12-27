@@ -727,6 +727,7 @@ async function requestsPage() {
         requestView.offset ? button("Newer", go(-size)) : null, rows.length > size ? button("Older", go(size)) : null)),
   ];
 }
+const showRequests = (only) => { Object.assign(requestView, allRequests(), only); location.hash === "#/requests" ? show() : (location.hash = "#/requests"); };
 const took = (row) => (row.took_ms === null ? "–" : row.took_ms < 1000 ? `${row.took_ms} ms` : row.took_ms < 120000 ? `${(row.took_ms / 1000).toFixed(1)} s` : `${Math.round(row.took_ms / 60000)} min`);
 const isStopped = (row) => row.guardrails?.some((note) => note.action === "blocked") && !row.outcome.startsWith("guardrail");
 const railNote = (note) => `${note.guardrail} ${note.action} ${Object.entries(note.found).map(([kind, times]) => `${count(times)} ${kindName(kind)}`).join(", ")}`;
@@ -772,7 +773,7 @@ function requestDetails(row) {
   const said = el("div", { className: "stack" });
   readText(row, said);
   const box = dialog("Request", el("dl", {}, facts.map(([name, value]) => [text("dt", name), text("dd", String(value))])), said,
-    el("div", { className: "end" }, correct || null, row.provider === "a2a" ? button("Its other requests", () => { box.close(); requestView.kind = "agents"; requestView.model = row.model; requestView.offset = 0; location.hash === "#requests" ? show() : (location.hash = "requests"); }) : null, row.chain ? button("Show its chain", () => { box.close(); chainDetails(row.chain); }) : null, button("Close", () => box.close(), "primary")));
+    el("div", { className: "end" }, correct || null, row.provider === "a2a" ? button("Its other requests", () => { box.close(); showRequests({ kind: "agents", model: row.model }); }) : null, row.chain ? button("Show its chain", () => { box.close(); chainDetails(row.chain); }) : null, button("Close", () => box.close(), "primary")));
 }
 
 let keySearch = "";
@@ -1062,7 +1063,7 @@ async function customersPage() {
     const put = (change) => api(`${kind}s/${path(one.name)}`, "PUT", { ...settings, ...change });
     return [[text("span", one.name, "name"), one.note ? small(one.note) : null, one.blocked ? el("small", { textContent: "Blocked", className: "bad" }) : null],
       budgets(one).length ? gauges(one) : "–", rates(one).map((line) => text("div", line)), usd(usage.get(one.name) || 0),
-      [button("Requests", () => { Object.assign(requestView, allRequests(), { [kind]: one.name }); location.hash = "#/requests"; }, "plain"),
+      [button("Requests", () => { showRequests({ [kind]: one.name }); }, "plain"),
         admin() ? [button("Limits", () => labelForm(kind, one), "plain"),
           kind === "customer" ? button(one.blocked ? "Allow again" : "Block", async () => { try { await put({ blocked: !one.blocked }); say(one.blocked ? `${one.name} is served again` : `Blocked ${one.name}`); show(); } catch (error) { problem(error.message); } }, "plain") : null,
           one.own ? button("Remove", () => confirm(`Remove the settings of ${one.name}?`, kind === "customer" ? "The usual limits for customers count again. Its spending stays in the records." : "Its limits end. Its spending stays in the records.", "Remove settings",
@@ -1344,6 +1345,7 @@ async function agentsPage() {
   const forget = (agent, title, why, label, done) => confirm(title, why, label, async () => { await api(`agents/${path(agent.name)}/sign-in`, "DELETE"); agentStates.delete(agent.name); say(done); });
   const actions = (agent) => [
     (agent.sign_in === "user" || agent.takes_token) && canSignIn && !agent.signed_in ? button(agent.takes_token ? "Enter token" : "Sign in", () => signInTo("agents", agent.name), "plain") : null,
+    button("Requests", () => showRequests({ kind: "agents", model: agent.name }), "plain"),
     button("Card", () => agentCard(agent, base), "plain"),
     button("Connect", () => agentConnect(agent, base), "plain"),
     agent.signed_in && agent.takes_token ? button("Forget token", () => forget(agent, `Forget your token for ${agent.name}?`, "Your keys can't use it until you enter one again.", "Forget token", `Forgot your token for ${agent.name}`), "plain")

@@ -141,7 +141,17 @@ impl Problem {
         };
         match (&self.data, self.refusal) {
             (Some(data), _) => (**data).clone(),
-            (None, Some((reason, _))) => info(&reason.to_ascii_uppercase(), "relayorb.com"),
+            (None, Some((reason, status))) => {
+                let mut why = info(&reason.to_ascii_uppercase(), "relayorb.com");
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    let retry = json!({"@type":"type.googleapis.com/google.rpc.RetryInfo",
+                        "retryDelay":"60s"});
+                    why.as_array_mut()
+                        .into_iter()
+                        .for_each(|all| all.push(retry.clone()));
+                }
+                why
+            }
             (None, None) => ERRORS
                 .iter()
                 .find(|(code, ..)| *code == self.code)

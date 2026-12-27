@@ -130,7 +130,10 @@ async fn state_of(contact: Contact<'_>) -> Value {
         let nothing = json!({"id":"00000000-0000-0000-0000-000000000000"});
         let asked = contact.ask(&card, super::wire::Method::Get, nothing);
         match tokio::time::timeout(std::time::Duration::from_secs(10), asked).await {
-            Ok(Err(failure @ Failure::SignIn(_))) => Err(failure),
+            // Clients may bring what it asks for.
+            Ok(Err(failure @ Failure::SignIn(_))) if contact.agent.forward_headers.is_empty() => {
+                Err(failure)
+            }
             _ => Ok(card),
         }
     };
@@ -439,6 +442,9 @@ pub async fn check(
             if !list.is_empty() {
                 println!("  may use {what}  {}", list.join(", "));
             }
+        }
+        if agent.callers_access || config.a2a.as_ref().is_some_and(|all| all.callers_access) {
+            println!("  of that, only what its caller may use too");
         }
         if let Some(price) = agent.call_price_micros {
             println!("  {} for each message", dollars(price));

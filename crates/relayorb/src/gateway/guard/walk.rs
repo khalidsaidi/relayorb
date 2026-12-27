@@ -3,7 +3,10 @@
 //! Everything that isn't known to be structure counts as text, so that a kind of content that is
 //! new here is checked too.
 
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+    Engine,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -450,10 +453,38 @@ pub fn message(value: &mut Value, spot: Spot, visit: Visit) {
     }
 }
 
+/// Whether these bytes can be the beginning of a text.
+pub fn may_be_text(bytes: &[u8]) -> bool {
+    let is_whole = match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        // A piece can end within a letter.
+        Err(err) => err.error_len().is_none(),
+    };
+    is_whole && !bytes.contains(&0)
+}
+
+/// Whether a part can be more of the same file.
+pub fn continues(file: &Value, part: &Value) -> bool {
+    let is_same = |name: &str| part[name].is_null() || part[name] == file[name];
+    is_same("filename") && is_same("mediaType")
+}
+
+pub fn put_file(part: &mut Value, bytes: &[u8]) {
+    part["raw"] = STANDARD.encode(bytes).into();
+}
+
+/// What a file that is sent along has in it.
+pub fn bytes_of_file(part: &Value) -> Option<Vec<u8>> {
+    // Readers of the protocol take both alphabets, with or without padding.
+    let raw = part["raw"].as_str()?.trim_end_matches('=');
+    STANDARD_NO_PAD
+        .decode(raw.replace('-', "+").replace('_', "/"))
+        .ok()
+}
+
 /// The text of a file that is sent along, if it is one.
 pub fn text_of_file(part: &Value) -> Option<String> {
-    let bytes = STANDARD.decode(part["raw"].as_str()?).ok()?;
-    String::from_utf8(bytes)
+    String::from_utf8(bytes_of_file(part)?)
         .ok()
         .filter(|text| !text.contains('\0'))
 }
@@ -546,13 +577,17 @@ pub fn agent_answer(event: &mut Value, visit: Visit) {
     }
 }
 
-/// The answer with texts of an artifact that follow each other as one. None if there are none.
+/// The answer with texts of an artifact that follow each other as one, and pieces of a file too.
+/// None if there are none.
 pub fn joined(event: &Value) -> Option<Value> {
-    let is_text = |part: &Value| part["text"].is_string();
+    let is_more = |two: &[Value]| {
+        two.iter().all(|part| part["text"].is_string())
+            || (two.iter().all(|part| part["raw"].is_string()) && continues(&two[0], &two[1]))
+    };
     let artifacts = event["task"]["artifacts"].as_array()?;
     let has_pieces = |artifact: &Value| {
         let parts = artifact["parts"].as_array();
-        parts.is_some_and(|parts| parts.windows(2).any(|two| two.iter().all(is_text)))
+        parts.is_some_and(|parts| parts.windows(2).any(is_more))
     };
     if !artifacts.iter().any(has_pieces) {
         return None;
@@ -561,7 +596,7 @@ pub fn joined(event: &Value) -> Option<Value> {
     let artifacts = event["task"]["artifacts"].as_array_mut()?;
     for parts in artifacts
         .iter_mut()
-        .filter_map(|it| it["parts"].as_array_mut())
+        .filter_map(|it| it.get_mut("parts")?.as_array_mut())
     {
         let mut all: Vec<Value> = Vec::new();
         for part in parts.drain(..) {
@@ -569,6 +604,14 @@ pub fn joined(event: &Value) -> Option<Value> {
                 (Some(last), Some(text)) if last["text"].is_string() => {
                     let own = last["text"].as_str().unwrap_or_default();
                     last["text"] = (own.to_owned() + text).into();
+                }
+                (Some(last), None) if part["raw"].is_string() && continues(last, &part) => {
+                    let both = bytes_of_file(last).zip(bytes_of_file(&part));
+                    let both = both.map(|(own, more)| [own, more].concat());
+                    match both.filter(|bytes| may_be_text(bytes)) {
+                        Some(bytes) => put_file(last, &bytes),
+                        None => all.push(part),
+                    }
                 }
                 _ => all.push(part),
             }
@@ -580,10 +623,13 @@ pub fn joined(event: &Value) -> Option<Value> {
 
 /// The last text of each artifact of a task, if nothing comes after it, with the artifact's ID.
 pub fn ends(event: &mut Value) -> Vec<(Value, &mut String)> {
-    let artifacts = event["task"]["artifacts"].as_array_mut();
+    let artifacts = event
+        .pointer_mut("/task/artifacts")
+        .and_then(Value::as_array_mut);
     let ends = artifacts.into_iter().flatten().filter_map(|artifact| {
         let id = artifact["artifactId"].clone();
-        match artifact["parts"]
+        match artifact
+            .get_mut("parts")?
             .as_array_mut()?
             .last_mut()?
             .get_mut("text")?
@@ -593,6 +639,29 @@ pub fn ends(event: &mut Value) -> Vec<(Value, &mut String)> {
         }
     });
     ends.collect()
+}
+
+/// Takes the files at the ends of an unfinished task's artifacts that may have more to come, with
+/// the artifact's ID. Only what `is_settled` stays.
+pub fn open_files(event: &mut Value, is_settled: impl Fn(&str) -> bool) -> Vec<(Value, Value)> {
+    let artifacts = event
+        .pointer_mut("/task/artifacts")
+        .and_then(Value::as_array_mut);
+    let mut open = Vec::new();
+    for artifact in artifacts.into_iter().flatten() {
+        let id = artifact["artifactId"].clone();
+        let Some(parts) = artifact.get_mut("parts").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let bytes = parts.last().and_then(bytes_of_file);
+        let is_open = bytes.is_some_and(|bytes| {
+            may_be_text(&bytes) && !std::str::from_utf8(&bytes).is_ok_and(&is_settled)
+        });
+        if is_open {
+            open.extend(parts.pop().map(|part| (id, part)));
+        }
+    }
+    open
 }
 
 fn artifact_texts(artifact: &mut Value, spot: Spot, visit: Visit) {

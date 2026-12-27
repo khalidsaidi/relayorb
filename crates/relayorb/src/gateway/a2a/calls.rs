@@ -15,7 +15,7 @@ use super::{
     push,
     settings::{Agent, Handling},
     store::{self, End, Task},
-    upstream::{account_name, forwarded, Card, Contact},
+    upstream::{account_name, forwarded, Card, Contact, DEFAULT_SILENCE},
     wire::{self, Answer, Method, Problem, Tally},
 };
 use crate::{
@@ -341,10 +341,7 @@ impl Visit {
     /// Checks a task that the agent described, and puts back what was hidden from it.
     pub async fn check(&self, id: &str, value: &mut Value) -> Result<(), Problem> {
         if let Some(guard) = self.guard().map_err(stopped)? {
-            guard.recall_under(id);
-            let mut event = json!({"task":value.take()});
-            guard.agent_answer(&mut event).await.map_err(stopped)?;
-            *value = event["task"].take();
+            check_with(&guard, id, value).await?;
         }
         Ok(())
     }
@@ -447,14 +444,17 @@ impl Visit {
                     }
                 }
                 is_first = false;
-                if wire::state_of(&event).is_some_and(|state| is_over(&state)) {
+                let ends = wire::state_of(&event).is_some_and(|state| is_over(&state));
+                // The client first, because some agents only answer again after their stream.
+                let goes_on = give(filter(checked.as_mut(), event).await, &out).await;
+                if ends {
                     // Only the whole task says what it cost. It may have changed since.
                     let whole = self.ask(Method::Get, json!({"id":task.id})).await;
                     if let (Ok(whole), Ok(task)) = (whole, self.task(&task.id).await) {
                         let _ = self.observe(&task, &whole).await;
                     }
                 }
-                if !give(filter(checked.as_mut(), event).await, &out).await {
+                if !goes_on {
                     return;
                 }
             }
@@ -784,6 +784,14 @@ fn check_message(params: &Value) -> Result<(), Problem> {
     Ok(())
 }
 
+async fn check_with(guard: &Guard, id: &str, value: &mut Value) -> Result<(), Problem> {
+    guard.recall_under(id);
+    let mut event = json!({"task":value.take()});
+    guard.agent_answer(&mut event).await.map_err(stopped)?;
+    *value = event["task"].take();
+    Ok(())
+}
+
 /// What of an event may go on, and why nothing after it does.
 async fn filter(checked: Option<&mut Stream>, event: Value) -> (Vec<Value>, Option<Stop>) {
     match checked {
@@ -906,18 +914,21 @@ impl Work {
             self.held.push(Err(stopped(stop)));
             return Ending::Stopped;
         }
-        if self.streams {
-            self.go_on().await;
+        match self.streams {
+            true => self.go_on().await,
+            false => Ending::Complete,
         }
-        Ending::Complete
     }
 
     /// Looks at the task until it's done, for a client that wants a stream from an agent without
     /// one.
-    async fn go_on(&mut self) {
+    async fn go_on(&mut self) -> Ending {
         let Some(id) = self.known.clone() else {
-            return;
+            return Ending::Complete;
         };
+        let silence = self.visit.agent.timeout_seconds.unwrap_or(DEFAULT_SILENCE);
+        let silence = Duration::from_secs(silence.into());
+        let mut changed = tokio::time::Instant::now();
         let mut last = self.tally.whole["task"].clone();
         while !wire::state_of(&self.tally.whole).is_some_and(|state| wire::pauses(&state)) {
             for answer in std::mem::take(&mut self.held) {
@@ -925,7 +936,19 @@ impl Work {
             }
             tokio::select! {
                 () = tokio::time::sleep(LOOK) => {}
-                () = self.out.closed() => return,
+                () = self.out.closed() => return Ending::Complete,
+            }
+            if changed.elapsed() > silence {
+                let message = format!(
+                    "The agent {} has said nothing new for {} seconds. Its task {id} may still go \
+                     on. Ask for it later.",
+                    self.visit.name,
+                    silence.as_secs()
+                );
+                let status = StatusCode::GATEWAY_TIMEOUT;
+                let problem = Problem::refused("agent_timeout", status, message);
+                self.held.push(Err(problem));
+                return Ending::Complete;
             }
             let read = self.visit.ask(Method::Get, json!({"id":id})).await;
             let mut now = match read {
@@ -933,19 +956,34 @@ impl Work {
                 Ok(now) => now,
                 Err(problem) => {
                     self.held.push(Err(problem));
-                    return;
+                    return Ending::Complete;
                 }
             };
             last.clone_from(&now);
+            changed = tokio::time::Instant::now();
             self.tally.add(&json!({"task":now}));
-            match self.visit.check(&id, &mut now).await {
+            let ends = wire::state_of(&self.tally.whole).is_some_and(|state| wire::pauses(&state));
+            let mut checked = match ends {
+                true => Err(None),
+                false => self.visit.check(&id, &mut now).await.map_err(Some),
+            };
+            if checked.is_err() {
+                // What the request says about guardrails is about this look only.
+                now.clone_from(&last);
+                checked = match &self.guard {
+                    Some(guard) => check_with(guard, &id, &mut now).await.map_err(Some),
+                    None => Ok(()),
+                };
+            }
+            match checked {
                 Ok(()) => self.held.push(Ok(json!({"task":now}))),
                 Err(problem) => {
-                    self.held.push(Err(problem));
-                    return;
+                    self.held.extend(problem.map(Err));
+                    return Ending::Stopped;
                 }
             }
         }
+        Ending::Complete
     }
 
     async fn ask_once(

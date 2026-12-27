@@ -1835,6 +1835,34 @@ pub(super) fn bounded(db: &mut Db, mut caller: Caller) -> Result<Option<Caller>>
 }
 
 impl Caller {
+    /// Gives it the access of the last of these agents, which work for each other. False if that one
+    /// may do nothing now.
+    pub fn act_as(&mut self, agents: &[String], config: &super::config::Config) -> bool {
+        let Some(last) = agents.last() else {
+            return true;
+        };
+        if (config.agents.get(last)).is_none_or(|agent| agent.blocked) {
+            return false;
+        }
+        let every = config.a2a.as_ref().is_some_and(|all| all.callers_access);
+        for name in agents {
+            // One that is gone allows nothing, unless the next one has its own access.
+            let gone = super::a2a::settings::Agent::default();
+            let agent = config.agents.get(name).unwrap_or(&gone);
+            if every || agent.callers_access {
+                self.bounds.push(agent.models.clone());
+                self.tools.within(&agent.mcp);
+                self.agents.within(&agent.agents);
+            } else {
+                self.bounds.clear();
+                self.app.allowed_routes.clone_from(&agent.models);
+                self.tools = Access(vec![agent.mcp.clone()]);
+                self.agents = Access(vec![agent.agents.clone()]);
+            }
+        }
+        true
+    }
+
     /// Narrows the key's routes to what its team and user may use as well. Model groups have to be
     /// taken apart for that, which needs the config.
     pub fn narrow(&mut self, config: &super::config::Config) {

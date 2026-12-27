@@ -211,6 +211,46 @@ async fn agent(
         "file" => answer(json!({"message":{"messageId":fresh(),"role":"ROLE_AGENT",
             "parts":[{"raw":STANDARD.encode("Ask jane.doe@example.com"),
                 "mediaType":"text/plain"}]}})),
+        "pieces" => {
+            let id = fresh();
+            let context = format!("c-{id}");
+            let streams = method == "SendStreamingMessage";
+            let piece = |bytes: &[u8], more: bool, last: bool| {
+                json!({"artifactUpdate":{"taskId":id,"contextId":context,"append":more,
+                    "lastChunk":last,"artifact":{"artifactId":"f","parts":[
+                        {"raw":STANDARD.encode(bytes),"filename":"a.txt"}]}}})
+            };
+            let all = "Zoé: ana.lopez@example.com".as_bytes();
+            let events = [
+                json!({"task":task(false, &id, "working")}),
+                piece(&all[..3], false, false),
+                piece(&all[3..16], true, false),
+                piece(&all[16..], true, true),
+                json!({"statusUpdate":{"taskId":id,"contextId":context,
+                    "status":{"state":"TASK_STATE_COMPLETED"}}}),
+            ];
+            let mut whole = task(false, &id, "completed");
+            let parts = events[1..4].iter();
+            let parts = parts.map(|event| event["artifactUpdate"]["artifact"]["parts"][0].clone());
+            whole["artifacts"] = json!([{"artifactId":"f","parts":parts.collect::<Vec<_>>()}]);
+            match streams {
+                true => {
+                    let lines = events.iter().map(|event| {
+                        let event = json!({"jsonrpc":"2.0","id":asked["id"],"result":event});
+                        format!("data: {event}\n\n")
+                    });
+                    let all = lines.collect::<String>();
+                    ([("content-type", "text/event-stream")], all).into_response()
+                }
+                false => answer(json!({"task":whole})),
+            }
+        }
+        "stuck" => {
+            let mut world = world.lock().unwrap();
+            let id = "stuck".to_owned();
+            world.tasks.insert(id, ("submitted".to_owned(), 0));
+            answer(json!({"task":task(old, "stuck", "submitted")}))
+        }
         "work" | "half" => {
             let id = format!("{verb}-{}", fresh());
             let mut world = world.lock().unwrap();
@@ -710,6 +750,76 @@ async fn guardrails_read_text_files() {
 }
 
 #[tokio::test]
+async fn guardrails_read_files_that_come_in_pieces() {
+    let setup = start(json!({"beta":{}}), masks_all()).await;
+    let files = |events: &[Value], place: &str| {
+        let parts = events.iter().filter_map(|event| event.pointer(place));
+        let raws = parts.filter_map(|part| part["raw"].as_str());
+        let bytes = raws.flat_map(|raw| STANDARD.decode(raw).unwrap());
+        String::from_utf8(bytes.collect()).unwrap()
+    };
+    let url = &setup.gateway.url;
+    let method = "SendStreamingMessage";
+    let answer = rpc(url, "app-key", "beta", method, request("pieces"), &[]).await;
+    let text = answer.text().await.unwrap();
+    let events: Vec<Value> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["result"].take())
+        .collect();
+    let mut parts = Vec::new();
+    for event in &events {
+        let own = event["artifactUpdate"]["artifact"]["parts"].as_array();
+        parts.extend(own.into_iter().flatten().cloned());
+    }
+    let shown = files(&parts, "");
+    assert!(shown.starts_with("Zoé: [EMAIL"), "{text}");
+    assert_eq!(shown.matches("EMAIL").count(), 1, "{text}");
+    let answer = setup
+        .rpc("app-key", "beta", "SendMessage", request("pieces"))
+        .await;
+    let shown = files(&[answer["result"]["task"].clone()], "/artifacts/0/parts/0");
+    assert!(shown.starts_with("Zoé: [EMAIL"), "{answer}");
+}
+
+#[tokio::test]
+async fn an_agent_gets_no_more_than_the_agent_that_called_it() {
+    let agents = json!({"alpha":{"models":["other"],"agents":["beta"]},
+        "beta":{"models":["*"],"callers_access":true}});
+    let setup = start(agents, json!({})).await;
+    let all = json!({"allowed_agents":["*"],"allowed_routes":["*"]});
+    let key = setup.key("wide", all).await;
+    assert_eq!(setup.say(&key, "beta", "model 1 main").await, "200");
+    let inner = setup.say(&key, "alpha", "call beta model 1 main").await;
+    assert!(inner.ends_with("403"), "{inner}");
+}
+
+#[test]
+fn a_list_of_an_agent_opens_nothing() {
+    use crate::gateway::mcp::settings::Access;
+    let server = json!({"url":"https://a.example/mcp"});
+    let server = serde_json::from_value(server).unwrap();
+    let mut access = Access::default();
+    assert!(!access.allows("crm", &server, "find"));
+    access.within(&["crm".to_owned()]);
+    assert!(!access.allows("crm", &server, "find"));
+}
+
+#[tokio::test]
+async fn an_agent_that_never_ends_is_given_up() {
+    let setup = start(json!({"plain":{"timeout_seconds":2}}), json!({})).await;
+    let body = json!({"model":"a2a/plain","messages":[{"role":"user","content":"stuck"}]});
+    let answer = reqwest::Client::new()
+        .post(format!("{}/v1/chat/completions", setup.gateway.url))
+        .bearer_auth("app-key")
+        .json(&body)
+        .timeout(Duration::from_secs(20))
+        .send();
+    let answer = answer.await.unwrap();
+    assert_eq!(answer.status(), StatusCode::GATEWAY_TIMEOUT);
+}
+
+#[tokio::test]
 async fn what_an_agent_is_still_writing_shows_no_half_of_a_secret() {
     for agent in ["beta", "plain"] {
         let setup = start(json!({agent:{}}), masks_all()).await;
@@ -796,6 +906,24 @@ async fn an_agent_can_be_held_to_what_its_caller_may_use() {
         json!({"allowed_agents":["*"],"allowed_routes":["main"]}),
     );
     assert_eq!(setup.say(&key.await, "held", "model 1 main").await, "200");
+    let all = json!({"a2a":{"callers_access":true}});
+    let setup = start(json!({"free":{"models":["*"]}}), all).await;
+    let limited = json!({"allowed_agents":["*"],"allowed_routes":["other"]});
+    let key = setup.key("limited", limited).await;
+    assert_ne!(setup.say(&key, "free", "model 1 main").await, "200");
+}
+
+#[tokio::test]
+async fn a_rate_limit_says_when_to_try_again() {
+    let setup = start(json!({"beta":{}}), json!({})).await;
+    let settings = json!({"allowed_agents":["*"],"requests_per_minute":1});
+    let key = setup.key("slow", settings).await;
+    let ask = || setup.rpc(&key, "beta", "SendMessage", request("hello"));
+    assert!(ask().await["result"].is_object());
+    let refused = ask().await;
+    let why = &refused["error"]["data"];
+    assert_eq!(why[0]["reason"], "RATE_LIMITED", "{refused}");
+    assert_eq!(why[1]["retryDelay"], "60s", "{refused}");
 }
 
 #[tokio::test]
