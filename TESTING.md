@@ -1,16 +1,21 @@
 # Test results
 
-RelayOrb **1.0.2**, tested 2026-12-26 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/51982808048).
+RelayOrb **1.1.0**, tested 2026-12-27 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/52057854249).
 
 ## LLM gateway
 
-RelayOrb **1.0.0**, tested with real providers on 2026-12-26, on Linux x64. The automated tests, which use
+RelayOrb **1.1.0**, tested with real providers on 2026-12-26, on Linux x64. The automated tests, which use
 stand-ins for the providers, run on Linux, macOS and Windows for every change. Speed and budgets are at
 [relayorb.com/testing](https://relayorb.com/testing#measured).
 
 | Test | What was checked | Result |
 |---|---|---|
 | OpenAI, Anthropic, Azure OpenAI, Google Cloud Vertex AI, Cohere, DeepSeek, Google Gemini API, Groq, xAI | chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage | pass |
+| llama.cpp, Ollama and vLLM | a small Qwen3 model on each: chat, streaming, tool calls, responses, messages and streamed messages | pass |
+| MCP gateway: official SDKs | both generations of the Python and TypeScript SDKs, on MCP versions 2025-11-25 and 2026-07-28, with servers over stdio, HTTP and SSE: tools, resources, prompts, progress, cancelling, sampling, elicitation, roots and 30 calls at once | pass |
+| MCP gateway: Claude Code 2.1.358 and Codex 0.179.0 | tools of four servers through one address, with every result right | pass |
+| MCP gateway: sign-in to servers | Keycloak and a server built with the official SDK, in a browser: two people kept apart, tokens renewed by two gateways at once, a revoked token, signing out, and removing a person | pass |
+| Guardrails with Claude Code | on Claude Haiku 4.5 and GPT-5.4 mini: it read and wrote files with card numbers, addresses and an API key. The files were right, and the gateway replaced these values in every request | pass |
 | Images, speech, transcription, reranking, embeddings and batches | with OpenAI, Gemini, Groq and Cohere, each where it has the API | pass |
 | Claude Code | tool calls and streaming on models from Anthropic, OpenAI, Gemini and DeepSeek, and web search on Claude | pass |
 | Codex | tool calls, streaming and web search on OpenAI models, and tool calls on Claude and Gemini | pass |
@@ -23,13 +28,15 @@ stand-ins for the providers, run on Linux, macOS and Windows for every change. S
 | Images, speech, transcription, rerank and batches on 1.0.1 | real requests to OpenAI, Anthropic, Groq and Cohere, with every cost equal to the reported usage at the listed price. Chat batches were still waiting at OpenAI | pass |
 | Budgets on 1.0.2 | all 16 budget tests again, on one gateway and on three that share PostgreSQL: 500 parallel requests, streaming, clients that hang up, kills and restarts. Nothing went over | pass |
 | First-time users on 1.0.2 | three AI agents with a clean container and only this website: Claude Code, an SDK app with a team, and an imported config each had a first answer in 13 to 22 seconds. What confused them was fixed | pass |
+| Budgets on 1.1.0 | the same 16 tests on the release candidate, with the same result: nothing went over | pass |
+| First-time users on 1.1.0 | AI agents with only this website and the program: an existing setup of a company moved with its keys, teams and spending, where 40 of 40 checks with the Python and Node SDKs passed, tools for three teams, and Claude Code and Codex for a team. What they found missing was fixed | pass |
 | Logging | real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver | pass |
 | Datadog and Slack | no account was available. Automated tests use stand-ins built from their documentation | not live tested |
 | Claude on Vertex | the test project had no quota for it | not live tested |
 | Azure files and batches, Groq speech | the Azure test resource had no deployment for them, and Groq asks the account owner to accept terms first | not live tested |
 | Amazon Bedrock | no working AWS account was available. Signing is checked against AWS’s own test vector | not live tested |
 | Alibaba Cloud Model Studio, Baseten, Cerebras, Cloudflare Workers AI, DeepInfra, Fireworks AI, Friendli, Hugging Face Inference Providers, Inception, MiniMax, Moonshot AI (Kimi), Novita AI, Perplexity, SambaNova, StepFun, Together AI, Vercel AI Gateway, Z.ai | no account was available. Its server was reached and refused a wrong key, as expected | not live tested |
-| llama.cpp, LM Studio, Ollama, vLLM | no server with a model was running. Automated tests use a stand-in | not live tested |
+| LM Studio | no server with a model was running. Automated tests use a stand-in | not live tested |
 | Mistral | the account needs a paid plan | not live tested |
 | OpenRouter | no account was available | not live tested |
 
@@ -45,7 +52,7 @@ Run it yourself with `python3 tests/compat/harness.py --relayorb target/release/
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 1.0.2) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 1.1.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
 ### Real MCP servers
 
@@ -77,8 +84,8 @@ The GitHub server runs in Docker, so it is tested on Linux only.
 
 | Test | What happened | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|---|
-| large_payload | 5 MB response relayed, recorded, and replayed intact (0.12s through the proxy) | pass | pass | pass | pass | pass |
-| long_session | 2,000 sequential calls, all recorded (0.21 ms per round trip incl. client) | pass | pass | pass | pass | pass |
+| large_payload | 5 MB response relayed, recorded, and replayed intact (0.15s through the proxy) | pass | pass | pass | pass | pass |
+| long_session | 2,000 sequential calls, all recorded (0.38 ms per round trip incl. client) | pass | pass | pass | pass | pass |
 | concurrent | 5 recordings started at the same instant on a new database, 200 calls each, nothing lost | pass | pass | pass | pass | pass |
 | server_crash | server died mid-call: agent sees end-of-stream, relayorb exits with the server's code (3), session saved with the unanswered call | pass | pass | pass | pass | pass |
 | sigterm | SIGTERM to relayorb: server stopped, session saved (relayorb exit 1) | pass | pass | pass | pass | skipped |
@@ -104,7 +111,7 @@ SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped ther
 
 ### Soak test
 
-One recording (relayorb 1.0.2) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 173,190 calls (3,464 with 200 KB responses, 87,500 notifications). Recorded: 173,190 of 173,190. Memory: 15.7 MB after warm-up, 15.7 MB at the end. Recordings database: 804.1 MB. Result: pass.
+One recording (relayorb 1.1.0) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 173,701 calls (3,475 with 200 KB responses, 87,750 notifications). Recorded: 173,701 of 173,701. Memory: 18.5 MB after warm-up, 18.6 MB at the end. Recordings database: 806.7 MB. Result: pass.
 
 ### Compatibility notes (not RelayOrb bugs)
 
@@ -121,6 +128,6 @@ One recording (relayorb 1.0.2) kept busy for 60 minutes on Linux 7.0.0-1024-azur
 ### Not tested yet
 
 - VS Code. It uses the same stdio protocol as the agents above, but has not been run yet.
-- Remote MCP servers over HTTP. RelayOrb does not support them yet.
+- Recording MCP servers over HTTP. The recorder only supports stdio.
 - Alpine Linux (musl). The Linux binaries need glibc.
 - Sessions much longer than the nightly one-hour soak test, and recordings databases larger than about 800 MB.

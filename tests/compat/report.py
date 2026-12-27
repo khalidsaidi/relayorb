@@ -51,7 +51,7 @@ AGENT_TESTS = [
 
 # Requests to real providers, compared with the usage they reported at their published prices.
 GATEWAY_DATE = "2026-12-26"
-GATEWAY_VERSION = "1.0.0"
+GATEWAY_VERSION = "1.1.0"
 PROVIDERS = json.load(open(os.path.join(os.path.dirname(__file__), "../../site/src/data/providers.json")))
 
 
@@ -69,7 +69,7 @@ def not_live():
 
 
 GATEWAY_TESTS = [
-    (named(p for p in PROVIDERS if p.get("live") and not p["local"]), "chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage", "pass"),
+    (named(p for p in PROVIDERS if p.get("live") and not p.get("local")), "chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage", "pass"),
     ("llama.cpp, Ollama and vLLM", "a small Qwen3 model on each: chat, streaming, tool calls, responses, messages and streamed messages", "pass"),
     ("MCP gateway: official SDKs", "both generations of the Python and TypeScript SDKs, on MCP versions 2025-11-25 and 2026-07-28, with servers over stdio, HTTP and SSE: tools, resources, prompts, progress, cancelling, sampling, elicitation, roots and 30 calls at once", "pass"),
     ("MCP gateway: Claude Code 2.1.358 and Codex 0.179.0", "tools of four servers through one address, with every result right", "pass"),
@@ -87,6 +87,8 @@ GATEWAY_TESTS = [
     ("Images, speech, transcription, rerank and batches on 1.0.1", "real requests to OpenAI, Anthropic, Groq and Cohere, with every cost equal to the reported usage at the listed price. Chat batches were still waiting at OpenAI", "pass"),
     ("Budgets on 1.0.2", "all 16 budget tests again, on one gateway and on three that share PostgreSQL: 500 parallel requests, streaming, clients that hang up, kills and restarts. Nothing went over", "pass"),
     ("First-time users on 1.0.2", "three AI agents with a clean container and only this website: Claude Code, an SDK app with a team, and an imported config each had a first answer in 13 to 22 seconds. What confused them was fixed", "pass"),
+    ("Budgets on 1.1.0", "the same 16 tests on the release candidate, with the same result: nothing went over", "pass"),
+    ("First-time users on 1.1.0", "AI agents with only this website and the program: an existing setup of a company moved with its keys, teams and spending, where 40 of 40 checks with the Python and Node SDKs passed, tools for three teams, and Claude Code and Codex for a team. What they found missing was fixed", "pass"),
     ("Logging", "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver", "pass"),
     ("Datadog and Slack", "no account was available. Automated tests use stand-ins built from their documentation", "not live tested"),
     ("Claude on Vertex", "the test project had no quota for it", "not live tested"),
@@ -288,8 +290,8 @@ def readme_section(r) -> str:
             README_START,
             "## Tested",
             "",
-            f"The gateway passed live tests with {named(p for p in PROVIDERS if p.get('live'))}, where each recorded cost was compared with "
-            "the usage the provider reported. The other providers are only tested against stand-ins, because no working account was "
+            f"The gateway passed live tests with {named(p for p in PROVIDERS if p.get('live') and not p.get('local'))}, where each recorded cost was compared with "
+            "the usage the provider reported. It also passed them with models that llama.cpp, Ollama and vLLM run locally. The other providers are only tested against stand-ins, because no working account was "
             "available. The automated tests run on Linux, macOS and Windows for every change.",
             "",
             "### MCP recorder",
