@@ -1303,7 +1303,17 @@ impl Guard {
 
     /// Checks what an agent says, and puts back what was hidden from it.
     pub async fn agent_answer(&self, event: &mut Value) -> Result<(), Stop> {
-        self.walk(event, walk::agent_answer, false).await
+        // An agent that streams makes a part of each piece, and a piece can end within a word.
+        let whole = walk::joined(event);
+        let Some(mut whole) = whole else {
+            return self.walk(event, walk::agent_answer, false).await;
+        };
+        let before = whole.clone();
+        self.walk(&mut whole, walk::agent_answer, false).await?;
+        if whole != before {
+            *event = whole;
+        }
+        Ok(())
     }
 
     /// Remembers what was hidden under the name of a task or a context, whose answers can come

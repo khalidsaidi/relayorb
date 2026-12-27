@@ -528,6 +528,35 @@ pub fn agent_answer(event: &mut Value, visit: Visit) {
     }
 }
 
+/// The answer with texts of an artifact that follow each other as one. None if there are none.
+pub fn joined(event: &Value) -> Option<Value> {
+    let is_text = |part: &Value| part["text"].is_string();
+    let artifacts = event["task"]["artifacts"].as_array()?;
+    let has_pieces = |artifact: &Value| {
+        let parts = artifact["parts"].as_array();
+        parts.is_some_and(|parts| parts.windows(2).any(|two| two.iter().all(is_text)))
+    };
+    if !artifacts.iter().any(has_pieces) {
+        return None;
+    }
+    let mut event = event.clone();
+    let artifacts = event["task"]["artifacts"].as_array_mut()?;
+    for parts in artifacts.iter_mut().filter_map(|it| it["parts"].as_array_mut()) {
+        let mut all: Vec<Value> = Vec::new();
+        for part in parts.drain(..) {
+            match (all.last_mut(), part["text"].as_str()) {
+                (Some(last), Some(text)) if last["text"].is_string() => {
+                    let own = last["text"].as_str().unwrap_or_default();
+                    last["text"] = (own.to_owned() + text).into();
+                }
+                _ => all.push(part),
+            }
+        }
+        *parts = all;
+    }
+    Some(event)
+}
+
 fn artifact_texts(artifact: &mut Value, spot: Spot, visit: Visit) {
     for name in ["name", "description"] {
         if let Some(Value::String(text)) = artifact.get_mut(name) {

@@ -429,8 +429,7 @@ impl Stream {
 
     /// The events of an agent. The text of an artifact can arrive in pieces, and all else is whole.
     async fn agent(&mut self, mut event: Value, out: &mut Vec<Out>) -> Result<(), Stop> {
-        let update = &mut event["artifactUpdate"];
-        if !update["artifact"].is_object() {
+        if event.pointer("/artifactUpdate/artifact").is_none_or(|it| !it.is_object()) {
             if crate::gateway::a2a::wire::state_of(&event)
                 .is_none_or(|state| crate::gateway::a2a::wire::pauses(&state))
             {
@@ -440,6 +439,7 @@ impl Stream {
             out.push(Out::Event(event));
             return Ok(());
         }
+        let update = &event["artifactUpdate"];
         let key = update["artifact"]["artifactId"].to_string();
         let is_known = self.channels.iter().any(|(own, _)| *own == key);
         let is_first = update["append"] != true;

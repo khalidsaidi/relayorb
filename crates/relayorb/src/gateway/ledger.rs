@@ -2468,7 +2468,12 @@ fn answer(
             let budget = Some(((*scope).clone(), *period));
             let answer = Admission::OverBudget(id.clone(), message, budget);
             if !claim.record_shortfall {
-                let is_held = is_held(least.unwrap_or(claim.reserve));
+                // What agents hold comes back when they are done, and they may be waiting for this.
+                let agents = match caller.link.as_ref().is_some_and(|link| link.parent.is_some()) {
+                    true => held_by_agents(db, &caller.name)?,
+                    false => 0,
+                };
+                let is_held = is_held(least.unwrap_or(claim.reserve).saturating_add(agents));
                 answers.push(Ok(match answer {
                     Admission::OverBudget(id, message, _) if is_held => {
                         Admission::Held(id, message)
@@ -2986,6 +2991,16 @@ fn balances(
         balances.insert(scope.clone(), balance);
     }
     Ok((balances, bounds))
+}
+
+/// What the calls of agents hold that are under way for a key.
+fn held_by_agents(db: &mut Db, key: &str) -> Result<i64> {
+    db.query_one(
+        "SELECT CAST(COALESCE(SUM(reserved_micros),0) AS BIGINT) FROM gateway_requests
+         WHERE app=?1 AND outcome IN ('pending','unresolved') AND provider='a2a'",
+        args![key],
+    )?
+    .get(0)
 }
 
 /// Everything that a request has to fit, whose limits go into `limits`.

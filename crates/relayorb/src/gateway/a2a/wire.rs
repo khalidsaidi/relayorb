@@ -156,7 +156,8 @@ impl Problem {
 
     /// Reads an agent's error, in either form.
     pub fn read(error: &Value) -> Self {
-        let message = error["message"].as_str().unwrap_or("The agent gave no reason.");
+        let message = error["message"].as_str().filter(|text| !text.is_empty());
+        let message = message.unwrap_or("The agent failed and gave no reason.");
         let details = [&error["details"], &error["data"]]
             .into_iter()
             .find(|details| details.is_array());
