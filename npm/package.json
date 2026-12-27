@@ -1,7 +1,7 @@
 {
   "name": "@khalidsaidi/relayorb",
   "version": "0.0.0-dev",
-  "description": "LLM gateway with budgets that hold, for Claude Code, Codex and your apps. 34 providers, teams and a dashboard.",
+  "description": "One gateway for all your AI models, MCP tools and A2A agents. 34 providers, fallbacks, budgets, teams, guardrails and a dashboard.",
   "keywords": [
     "llm-gateway",
     "ai-gateway",

@@ -11,7 +11,7 @@ export const softwareApplication = {
   name: siteName,
   url: siteUrl,
   description:
-    "Free, self-hosted LLM gateway for Claude Code, Codex and apps, with budgets for keys, users and teams, 34 providers, an MCP gateway, an A2A gateway for agents, guardrails and a dashboard.",
+    "Free, self-hosted AI gateway: one address for models from 34 providers, MCP tools and A2A agents, with fallbacks, budgets, access control, guardrails, logs and a dashboard.",
   applicationCategory: "DeveloperApplication",
   applicationSubCategory: "LLM gateway and MCP debugging",
   operatingSystem: "macOS, Linux, Windows",

@@ -1,6 +1,6 @@
 # relayorb-site
 
-Public website for RelayOrb, a self-hosted LLM gateway with budgets that hold.
+Public website for RelayOrb, one self-hosted gateway for AI models, MCP tools and A2A agents.
 It also records and replays MCP tool calls.
 
 ## Stack

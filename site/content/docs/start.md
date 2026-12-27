@@ -1,8 +1,8 @@
 ---
 title: Get started
-description: Install RelayOrb, start it with the provider keys you already have, and run Claude Code, Codex or your own app under a budget.
+description: Install RelayOrb, start it with the provider keys you already have, and run Claude Code, Codex or your own app through it.
 ---
-RelayOrb is a gateway between your tools and the companies that serve AI models. Every person, app or team gets a key with a budget that can't be exceeded.
+RelayOrb is one address for all your AI: models from 34 providers, MCP tools and A2A agents. Your apps use one key. RelayOrb holds the provider keys, and handles fallbacks, access, budgets and logs.
 
 ## Start it {#gateway}
 

@@ -1,6 +1,6 @@
 # RelayOrb
 
-**One gateway for your AI models, tools and agents, with budgets that hold.** Give each person, app and team a key with a spending limit. It works with Claude Code, Codex and the OpenAI and Anthropic SDKs, on models from 34 providers. Free, open source, and one file to run.
+**One gateway for all your AI models, tools and agents.** Your apps use one address and one key. RelayOrb reaches models from 34 providers, your MCP tools and your A2A agents, and looks after provider keys, fallbacks, access, budgets, guardrails and logs. It works with Claude Code, Codex and the OpenAI and Anthropic SDKs. Free, open source, and one file to run.
 
 ```bash
 npx @khalidsaidi/relayorb start
@@ -9,17 +9,13 @@ npx @khalidsaidi/relayorb start
 It finds the provider keys you already have, and prints a dashboard address and a first key that may spend $20 a day. Then, in another terminal:
 
 ```bash
-npx @khalidsaidi/relayorb claude     # Claude Code under a budget
-npx @khalidsaidi/relayorb codex      # Codex under a budget
+npx @khalidsaidi/relayorb claude     # Claude Code through the gateway
+npx @khalidsaidi/relayorb codex      # Codex through the gateway
 ```
 
 ![The RelayOrb dashboard with spending by model and what is left of the budget](https://relayorb.com/dashboard.webp)
 
 [Get started](https://relayorb.com/docs) · [Providers](https://relayorb.com/docs/providers) · [Model prices](https://relayorb.com/prices) · [Test results](TESTING.md)
-
-## Why the budgets hold
-
-Most gateways add up costs after each answer, so many requests at once can pass the check before the first cost is counted. RelayOrb reserves the most a request could cost before it is sent, and refuses it if that doesn't fit. The real cost replaces the reservation when the provider reports it. Reservations are on disk before a request leaves, so crashes and restarts don't lose them. A model without a known price is refused. [How it works](https://relayorb.com/docs/budgets)
 
 ## Your own app
 
@@ -83,6 +79,10 @@ relayorb gateway usage
 ```
 
 A request must fit the limits of its key, user, team and the whole gateway. Changes work at once. The dashboard at `/admin` does all of this, on a desktop or a phone. Single sign-on with OpenID Connect and an audit log are included. [Budgets](https://relayorb.com/docs/budgets) · [Teams](https://relayorb.com/docs/teams)
+
+## Why the budgets hold
+
+Most gateways add up costs after each answer, so many requests at once can pass the check before the first cost is counted. RelayOrb reserves the most a request could cost before it is sent, and refuses it if that doesn't fit. The real cost replaces the reservation when the provider reports it. Reservations are on disk before a request leaves, so crashes and restarts don't lose them. A model without a known price is refused. [How it works](https://relayorb.com/docs/budgets)
 
 ## Docker
 

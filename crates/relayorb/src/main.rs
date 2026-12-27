@@ -1,4 +1,4 @@
-//! RelayOrb: an LLM gateway with budgets that hold, and a recorder for MCP servers.
+//! RelayOrb: one gateway for AI models, tools and agents, and a recorder for MCP servers.
 //!
 //! Wrap any stdio MCP server to record every message between an agent and its tools,
 //! then inspect, replay, or regression-check those sessions.
@@ -23,7 +23,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "relayorb",
     version,
-    about = "LLM gateway with budgets that hold, and a recorder for MCP servers.",
+    about = "One gateway for AI models, tools and agents, and a recorder for MCP servers.",
     after_help = "Examples:\n  relayorb start                                      set up a gateway and run it\n  relayorb claude --daily-usd 5                       Claude Code under a budget\n  relayorb gateway key create alice --daily-usd 5     a key for a person or an app\n  relayorb gateway import litellm config.yaml         convert a LiteLLM setup\n  relayorb record --name fs -- SERVER_COMMAND         record an MCP server\n\nDocs: https://relayorb.com/docs"
 )]
 struct Cli {
