@@ -4,7 +4,6 @@
 use std::{
     collections::BTreeMap,
     io::Write,
-    net::SocketAddr,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -70,12 +69,17 @@ impl Tool {
 pub struct Launch {
     pub tool: Tool,
     pub config: Option<PathBuf>,
+    /// The address of a gateway on another machine.
+    pub gateway: Option<String>,
     pub daily: Option<i64>,
     pub args: Vec<String>,
 }
 
 pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
     let tool = launch.tool;
+    if let Some(gateway) = &launch.gateway {
+        return run_elsewhere(tool, gateway, &launch.args).await;
+    }
     let path = start::config_path(launch.config);
     if !path.exists() {
         eprintln!("Setting up RelayOrb with the keys on this machine:\n");
@@ -116,31 +120,90 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
             }
         }
     }
+    let at = format!("http://{}", start::reachable(address));
+    let status = start_tool(tool, &at, &key, &models, &launch.args).await?;
+    if let Ok(line) = start::left_today(&ledger, tool.key().0) {
+        eprintln!("{line}");
+    }
+    Ok(status)
+}
+
+/// A model as `/v1/models` lists it.
+#[derive(serde::Deserialize)]
+struct Listed {
+    id: String,
+    owned_by: String,
+    #[serde(default)]
+    context_tokens: Option<u32>,
+    #[serde(default)]
+    max_output_tokens: Option<u32>,
+    #[serde(default)]
+    prices: serde_json::Value,
+}
+
+/// Runs the tool with a gateway on another machine, which knows the user by their key.
+async fn run_elsewhere(tool: Tool, gateway: &str, args: &[String]) -> Result<i32> {
+    #[derive(serde::Deserialize)]
+    struct List {
+        data: Vec<Listed>,
+    }
+    let at = gateway.trim_end_matches('/').trim_end_matches("/v1");
+    let url = reqwest::Url::parse(at).ok();
+    ensure!(
+        url.is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.query().is_none()),
+        "--gateway needs an address, such as https://ai.example.com"
+    );
+    let key = config::variable("RELAYORB_KEY").context(
+        "set RELAYORB_KEY to your key for that gateway. You can make one in its dashboard, under \
+         Keys",
+    )?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+    let answer = client
+        .get(format!("{at}/v1/models"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .with_context(|| format!("no gateway answers at {at}"))?;
+    ensure!(
+        answer.status() != reqwest::StatusCode::UNAUTHORIZED,
+        "the gateway at {at} doesn't know the key in RELAYORB_KEY"
+    );
+    let list: List = answer
+        .error_for_status()?
+        .json()
+        .await
+        .with_context(|| format!("{at} didn't list its models as RelayOrb does"))?;
+    let models = Models::elsewhere(tool, list.data, args)?;
+    start_tool(tool, at, &key, &models, args).await
+}
+
+/// Starts the tool and waits until it ends.
+async fn start_tool(
+    tool: Tool,
+    at: &str,
+    key: &str,
+    models: &Models,
+    args: &[String],
+) -> Result<i32> {
     if let Some(line) = models.explain(tool) {
         eprintln!("{line}");
     }
     let settings = match tool {
         Tool::Claude => {
             ensure!(
-                !launch.args.iter().any(|arg| arg.starts_with("--settings")),
+                !args.iter().any(|arg| arg.starts_with("--settings")),
                 "relayorb claude needs --settings for itself, to send everything through the \
                  gateway. Put yours in .claude/settings.local.json"
             );
             let folder = start::usual_config().with_file_name("sessions");
-            let variables = claude_variables(address, &key, &models);
+            let variables = claude_variables(at, key, models);
             Some(Settings::write(&folder, &variables)?)
         }
         Tool::Codex => None,
     };
-    let status = wait(command(
-        tool,
-        settings.as_ref(),
-        address,
-        &key,
-        &models,
-        &launch.args,
-    ))
-    .await;
+    let status = wait(command(tool, settings.as_ref(), at, key, models, args)).await;
     drop(settings);
     let status = match status {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => bail!(
@@ -150,9 +213,6 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
         ),
         status => status.with_context(|| format!("run {}", tool.program()))?,
     };
-    if let Ok(line) = start::left_today(&ledger, tool.key().0) {
-        eprintln!("{line}");
-    }
     Ok(status.code().unwrap_or(1))
 }
 
@@ -331,15 +391,12 @@ impl Drop for Settings {
     }
 }
 
-fn claude_variables(address: SocketAddr, key: &str, models: &Models) -> BTreeMap<String, String> {
+fn claude_variables(at: &str, key: &str, models: &Models) -> BTreeMap<String, String> {
     let mut all = BTreeMap::new();
     let mut set = |name: &str, value: String| {
         all.insert(name.to_owned(), value);
     };
-    set(
-        "ANTHROPIC_BASE_URL",
-        format!("http://{}", start::reachable(address)),
-    );
+    set("ANTHROPIC_BASE_URL", at.to_owned());
     set("ANTHROPIC_AUTH_TOKEN", key.to_owned());
     // Claude Code would ask which of the two keys to use, or go around the gateway.
     for name in OTHER_WAYS.iter().chain(&["ANTHROPIC_API_KEY"]) {
@@ -532,6 +589,53 @@ impl Models {
         }
     }
 
+    /// The same for a gateway on another machine, from its own list.
+    fn elsewhere(tool: Tool, listed: Vec<Listed>, args: &[String]) -> Result<Self> {
+        let maker = match tool {
+            Tool::Claude => "anthropic",
+            Tool::Codex => "openai",
+        };
+        let chosen = named_model(tool, args);
+        let has_own = listed.iter().any(|model| model.owned_by == maker);
+        let price = |model: &&Listed| model.prices["output_micros_per_million"].as_i64();
+        let fits = |model: &&Listed| {
+            model
+                .context_tokens
+                .is_some_and(|most| most >= SMALLEST_CONTEXT)
+                && model.max_output_tokens.is_some_and(|most| most > 1)
+                && !model.id.contains('*')
+        };
+        // The price says how capable a model is.
+        let best = listed.iter().filter(fits).max_by_key(price);
+        let small = listed.iter().filter(fits).min_by_key(price);
+        let lineup = match (best, small) {
+            _ if has_own => None,
+            (Some(best), Some(small)) => Some(Lineup {
+                fable: best.id.clone(),
+                opus: best.id.clone(),
+                sonnet: best.id.clone(),
+                haiku: small.id.clone(),
+            }),
+            _ => bail!(
+                "your key can't use a chat model there that {} can work with",
+                tool.title()
+            ),
+        };
+        let used = chosen
+            .as_ref()
+            .or(lineup.as_ref().map(|lineup| &lineup.opus));
+        let used = listed
+            .iter()
+            .find(|model| Some(&model.id) == used && model.owned_by != maker);
+        Ok(Self {
+            unknown: Vec::new(),
+            chosen: chosen.is_some(),
+            context_tokens: used.and_then(|model| model.context_tokens),
+            max_output_tokens: used.and_then(|model| model.max_output_tokens),
+            lineup,
+        })
+    }
+
     /// Says which model was picked, unless the user did.
     fn explain(&self, tool: Tool) -> Option<String> {
         let lineup = self.lineup.as_ref().filter(|_| !self.chosen)?;
@@ -573,12 +677,11 @@ fn named_model(tool: Tool, args: &[String]) -> Option<String> {
 fn command(
     tool: Tool,
     settings: Option<&Settings>,
-    address: SocketAddr,
+    at: &str,
     key: &str,
     models: &Models,
     args: &[String],
 ) -> Command {
-    let at = format!("http://{}", start::reachable(address));
     let mut command = Command::new(spawn::program(tool.program()));
     match tool {
         Tool::Claude => {
@@ -622,7 +725,7 @@ mod tests {
 
     #[test]
     fn tools_get_the_gateway_and_their_own_key_without_the_providers() {
-        let address = "0.0.0.0:9000".parse().unwrap();
+        let address = "http://127.0.0.1:9000";
         let args = ["-p".to_owned(), "hi".to_owned()];
         let set = claude_variables(address, "rk-1", &Models::default());
         assert_eq!(set["ANTHROPIC_BASE_URL"], "http://127.0.0.1:9000");
@@ -642,6 +745,26 @@ mod tests {
         let codex = command(Tool::Codex, None, address, "rk-2", &none, &args);
         let text = format!("{:?}", codex.get_args().collect::<Vec<_>>());
         assert!(text.contains("http://127.0.0.1:9000/v1") && !text.contains("rk-2"));
+    }
+
+    #[test]
+    fn a_gateway_elsewhere_says_which_models_it_has() {
+        let list = |own: &str| -> Vec<Listed> {
+            serde_json::from_value(serde_json::json!([
+                {"id":"big","owned_by":own,"context_tokens":128_000,"max_output_tokens":16_000,
+                 "prices":{"output_micros_per_million":9}},
+                {"id":"small","owned_by":"groq","context_tokens":64_000,"max_output_tokens":8_000,
+                 "prices":{"output_micros_per_million":1}},
+                {"id":"embed","owned_by":"groq","prices":null}]))
+            .unwrap()
+        };
+        let found = Models::elsewhere(Tool::Claude, list("groq"), &[]).unwrap();
+        assert_eq!(found.context_tokens, Some(128_000));
+        let lineup = found.lineup.unwrap();
+        assert_eq!((&*lineup.opus, &*lineup.haiku), ("big", "small"));
+        let own = Models::elsewhere(Tool::Claude, list("anthropic"), &[]).unwrap();
+        assert!(own.lineup.is_none() && own.context_tokens.is_none());
+        assert!(Models::elsewhere(Tool::Codex, Vec::new(), &[]).is_err());
     }
 
     fn models(tool: Tool, providers: &[&str], args: &[&str]) -> Models {
@@ -665,7 +788,7 @@ mod tests {
         let known = &List::shipped().providers["openai"].quickstart;
         assert!(lineup.opus == known[1] && lineup.haiku == known[3]);
         assert!(on_gpt.explain(Tool::Claude).unwrap().contains(&lineup.opus));
-        let address = "127.0.0.1:9000".parse().unwrap();
+        let address = "http://127.0.0.1:9000";
         let set = claude_variables(address, "rk", &on_gpt);
         assert_eq!(set["ANTHROPIC_MODEL"], lineup.opus);
         assert_eq!(set["ANTHROPIC_DEFAULT_OPUS_MODEL"], lineup.opus);

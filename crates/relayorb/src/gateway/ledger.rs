@@ -503,8 +503,19 @@ pub struct RequestFilter {
     pub customer: Option<String>,
     pub tag: Option<String>,
     pub id: Option<String>,
+    /// Only calls of tools, or only what isn't one.
+    pub kind: Option<Sort>,
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
     pub offset: Option<u32>,
     pub limit: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    Tools,
+    Models,
 }
 
 #[derive(Default, Deserialize)]
@@ -1525,6 +1536,17 @@ impl Ledger {
                 " AND tags IS NOT NULL AND REPLACE(tags, ?{}, '') <> tags",
                 args.len()
             );
+        }
+        condition += match filter.kind {
+            Some(Sort::Tools) => " AND provider='mcp'",
+            Some(Sort::Models) => " AND (provider IS NULL OR provider<>'mcp')",
+            None => "",
+        };
+        for (sign, moment) in [(">=", filter.since_ms), ("<", filter.until_ms)] {
+            if let Some(moment) = moment {
+                args.push(moment.into());
+                condition += &format!(" AND started_ms{sign}?{}", args.len());
+            }
         }
         condition += &actor.sight(&mut args);
         let (limit, offset) = (filter.limit.unwrap_or(50), filter.offset.unwrap_or(0));

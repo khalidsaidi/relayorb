@@ -535,6 +535,12 @@ impl Route {
     }
 
     /// What the config says, without anything from the price list.
+    /// Shortens the wait for an answer to begin, for one request.
+    pub fn give_up_after(&mut self, seconds: Option<u32>) {
+        let own = self.settings.timeout_seconds;
+        self.settings.timeout_seconds = own.into_iter().chain(seconds).min();
+    }
+
     pub fn settings(&self) -> &RouteSettings {
         &self.settings
     }
@@ -1887,6 +1893,14 @@ impl Target<'_> {
 }
 
 impl Config {
+    /// The name that clients know a route by: its pool's, or else its own.
+    pub fn public_name<'a>(&'a self, route: &'a str) -> &'a str {
+        let pool = self.pools.iter();
+        pool.clone()
+            .find(|(_, pool)| pool.routes.contains_key(route))
+            .map_or(route, |(name, _)| name)
+    }
+
     pub fn read(path: &Path) -> Result<Self> {
         Self::read_with(path, None, false)
     }

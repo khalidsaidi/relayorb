@@ -26,7 +26,7 @@ use super::{
         walk::Place,
         Guards,
     },
-    health,
+    health, hidden,
     http::{database, Gateway},
     live::{self, Addition},
     mcp::{self, settings::Server},
@@ -103,7 +103,7 @@ pub fn models(state: &Gateway, actor: &Actor) -> Result<Value> {
             "managed": own,
             "stands_for": live.patterns.get(name).map(Vec::len),
             "models": live.patterns.get(name),
-            "settings": (own && actor.is_admin()).then_some(route),
+            "settings": (own && actor.is_admin()).then(|| shown(route)),
         })
     };
     let patterns = live.patterns.keys().filter_map(|name| {
@@ -154,6 +154,11 @@ async fn providers(
 }
 
 /// Adds or changes a route or pool, which works from the next request on.
+/// Settings from the dashboard, for the form that changes them.
+fn shown(settings: &impl serde::Serialize) -> Value {
+    hidden::hide(json!(settings))
+}
+
 pub async fn put_addition<T: live::Addition>(
     state: Arc<Gateway>,
     actor: Actor,
@@ -259,7 +264,7 @@ async fn guardrails(
                     "problem": broken.map(|(_, reason)| reason)
                         .filter(|_| actor.sees_everything()),
                     "recent": recent.get(name),
-                    "settings": guardrail.filter(|_| managed && actor.is_admin()),
+                    "settings": guardrail.filter(|_| managed && actor.is_admin()).map(shown),
                 })
             })
             .collect();
@@ -386,7 +391,7 @@ async fn mcp_servers(
                     "takes_token": server.user_token.is_some(),
                     "everyone": server.everyone,
                     "managed": managed,
-                    "settings": (managed && actor.is_admin()).then_some(server),
+                    "settings": (managed && actor.is_admin()).then(|| shown(server)),
                 })
             })
             .collect();

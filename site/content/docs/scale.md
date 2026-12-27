@@ -59,7 +59,7 @@ relayorb gateway check
 relayorb gateway check claude-haiku-5-5 fast --json
 ```
 
-Each model gets the smallest request that it can answer, so a check costs almost nothing: one token of text, one short text for embeddings and reranking, the word “Hi” for speech, and a second of silence for transcription. The command ends with an error if a model doesn't work, so it fits in a deployment script. Models that make images aren't checked, because even one small image costs real money. Realtime models aren't either. The dashboard and the command say so for each. Of a route such as `openai/*`, which stands for many models, check the ones you use by name.
+Each model gets the smallest request that it can answer, so a check costs almost nothing: one token of text, one short text for embeddings and reranking, the word “Hi” for speech, and a second of silence for transcription. The command ends with an error if a model doesn't work, so it fits in a deployment script. Even one small image costs real money, so a model that makes images is checked only when you name it, as in `relayorb gateway check gpt-image-1`. Realtime models aren't checked. The dashboard and the command say so for each. Of a route such as `openai/*`, which stands for many models, check the ones you use by name.
 
 The gateway can also check by itself:
 

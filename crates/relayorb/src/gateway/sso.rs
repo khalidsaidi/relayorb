@@ -54,6 +54,10 @@ pub struct Sso {
     /// Puts members of a group at the provider in a team here, and takes them out again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub team_groups: BTreeMap<String, String>,
+    /// The role of a group's members at the provider: `admin` or `viewer`. Everyone else becomes a
+    /// member at their next sign-in, apart from those in `admins`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_groups: BTreeMap<String, Role>,
     /// Accepts addresses that the provider doesn't say it verified. Only for providers where
     /// people can't choose their own address, such as a Microsoft Entra tenant you manage.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -87,6 +91,10 @@ impl Sso {
             );
         }
         self.new_user_limits.check("sso's new_user_limits:")
+    }
+
+    fn reads_groups(&self) -> bool {
+        !self.team_groups.is_empty() || !self.role_groups.is_empty()
     }
 
     fn redirect_uri(&self) -> String {
@@ -278,6 +286,17 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
                 None => bail!("{name} has no access here yet. Ask an admin to add you."),
             };
             ensure!(!user.disabled, "{name}'s access was turned off.");
+            if let Some(groups) = groups.as_ref().filter(|_| !settings.role_groups.is_empty()) {
+                let has = |role| {
+                    let mut all = settings.role_groups.iter();
+                    all.any(|(group, given)| *given == role && groups.contains(group))
+                };
+                user.role = match (has(Role::Admin), has(Role::Viewer)) {
+                    (true, _) => Role::Admin,
+                    (_, true) => Role::Viewer,
+                    _ => Role::Member,
+                };
+            }
             if settings.makes_admin(&name) {
                 user.role = Role::Admin;
             }
@@ -319,10 +338,10 @@ fn groups(sso: &Sso, claims: &Value) -> Option<BTreeSet<String>> {
         ),
         Value::String(group) => Some([group.clone()].into()),
         _ if too_many_groups(sso, claims) => {
-            if !sso.team_groups.is_empty() {
+            if sso.reads_groups() {
                 eprintln!(
                     "relayorb gateway: single sign-on: the provider says someone is in too many \
-                     groups to list, so their teams stay as they are"
+                     groups to list, so their teams and role stay as they are"
                 );
             }
             None
@@ -406,7 +425,7 @@ async fn claims(
                 .is_some_and(|exp| exp * 1000 > now_ms() - 60_000),
         "The sign-in provider's answer isn't meant for this sign-in. Try again."
     );
-    let wants_groups = !sso.team_groups.is_empty() && claims[&sso.groups_claim].is_null();
+    let wants_groups = sso.reads_groups() && claims[&sso.groups_claim].is_null();
     if claims["email"].is_null()
         || (claims["email_verified"].is_null() && !sso.trust_unverified_email)
         || wants_groups

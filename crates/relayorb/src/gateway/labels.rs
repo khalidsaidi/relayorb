@@ -121,6 +121,37 @@ fn take_tags(fields: &mut Map<String, Value>, caller: &mut Caller) {
     }
 }
 
+/// How long and how often to try, for one request.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Patience {
+    pub retries: Option<u32>,
+    pub seconds: Option<u32>,
+}
+
+/// Takes LiteLLM's `num_retries` and `timeout` out of a request. No provider has such fields.
+pub fn read_patience(body: &mut Value) -> Patience {
+    let Some(fields) = body.as_object_mut() else {
+        return Patience::default();
+    };
+    let mut number = |name: &str| {
+        let value = fields.shift_remove(name)?;
+        value.as_f64().filter(|value| *value >= 0.0)
+    };
+    fn whole(value: f64, most: f64) -> u32 {
+        value.ceil().min(most) as u32
+    }
+    // The first of these is only about streams, and the shorter one counts.
+    let limits = [number("stream_timeout"), number("timeout")];
+    Patience {
+        retries: number("num_retries").map(|value| whole(value, 5.0)),
+        seconds: limits
+            .into_iter()
+            .flatten()
+            .map(|value| whole(value, 3_600.0).max(1))
+            .min(),
+    }
+}
+
 /// How a request may use the cache.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wish {
@@ -166,6 +197,10 @@ pub fn read_cache(headers: &HeaderMap, body: &mut Value) -> Wish {
     let Some(fields) = body.as_object_mut() else {
         return wish;
     };
+    // LiteLLM's older switch for one request.
+    if fields.shift_remove("caching") == Some(Value::Bool(false)) {
+        (wish.read, wish.keep) = (false, false);
+    }
     if !fields.get("cache").is_some_and(Value::is_object) {
         return wish;
     }

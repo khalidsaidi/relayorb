@@ -26,6 +26,20 @@ Open **MCP servers** in the dashboard and press **Add server**, or write it in t
 
 A key uses the servers in its `allowed_mcp`, which can also name single tools: `["files", "github/get_*"]`. `"everyone": true` on a server opens it to every key.
 
+A token that you type under **Headers** in the dashboard, instead of `${NAME}`, is encrypted with the admin key. Nobody can read it again, in the dashboard, the API or the audit log. Enter it again if you change the server's address or the admin key.
+
+## Decide who may use what {#access}
+
+```sh
+relayorb gateway team set support --mcp notes --mcp 'github/get_*' --tool-rpm 60 --monthly-usd 50
+relayorb gateway key create bot --team support --mcp 'notes/search_*' --tool-rpm 10
+```
+
+- A call must be allowed for the key, its team and its user. `--mcp none` allows no server.
+- `--tool-rpm`, or `tool_calls_per_minute` in the config, limits the calls in any 60 seconds. A call beyond it gets an error with `"reason": "rate_limited"` and `retry_after_seconds`.
+- In the dashboard, **Choose from its tools** lists what a server has, and **Tick only those that read** picks the ones that say they change nothing.
+- Every call is in **Requests**, also those that were refused. What went in and came out is only there if you [keep content](/docs/logging#keep).
+
 ## Connect a client {#connect}
 
 ```sh

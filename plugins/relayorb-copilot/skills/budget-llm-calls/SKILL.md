@@ -124,7 +124,7 @@ paid request was run.
 | `each app must have a distinct key` at startup | Two apps' key variables hold the same value | Generate one key per app: `openssl rand -hex 32` |
 | `another gateway is serving this ledger` at startup | A gateway already runs on the same ledger file | Use the running one, or stop it first |
 | 400 `unsupported_request`, "this gateway doesn't support … in chat completions" | A chat completion has a field outside the allowed set | Remove the field at the call site, or leave that call site out |
-| 400 `unsupported_request`, "the output limit must be from 1 to … tokens on this route" | The requested cap is 0 or above the route's `max_output_tokens` | Lower the cap in code or raise the route's, then repeat step 4 |
+| 400 `unsupported_request`, "the output limit must be a positive number of tokens" | The requested cap is 0 or not a number. One above the route's `max_output_tokens` is lowered to it | Correct the cap in code, then repeat step 4 |
 | 400 `unpriced_request`, "no known price" | The price list doesn't cover the route's model | Run `relayorb gateway prices update --config relayorb.json`, or set the route's prices and limits from the provider's pages |
 | 402 `over_budget` | Spent plus held plus this request's hold exceeds the budget the message names | Repeat step 4 with `--usage` |
 | 429 `rate_limited` | The app reached `requests_per_minute` in the last 60 seconds | Raise the limit to the real peak, or slow the caller |

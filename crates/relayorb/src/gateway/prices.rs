@@ -406,6 +406,13 @@ impl List {
             .flat_map(|listed| listed.models.keys().map(String::as_str))
     }
 
+    /// What a route to this model would have, for a server that the list doesn't know.
+    pub fn for_route(&self, provider: &str, model: &str, day: i64) -> Option<(u32, u32, Prices)> {
+        let listed = self.providers.get(provider)?.models.get(model)?;
+        let prices = listed.prices_on(day).clone();
+        Some((listed.context_tokens, listed.max_output_tokens, prices))
+    }
+
     /// The model's own output limit, if it writes text.
     pub fn longest_reply(&self, provider: &str, model: &str) -> Option<u32> {
         let listed = self.providers.get(provider)?.models.get(model)?;
@@ -795,7 +802,7 @@ pub struct Priced {
     basis: (Option<i64>, i64),
 }
 
-const RETIRED: &str = "No longer on the price list";
+pub const RETIRED: &str = "No longer on the price list";
 
 impl Priced {
     pub fn load(config: &Config, ledger: &Ledger) -> Result<Self> {

@@ -51,6 +51,10 @@ This keeps prompts and answers in RelayOrb's own database for 30 days and then r
 - It isn't encrypted by RelayOrb, and it's in your backups of the database too. The database grows with it.
 - If you turn the setting off, nothing more is kept, and what is there goes when its days are over.
 
+### Find requests {#find}
+
+**Requests** filters by time, team, key, result, and models or tools, and saves what it shows as CSV with all token counts. `GET /admin/api/requests` takes the same: `since_ms`, `until_ms`, `team`, `app`, `outcome` and `kind=tools`.
+
 ## A destination for some teams {#teams}
 
 OpenTelemetry, Langfuse, Datadog, S3 and Slack take a list as well as a single destination, as webhooks do. `only` and `except` choose whose requests each one gets, by team or by key. A name may end in `*`.

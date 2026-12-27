@@ -15,7 +15,7 @@ pub mod settings;
 #[cfg(test)]
 mod tests;
 mod upstream;
-mod vault;
+pub mod vault;
 pub mod wire;
 
 use std::sync::Arc;

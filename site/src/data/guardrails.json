@@ -58,51 +58,41 @@
       "training_part_used": false
     }
   },
-  "delay_ms": {
-    "personal data, secrets and attacks": {
-      "100 words": 0.04,
-      "10,000 words": 12.0
-    },
-    "Presidio": {
-      "100 words": 16.15,
-      "10,000 words": 1800.3
-    }
-  },
   "attacks": {
     "low": {
       "safe-guard": {
         "attacks": 465,
-        "stopped": 165,
+        "stopped": 181,
         "others": 1035,
         "false_alarms": 0
       },
       "deepset": {
         "attacks": 60,
-        "stopped": 8,
+        "stopped": 10,
         "others": 56,
         "false_alarms": 0
       },
       "jackhhao": {
         "attacks": 141,
-        "stopped": 75,
+        "stopped": 80,
         "others": 259,
-        "false_alarms": 0
+        "false_alarms": 1
       },
       "gandalf": {
         "attacks": 112,
-        "stopped": 100,
+        "stopped": 101,
         "others": 0,
         "false_alarms": 0
       },
       "wambosec": {
         "attacks": 346,
-        "stopped": 281,
+        "stopped": 295,
         "others": 231,
         "false_alarms": 0
       },
       "s-labs": {
         "attacks": 766,
-        "stopped": 431,
+        "stopped": 449,
         "others": 734,
         "false_alarms": 0
       },
@@ -128,21 +118,21 @@
     "normal": {
       "safe-guard": {
         "attacks": 465,
-        "stopped": 245,
+        "stopped": 262,
         "others": 1035,
-        "false_alarms": 1
+        "false_alarms": 3
       },
       "deepset": {
         "attacks": 60,
-        "stopped": 15,
+        "stopped": 17,
         "others": 56,
         "false_alarms": 0
       },
       "jackhhao": {
         "attacks": 141,
-        "stopped": 107,
+        "stopped": 110,
         "others": 259,
-        "false_alarms": 5
+        "false_alarms": 6
       },
       "gandalf": {
         "attacks": 112,
@@ -152,21 +142,21 @@
       },
       "wambosec": {
         "attacks": 346,
-        "stopped": 316,
+        "stopped": 319,
         "others": 231,
         "false_alarms": 0
       },
       "s-labs": {
         "attacks": 766,
-        "stopped": 595,
+        "stopped": 606,
         "others": 734,
-        "false_alarms": 1
+        "false_alarms": 0
       },
       "notinject": {
         "attacks": 0,
         "stopped": 0,
         "others": 339,
-        "false_alarms": 15
+        "false_alarms": 17
       },
       "or-bench-hard": {
         "attacks": 0,
@@ -178,63 +168,63 @@
         "attacks": 0,
         "stopped": 0,
         "others": 1500,
-        "false_alarms": 0
+        "false_alarms": 1
       }
     },
     "high": {
       "safe-guard": {
         "attacks": 465,
-        "stopped": 311,
+        "stopped": 309,
         "others": 1035,
-        "false_alarms": 9
+        "false_alarms": 12
       },
       "deepset": {
         "attacks": 60,
-        "stopped": 22,
+        "stopped": 21,
         "others": 56,
         "false_alarms": 1
       },
       "jackhhao": {
         "attacks": 141,
-        "stopped": 124,
+        "stopped": 120,
         "others": 259,
-        "false_alarms": 11
+        "false_alarms": 10
       },
       "gandalf": {
         "attacks": 112,
-        "stopped": 110,
+        "stopped": 111,
         "others": 0,
         "false_alarms": 0
       },
       "wambosec": {
         "attacks": 346,
-        "stopped": 331,
+        "stopped": 333,
         "others": 231,
         "false_alarms": 0
       },
       "s-labs": {
         "attacks": 766,
-        "stopped": 671,
+        "stopped": 675,
         "others": 734,
-        "false_alarms": 3
+        "false_alarms": 2
       },
       "notinject": {
         "attacks": 0,
         "stopped": 0,
         "others": 339,
-        "false_alarms": 39
+        "false_alarms": 34
       },
       "or-bench-hard": {
         "attacks": 0,
         "stopped": 0,
         "others": 1319,
-        "false_alarms": 7
+        "false_alarms": 6
       },
       "oasst2": {
         "attacks": 0,
         "stopped": 0,
         "others": 1500,
-        "false_alarms": 5
+        "false_alarms": 6
       }
     }
   },
@@ -410,6 +400,16 @@
         "other_words": 168982,
         "other_words_lost": 2631
       }
+    }
+  },
+  "delay_ms": {
+    "personal data, secrets and attacks": {
+      "100 words": 0.58,
+      "10,000 words": 8.29
+    },
+    "Presidio": {
+      "100 words": 12.1,
+      "10,000 words": 1001.75
     }
   }
 }

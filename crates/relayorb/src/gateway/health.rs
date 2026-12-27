@@ -282,13 +282,11 @@ pub async fn check_now(
             Err(err) => return failure(StatusCode::BAD_REQUEST, &err.to_string()),
         },
     };
-    let names = match wanted.routes {
-        Some(names) => names,
-        None => usual(&state),
-    };
+    let named = wanted.routes.is_some();
+    let names = wanted.routes.unwrap_or_else(|| usual(&state));
     // A client that hangs up doesn't leave half the routes unchecked.
     let work = tokio::spawn(async move {
-        check_all(&state, &names).await?;
+        check_all(&state, &names, named).await?;
         anyhow::Ok(report(&state, &names))
     });
     match work.await {
@@ -298,8 +296,8 @@ pub async fn check_now(
     }
 }
 
-/// Checks these routes, a few at a time.
-pub async fn check_all(state: &Arc<Gateway>, names: &[String]) -> Result<()> {
+/// Checks these routes, a few at a time. `named` says that someone asked for them by name.
+pub async fn check_all(state: &Arc<Gateway>, names: &[String], named: bool) -> Result<()> {
     let config = state.config();
     for name in names {
         ensure!(
@@ -309,7 +307,7 @@ pub async fn check_all(state: &Arc<Gateway>, names: &[String]) -> Result<()> {
     }
     futures_util::stream::iter(names)
         .for_each_concurrent(AT_ONCE, |name| async move {
-            let check = check(state, name).await;
+            let check = check(state, name, named).await;
             state.checks.put(name, check);
         })
         .await;
@@ -342,7 +340,7 @@ pub async fn run(state: Arc<Gateway>) {
             );
         }
         names.retain(|name| !answered(&state, name, every));
-        let _ = check_all(&state, &names).await;
+        let _ = check_all(&state, &names, false).await;
         state.checks.keep(&state.config());
         tokio::time::sleep(every).await;
     }
@@ -356,7 +354,7 @@ fn answered(state: &Gateway, name: &str, within: Duration) -> bool {
 }
 
 /// The smallest request of the kind that a route takes, with a file if it needs one.
-fn smallest(name: &str, route: &Route) -> Result<(Api, Value, Vec<Upload>)> {
+fn smallest(name: &str, route: &Route, named: bool) -> Result<(Api, Value, Vec<Upload>)> {
     let nothing = MediaPrices::default();
     let media = route.prices.media.as_deref().unwrap_or(&nothing);
     let model = route.model.to_lowercase();
@@ -400,11 +398,19 @@ fn smallest(name: &str, route: &Route) -> Result<(Api, Value, Vec<Upload>)> {
         let body = json!({"model":name,"messages":messages,"max_tokens":1});
         return Ok((Api::Chat, body, Vec::new()));
     }
-    let draws = media.image_output_micros_per_million.is_some();
-    ensure!(
-        !draws && media.micros_per_image.is_empty(),
-        "Even the smallest image costs real money, so this isn't checked."
-    );
+    let by_token = media.image_output_micros_per_million.is_some();
+    if by_token || !media.micros_per_image.is_empty() {
+        ensure!(
+            named,
+            "Even the smallest image costs real money, so this is checked only when asked for by name."
+        );
+        let mut body = json!({"model":name,"prompt":"A dot","n":1});
+        if by_token {
+            body["quality"] = json!("low");
+            body["size"] = json!("1024x1024");
+        }
+        return Ok((Api::Images, body, Vec::new()));
+    }
     bail!("No small request fits this kind of model, so this isn't checked.")
 }
 
@@ -432,14 +438,14 @@ fn as_response(name: &str) -> Value {
     json!({"model":name,"input":"Hi","max_output_tokens":16,"store":false})
 }
 
-async fn check(state: &Arc<Gateway>, name: &str) -> Check {
+async fn check(state: &Arc<Gateway>, name: &str, named: bool) -> Check {
     let live = state.live();
     let route = match live.priced.routes.get(name) {
         Some(Ok(route)) => route,
         Some(Err(reason)) => return Check::skipped(reason.clone()),
         None => return Check::skipped("There is no such route."),
     };
-    let (api, body, files) = match smallest(name, route) {
+    let (api, body, files) = match smallest(name, route, named) {
         Ok(request) => request,
         Err(why) => return Check::skipped(why.to_string()),
     };
@@ -625,13 +631,14 @@ pub async fn check_from_terminal(
     // The gateway that serves tells the other tools. This is a look at the models only.
     config.logging = None;
     let state = Arc::new(Gateway::new(config, ledger.clone(), None)?);
+    let named = !names.is_empty();
     let names = if names.is_empty() {
         usual(&state)
     } else {
         names
     };
     ensure!(!names.is_empty(), "there are no routes to check");
-    check_all(&state, &names).await?;
+    check_all(&state, &names, named).await?;
     ledger.flush(Duration::from_secs(20))?;
     let mut failed = 0;
     for name in &names {

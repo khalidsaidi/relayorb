@@ -25,6 +25,11 @@ pub struct Request {
     pub shown_as: Option<String>,
     /// The field with the output limit, if the client set none.
     pub default_limit: Option<&'static str>,
+    /// The same without the hosted web search, if it has one that the client can do without. A
+    /// search can read so much that the whole context window is held for it.
+    pub without_search: Option<Box<Request>>,
+    /// Whether this is such a request.
+    pub is_without_search: bool,
 }
 
 /// An answer that a short budget still covers has room for at least this many tokens.
@@ -40,16 +45,37 @@ impl Request {
         })
     }
 
-    /// The demand with the lowest output limit that is still of use.
+    /// The lowest demand that is still of use.
     pub fn shortest(&self) -> Option<Demand> {
+        if let Some(other) = &self.without_search {
+            return Some(other.shortest().unwrap_or(other.demand));
+        }
+        self.with_least_output()
+    }
+
+    fn with_least_output(&self) -> Option<Demand> {
         self.flexible_limit().map(|_| Demand {
             output_tokens: LEAST_OUTPUT,
             ..self.demand
         })
     }
 
-    /// The same request with the highest output limit that fits.
+    /// The same request with the highest output limit that fits. It goes without the web search
+    /// only if nothing else does.
     pub fn within(&self, fits: impl Fn(Demand) -> bool) -> Option<Self> {
+        if !self.with_least_output().is_some_and(&fits) {
+            if let Some(other) = &self.without_search {
+                let mut other = (**other).clone();
+                // What was settled about the answer since then.
+                other.shown_as.clone_from(&self.shown_as);
+                other.translation.clone_from(&self.translation);
+                other.include_usage = self.include_usage;
+                if fits(other.demand) {
+                    return Some(other);
+                }
+                return other.within(fits);
+            }
+        }
         let field = self.flexible_limit()?;
         let demand = |output_tokens| Demand {
             output_tokens,
@@ -540,6 +566,17 @@ fn insists_on_search(data: &Map<String, Value>) -> bool {
     is_search(choice) || tools.is_some_and(|tools| tools.iter().all(is_search))
 }
 
+fn offers_search(data: &Map<String, Value>) -> bool {
+    let items = data.get("input").and_then(Value::as_array);
+    let later = items.into_iter().flatten().map(|item| &item["tools"]);
+    data.get("tools")
+        .into_iter()
+        .chain(later)
+        .filter_map(Value::as_array)
+        .flatten()
+        .any(is_search)
+}
+
 fn leave_out_search(data: &mut Map<String, Value>) {
     let mut lists: Vec<&mut Value> = Vec::new();
     for (name, value) in data.iter_mut() {
@@ -586,9 +623,23 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
         "stored prompts can add tools that this gateway can't see or price"
     );
     // Codex offers the hosted search in every request, and works without it.
-    if !route.allows_web_search() && !insists_on_search(data) {
-        leave_out_search(data);
+    let mut spared = None;
+    if !insists_on_search(data) {
+        if !route.allows_web_search() {
+            leave_out_search(data);
+        } else if offers_search(data) {
+            let mut other = data.clone();
+            leave_out_search(&mut other);
+            spared = Some(Value::Object(other));
+        }
     }
+    let without_search = spared
+        .map(|body| prepare_responses(body, route))
+        .transpose()?
+        .map(|mut request| {
+            request.is_without_search = true;
+            Box::new(request)
+        });
     // Only OpenAI knows what Codex tells about itself here.
     if !route.first_party() && !extras::passes(route, "client_metadata") {
         data.remove("client_metadata");
@@ -657,6 +708,8 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
         translation: None,
         shown_as: None,
         default_limit: (!is_limited).then_some("max_output_tokens"),
+        without_search,
+        is_without_search: false,
     })
 }
 
@@ -702,6 +755,8 @@ fn prepare_search(mut body: Value, route: &Route) -> Result<Request> {
         translation: None,
         shown_as: None,
         default_limit: None,
+        without_search: None,
+        is_without_search: false,
     })
 }
 
@@ -786,6 +841,8 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
         translation: None,
         shown_as: None,
         default_limit: None,
+        without_search: None,
+        is_without_search: false,
     })
 }
 
@@ -836,6 +893,8 @@ fn prepare_moderations(mut body: Value, route: &Route) -> Result<Request> {
         translation: None,
         shown_as: None,
         default_limit: None,
+        without_search: None,
+        is_without_search: false,
     })
 }
 
@@ -856,6 +915,21 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
         .context("max_tokens is required")?
         .min(route.max_output_tokens.into());
     let max_output = u32::try_from(max_output).context("max_tokens is out of range")?;
+    let asked = data.get("max_tokens").and_then(Value::as_u64);
+    if let Some(budget) = data
+        .get_mut("thinking")
+        .and_then(|thinking| thinking.get_mut("budget_tokens"))
+    {
+        // It fitted into the client's own limit, so it shrinks along with that. Claude wants at
+        // least 1,024 tokens to think, and the answer needs room too.
+        let most = u64::from(max_output - max_output.min(4_096).min(max_output / 2));
+        let is_too_long = budget
+            .as_u64()
+            .is_some_and(|budget| budget >= max_output.into() && Some(budget) < asked);
+        if is_too_long && most >= 1_024 {
+            *budget = json!(most);
+        }
+    }
     ensure!(
         data.get("thinking")
             .and_then(|thinking| thinking["budget_tokens"].as_u64())
@@ -955,6 +1029,8 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
         translation: None,
         shown_as: None,
         default_limit: None,
+        without_search: None,
+        is_without_search: false,
     })
 }
 
@@ -997,6 +1073,11 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         "top_logprobs",
         "verbosity",
     ];
+    // Of Claude and of servers that say so. OpenAI refuses it.
+    let top_k = data
+        .remove("top_k")
+        .filter(|value| !value.is_null())
+        .filter(|_| route.wire() == Wire::Anthropic || extras::passes(route, "top_k"));
     // OpenAI's own records, caches and speeds. The answer is the same without them, and other
     // servers can refuse them.
     let of_openai = [
@@ -1044,6 +1125,10 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
             "this gateway doesn't support {other} in chat completions. Leave it out, or ask the \
              owner of this route to allow it with extra_fields"
         );
+    }
+    if let Some(value) = top_k {
+        ensure!(value.as_u64().is_some(), "invalid top_k");
+        data.insert("top_k".into(), value);
     }
     ensure!(
         data.get("prompt_cache_options")
@@ -1231,6 +1316,8 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         translation: None,
         shown_as: None,
         default_limit: limit_field.filter(|_| !limited),
+        without_search: None,
+        is_without_search: false,
     })
 }
 
@@ -1453,6 +1540,7 @@ fn think(data: &Map<String, Value>, asked: Option<Value>, body: &mut Value, rout
         if let Some(fields) = body.as_object_mut() {
             fields.remove("temperature");
             fields.remove("top_p");
+            fields.remove("top_k");
         }
     }
     body["thinking"] = wanted;
@@ -1520,12 +1608,8 @@ fn claude_body(
     if route.cache_prompt {
         body["cache_control"] = json!({"type":"ephemeral"});
     }
-    // Claude has nothing like seed, logit_bias and the penalties. They only steer the choice of
-    // words, so a client that sends them to every model still gets its answer.
-    ensure!(
-        !optional_bool(data.get("logprobs"), false)?,
-        "Claude has no logprobs. Leave logprobs out"
-    );
+    // Claude has nothing like seed, logit_bias, logprobs and the penalties. A client that sends
+    // them to every model still gets its answer, with a header that says what was left out.
     if let Some(user) = data.get("user").filter(|value| !value.is_null()) {
         body["metadata"] = json!({"user_id":string(user, "user")?});
     }
@@ -1566,7 +1650,7 @@ fn claude_body(
         body["system"] = json!(system);
     }
     if claude_takes_sampling(&route.model) {
-        for key in ["temperature", "top_p"] {
+        for key in ["temperature", "top_p", "top_k"] {
             if let Some(setting) = data.get(key).filter(|value| !value.is_null()) {
                 body[key] = setting.clone();
             }

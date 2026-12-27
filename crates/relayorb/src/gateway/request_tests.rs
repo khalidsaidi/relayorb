@@ -478,10 +478,8 @@ async fn a_route_can_let_unknown_fields_through() {
     };
     assert_eq!(ask("main", json!({"min_p":0.1})).await, StatusCode::OK);
     assert_eq!(sent(&gateway)["min_p"], 0.1);
-    assert_eq!(
-        ask("main", json!({"top_k":1})).await,
-        StatusCode::BAD_REQUEST
-    );
+    assert_eq!(ask("main", json!({"top_k":1})).await, StatusCode::OK);
+    assert!(sent(&gateway)["top_k"].is_null());
     let template = json!({"chat_template_kwargs":{"thinking":false},"top_k":4});
     assert_eq!(ask("own", template).await, StatusCode::OK);
     assert_eq!(sent(&gateway)["chat_template_kwargs"]["thinking"], false);
@@ -1169,4 +1167,104 @@ fn a_default_output_limit_can_shrink_and_a_chosen_one_stays() {
             .shortest()
             .is_none());
     }
+}
+
+#[tokio::test]
+async fn a_request_can_say_how_long_and_how_often_to_try() {
+    let gateway = Harness::start(
+        json!({OPEN:20}),
+        &[
+            ("main", "openai", "plain", json!({"retries":0})),
+            ("claude", "anthropic", "claude", json!({})),
+        ],
+    )
+    .await;
+    let extras =
+        json!({"model":"main","timeout":30.5,"num_retries":2,"caching":false,"stream_timeout":9});
+    let reply = post(&gateway, "/v1/chat/completions", &chat(extras)).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    for field in ["timeout", "num_retries", "caching", "stream_timeout"] {
+        assert!(sent(&gateway).get(field).is_none(), "{field}");
+    }
+    // What Claude doesn't have is left out, and the answer says so.
+    let mut body = chat(json!({"logprobs":true,"top_k":3}));
+    body["model"] = json!("claude");
+    let reply = post(&gateway, "/v1/chat/completions", &body).await;
+    assert_eq!(reply.headers()["x-relayorb-left-out"], "logprobs, top_k");
+    assert_eq!(reply.headers()["x-relayorb-route"], "claude");
+}
+
+#[tokio::test]
+async fn addresses_of_azure_and_anthropic_clients_work() {
+    let gateway = Harness::start(
+        json!({OPEN:20}),
+        &[
+            ("main", "openai", "plain", json!({})),
+            ("claude", "anthropic", "claude", json!({})),
+        ],
+    )
+    .await;
+    let mut body = chat(json!({}));
+    body.as_object_mut().unwrap().remove("model");
+    let path = "/openai/deployments/main/chat/completions?api-version=2025-01-01";
+    assert_eq!(post(&gateway, path, &body).await.status(), StatusCode::OK);
+    let body =
+        json!({"model":"claude","max_tokens":20,"messages":[{"role":"user","content":"hi"}]});
+    let reply = post(&gateway, "/anthropic/v1/messages", &body).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let reply = post(&gateway, "/no/such/place", &body).await;
+    assert_eq!(reply.status(), StatusCode::NOT_FOUND);
+    let answer: Value = reply.json().await.unwrap();
+    assert_eq!(answer["error"]["code"], "not_found");
+}
+
+#[test]
+fn a_short_budget_goes_without_the_search_that_codex_only_offers() {
+    let route = route(json!({"provider":"openai","model":"gpt-5.4-mini"}));
+    let body = json!({"model":"r","input":"hi","tools":[{"type":"web_search"},
+        {"type":"function","name":"shell","parameters":{}}]});
+    let request = prepare_for(Api::Responses, body.clone(), &route).unwrap();
+    let cost = |demand| route.prices.reserve(demand).unwrap();
+    let least = request.shortest().unwrap();
+    assert!(cost(least) * 3 < cost(request.demand));
+    let shorter = request
+        .within(|demand| cost(demand) <= cost(least))
+        .unwrap();
+    assert!(shorter.is_without_search);
+    assert!(!shorter.body.to_string().contains("web_search"));
+    // While there is enough, it stays, and so it does for whoever wants nothing else.
+    let plenty = request.within(|_| true).unwrap();
+    assert!(plenty.body.to_string().contains("web_search"));
+    let mut only = body;
+    only["tool_choice"] = json!({"type":"web_search"});
+    let only = prepare_for(Api::Responses, only, &route).unwrap();
+    assert!(only.without_search.is_none());
+}
+
+#[test]
+fn thinking_shrinks_with_the_limit_that_it_has_to_fit_into() {
+    let settings = json!({"provider":"anthropic","model":"claude-haiku-4-5","max_output_tokens":8_000,"base_url":null});
+    let route = route(settings);
+    let ask = |max: u32, budget: u32| {
+        let body = json!({"model":"r","max_tokens":max,"messages":[{"role":"user","content":"hi"}],
+            "thinking":{"type":"enabled","budget_tokens":budget}});
+        prepare_for(Api::Messages, body, &route)
+    };
+    let sent = ask(32_000, 31_999).unwrap().body;
+    assert_eq!(sent["max_tokens"], 8_000);
+    assert_eq!(sent["thinking"]["budget_tokens"], 4_000);
+    // This was wrong from the start.
+    assert!(ask(4_000, 5_000).is_err());
+}
+
+#[tokio::test]
+async fn claudes_clients_get_their_own_list_of_models() {
+    let gateway = Harness::start(json!({OPEN:20}), &[("main", "openai", "plain", json!({}))]).await;
+    let ask = reqwest::Client::new()
+        .get(format!("{}/v1/models", gateway.url))
+        .header("x-litellm-api-key", "Bearer app-key")
+        .header("anthropic-version", "2023-06-01");
+    let list: Value = ask.send().await.unwrap().json().await.unwrap();
+    assert_eq!(list["data"][0]["type"], "model", "{list}");
+    assert_eq!(list["data"][0]["display_name"], list["first_id"]);
 }

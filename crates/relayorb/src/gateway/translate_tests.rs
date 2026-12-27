@@ -945,7 +945,7 @@ fn harmless_fields_dont_stop_a_chat_completion() {
         body
     };
     let steering = json!({"seed":4,"frequency_penalty":0.5,"presence_penalty":1,"logit_bias":{"5":1},
-        "metadata":{"a":"b"},"store":false,"verbosity":"low"});
+        "metadata":{"a":"b"},"store":false,"verbosity":"low","logprobs":true,"top_logprobs":2});
     let claude = route("anthropic", "claude-haiku-5-5");
     let sent = provider::prepare(ask(steering.clone()), &claude)
         .unwrap()
@@ -964,6 +964,5 @@ fn harmless_fields_dont_stop_a_chat_completion() {
             .unwrap()
             .to_string()
     };
-    assert!(refused(json!({"logprobs":true}), &claude).contains("logprobs"));
     assert!(refused(json!({"made_up":1}), &claude).contains("made_up"));
 }

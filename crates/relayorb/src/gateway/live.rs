@@ -15,6 +15,7 @@ use super::{
     db::{args, Db},
     extras,
     guard::{settings::Guardrail, Guards},
+    hidden,
     ledger::Ledger,
     mcp::settings::Server,
     observe::added::Added,
@@ -230,6 +231,18 @@ impl Live {
         }
     }
 
+    /// What an admin should know about prices. A pattern brings in every model that a provider
+    /// had, so nobody chose the ones that it has retired.
+    pub fn price_warnings(&self) -> Vec<(&String, &String)> {
+        let by_pattern: BTreeSet<&String> = self.patterns.values().flatten().collect();
+        self.priced
+            .routes
+            .iter()
+            .filter_map(|(name, route)| Some((name, route.as_ref().ok()?.warning.as_ref()?)))
+            .filter(|(name, text)| !(by_pattern.contains(name) && text.contains(prices::RETIRED)))
+            .collect()
+    }
+
     pub fn is_current(&self, ledger: &Ledger) -> Result<bool> {
         Ok(
             self.priced.is_current(ledger)?
@@ -247,6 +260,7 @@ pub fn config(file: &Config, ledger: &Ledger) -> Result<Config> {
 
 /// Joins the two. The file wins, and an addition that no longer fits it is left out.
 fn join(file: &Config, managed: &Managed, warnings: &mut Vec<String>) -> Config {
+    hidden::use_key(file);
     let mut config = file.clone();
     let taken = |name: &String| file.routes.contains_key(name) || file.pools.contains_key(name);
     for (name, route) in managed.routes.iter().filter(|(name, _)| !taken(name)) {
@@ -606,7 +620,9 @@ pub fn save<T: Addition>(
             .find(|(kind, there, _)| kind == T::KIND && *there == name)
             .map(|(.., settings)| serde_json::from_str::<serde_json::Value>(settings))
             .transpose()?;
-        let after = serde_json::to_value(&settings)?;
+        let mut after = serde_json::to_value(&settings)?;
+        hidden::settle(before.as_ref(), &mut after)?;
+        let settings: T = serde_json::from_value(after.clone())?;
         let mut config = file.clone();
         config.routes.extend(managed.routes.clone());
         config.pools.extend(managed.pools.clone());
@@ -624,7 +640,8 @@ pub fn save<T: Addition>(
             args![T::KIND, &name, after.to_string(), now_ms()],
         )?;
         let action = if before.is_none() { "add" } else { "change" };
-        let detail = serde_json::json!({"before":before,"after":after});
+        let detail = serde_json::json!({"before":before.map(hidden::for_log),
+            "after":hidden::for_log(after)});
         record(
             db,
             actor.name(),

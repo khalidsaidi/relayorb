@@ -1030,3 +1030,21 @@ async fn a_key_keeps_only_the_tools_that_someone_still_bounds() {
     let refused = grant(&moved).unwrap_err().to_string();
     assert!(refused.contains("MCP"), "{refused}");
 }
+
+#[tokio::test]
+async fn groups_at_the_provider_give_roles() {
+    let (issuer, _) = provider_with("", json!({}), json!({})).await;
+    let mut settings = sso(&issuer);
+    settings["sso"]["role_groups"] = json!({"platform":"admin","finance":"viewer"});
+    let gateway = start(settings).await;
+    let role = async |groups: Value| {
+        let claims = json!({"email":"ada@example.com","email_verified":true,"groups":groups});
+        sign_in_at(&gateway, claims, "").await.unwrap();
+        let users = gateway.ledger.groups::<User>().unwrap();
+        users[0].settings.role
+    };
+    use super::people::Role;
+    assert_eq!(role(json!(["finance", "other"])).await, Role::Viewer);
+    assert_eq!(role(json!(["finance", "platform"])).await, Role::Admin);
+    assert_eq!(role(json!(["other"])).await, Role::Member);
+}

@@ -135,6 +135,7 @@ details > .field, details > button { margin-top: 14px; }
 .tools { display: grid; gap: 8px; max-height: 260px; overflow-y: auto; }
 .tools .row { display: grid; grid-template-columns: minmax(120px, 1fr) 2fr; gap: 12px; align-items: center; }
 .tools .row > label:first-child, .check { display: inline-flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.tools .row > details { grid-column: 1 / -1; }
 .tools .field { font-size: 0; }
 .tools .field input { font-size: 15px; }
 .tools input[type="checkbox"], .check input { min-height: 0; width: 17px; height: 17px; accent-color: var(--accent); }

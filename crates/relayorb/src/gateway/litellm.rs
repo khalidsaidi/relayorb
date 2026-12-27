@@ -779,6 +779,31 @@ impl<'a> Converter<'a> {
                 "count as free; set `prices` on their routes if they aren't",
             );
         }
+        // LiteLLM goes by the model's name, whatever server it's on.
+        let is_elsewhere = !route["base_url"].is_null() && !own_server;
+        if is_elsewhere && route["prices"].is_null() && matches!(provider, "openai" | "anthropic") {
+            if let Some((context, output, prices)) =
+                self.list
+                    .for_route(provider, &model, super::prices::today())
+            {
+                route["prices"] = json!(prices);
+                for (field, tokens) in [("context_tokens", context), ("max_output_tokens", output)]
+                {
+                    if route[field].is_null() {
+                        route[field] = json!(tokens);
+                    }
+                }
+                self.notes.add(
+                    "prices on other servers",
+                    name,
+                    format!(
+                        "are those of {provider}, by the model's name, as in LiteLLM. They stay as \
+                         they are now; change `prices` on the route if this server charges something \
+                         else"
+                    ),
+                );
+            }
+        }
         if (own_server || known.is_none() && compatible.is_none())
             && route["context_tokens"].is_null()
         {
@@ -1492,7 +1517,41 @@ impl<'a> Converter<'a> {
         Some(jwt)
     }
 
-    fn logging(&mut self, settings: &mut Fields, general: &mut Fields) -> Fields {
+    /// Webhooks in place of LiteLLM's callback that posts each request to an address.
+    fn webhook(&mut self, url: Option<String>, headers: bool, name: &str) -> Option<Value> {
+        let Some(url) = url.and_then(|url| self.resolve(url)) else {
+            self.notes.add(
+                name,
+                "",
+                "was left out, because it has no address. Set GENERIC_LOGGER_ENDPOINT and import again",
+            );
+            return None;
+        };
+        let taken = |name: &String| self.secrets.contains_key(name);
+        let secret = (1..)
+            .map(|number| match number {
+                1 => "RELAYORB_WEBHOOK_SECRET".to_owned(),
+                _ => format!("RELAYORB_WEBHOOK_SECRET_{number}"),
+            })
+            .find(|name| !taken(name))?;
+        self.secrets.insert(secret.clone(), super::keys::generate());
+        self.notes.add(
+            name,
+            "",
+            "became a webhook. Its events have other fields, listed in the guide to logging, and \
+             come one at a time",
+        );
+        if headers {
+            self.notes.add(
+                "headers of a callback",
+                name,
+                "aren't sent. The receiver can check the signature of each event instead",
+            );
+        }
+        Some(json!({"url":url,"secret_env":secret}))
+    }
+
+    fn logging(&mut self, settings: &mut Fields, general: &mut Fields, own: &mut Fields) -> Fields {
         let mut names = BTreeSet::new();
         for field in ["callbacks", "success_callback", "failure_callback"] {
             match settings.shift_remove(field) {
@@ -1513,7 +1572,20 @@ impl<'a> Converter<'a> {
             );
         }
         let mut logging = Fields::new();
+        let mut webhooks = Vec::new();
         for name in names {
+            let mut custom = match own.get(&name).map(|it| &it["callback_type"]) {
+                Some(kind) if kind == "generic_api" => section(own, &name),
+                _ => Fields::new(),
+            };
+            if name == "generic_api" || name == "generic" || !custom.is_empty() {
+                let url =
+                    text(&mut custom, "endpoint").or_else(|| self.value("GENERIC_LOGGER_ENDPOINT"));
+                let headers = !section(&mut custom, "headers").is_empty()
+                    || self.value("GENERIC_LOGGER_HEADERS").is_some();
+                webhooks.extend(self.webhook(url, headers, &name));
+                continue;
+            }
             let (field, value, missing) = match name.as_str() {
                 "langfuse" | "langfuse_otel" => {
                     let host = self
@@ -1582,8 +1654,14 @@ impl<'a> Converter<'a> {
             }
             logging.insert(field.to_owned(), value);
         }
+        if !webhooks.is_empty() {
+            logging.insert("webhooks".to_owned(), json!(webhooks));
+        }
         self.team_logging(settings, &mut logging);
-        if logging.contains_key("langfuse") || logging.contains_key("datadog") {
+        if ["langfuse", "datadog", "webhooks"]
+            .iter()
+            .any(|name| logging.contains_key(*name))
+        {
             self.notes.add(
                 "prompts and answers",
                 "",
@@ -2082,7 +2160,9 @@ impl<'a> Converter<'a> {
         if let Some(budget) = number(&mut settings, "max_end_user_budget") {
             self.whole.per_customer.budget_micros = Some(micros(budget).max(1));
         }
-        let logging = self.logging(&mut settings, &mut general);
+        let mut own_callbacks = section(&mut file, "callback_settings");
+        let logging = self.logging(&mut settings, &mut general, &mut own_callbacks);
+        self.notes.leftovers("callback_settings", &own_callbacks);
         self.all_set()?;
         if !logging.is_empty() {
             config["logging"] = Value::Object(logging);
@@ -2896,8 +2976,11 @@ impl PeopleConverter<'_> {
                 || !Self::calls_models(&row);
             if blocked {
                 people.stopped.push(digest);
-                self.notes
-                    .add("keys that may not call models", &name, "were left out");
+                self.notes.add(
+                    "keys that are blocked, expired or for administration only",
+                    &name,
+                    "were left out",
+                );
                 continue;
             }
             let place = format!("key {name}");
@@ -3367,7 +3450,7 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    let (converted, mut notes) = converter.convert(file, import.monthly_usd)?;
+    let (mut converted, mut notes) = converter.convert(file, import.monthly_usd)?;
     let mut config: Config = serde_json::from_value(converted.config.clone())?;
     leave_out_broken(&mut config, &mut notes);
     config.validate()?;
@@ -3414,6 +3497,28 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         monthly = monthly.filter(|_| whole.is_some());
         save(&ledger, people, whole)?;
         let text = serde_json::to_string_pretty(&config)? + "\n";
+        // The dashboard keeps its key, and webhooks their signatures.
+        if let Ok(before) = fs::read_to_string(&secrets_path) {
+            for line in before.lines() {
+                let Some((name, value)) = line.split_once('=') else {
+                    continue;
+                };
+                if name == super::start::ADMIN_KEY || name.starts_with("RELAYORB_WEBHOOK_SECRET") {
+                    if let Some(new) = converted.secrets.get_mut(name) {
+                        value.clone_into(new);
+                    }
+                }
+            }
+        }
+        if import.out.exists() {
+            let kept = import.out.with_extension("before.json");
+            fs::copy(&import.out, &kept).with_context(|| format!("write {}", kept.display()))?;
+            eprintln!(
+                "{} is new. What you had changed in it is in {}",
+                import.out.display(),
+                kept.display()
+            );
+        }
         write_file(&import.out, &text, import.replace, false)?;
         let secrets: String = converted
             .secrets
@@ -4265,7 +4370,7 @@ litellm_settings:
         for note in [
             "limits on single models",
             "models added in LiteLLM's dashboard",
-            "keys that may not call models",
+            "keys that are blocked, expired or for administration only",
         ] {
             assert!(notes.open.contains_key(note), "{note}");
         }

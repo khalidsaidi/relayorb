@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::gateway::config::{self, is_loopback, is_private};
+use crate::gateway::{
+    config::{self, is_loopback, is_private},
+    hidden,
+};
 
 /// The start of the names of variables that a server from the dashboard may use.
 pub const VARIABLE_PREFIX: &str = "RELAYORB_MCP_";
@@ -438,6 +441,9 @@ pub fn variables(text: &str) -> Result<Vec<String>> {
 
 /// Puts variables in their places. `${NAME:-text}` has a text for when there is none.
 pub fn fill(text: &str) -> Result<String> {
+    if let Some(value) = hidden::open(text)? {
+        return Ok(value);
+    }
     replace(text, |name, default| {
         match (config::variable(name), default) {
             (Some(value), _) => Ok(value),

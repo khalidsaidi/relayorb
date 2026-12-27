@@ -124,6 +124,8 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
         translation: None,
         shown_as: None,
         default_limit: None,
+        without_search: None,
+        is_without_search: false,
     })
 }
 

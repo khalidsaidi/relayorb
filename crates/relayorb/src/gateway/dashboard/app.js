@@ -33,6 +33,13 @@ const count = (value) => value.toLocaleString("en-US");
 const plural = (number, thing) => `${count(number)} ${thing}${number === 1 ? "" : "s"}`;
 const when = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const dayName = (day) => new Date(day * DAY).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+// Spreadsheets would run a text that begins like a formula.
+function saveCsv(name, rows) {
+  const cell = (value) => (typeof value === "number" ? value : `"${String(value).replace(/^([=+\-@\t\r])/, "'$1").replaceAll('"', '""')}"`);
+  const link = el("a", { href: URL.createObjectURL(new Blob([rows.map((row) => row.map(cell).join(",") + "\n").join("")], { type: "text/csv" })), download: name });
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
 const button = (text, onclick, className = "") => el("button", { type: "button", textContent: text, onclick, className });
 const text = (tag, value, className = "") => el(tag, { textContent: value, className });
 
@@ -322,13 +329,41 @@ function toolFields(allowed, servers, inherit) {
   const list = el("div", { className: "tools", hidden: now !== "some" }, [...own].map(([name, tools]) => {
     const which = field(`Tools of ${name}`, "mcp_tools", { value: tools.includes("*") ? "" : tools.join(", "), placeholder: "All its tools", autocomplete: "off", disabled: !tools.length, "data-server": name });
     const box = el("input", { type: "checkbox", name: "mcp_server", value: name, checked: tools.length > 0, onchange: () => { $("input", which).disabled = !box.checked; } });
-    return el("div", { className: "row" }, el("label", {}, box, name), which);
+    return el("div", { className: "row" }, el("label", {}, box, name), which, toolPicker(name, $("input", which), box));
   }), other.map((grant) => el("div", { className: "row" }, el("label", {}, el("input", { type: "checkbox", name: "mcp_other", value: grant, checked: true }), grant))),
   text("p", "Separate names with commas. A * stands for any text, as in get_*.", "hint"));
   const choice = (value, label) => el("label", {},
     el("input", { type: "radio", name: "mcp", value, checked: now === value, onchange: () => { list.hidden = value !== "some"; } }), label);
   return el("fieldset", {}, text("legend", "MCP tools"), el("div", { className: "checks" },
     choice("inherit", inherit), choice("all", "All servers, also new ones"), choice("some", "Only these"), choice("none", "None at all")), list);
+}
+// The tools that a server has now, to tick instead of typing their names.
+function toolPicker(server, input, box) {
+  const wanted = () => input.value.split(/[\s,]+/).filter(Boolean);
+  const fits = (name) => !input.value.trim() || wanted().some((one) => new RegExp(`^${one.split("*").map((part) => part.replace(/[^\w]/g, "\\$&")).join(".*")}$`).test(name));
+  const place = el("div", {}, text("p", "Asking the server…", "hint"));
+  const show = (tools) => {
+    const boxes = tools.map((tool) => el("input", { type: "checkbox", checked: fits(tool.name), onchange: write }));
+    function write() {
+      const chosen = tools.filter((_, index) => boxes[index].checked).map((tool) => tool.name);
+      box.checked = chosen.length > 0;
+      input.disabled = !box.checked;
+      input.value = chosen.length === tools.length ? "" : chosen.join(", ");
+    }
+    const tick = (which) => () => { boxes.forEach((one, index) => { one.checked = which(tools[index]); }); write(); };
+    const reads = (tool) => Boolean(tool.annotations?.readOnlyHint);
+    place.replaceChildren(el("div", { className: "checks" }, tools.map((tool, index) => el("label", { title: tool.description || "" }, boxes[index], tool.name, reads(tool) ? text("span", "only reads", "hint") : null))),
+      el("div", { className: "actions" }, button("Tick all", tick(() => true)), tools.some(reads) ? button("Tick only those that read", tick(reads)) : null),
+      tools.some(reads) ? text("p", "Each server says itself which tools only read.", "hint") : null);
+  };
+  let asked = false;
+  return el("details", { ontoggle: async (event) => {
+    if (!event.target.open || asked) return;
+    asked = true;
+    const state = await api(`mcp/${path(server)}`).catch((error) => ({ tools: [], reason: error.message }));
+    const tools = state.tools.filter((tool) => tool.offered);
+    if (tools.length) show(tools); else place.replaceChildren(text("p", state.reason || "It offers no tools.", "hint"));
+  } }, text("summary", "Choose from its tools"), place);
 }
 function readTools(fields, before) {
   if (!fields.mcp) return before ?? null;
@@ -574,7 +609,7 @@ async function overviewPage() {
     }))
     .sort((a, b) => b.budget.share - a.budget.share).slice(0, 6);
   const everything = data.whole && tightest({ limits: data.whole.limits, ...data.whole.totals });
-  const first = !data.apps.length && !usage.length;
+  const first = !data.apps.length && !usage.length && canMakeKeys();
   return [
     top(`${usd(spent(1))} today, ${usd(spent(30))} in 30 days`, canMakeKeys() ? button("New key", () => keyForm(null), "primary") : null),
     warnings(),
@@ -610,12 +645,8 @@ async function usagePage() {
     show();
   } });
   const download = () => {
-    const quote = (value) => `"${String(value).replace(/^([=+\-@])/, "'$1").replaceAll('"', '""')}"`;
-    const lines = [["day", "name", ...(split ? ["split"] : []), "requests", "input_tokens", "output_tokens", "spent_usd"].join(","),
-      ...rows.map((row) => [new Date(row.day * DAY).toISOString().slice(0, 10), quote(row.name), ...(split ? [quote(row.split)] : []), row.requests, row.input_tokens, row.output_tokens, row.spent_micros / 1e6].join(","))];
-    const link = el("a", { href: URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" })), download: `relayorb-usage-by-${usageView.by}${split && `-and-${split}`}.csv` });
-    link.click();
-    URL.revokeObjectURL(link.href);
+    saveCsv(`relayorb-usage-by-${usageView.by}${split && `-and-${split}`}.csv`, [["day", "name", ...(split ? ["split"] : []), "requests", "input_tokens", "output_tokens", "spent_usd"],
+      ...rows.map((row) => [new Date(row.day * DAY).toISOString().slice(0, 10), row.name, ...(split ? [row.split] : []), row.requests, row.input_tokens, row.output_tokens, row.spent_micros / 1e6])]);
   };
   const names = { model: "Model", key: "Key", team: "Team", user: "User", customer: "Customer", tag: "Tag", provider: "Provider" };
   return [
@@ -631,28 +662,54 @@ async function usagePage() {
   ];
 }
 
-const requestView = { offset: 0, outcome: "", app: "", customer: "", tag: "" };
+const requestView = { offset: 0, outcome: "", app: "", team: "", kind: "", days: "", customer: "", tag: "" };
+const allRequests = () => Object.fromEntries(Object.keys(requestView).map((name) => [name, name === "offset" ? 0 : ""]));
 async function requestsPage() {
   const size = 50;
-  const query = new URLSearchParams({ limit: size + 1, ...requestView });
-  const rows = await api("requests?" + query);
+  const ask = (more) => {
+    const { days, ...view } = requestView;
+    const wanted = Object.entries({ ...view, ...more, ...(days && { since_ms: Date.now() - days * 86400000 }) });
+    return api("requests?" + new URLSearchParams(wanted.filter(([, value]) => value !== "")));
+  };
+  const rows = await ask({ limit: size + 1 });
+  const teams = [...new Set([...Object.keys(data.teams || {}), ...data.apps.map((key) => key.team)])].filter(Boolean).sort();
+  const pick = (label, name, options) => field(label, name, { options, value: requestView[name], onchange: change(name) });
+  const download = async () => {
+    const columns = { time: (row) => new Date(row.started_ms).toISOString(), key: (row) => row.app, team: (row) => row.team, user: (row) => row.user, customer: (row) => row.customer, provider: (row) => row.provider, model_or_tool: (row) => row.model,
+      result: (row) => row.outcome, input_tokens: (row) => row.usage?.input, cache_read_tokens: (row) => row.usage?.cache_read, cache_write_tokens: (row) => row.usage && row.usage.cache_write + row.usage.cache_write_1h, output_tokens: (row) => row.usage?.output, cost_usd: (row) => row.cost_micros === null ? "" : row.cost_micros / 1e6, id: (row) => row.id };
+    const all = [];
+    const most = 10000;
+    // New requests would move the others while this reads them.
+    const until_ms = Date.now();
+    while (all.length < most) {
+      const more = await ask({ limit: 500, offset: all.length, until_ms });
+      all.push(...more);
+      if (more.length < 500) break;
+    }
+    saveCsv("relayorb-requests.csv", [Object.keys(columns), ...all.map((row) => Object.values(columns).map((read) => read(row) ?? ""))]);
+    if (all.length >= most) say(`Saved the newest ${count(most)} requests. Choose a shorter time for the others.`);
+  };
   const change = (name) => (event) => { requestView[name] = event.target.value; requestView.offset = 0; show(); };
   const go = (by) => () => { requestView.offset = Math.max(0, requestView.offset + by); show(); };
   const only = ["customer", "tag"].filter((name) => requestView[name]);
   return [
     top("Requests",
       only.map((name) => button(`Only ${name} ${requestView[name]} ×`, () => { requestView[name] = ""; requestView.offset = 0; show(); })),
-      field("Key", "app", { options: [["", "All keys"], ...data.apps.map((key) => [key.app, key.app])], value: requestView.app, onchange: change("app") }),
-      field("Result", "outcome", { options: [["", "All results"], ...Object.entries(OUTCOMES).map(([name, [label]]) => [name, label])], value: requestView.outcome, onchange: change("outcome") })),
+      pick("When", "days", [["", "Any time"], ["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"]]),
+      pick("What", "kind", [["", "Models and tools"], ["models", "Models"], ["tools", "Tools"]]),
+      teams.length ? pick("Team", "team", [["", "All teams"], ...teams.map((name) => [name, name])]) : null,
+      pick("Key", "app", [["", "All keys"], ...data.apps.map((key) => [key.app, key.app])]),
+      pick("Result", "outcome", [["", "All results"], ...Object.entries(OUTCOMES).map(([name, [label]]) => [name, label])]),
+      rows.length ? button("Download CSV", () => download().catch((error) => say(error.message))) : null),
     el("section", { className: "panel" },
       table([["Time"], ["Key"], ["Model or tool"], ["Result"], ["Tokens in", "num"], ["Tokens out", "num"], ["Cost", "num"], [""]], rows.slice(0, size).map((row) => {
         const usage = row.usage;
         const input = usage ? usage.input + usage.cache_read + usage.cache_write + usage.cache_write_1h : null;
-        return [when(row.started_ms), row.app, row.provider === "mcp" ? row.model : [row.route || "–", row.model && row.model !== row.route ? small(row.model) : null], [outcome(isStopped(row) ? "guardrail_blocked" : row.outcome), row.guardrails && !row.outcome.startsWith("guardrail") ? small(railShort(row.guardrails)) : null],
+        return [when(row.started_ms), [row.app, row.team || row.user ? small([row.team && `Team ${row.team}`, row.user].filter(Boolean).join(", ")) : null], row.provider === "mcp" ? row.model : [row.route || "–", row.model && row.model !== row.route ? small(row.model) : null], [outcome(isStopped(row) ? "guardrail_blocked" : row.outcome), row.guardrails && !row.outcome.startsWith("guardrail") ? small(railShort(row.guardrails)) : null],
           [input === null ? "–" : count(input), usage?.cache_read ? small(`${count(usage.cache_read)} cached`) : null], usage ? count(usage.output) : "–",
           row.cost_micros !== null ? usd(row.cost_micros) : row.reserved_micros !== null ? `${usd(row.reserved_micros)} held` : "–",
           button("Details", () => requestDetails(row), "plain")];
-      }), requestView.app || requestView.outcome || only.length ? "No request matches." : "No requests yet. Make a key and send one."),
+      }), Object.values(requestView).some(Boolean) ? "No request matches." : "No requests yet. Make a key and send one."),
       el("div", { className: "actions" },
         requestView.offset ? button("Newer", go(-size)) : null, rows.length > size ? button("Older", go(size)) : null)),
   ];
@@ -683,7 +740,7 @@ async function readText(row, place) {
 }
 function requestDetails(row) {
   const facts = [
-    ["Result", isStopped(row) ? "A guardrail stopped the answer. The provider had written it, so it costs as usual." : OUTCOMES[row.outcome]?.[2] || row.outcome], ["Time", when(row.started_ms)], ["Key", row.app], ["Team", row.team], ["User", row.user], ["Customer", row.customer], ["Tags", row.tags?.join(", ")],
+    ["Result", isStopped(row) ? "A guardrail stopped the answer. The provider had written it, so it costs as usual." : OUTCOMES[row.outcome]?.[2] || row.outcome], ["Time", new Date(row.started_ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })], ["Key", row.app], ["Team", row.team], ["User", row.user], ["Customer", row.customer], ["Tags", row.tags?.join(", ")],
     ...(row.provider === "mcp" ? [["Tool", row.model]] : [["Model", [row.provider, row.model].filter(Boolean).join(", ")], ["Route", row.route]]),
     ["Held at first", row.reserved_micros === null ? null : usd(row.reserved_micros)], ["Cost", row.cost_micros === null ? null : usd(row.cost_micros)],
     ["Tokens", row.usage && `${count(row.usage.input)} in, ${count(row.usage.cache_read)} from cache, ${count(row.usage.cache_write + row.usage.cache_write_1h)} to cache, ${count(row.usage.output)} out`],
@@ -743,7 +800,7 @@ async function keyForm(key) {
   const userNames = admin() ? users.map((user) => user.name) : [me.name];
   const owner = key ? null : el("div", { className: "fields" },
     field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
-    field("Team", "team", { options: [...none, ...teamNames.map((name) => [name, name])], value: "" }, "Shares the team's limits"),
+    field("Team", "team", { options: [...none, ...teamNames.map((name) => [name, name])], value: !admin() && teamNames.length === 1 ? teamNames[0] : "" }, "Shares the team's limits and counts toward its spending"),
     field("User", "user", { options: [...(admin() || teamNames.some(leads) ? none : []), ...userNames.map((name) => [name, name])], value: admin() ? "" : me.name }, "Shares the person's limits"));
   form(key ? `Edit ${key.app}` : "New key", [
     owner,
@@ -788,7 +845,7 @@ function secret(title, key, allowed, tools = false) {
     text("p", "Copy the key now. RelayOrb keeps only a fingerprint of it, so nobody can see it again."), copyable("Key", key),
     el("details", {}, text("summary", "How to use it"), el("div", { className: "panel" },
       copyable("Claude Code", `ANTHROPIC_BASE_URL=${base} ANTHROPIC_AUTH_TOKEN=${key} claude`),
-      copyable("Codex", `CODEX_API_KEY=${key} codex -c 'openai_base_url="${base}/v1"'`),
+      copyable("Codex", `RELAYORB_KEY=${key} codex -c 'model_provider="relayorb"' -c 'model_providers.relayorb={name="RelayOrb",base_url="${base}/v1",env_key="RELAYORB_KEY",wire_api="responses"}'`),
       copyable("OpenAI SDKs", `OPENAI_BASE_URL=${base}/v1 OPENAI_API_KEY=${key}`),
       tools ? copyable("MCP tools in Claude Code", claudeTools(base, key)) : null,
       copyable("curl", `curl ${base}/v1/chat/completions -H "Authorization: Bearer ${key}" \\\n  -d '{"model":"${model}","messages":[{"role":"user","content":"Hello"}]}'`))),
@@ -988,7 +1045,7 @@ async function customersPage() {
     const put = (change) => api(`${kind}s/${path(one.name)}`, "PUT", { ...settings, ...change });
     return [[text("span", one.name, "name"), one.note ? small(one.note) : null, one.blocked ? el("small", { textContent: "Blocked", className: "bad" }) : null],
       budgets(one).length ? gauges(one) : "–", rates(one).map((line) => text("div", line)), usd(usage.get(one.name) || 0),
-      [button("Requests", () => { Object.assign(requestView, { offset: 0, outcome: "", app: "", customer: "", tag: "", [kind]: one.name }); location.hash = "#/requests"; }, "plain"),
+      [button("Requests", () => { Object.assign(requestView, allRequests(), { [kind]: one.name }); location.hash = "#/requests"; }, "plain"),
         admin() ? [button("Limits", () => labelForm(kind, one), "plain"),
           kind === "customer" ? button(one.blocked ? "Allow again" : "Block", async () => { try { await put({ blocked: !one.blocked }); say(one.blocked ? `${one.name} is served again` : `Blocked ${one.name}`); show(); } catch (error) { problem(error.message); } }, "plain") : null,
           one.own ? button("Remove", () => confirm(`Remove the settings of ${one.name}?`, kind === "customer" ? "The usual limits for customers count again. Its spending stays in the records." : "Its limits end. Its spending stays in the records.", "Remove settings",
@@ -1200,11 +1257,10 @@ function toolServerForm(server) {
     field("What it's for", "description", { value: now.description || "", autocomplete: "off" }, "Models read this, too"),
     field("Sign-in", "sign_in", { value: now.user_token ? "token" : oauth.sign_in || "", options: [["", "None, or a key in a header"], ...Object.entries(SIGN_INS)],
       onchange: (event) => { own.hidden = !["user", "gateway"].includes(event.target.value); pasted.hidden = event.target.value !== "token"; } }), own, pasted,
+    el("div", { className: "fields one" }, field("Headers", "headers", { rows: 2, value: headerLines(now.headers), placeholder: "Authorization: Bearer TOKEN", spellcheck: false },
+      "For a key that everyone shares. One on each line. Nobody can read a value here again after you save it. ${RELAYORB_MCP_NAME} takes it from a variable instead.")),
     check("Every key can use it", "everyone", now.everyone),
-    el("details", { open: Boolean(server) }, text("summary", "More settings"), el("div", { className: "fields one" },
-      field("Headers", "headers", { rows: 2, value: headerLines(now.headers), placeholder: "Authorization: Bearer ${RELAYORB_MCP_TOKEN}", spellcheck: false },
-        "One on each line. Keep secrets in variables that start with RELAYORB_MCP_ where the gateway runs.")),
-      el("div", { className: "fields" },
+    el("details", { open: Boolean(server) }, text("summary", "More settings"), el("div", { className: "fields" },
         field("Only these tools", "allowed_tools", { value: lines(now.allowed_tools), placeholder: "All", autocomplete: "off" }),
         field("Never these tools", "blocked_tools", { value: lines(now.blocked_tools), placeholder: "None", autocomplete: "off" }),
         field("Price of a call, in dollars", "price", { type: "number", min: 0, step: "any", value: dollars(now.call_price_micros) }, "Counts toward budgets"))),

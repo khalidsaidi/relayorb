@@ -289,6 +289,17 @@ async fn rest_call(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: 
     match call.use_tool(&wish.name, arguments).await {
         Ok(result) => Json(result).into_response(),
         Err(error) => {
+            let is_limit = error
+                .data
+                .as_ref()
+                .is_some_and(|data| data["reason"] == "rate_limited");
+            if is_limit {
+                let status = StatusCode::TOO_MANY_REQUESTS;
+                let mut response = rest_error(status, "rate_limited", &error.message);
+                let wait = HeaderValue::from_static("60");
+                response.headers_mut().insert(header::RETRY_AFTER, wait);
+                return response;
+            }
             let (status, code) = match error.code {
                 _ if sign_in(&error) => (StatusCode::UNAUTHORIZED, "sign_in_required"),
                 wire::INVALID_PARAMS => (StatusCode::NOT_FOUND, "unknown_tool"),
@@ -977,9 +988,18 @@ impl Call {
                 return self.sign_in(&id, server).await;
             }
         }
+        // The log has one name for a tool, whether it was refused or not.
+        let known = found
+            .as_ref()
+            .map(|(server, tool)| format!("{server}/{tool}"));
         let Some((server, tool)) = found.filter(|_| allowed) else {
             let (state, caller) = (self.state.clone(), self.visitor.caller.clone());
-            let model: String = asked.chars().take(200).collect();
+            let model: String = known
+                .as_deref()
+                .unwrap_or(&asked)
+                .chars()
+                .take(200)
+                .collect();
             let _ = database(move || {
                 let served = Served {
                     provider: TOOLS,

@@ -28,6 +28,7 @@ Every key, user and team, and the gateway as a whole, can have:
 | `--rpm` | Requests in any 60 seconds |
 | `--tpm` | Tokens in any 60 seconds, counted as requests finish |
 | `--parallel` | Requests at the same time |
+| `--tool-rpm` | Calls of [MCP tools](/docs/tools#access) in any 60 seconds |
 
 A request must fit all limits that apply to it. `--route` names the models a key may use and can end in `*`. Without it, a key may use all of them. `--expires-days 30` ends a key by itself.
 

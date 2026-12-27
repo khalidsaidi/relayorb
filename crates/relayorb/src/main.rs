@@ -28,7 +28,7 @@ use clap::{Parser, Subcommand};
 )]
 struct Cli {
     /// Database path [defaults: ~/.relayorb/gateway.db or ~/.relayorb/recordings.db]
-    #[arg(long, global = true, env = "RELAYORB_DB")]
+    #[arg(long, global = true, env = "RELAYORB_DB", hide_env_values = true)]
     db: Option<PathBuf>,
 
     #[command(subcommand)]
@@ -136,8 +136,12 @@ enum Cmd {
 #[derive(clap::Args)]
 struct Tool {
     /// The gateway's config [default: the one that `relayorb start` uses]
-    #[arg(long)]
+    #[arg(long, env = "RELAYORB_CONFIG")]
     config: Option<PathBuf>,
+    /// Use a gateway that runs elsewhere, such as https://ai.example.com, with your key there in
+    /// RELAYORB_KEY
+    #[arg(long, value_name = "URL", conflicts_with = "daily_usd")]
+    gateway: Option<String>,
     /// Daily budget for the tool's key, in dollars. It stays until you give another [default: 20]
     #[arg(long, value_parser = gateway::parse_usd)]
     daily_usd: Option<i64>,
@@ -185,6 +189,7 @@ async fn run(mut cli: Cli) -> Result<i32> {
     let launch = |tool, options: Tool| gateway::launch::Launch {
         tool,
         config: options.config,
+        gateway: options.gateway,
         daily: options.daily_usd,
         args: options.args,
     };

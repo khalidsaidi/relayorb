@@ -10,8 +10,9 @@ Add `--help` to any command for all of its options.
 | `relayorb stop` | Stop the gateway on this machine |
 | `relayorb claude [--daily-usd 20] [--model NAME] [ARGUMENTS]` | Run Claude Code through the gateway, with a budget of its own |
 | `relayorb codex [--daily-usd 20] [--model NAME] [ARGUMENTS]` | Run Codex through the gateway, with a budget of its own |
+| `relayorb claude --gateway URL`, `relayorb codex --gateway URL` | The same with a [gateway elsewhere](/docs/clients#elsewhere) and your key in `RELAYORB_KEY` |
 
-These manage a gateway while it runs. They use `relayorb.json` in this folder, or else the one in `~/.relayorb`. Name another with `--config`, and another database with `--db`.
+These manage a gateway while it runs. They use `relayorb.json` in this folder, or else the one in `~/.relayorb`. Name another with `--config` or the variable `RELAYORB_CONFIG`, and another database with `--db`.
 
 | Command | What it does |
 |---|---|

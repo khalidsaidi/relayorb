@@ -92,9 +92,11 @@ pub fn bridge_key(body: &Value, route: &RouteSettings) -> Option<String> {
 /// The sampling settings that OpenAI's reasoning models may refuse.
 pub const SAMPLING: [&str; 2] = ["temperature", "top_p"];
 
-/// Settings that only steer the choice of words, or its speed. They are left out for models
-/// without them.
-const HARMLESS: [&str; 8] = [
+/// Settings that only steer the choice of words or its speed, or tell more about it. They are left
+/// out for models without them.
+const HARMLESS: [&str; 10] = [
+    "logprobs",
+    "top_logprobs",
     "prediction",
     "temperature",
     "top_p",
@@ -107,7 +109,8 @@ const HARMLESS: [&str; 8] = [
 
 /// The settings in a client's request that aren't in the one for the provider.
 pub fn left_out(asked: &Value, sent: &Value) -> Option<String> {
-    let missing = |field: &&str| !asked[*field].is_null() && sent[*field].is_null();
+    let missing =
+        |field: &&str| !asked[*field].is_null() && asked[*field] != false && sent[*field].is_null();
     let mut fields: Vec<&str> = HARMLESS.into_iter().filter(missing).collect();
     // The project's own tier isn't used either, but nobody asks for `auto` to get one.
     let tier = asked["service_tier"].as_str();

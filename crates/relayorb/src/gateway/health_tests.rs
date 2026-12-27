@@ -202,6 +202,13 @@ async fn each_kind_of_model_gets_a_request_that_it_can_answer() {
         assert_eq!(route["working"], Value::Null, "{route}");
         assert!(route["message"].as_str().unwrap().contains(why), "{route}");
     }
+    let asked = json!({"routes":["image"]});
+    let (_, report) = gateway.admin("POST", "health", asked).await;
+    assert_eq!(
+        named(&report, "routes", "image")["working"],
+        true,
+        "{report}"
+    );
     let calls = calls.lock().unwrap().clone();
     let count = |end: &str| {
         calls
@@ -214,7 +221,8 @@ async fn each_kind_of_model_gets_a_request_that_it_can_answer() {
     assert_eq!(count("embeddings"), 1);
     assert_eq!(count("rerank"), 1);
     assert_eq!(count("chat/completions"), 1);
-    assert_eq!(calls.len(), 6);
+    assert_eq!(count("images/generations"), 1);
+    assert_eq!(calls.len(), 7);
     let heard = calls
         .iter()
         .find(|(path, _)| path.ends_with("transcriptions"));

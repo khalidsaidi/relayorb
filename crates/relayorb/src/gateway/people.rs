@@ -8,6 +8,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use super::{
     config::{digest, valid_label, App, Config, Limits},
     db::{args, Db, Value},
+    hidden,
     keys::{generate, KeyRecord},
     ledger::{self, Ledger, Scope, Totals},
     mcp,
@@ -790,7 +791,8 @@ impl Ledger {
                     actor: row.get(2)?,
                     action: row.get(3)?,
                     target: row.get(4)?,
-                    detail: serde_json::from_str(&row.get::<String>(5)?)?,
+                    // Older versions kept what people typed into headers.
+                    detail: hidden::in_audit(serde_json::from_str(&row.get::<String>(5)?)?),
                 })
             })
             .collect()

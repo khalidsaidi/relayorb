@@ -53,7 +53,7 @@ Azure. Claude has no `seed`, `logit_bias` or penalties, so they are left out the
 | Field | Rule | Message when broken |
 |---|---|---|
 | `n` | From 1 to 128, and only 1 on Claude routes. Each answer holds the whole output cap | "n must be from 1 to 128"; "Claude gives one answer to a request" |
-| `max_tokens`, `max_completion_tokens` | At most one of the two; from 1 to the route's `max_output_tokens`. When both are absent the route's cap is used, or less when the prompt is long | "send only one output limit"; "the output limit must be from 1 to N tokens on this route" |
+| `max_tokens`, `max_completion_tokens` | At most one of the two, from 1. One above the route's `max_output_tokens` is lowered to it. When both are absent the route's cap is used, or less when the prompt is long | "send only one output limit"; "the output limit must be a positive number of tokens" |
 | `stream_options` | Only with `"stream": true`, and only the key `include_usage` | "unsupported stream options" |
 | `tools` | Every tool has `"type": "function"` and a function name | "only client-side function tools are supported" |
 | `response_format` | On Claude routes, only `json_schema` | "Claude routes support response_format with a json_schema" |

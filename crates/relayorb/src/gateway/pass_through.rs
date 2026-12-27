@@ -8,7 +8,7 @@ use axum::{
     body::{Body, Bytes},
     extract::{OriginalUri, State},
     http::{header, HeaderMap, HeaderName, Method, StatusCode},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +17,8 @@ use super::{
     config::{includes, is_private, Api},
     extras,
     http::{
-        admit, check_unread, denial, error, internal, reject, with_cost, with_request_id, Gateway,
+        self, admit, check_unread, denial, error, internal, reject, with_cost, with_request_id,
+        Gateway,
     },
     ledger::{Admission, Claim, Finish, Served, PASS_THROUGH},
     observe::Watch,
@@ -182,7 +183,7 @@ pub async fn send(
         })
         .max_by_key(|(path, _)| path.len());
     let Some((path, target)) = found else {
-        return StatusCode::NOT_FOUND.into_response();
+        return http::elsewhere(state, method, uri.path(), client, body).await;
     };
     let caller = match find_caller(&state, &client, api).await {
         Ok(caller) => caller,

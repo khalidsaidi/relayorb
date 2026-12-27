@@ -25,8 +25,9 @@ use crate::{
         db::args,
         http::{database, Gateway},
         ledger::{month_start, scopes, totals_with, week_start, Ledger, Scope},
+        live::Live,
         people::{self, Customer, Tag, Team, User, Whole},
-        prices::{today, Priced},
+        prices::today,
     },
     store::now_ms,
 };
@@ -403,7 +404,8 @@ fn provider_alerts(health: &HashMap<Arc<RouteInfo>, Health>, now: i64) -> Vec<Al
         .collect()
 }
 
-fn price_alerts(priced: &Priced) -> Vec<Alert> {
+fn price_alerts(live: &Live) -> Vec<Alert> {
+    let priced = &live.priced;
     let routes = || {
         priced
             .routes
@@ -429,8 +431,10 @@ fn price_alerts(priced: &Priced) -> Vec<Alert> {
             ),
         ));
     }
-    let waiting: Vec<String> = routes()
-        .filter_map(|(name, route)| Some(format!("{name}: {}", route.warning.as_ref()?)))
+    let waiting: Vec<String> = live
+        .price_warnings()
+        .into_iter()
+        .map(|(name, warning)| format!("{name}: {warning}"))
         .collect();
     if !waiting.is_empty() {
         let text = waiting.join("\n");
@@ -487,7 +491,7 @@ pub(super) async fn is_over(
             .health
             .iter()
             .any(|(route, health)| keeps_failing(health) && provider_id(route) == alert.id),
-        "prices_old" | "price_change_waiting" => !price_alerts(&gateway.priced())
+        "prices_old" | "price_change_waiting" => !price_alerts(&gateway.live())
             .iter()
             .any(|now| now.id == alert.id),
         // Lost events stay lost.
@@ -567,7 +571,7 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
             alerts.extend(provider_alerts(&lock(&observer.metrics).health, now));
         }
         if settings.prices {
-            alerts.extend(price_alerts(&gateway.priced()));
+            alerts.extend(price_alerts(&gateway.live()));
         }
         if settings.dropped_events {
             for (name, counts) in observer.deliveries() {

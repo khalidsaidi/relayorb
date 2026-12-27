@@ -16,6 +16,7 @@ mod files;
 mod gemini;
 mod guard;
 mod health;
+mod hidden;
 mod http;
 mod keys;
 mod labels;
@@ -72,7 +73,7 @@ pub struct Command {
 enum Action {
     /// Serve the OpenAI and Anthropic APIs, on this machine only unless told otherwise
     Serve {
-        #[arg(long, default_value = "relayorb.json")]
+        #[arg(long, env = "RELAYORB_CONFIG", default_value = "relayorb.json")]
         config: PathBuf,
         #[command(flatten)]
         address: Address,
@@ -83,7 +84,7 @@ enum Action {
     /// The same as `relayorb start`, with the config in this folder
     Quickstart {
         /// Written if it doesn't exist
-        #[arg(long, default_value = "relayorb.json")]
+        #[arg(long, env = "RELAYORB_CONFIG", default_value = "relayorb.json")]
         config: PathBuf,
         #[command(flatten)]
         options: Start,
@@ -92,7 +93,12 @@ enum Action {
     Prices {
         #[command(subcommand)]
         action: Option<PricesAction>,
-        #[arg(long, default_value = "relayorb.json", global = true)]
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
         config: PathBuf,
         #[arg(long)]
         json: bool,
@@ -103,7 +109,12 @@ enum Action {
     Guardrail {
         #[command(subcommand)]
         action: Option<manage::GuardrailAction>,
-        #[arg(long, default_value = "relayorb.json", global = true)]
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
         config: PathBuf,
         #[arg(long, global = true)]
         json: bool,
@@ -112,7 +123,7 @@ enum Action {
     Mcp {
         /// Only this server, with all of its tools
         name: Option<String>,
-        #[arg(long, default_value = "relayorb.json")]
+        #[arg(long, env = "RELAYORB_CONFIG", default_value = "relayorb.json")]
         config: PathBuf,
         #[arg(long)]
         json: bool,
@@ -121,7 +132,7 @@ enum Action {
     Check {
         /// Only these routes
         routes: Vec<String>,
-        #[arg(long, default_value = "relayorb.json")]
+        #[arg(long, env = "RELAYORB_CONFIG", default_value = "relayorb.json")]
         config: PathBuf,
         #[arg(long)]
         json: bool,
@@ -130,42 +141,67 @@ enum Action {
     Key {
         #[command(subcommand)]
         action: KeyAction,
-        #[arg(long, default_value = "relayorb.json", global = true)]
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
         config: PathBuf,
     },
     /// Manage teams, whose keys share the team's limits
     Team {
         #[command(subcommand)]
         action: TeamAction,
-        #[arg(long, default_value = "relayorb.json", global = true)]
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
         config: PathBuf,
     },
     /// Manage users, their roles and their limits
     User {
         #[command(subcommand)]
         action: UserAction,
-        #[arg(long, default_value = "relayorb.json", global = true)]
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
         config: PathBuf,
     },
     /// Limit or block the customers that apps name in their requests
     Customer {
         #[command(subcommand)]
         action: CustomerAction,
-        #[arg(long, default_value = "relayorb.json", global = true)]
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
         config: PathBuf,
     },
     /// Limit what has a tag, such as a project or a feature
     Tag {
         #[command(subcommand)]
         action: TagAction,
-        #[arg(long, default_value = "relayorb.json", global = true)]
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
         config: PathBuf,
     },
     /// Show or change the limits on everything that goes through the gateway
     Limits {
         #[command(flatten)]
         limits: WholeArgs,
-        #[arg(long, default_value = "relayorb.json")]
+        #[arg(long, env = "RELAYORB_CONFIG", default_value = "relayorb.json")]
         config: PathBuf,
     },
     /// Show who changed what, newest first
@@ -177,7 +213,7 @@ enum Action {
     },
     /// Show app budgets and recent requests
     Usage {
-        #[arg(long, default_value = "relayorb.json")]
+        #[arg(long, env = "RELAYORB_CONFIG", default_value = "relayorb.json")]
         config: PathBuf,
         /// Only this key
         #[arg(long, visible_alias = "key")]
@@ -228,7 +264,12 @@ enum Action {
     Logging {
         #[command(subcommand)]
         action: LoggingAction,
-        #[arg(long, default_value = "relayorb.json", global = true)]
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
         config: PathBuf,
         /// Print JSON
         #[arg(long, global = true)]
@@ -544,10 +585,8 @@ async fn serve(
     for (name, reason) in server.priced().unpriced() {
         eprintln!("Route {name} will refuse requests: {reason}");
     }
-    for (name, route) in &server.priced().routes {
-        if let Some(warning) = route.as_ref().ok().and_then(|route| route.warning.as_ref()) {
-            eprintln!("Route {name}: {warning}");
-        }
+    for (name, warning) in server.live().price_warnings() {
+        eprintln!("Route {name}: {warning}");
     }
     let listener = tokio::net::TcpListener::bind(server.file.listen)
         .await
@@ -849,8 +888,9 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                 }
                 for request in requests {
                     println!(
-                        "{}  {}  {}  {}  {}",
+                        "{}  {} UTC  {}  {}  {}  {}",
                         request.id,
+                        crate::show::format_utc(request.started_ms),
                         request.app,
                         request.provider.as_deref().unwrap_or("-"),
                         request.model.as_deref().unwrap_or("-"),
@@ -902,6 +942,14 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                     }
                     if let Some(provider_id) = request.provider_request_id {
                         println!("  Provider request  {provider_id}");
+                    }
+                    let who = [("team", &request.team), ("user", &request.user)];
+                    let who: Vec<String> = who
+                        .into_iter()
+                        .filter_map(|(kind, name)| Some(format!("{kind} {}", name.as_ref()?)))
+                        .collect();
+                    if !who.is_empty() {
+                        println!("  For  {}", who.join(", "));
                     }
                 }
             }

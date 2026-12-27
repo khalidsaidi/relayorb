@@ -37,7 +37,17 @@
 - A Docker image with Node.js, Python and `uv` for MCP servers that start as programs, with the tag `tools`.
 - With PostgreSQL, a gateway that is told to stop goes on for `drain_seconds` while `/health/ready` says no.
 - Customers and tags in every log. Certificate authorities of the machine and in `SSL_CERT_FILE` are trusted.
+- `relayorb claude --gateway URL` and `relayorb codex --gateway URL` use a gateway on another machine.
+- `role_groups` gives roles in the dashboard by groups at the identity provider.
+- **Requests** in the dashboard filters by time, team, and models or tools, and saves the list as CSV.
+- `num_retries`, `timeout`, `stream_timeout` and `caching` in requests, and keys in `api-key`.
+- `RELAYORB_CONFIG` names the config for every command.
 - The import brings all of these along.
+
+### Changed
+
+- Header values typed in the dashboard are encrypted and never shown again, in the dashboard, the API or the audit log.
+- When a budget is too short for Codex's web search, Codex goes on without it instead of stopping.
 
 ### Fixed
 

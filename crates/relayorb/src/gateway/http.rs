@@ -10,7 +10,7 @@ use anyhow::{ensure, Result};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post, MethodRouter},
     Json, Router,
@@ -423,6 +423,12 @@ pub(super) fn sent_key(headers: &HeaderMap) -> Option<[u8; 32]> {
 
 /// The key a client sent. Anthropic clients may use x-api-key.
 fn sent_token(headers: &HeaderMap) -> Option<&str> {
+    // Clients of LiteLLM use this when `Authorization` holds something else.
+    let own = headers.get("x-litellm-api-key");
+    if let Some(key) = own.and_then(|key| key.to_str().ok()) {
+        let key = key.strip_prefix("Bearer ").unwrap_or(key).trim();
+        return Some(key).filter(|key| !key.is_empty());
+    }
     let token = if let Some(header) = headers.get(header::AUTHORIZATION) {
         let (scheme, token) = header.to_str().ok()?.split_once(' ')?;
         scheme.eq_ignore_ascii_case("bearer").then_some(token)?
@@ -430,7 +436,9 @@ fn sent_token(headers: &HeaderMap) -> Option<&str> {
         // Google's clients have a header of their own.
         let key = headers
             .get("x-api-key")
-            .or_else(|| headers.get("x-goog-api-key"));
+            .or_else(|| headers.get("x-goog-api-key"))
+            // Azure's clients, too.
+            .or_else(|| headers.get("api-key"));
         key?.to_str().ok()?
     };
     Some(token).filter(|token| !token.is_empty())
@@ -517,6 +525,16 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
             }
         }
     }
+    if headers.contains_key("anthropic-version") {
+        // Claude's clients list models too, in a form of their own.
+        let ids: Vec<&String> = models.keys().copied().collect();
+        let all = ids.iter().map(|id| {
+            json!({"type":"model","id":id,"display_name":id,"created_at":"1970-01-01T00:00:00Z"})
+        });
+        return Json(json!({"data":all.collect::<Vec<_>>(),"has_more":false,
+            "first_id":ids.first(),"last_id":ids.last()}))
+        .into_response();
+    }
     Json(json!({"object":"list","data":models.into_values().collect::<Vec<_>>()})).into_response()
 }
 
@@ -541,6 +559,56 @@ pub(super) fn granted_routes<'a>(live: &'a Live, app: &'a App) -> Vec<Granted<'a
         (alias, routes.collect())
     });
     each.collect()
+}
+
+/// Answers the addresses that clients of Azure and Anthropic often have in front of a gateway, and
+/// says of all others that there is nothing.
+pub(super) async fn elsewhere(
+    state: Arc<Gateway>,
+    method: Method,
+    path: &str,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if method == Method::POST {
+        match path {
+            "/anthropic/v1/messages" => return serve(state, headers, body, Api::Messages).await,
+            "/anthropic/v1/messages/count_tokens" => {
+                return count_tokens(State(state), headers, body).await;
+            }
+            _ => {}
+        }
+        // The model's name can have slashes.
+        let deployment = path.strip_prefix("/openai/deployments/").and_then(|rest| {
+            [
+                ("/chat/completions", Api::Chat),
+                ("/completions", Api::Completions),
+                ("/embeddings", Api::Embeddings),
+                ("/images/generations", Api::Images),
+                ("/audio/speech", Api::Speech),
+            ]
+            .into_iter()
+            .find_map(|(end, api)| Some((rest.strip_suffix(end)?, api)))
+        });
+        if let Some((model, api)) = deployment {
+            // What isn't JSON gets the usual answer to that.
+            let body = match serde_json::from_slice::<Value>(&body) {
+                Ok(Value::Object(mut fields)) => {
+                    let model = model.replace("%2F", "/").replace("%3A", ":");
+                    fields.insert("model".into(), json!(model));
+                    Bytes::from(Value::Object(fields).to_string())
+                }
+                _ => body,
+            };
+            return serve(state, headers, body, api).await;
+        }
+    }
+    error(
+        Api::Chat,
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "There is nothing at this address. GET /v1/models lists the models that a key may use.",
+    )
 }
 
 async fn complete(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
@@ -920,6 +988,7 @@ pub(super) async fn run_request(
     labels::read_body(api, &mut value, &mut caller);
     watch.labels(&caller);
     let wish = labels::read_cache(&headers, &mut value);
+    let patience = labels::read_patience(&mut value);
     let tags: BTreeSet<String> = caller.tags.iter().cloned().collect();
     // Every attempt uses the routes and prices from when the request arrived.
     let (config, priced) = (&live.config, &live.priced);
@@ -1188,11 +1257,17 @@ pub(super) async fn run_request(
             }
         };
         let mut prepared = prepared;
-        prepared.shown_as = config.own_model_names.then(|| asked_for.clone());
+        // The answer of a fallback has the name of the model that wrote it.
+        let shown = match target.is_primary(alias) {
+            true => &asked_for,
+            false => config.public_name(alias),
+        };
+        prepared.shown_as = config.own_model_names.then(|| shown.to_owned());
         let left_out = (!api.is_media())
             .then(|| translate::left_out(&value, &prepared.body))
             .flatten();
-        for attempt in 0..=route.retries {
+        let retries = patience.retries.unwrap_or(route.retries);
+        for attempt in 0..=retries {
             if let Some(failed) = failure.take_if(|_| client.is_closed()) {
                 return failed;
             }
@@ -1202,6 +1277,7 @@ pub(super) async fn run_request(
             // covers will do.
             let least = prepared.shortest().filter(|_| is_last);
             let least = least.and_then(|demand| most(route, tiered.as_ref(), demand));
+            let mut left_out = left_out.clone();
             let began = Instant::now();
             let mut pause = Duration::from_millis(25);
             let mut waits = is_last;
@@ -1253,16 +1329,22 @@ pub(super) async fn run_request(
                     most(route, tiered.as_ref(), demand).is_some_and(|cost| cost <= reserve)
                 });
             }
+            if shorter.as_ref().is_some_and(|it| it.is_without_search) {
+                let others = left_out.map(|others| format!("{others}, "));
+                left_out = Some(others.unwrap_or_default() + "web_search");
+            }
             let prepared = shorter.as_ref().unwrap_or(&prepared);
             if let Some(notes) = guard.as_ref().and_then(|guard| guard.notes()) {
                 state.ledger.note_guardrails(&id, &notes);
             }
             let room = grant.room;
             first_id.get_or_insert_with(|| id.clone());
+            let mut served = tiered.as_ref().unwrap_or(route).clone();
+            served.give_up_after(patience.seconds);
             let charge = Charge::new(
                 state.ledger.clone(),
                 grant,
-                tiered.as_ref().unwrap_or(route).clone(),
+                served,
                 reserve,
                 prepared.demand,
                 watch.attempt(&id, alias, route, reserve),
@@ -1337,7 +1419,7 @@ pub(super) async fn run_request(
             let wait = retry
                 .after
                 .unwrap_or(Duration::from_millis(500 * (1 << attempt)));
-            if attempt == route.retries || !retry.same_route || wait > MAX_RETRY_WAIT {
+            if attempt == retries || !retry.same_route || wait > MAX_RETRY_WAIT {
                 if retry.cool_down {
                     let cooldown = Duration::from_secs(route.cooldown_seconds.into());
                     let wanted = retry.after.unwrap_or_default().min(MAX_COOLDOWN);

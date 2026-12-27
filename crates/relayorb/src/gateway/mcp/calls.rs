@@ -382,10 +382,12 @@ async fn reserve(
         }
         Ok(Admission::RateLimited(id, message)) => {
             watch.refused("rate_limited", &id, Some(&model));
-            Err(RpcError::new(
+            let mut error = RpcError::new(
                 wire::REFUSED,
                 format!("{message} Wait a minute before the next call."),
-            ))
+            );
+            error.data = Some(json!({"reason":"rate_limited","retry_after_seconds":60}));
+            Err(error)
         }
         Ok(Admission::Held(id, message)) => {
             watch.refused("over_budget", &id, Some(&model));

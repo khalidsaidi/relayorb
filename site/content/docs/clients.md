@@ -23,15 +23,25 @@ RelayOrb serves the OpenAI, Anthropic and Gemini APIs on the same address. A cli
 | `/v1/messages/batches` | Anthropic's batch API |
 | `/v1/models` | The models the key may use, with their limits and prices. `/v1/model/info` has the same in dollars per token |
 
-Send the key as `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`. Base URLs are `http://127.0.0.1:8787/v1` for OpenAI SDKs and `http://127.0.0.1:8787` for Anthropic SDKs.
+Send the key as `Authorization: Bearer`, `x-api-key`, `api-key` or `x-goog-api-key`. Base URLs are `http://127.0.0.1:8787/v1` for OpenAI SDKs and `http://127.0.0.1:8787` for Anthropic SDKs.
 
 ## Model names {#models}
 
 After `relayorb start`, OpenAI and Anthropic models have their usual names, such as `gpt-6-luna` and `claude-haiku-5-5`. Models from other providers have the provider in front, such as `groq/openai/gpt-oss-120b`. You can add [names of your own](/docs/configuration).
 
+## Claude Code and Codex with a gateway elsewhere {#elsewhere}
+
+```sh
+export RELAYORB_KEY=YOUR_RELAYORB_KEY
+relayorb claude --gateway https://ai.example.com
+relayorb codex --gateway https://ai.example.com
+```
+
+If the gateway has no Claude or OpenAI models, they use the most capable one that your key allows. `--model NAME` chooses another.
+
 ## Claude Code by hand {#claude-code}
 
-`relayorb claude` does this for you. To set it up yourself, for example on another machine:
+`relayorb claude` does this for you. To set it up yourself:
 
 ```sh
 ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=YOUR_RELAYORB_KEY claude
@@ -64,7 +74,7 @@ Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and C
 
 - **Claude Code's web search** needs a Claude model. Elsewhere, start it with `--disallowedTools WebSearch`.
 - **PDFs** in user messages, uploaded files, containers and hosted MCP servers of the Messages API are refused on other providers.
-- **Codex's web search** works on OpenAI. Elsewhere it's left out of the request, and everything else works.
+- **Codex's web search** works on OpenAI. A search can read a lot, so RelayOrb reserves a full context window for it. When the budget is too short for that, and elsewhere, it's left out of the request, and everything else works.
 - **Stored conversations** of the Responses API (`previous_response_id`, `conversation`) work on OpenAI and Azure. RelayOrb can't see how long they are, so it reserves a full context window. `background` is refused.
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.

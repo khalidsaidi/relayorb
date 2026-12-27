@@ -304,7 +304,7 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.ask(key, "extra"), 200)
         page.get_by_role("row", name=re.compile("^extra ")).get_by_role("button", name="Edit").click()
         form = page.get_by_role("dialog")
-        for label, value in {"Tags": "eu, fast", "Temperature": "0.3", "System prompt": "Be brief.", "Headers for the provider": "X-Team: red"}.items():
+        for label, value in {"Tags": "eu, fast", "Temperature": "0.3", "System prompt": "Be brief.", "Headers for the provider": "X-Team: ********"}.items():
             expect(form.get_by_label(label)).to_have_value(value)
         form.get_by_role("button", name="Cancel").click()
         page.get_by_role("row", name=re.compile("^extra ")).get_by_role("button", name="Remove").click()
@@ -419,6 +419,74 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(call)
         self.assertEqual(refused.exception.code, 401)
+
+    def test_a_typed_token_is_never_shown_again(self):
+        page = self.open()
+        self.sign_in(page)
+        self.go(page, "MCP servers")
+        page.get_by_role("button", name="Add server").click()
+        form = page.get_by_role("dialog")
+        form.get_by_label("Name").fill("shared")
+        form.get_by_label("Address", exact=True).fill(self.provider)
+        form.get_by_label("What is there").select_option("openapi")
+        form.get_by_label("Address of the OpenAPI file").fill(self.provider + "/openapi.json")
+        form.get_by_label("Headers", exact=True).fill("Authorization: Bearer typed-token")
+        form.get_by_role("button", name="Add server").click()
+        row = page.get_by_role("row", name=re.compile("^shared"))
+        expect(row).to_contain_text("1 tool")
+
+        # Saving the form again keeps the token that it doesn't show.
+        row.get_by_role("button", name="Edit").click()
+        expect(form.get_by_label("Headers", exact=True)).to_have_value("Authorization: ********")
+        form.get_by_label("What it's for").fill("Notes of the team")
+        form.get_by_role("button", name="Save changes").click()
+        expect(row).to_contain_text("Notes of the team")
+
+        # Tools are ticked, not typed.
+        self.go(page, "Teams")
+        page.get_by_role("button", name="New team").click()
+        form.get_by_label("Name").fill("readers")
+        form.get_by_label("Each month").fill("5")
+        tools = form.get_by_role("group", name="MCP tools")
+        tools.get_by_label("Only these").check()
+        tools.get_by_label("shared", exact=True).check()
+        box = tools.locator(".row", has=page.get_by_label("shared", exact=True))
+        box.get_by_text("Choose from its tools").click()
+        box.get_by_label("who_am_i").uncheck()
+        expect(tools.get_by_label("shared", exact=True)).not_to_be_checked()
+        box.get_by_label("who_am_i").check()
+        self.check(page, "New team")
+        form.get_by_role("button", name=re.compile("team$")).click()
+        expect(page.get_by_role("row", name=re.compile("^readers"))).to_be_visible()
+
+        ask = lambda path, method="GET", body=None: urllib.request.urlopen(urllib.request.Request(
+            self.url + path, json.dumps(body).encode() if body else None,
+            {"authorization": "Bearer " + ADMIN_KEY, "content-type": "application/json"}, method=method)).read().decode()
+        settings = {"allowed_routes": ["*"], "team": "readers", "daily_budget_micros": 1000000}
+        key = json.loads(ask("/admin/api/keys", "POST", {"name": "reader", "settings": settings}))["key"]
+        call = urllib.request.Request(
+            self.url + "/mcp-rest/tools/call", json.dumps({"name": "shared-who_am_i"}).encode(),
+            {"authorization": "Bearer " + key, "content-type": "application/json"})
+        self.assertIn("Bearer typed-token", urllib.request.urlopen(call).read().decode())
+        for place in ["audit", "mcp"]:
+            answer = ask("/admin/api/" + place)
+            self.assertNotIn("typed-token", answer)
+            self.assertNotIn("sealed:", answer)
+        for file in pathlib.Path(self.folder.name).iterdir():
+            self.assertNotIn(b"typed-token", file.read_bytes(), file)
+
+        # The log says who called what, and can be saved.
+        self.go(page, "Requests")
+        page.get_by_label("What").select_option("tools")
+        page.get_by_label("Team").select_option("readers")
+        expect(page.get_by_role("row", name=re.compile("shared.who_am_i"))).to_contain_text("Team readers")
+        with page.expect_download() as saved:
+            page.get_by_role("button", name="Download CSV").click()
+        lines = pathlib.Path(saved.value.path()).read_text().splitlines()
+        self.assertIn("shared/who_am_i", lines[1])
+        self.check(page, "Requests")
+        for place in ["teams/readers", "mcp/shared"]:
+            ask("/admin/api/" + place, "DELETE")
 
     def test_the_api_describes_itself(self):
         page = self.open()
