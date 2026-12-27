@@ -1499,6 +1499,9 @@ const RAILS = {
   service: ["Your own service", "Asks a program of yours, which can allow, change or block"],
   presidio: ["Presidio", "Also finds names and places, with a Presidio server that you run"],
   bedrock: ["Amazon Bedrock Guardrails", "Asks a guardrail that you made in Bedrock, whichever provider the model is from"],
+  lakera: ["Lakera Guard", "Asks Lakera, which finds prompt attacks, personal data and harmful content"],
+  azure_content_safety: ["Azure AI Content Safety", "Rates hate, violence, sexual content and self-harm, and finds prompt attacks"],
+  model_armor: ["Google Model Armor", "Asks a template that you made in Google Cloud, whichever provider the model is from"],
   moderation: ["OpenAI moderation", "Finds hate, violence, sexual content and self-harm"],
 };
 const PLACES = { prompts: "Prompts", tool_results: "Tool results", answers: "Answers", tool_calls: "Tool calls" };
@@ -1565,9 +1568,11 @@ function railForm(rail, kinds) {
     if (at < 1) throw new Error(`Write each line as ${example}.`);
     return [line.slice(0, at).trim(), line.slice(at + 1).trim()];
   }));
-  const defaults = { personal_data: ["prompts", "tool_results"], secrets: ["prompts", "tool_results"], prompt_attacks: ["prompts", "tool_results"], presidio: ["prompts", "tool_results"], moderation: ["prompts", "answers"], tools: ["tool_calls"] };
+  const defaults = { personal_data: ["prompts", "tool_results"], secrets: ["prompts", "tool_results"], prompt_attacks: ["prompts", "tool_results"], presidio: ["prompts", "tool_results"], moderation: ["prompts", "answers"], tools: ["tool_calls"], lakera: ["prompts", "tool_results", "answers"], azure_content_safety: ["prompts", "tool_results", "answers"], model_armor: ["prompts", "tool_results", "answers"] };
+  const HARMS = { Hate: "Hate", SelfHarm: "Self-harm", Sexual: "Sexual content", Violence: "Violence" };
+  const KEYS = { lakera: "LAKERA_API_KEY", azure_content_safety: "CONTENT_SAFETY_KEY" };
   const redraw = (fresh) => {
-    const kind = $("select", type).value, was = fresh ? {} : now, masks = ["personal_data", "secrets", "words", "presidio"].includes(kind), asks = ["service", "presidio", "moderation", "bedrock"].includes(kind);
+    const kind = $("select", type).value, was = fresh ? {} : now, masks = ["personal_data", "secrets", "words", "presidio", "lakera"].includes(kind), asks = ["service", "presidio", "moderation", "bedrock", "lakera", "azure_content_safety", "model_armor"].includes(kind);
     const reads = was.check?.length ? was.check : defaults[kind] || Object.keys(PLACES);
     about.textContent = RAILS[kind][1] + ".";
     own.replaceChildren(...[
@@ -1575,7 +1580,16 @@ function railForm(rail, kinds) {
         field("Guardrail ID", "guardrail_id", { value: was.guardrail_id || "", required: true, autocomplete: "off", placeholder: "ff6ujrregl1q" }),
         field("Version", "version", { value: was.version || "", autocomplete: "off", placeholder: "DRAFT" }),
         field("Region", "region", { value: was.region || "", required: true, autocomplete: "off", placeholder: "us-east-1" })),
-      asks && kind !== "bedrock" && field("Address", "url", { type: "url", required: kind !== "moderation", value: was.url || "", placeholder: kind === "presidio" ? "http://localhost:5002" : kind === "moderation" ? "OpenAI's own" : "https://example.com/check" }),
+      kind === "model_armor" && el("div", { className: "fields" },
+        field("Project", "project", { value: was.project || "", required: true, autocomplete: "off", placeholder: "my-project" }),
+        field("Region", "region", { value: was.region || "", required: true, autocomplete: "off", placeholder: "us-central1" }),
+        field("Template ID", "guardrail_id", { value: was.guardrail_id || "", required: true, autocomplete: "off" })),
+      asks && !["bedrock", "model_armor"].includes(kind) && field("Address", "url", { type: "url", required: !["moderation", "lakera"].includes(kind), value: was.url || "", placeholder: { presidio: "http://localhost:5002", moderation: "OpenAI's own", lakera: "https://api.lakera.ai", azure_content_safety: "https://my-resource.cognitiveservices.azure.com" }[kind] || "https://example.com/check" }),
+      kind === "lakera" && field("Project ID", "project", { value: was.project || "", autocomplete: "off", placeholder: "Lakera's default" }, "The project in Lakera whose policy decides"),
+      kind === "azure_content_safety" && el("div", { className: "fields" },
+        field("Looks for", "looks", { options: [["", "Harmful content and prompt attacks"], ["harm", "Harmful content"], ["prompt_attacks", "Prompt attacks"]], value: was.only?.length === 1 ? was.only[0] : "" }),
+        pairs(HARMS).map(([name, label]) => field(label, "harm", { "data-harm": name, options: [["2", "From low"], ["4", "From medium"], ["6", "Only high"], ["", "Ignore"],
+          ...(![undefined, 2, 4, 6].includes(was.thresholds?.[name]) ? [[String(was.thresholds[name]), `From ${was.thresholds[name]}`]] : [])], value: pairs(was.thresholds).length ? String(was.thresholds[name] ?? "") : "4" }))),
       kind === "words" && field("Words", "words", { rows: 3, value: (was.words || []).join("\n"), spellcheck: false }, "One word or phrase on each line. Capitals don't matter."),
       kind === "words" && field("Patterns", "patterns", { rows: 2, value: pairs(was.patterns).map(([name, regex]) => `${name}: ${regex}`).join("\n"), spellcheck: false, placeholder: "employee_id: EMP-[0-9]{6}" }, "One regular expression on each line, with a name"),
       kind === "tools" && field("Never these tools", "blocked_tools", { value: (was.blocked_tools || []).join(", "), autocomplete: "off", placeholder: "delete_*, github/*" }, "A * stands for any text"),
@@ -1591,7 +1605,7 @@ function railForm(rail, kinds) {
           return field(titled(kindName(name)), "kind", { options: [["", "As above"], ["mask", "Hide"], ["block", "Block"], ["log", "Note"], ["off", "Ignore"]], value: wanted, "data-kind": name });
         }))),
       asks && el("details", { open: Boolean(was.key_env) }, text("summary", "Key and time limit"), el("div", { className: "fields" },
-        field("Variable with its key", "key_env", { value: was.key_env || "", autocomplete: "off", placeholder: "RELAYORB_GUARDRAIL_KEY" }, `Set where the gateway runs. The name starts with RELAYORB_GUARDRAIL_.${kind === "bedrock" ? " Without one, the gateway's AWS keys sign." : ""}`),
+        field("Variable with its key", "key_env", { value: was.key_env || "", autocomplete: "off", placeholder: KEYS[kind] || "RELAYORB_GUARDRAIL_KEY" }, `Set where the gateway runs. The name starts with RELAYORB_GUARDRAIL_.${kind === "bedrock" ? " Without one, the gateway's AWS keys sign." : kind === "model_armor" ? " Without one, the gateway's Google account signs in." : KEYS[kind] ? ` Without one, it is ${KEYS[kind]}.` : ""}`),
         field("Seconds to wait", "timeout", { type: "number", min: 1, max: 60, value: was.timeout_seconds || "", placeholder: "10" }))),
       kind !== "tools" && el("fieldset", {}, text("legend", "What it reads"), el("div", { className: "checks" }, pairs(PLACES).filter(([place]) => kind !== "prompt_attacks" || defaults[kind].includes(place)).map(([place, label]) =>
         el("label", {}, el("input", { type: "checkbox", name: "check", value: place, checked: reads.includes(place) }), label)))),
@@ -1623,6 +1637,14 @@ function railForm(rail, kinds) {
       }
     }
     if (kind === "bedrock") Object.assign(settings, { guardrail_id: get("guardrail_id"), version: get("version") || null, region: get("region") });
+    if (kind === "model_armor") Object.assign(settings, { project: get("project"), region: get("region"), guardrail_id: get("guardrail_id") });
+    if (kind === "lakera") settings.project = get("project") || null;
+    if (kind === "azure_content_safety") {
+      const harms = [...node.querySelectorAll("[data-harm]")].map((input) => [input.dataset.harm, input.value]).filter(([, value]) => value);
+      if (!harms.length && fields.looks.value !== "prompt_attacks") throw new Error("Choose at least one kind of harm, or look only for prompt attacks.");
+      if (fields.looks.value) settings.only = [fields.looks.value];
+      settings.thresholds = harms.every(([, value]) => value === "4") && harms.length === 4 ? {} : Object.fromEntries(harms.map(([name, value]) => [name, Number(value)]));
+    }
     if (kind === "prompt_attacks") settings.sensitivity = fields.sensitivity.value;
     if (fields.if_down) Object.assign(settings, { url: fields.url ? get("url") || null : now.url, if_down: fields.if_down.value, key_env: get("key_env") || null, timeout_seconds: whole(fields.timeout) });
     return settings;

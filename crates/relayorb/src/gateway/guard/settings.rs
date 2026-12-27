@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
+    outside::hosted::{AZURE_CHECKS, HARMS},
     patterns::{ON_REQUEST, PERSONAL, SECRETS},
     walk::Place,
 };
@@ -27,6 +28,11 @@ pub enum Kind {
     Presidio,
     /// A guardrail of Amazon Bedrock's, for the models of any provider.
     Bedrock,
+    /// Lakera Guard, now of Check Point.
+    Lakera,
+    AzureContentSafety,
+    /// Google's.
+    ModelArmor,
     Service,
 }
 
@@ -132,7 +138,10 @@ pub struct Guardrail {
     /// How sure moderation has to be, by category, from 0 to 1.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub thresholds: BTreeMap<String, f64>,
-    /// Which guardrail of Bedrock's it is.
+    /// The project at Lakera or Google.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Which guardrail of Bedrock's it is, or which template of Model Armor's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardrail_id: Option<String>,
     /// `DRAFT` unless it says otherwise.
@@ -166,7 +175,22 @@ impl Kind {
     pub fn is_outside(self) -> bool {
         matches!(
             self,
-            Self::Moderation | Self::Presidio | Self::Bedrock | Self::Service
+            Self::Moderation
+                | Self::Presidio
+                | Self::Bedrock
+                | Self::Lakera
+                | Self::AzureContentSafety
+                | Self::ModelArmor
+                | Self::Service
+        )
+    }
+
+    /// Whether it judges what people and models say, so that the operator's instructions are none
+    /// of its business.
+    pub fn is_about_people(self) -> bool {
+        matches!(
+            self,
+            Self::Moderation | Self::Lakera | Self::AzureContentSafety | Self::ModelArmor
         )
     }
 }
@@ -182,6 +206,9 @@ impl Guardrail {
                 vec![Prompts, ToolResults]
             }
             Kind::Moderation => vec![Prompts, Answers],
+            Kind::Lakera | Kind::AzureContentSafety | Kind::ModelArmor => {
+                vec![Prompts, ToolResults, Answers]
+            }
             Kind::Tools => vec![ToolCalls],
             Kind::Words | Kind::Bedrock | Kind::Service => {
                 vec![Prompts, ToolResults, Answers, ToolCalls]
@@ -219,8 +246,8 @@ impl Guardrail {
 
     fn check_all(&self, name: &str) -> Result<()> {
         use Kind::{
-            Bedrock, Moderation, PersonalData, Presidio, PromptAttacks, Secrets, Service, Tools,
-            Words,
+            AzureContentSafety, Bedrock, Lakera, ModelArmor, Moderation, PersonalData, Presidio,
+            PromptAttacks, Secrets, Service, Tools, Words,
         };
         ensure!(
             crate::gateway::keys::valid_name(name),
@@ -237,7 +264,7 @@ impl Guardrail {
             self.except.is_empty() || !self.optional,
             "an optional guardrail runs only for those that name it, so except has no meaning"
         );
-        let own: [(&str, bool, &[Kind]); 17] = [
+        let own: [(&str, bool, &[Kind]); 21] = [
             (
                 "action",
                 self.action.is_some(),
@@ -250,6 +277,9 @@ impl Guardrail {
                     Moderation,
                     Presidio,
                     Bedrock,
+                    Lakera,
+                    AzureContentSafety,
+                    ModelArmor,
                     Service,
                 ],
             ),
@@ -261,7 +291,7 @@ impl Guardrail {
             (
                 "only",
                 !self.only.is_empty(),
-                &[PersonalData, Secrets, Presidio],
+                &[PersonalData, Secrets, Presidio, AzureContentSafety],
             ),
             (
                 "restore",
@@ -277,32 +307,77 @@ impl Guardrail {
             (
                 "url",
                 self.url.is_some(),
-                &[Moderation, Presidio, Bedrock, Service],
+                &[
+                    Moderation,
+                    Presidio,
+                    Bedrock,
+                    Lakera,
+                    AzureContentSafety,
+                    ModelArmor,
+                    Service,
+                ],
             ),
             (
                 "key_env",
                 self.key_env.is_some(),
-                &[Moderation, Presidio, Bedrock, Service],
+                &[
+                    Moderation,
+                    Presidio,
+                    Bedrock,
+                    Lakera,
+                    AzureContentSafety,
+                    ModelArmor,
+                    Service,
+                ],
             ),
             ("headers", !self.headers.is_empty(), &[Presidio, Service]),
             (
                 "timeout_seconds",
                 self.timeout_seconds.is_some(),
-                &[Moderation, Presidio, Bedrock, Service],
+                &[
+                    Moderation,
+                    Presidio,
+                    Bedrock,
+                    Lakera,
+                    AzureContentSafety,
+                    ModelArmor,
+                    Service,
+                ],
             ),
             (
                 "if_down",
                 self.if_down.is_some(),
-                &[Moderation, Presidio, Bedrock, Service],
+                &[
+                    Moderation,
+                    Presidio,
+                    Bedrock,
+                    Lakera,
+                    AzureContentSafety,
+                    ModelArmor,
+                    Service,
+                ],
             ),
-            ("settings", !self.settings.is_empty(), &[Service]),
+            (
+                "settings",
+                !self.settings.is_empty(),
+                &[Service, AzureContentSafety],
+            ),
             ("model", self.model.is_some(), &[Moderation]),
+            (
+                "guardrail_id",
+                self.guardrail_id.is_some(),
+                &[Bedrock, ModelArmor],
+            ),
+            ("region", self.region.is_some(), &[Bedrock, ModelArmor]),
+            ("project", self.project.is_some(), &[Lakera, ModelArmor]),
+            (
+                "thresholds",
+                !self.thresholds.is_empty(),
+                &[Moderation, AzureContentSafety],
+            ),
         ];
-        let more: [(&str, bool, Kind); 6] = [
-            ("guardrail_id", self.guardrail_id.is_some(), Bedrock),
+        let more: [(&str, bool, Kind); 3] = [
             ("version", self.version.is_some(), Bedrock),
-            ("region", self.region.is_some(), Bedrock),
-            ("thresholds", !self.thresholds.is_empty(), Moderation),
             ("language", self.language.is_some(), Presidio),
             ("minimum_score", self.minimum_score.is_some(), Presidio),
         ];
@@ -332,7 +407,10 @@ impl Guardrail {
             self.action != Some(Action::Off),
             "take it out of the config instead of turning its action off"
         );
-        let can_mask = matches!(self.kind, PersonalData | Secrets | Words | Presidio);
+        let can_mask = matches!(
+            self.kind,
+            PersonalData | Secrets | Words | Presidio | Lakera
+        );
         ensure!(
             can_mask || self.action != Some(Action::Mask),
             "the type {} can block or log, but it can't mask",
@@ -346,6 +424,14 @@ impl Guardrail {
             };
             ensure!(fits, "it can't check {}", serde_json::to_string(place)?);
         }
+        let plain = |text: &Option<String>| {
+            text.as_ref().is_some_and(|text| {
+                !text.is_empty()
+                    && text
+                        .chars()
+                        .all(|letter| letter.is_ascii_alphanumeric() || "-_".contains(letter))
+            })
+        };
         match self.kind {
             Words => {
                 ensure!(
@@ -390,14 +476,6 @@ impl Guardrail {
                 }
             }
             Bedrock => {
-                let plain = |text: &Option<String>| {
-                    text.as_ref().is_some_and(|text| {
-                        !text.is_empty()
-                            && text
-                                .chars()
-                                .all(|letter| letter.is_ascii_alphanumeric() || letter == '-')
-                    })
-                };
                 ensure!(
                     plain(&self.guardrail_id),
                     "it needs guardrail_id, the ID that Bedrock shows"
@@ -407,6 +485,39 @@ impl Guardrail {
                     self.version.is_none() || plain(&self.version),
                     "version is a number or DRAFT"
                 );
+            }
+            ModelArmor => {
+                for (field, value) in [
+                    ("project", &self.project),
+                    ("region", &self.region),
+                    ("guardrail_id", &self.guardrail_id),
+                ] {
+                    ensure!(
+                        plain(value),
+                        "it needs {field}: the project, the region such as us-central1, and the \
+                         template's ID as guardrail_id"
+                    );
+                }
+            }
+            AzureContentSafety => {
+                ensure!(
+                    self.url.is_some(),
+                    "it needs the url of your resource, such as \
+                     https://NAME.cognitiveservices.azure.com"
+                );
+                for check in &self.only {
+                    ensure!(
+                        AZURE_CHECKS.contains(&check.as_str()),
+                        "only can be harm or prompt_attacks"
+                    );
+                }
+                for harm in self.thresholds.keys() {
+                    ensure!(
+                        HARMS.contains(&harm.as_str()),
+                        "thresholds can be about {}",
+                        HARMS.join(", ")
+                    );
+                }
             }
             Presidio | Service => {
                 ensure!(self.url.is_some(), "it needs the url of the service");
@@ -432,9 +543,17 @@ impl Guardrail {
         for value in self.headers.values() {
             variables(value)?;
         }
+        // Azure rates in steps from 0, which means harmless.
+        let (least, most) = match self.kind {
+            AzureContentSafety => (1.0, 7.0),
+            _ => (0.0, 1.0),
+        };
         let scores = self.thresholds.values().chain(&self.minimum_score);
         for score in scores {
-            ensure!((0.0..=1.0).contains(score), "a score is from 0 to 1");
+            ensure!(
+                (least..=most).contains(score),
+                "a score is from {least} to {most}"
+            );
         }
         Ok(())
     }
@@ -459,6 +578,24 @@ impl Guardrail {
             "put the key in a variable whose name starts with {KEY_PREFIX}, or add the guardrail \
              to the config file"
         );
+        // Without a variable of its own, the gateway's key for the service is sent, or Google's
+        // token. Those are for the service only.
+        let own = match self.kind {
+            Kind::Lakera => "api.lakera.ai",
+            Kind::AzureContentSafety => "cognitiveservices.azure.com",
+            Kind::ModelArmor => "googleapis.com",
+            _ => "",
+        };
+        if let Some(url) = self.url.as_ref().filter(|_| !own.is_empty()) {
+            let url = reqwest::Url::parse(url)?;
+            let host = url.host_str().unwrap_or_default();
+            let is_own = host == own || host.ends_with(&format!(".{own}"));
+            ensure!(
+                self.key_env.is_some() || url.scheme() == "https" && is_own,
+                "name a variable with the key for {host} in key_env, or add the guardrail to the \
+                 config file"
+            );
+        }
         for value in self.headers.values() {
             for name in variables(value)? {
                 ensure!(

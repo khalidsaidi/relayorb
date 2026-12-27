@@ -37,6 +37,9 @@ They work the same in chat completions, responses, messages, the Gemini API, emb
 | `moderation` | Asks OpenAI's moderation, which is free | Blocks |
 | `presidio` | Asks your Microsoft Presidio, which also finds names | Hides |
 | `bedrock` | Asks a guardrail of Amazon Bedrock. Beta | Does what Bedrock says |
+| `lakera` | Asks Lakera Guard about attacks, personal data and harmful content. Beta | Blocks |
+| `azure_content_safety` | Asks Azure AI Content Safety about harmful content and attacks. Beta | Blocks |
+| `model_armor` | Asks a template of Google Model Armor. Beta | Does what the template says |
 | `service` | Asks a service of yours | Does what it says |
 
 `"action"` can be `mask`, `block` or `log`. With `log`, nothing changes and the log says what was found, which is a good way to start.
@@ -80,6 +83,26 @@ No such check finds every attack. Give agents only the tools and data that they 
 A rule can say `send_mail`, `mail-send_mail` or `mail/send_mail`. The first one means that tool on every [MCP server](/docs/tools).
 
 A model never sees blocked tools. If it calls one with arguments that don't match, or without the argument that a rule is about, your app doesn't get the call.
+
+## Services from Lakera, Azure and Google {#hosted}
+
+They work for every model, whichever provider it is from. All three are in beta.
+
+```json
+"lakera": { "type": "lakera", "project": "project-1234567890" },
+"azure": {
+  "type": "azure_content_safety",
+  "url": "https://my-resource.cognitiveservices.azure.com",
+  "thresholds": { "Hate": 2, "SelfHarm": 2, "Sexual": 4, "Violence": 4 }
+},
+"google": { "type": "model_armor", "project": "my-project", "region": "us-central1", "guardrail_id": "my-template" }
+```
+
+- **Lakera** reads its key from `LAKERA_API_KEY`. The policy of the `project` decides what it looks for. With `"action": "mask"` it hides personal data and still blocks the rest. Set `url` for another region, such as `https://eu.api.lakera.ai`.
+- **Azure** reads its key from `CONTENT_SAFETY_KEY`. It rates harm as 2 (low), 4 (medium) or 6 (high), and blocks from 4. With `thresholds`, it blocks from the ratings that you name and ignores the kinds that you leave out. `"only": ["harm"]` or `["prompt_attacks"]` makes it look for one of the two. Block lists go in `"settings": { "blocklistNames": ["rivals"] }`.
+- **Model Armor** signs in with Google's usual credentials, as [Vertex AI](/docs/providers/vertex) does. If the template removes sensitive data, the model gets the text without it.
+
+`key_env` names another variable for a key, and `if_down` works as below.
 
 ## Your own check {#service}
 
@@ -126,7 +149,7 @@ The other way round, `"except": ["team:legal", "user:ana@example.com"]` leaves s
 | `answers` | What a model wrote |
 | `tool_calls` | What a tool is called with |
 
-Personal data, secrets and attacks are looked for in `prompts` and `tool_results`. Words, `bedrock` and `service` read everything. Change it with `"check": ["prompts", "answers"]`.
+Personal data, secrets and attacks are looked for in `prompts` and `tool_results`. `lakera`, `azure_content_safety` and `model_armor` read answers as well. Words, `bedrock` and `service` read everything. Change it with `"check": ["prompts", "answers"]`.
 
 Streams keep streaming: text goes on as soon as nothing in it could still become a match. With a service that checks answers, it goes on in passages, because each has to be asked about.
 

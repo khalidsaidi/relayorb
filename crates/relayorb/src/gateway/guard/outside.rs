@@ -1,5 +1,4 @@
-//! Checks that other programs make: your own service, Presidio, Bedrock, or OpenAI's
-//! moderation.
+//! Checks that other programs make: your own service, Presidio, or one of a cloud's.
 
 use std::{
     collections::HashMap,
@@ -16,11 +15,13 @@ use sha2::{Digest, Sha256};
 
 use super::settings::{Action, Guardrail, IfDown, Kind};
 use crate::gateway::{
-    cloud::{AwsAccount, ToSign},
+    cloud::{AwsAccount, GoogleTokens, ToSign},
     config,
     mcp::settings::fill,
 };
 use crate::store::now_ms;
+
+pub mod hosted;
 
 /// How long a text that passed isn't sent again. Every turn of a conversation repeats the ones
 /// before it.
@@ -64,6 +65,7 @@ pub struct Outside {
     url: String,
     headers: HeaderMap,
     aws: Option<AwsAccount>,
+    google: Option<GoogleTokens>,
     passed: Mutex<HashMap<[u8; 32], Instant>>,
 }
 
@@ -87,15 +89,26 @@ impl Outside {
             headers.insert(HeaderName::try_from(name.as_str())?, value);
         }
         let variable = settings.key_env.as_deref().or_else(|| {
-            // Without an address of its own, this is OpenAI.
-            (settings.kind == Kind::Moderation && settings.url.is_none())
-                .then_some("OPENAI_API_KEY")
+            match settings.kind {
+                // Without an address of its own, this is OpenAI.
+                Kind::Moderation if settings.url.is_none() => Some("OPENAI_API_KEY"),
+                Kind::Lakera => Some("LAKERA_API_KEY"),
+                Kind::AzureContentSafety => Some("CONTENT_SAFETY_KEY"),
+                _ => None,
+            }
         });
         if let Some(variable) = variable {
             let key = config::secret(variable)?;
-            let mut value = HeaderValue::from_str(&format!("Bearer {key}"))?;
+            let (name, value) = match settings.kind {
+                Kind::AzureContentSafety => (
+                    HeaderName::from_static("ocp-apim-subscription-key"),
+                    key.clone(),
+                ),
+                _ => (header::AUTHORIZATION, format!("Bearer {key}")),
+            };
+            let mut value = HeaderValue::from_str(&value)?;
             value.set_sensitive(true);
-            headers.insert(header::AUTHORIZATION, value);
+            headers.insert(name, value);
             if settings.kind == Kind::Service {
                 // Some services look here.
                 let mut value = HeaderValue::from_str(&key)?;
@@ -119,6 +132,9 @@ impl Outside {
                     settings.version.as_deref().unwrap_or("DRAFT")
                 )
             }
+            (_, Kind::Lakera | Kind::AzureContentSafety | Kind::ModelArmor) => {
+                hosted::address(settings)
+            }
             (Some(url), _) => url.clone(),
             (None, _) => "https://api.openai.com/v1/moderations".to_owned(),
         };
@@ -126,6 +142,9 @@ impl Outside {
         Ok(Self {
             aws: signs
                 .then(|| AwsAccount::from_env(reqwest::Client::new()))
+                .transpose()?,
+            google: (settings.kind == Kind::ModelArmor && variable.is_none())
+                .then(|| GoogleTokens::from_env(reqwest::Client::new()))
                 .transpose()?,
             settings: settings.clone(),
             url,
@@ -250,6 +269,9 @@ impl Outside {
     ) -> Result<Verdict> {
         match self.settings.kind {
             Kind::Moderation => self.moderate(client, texts).await,
+            Kind::Lakera | Kind::AzureContentSafety | Kind::ModelArmor => {
+                self.hosted(client, answer, texts).await
+            }
             Kind::Presidio => {
                 let mut asked: Vec<BoxFuture<Result<Vec<Found>>>> = Vec::new();
                 for text in texts {
@@ -297,6 +319,15 @@ impl Outside {
         client: &reqwest::Client,
         body: &Value,
     ) -> Result<T> {
+        self.post_to(client, &self.url, body).await
+    }
+
+    async fn post_to<T: for<'de> Deserialize<'de>>(
+        &self,
+        client: &reqwest::Client,
+        place: &str,
+        body: &Value,
+    ) -> Result<T> {
         let body = serde_json::to_vec(body)?;
         let mut headers = self.headers.clone();
         headers.insert(
@@ -304,7 +335,7 @@ impl Outside {
             HeaderValue::from_static("application/json"),
         );
         if let Some(aws) = &self.aws {
-            let url = reqwest::Url::parse(&self.url)?;
+            let url = reqwest::Url::parse(place)?;
             let region = self.settings.region.as_deref().unwrap_or_default();
             let request = ToSign {
                 method: "POST",
@@ -316,9 +347,12 @@ impl Outside {
             };
             headers.extend(aws.keys().await?.sign(&request, now_ms())?);
         }
+        if let Some(google) = &self.google {
+            headers.insert(header::AUTHORIZATION, google.authorization().await?);
+        }
         let send = || {
             client
-                .post(&self.url)
+                .post(place)
                 .headers(headers.clone())
                 .body(body.clone())
                 .send()

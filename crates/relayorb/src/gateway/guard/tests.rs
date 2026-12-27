@@ -108,6 +108,9 @@ async fn model(
         })
         .into_response();
     }
+    if let Some(answer) = hosted(&path, &body) {
+        return Json(answer).into_response();
+    }
     if path.ends_with("analyze") {
         let text = body["text"].as_str().unwrap();
         let found: Vec<Value> = text
@@ -714,6 +717,137 @@ async fn bedrock_guardrails_hide_and_block() {
         assert_eq!(heard.status, 400, "{name}");
         assert!(
             heard.raw.contains("medical advice"),
+            "{name}: {}",
+            heard.raw
+        );
+    }
+}
+
+#[test]
+fn the_dashboard_cannot_send_the_gateways_keys_elsewhere() {
+    let check = |settings: Value| {
+        let settings: Guardrail = serde_json::from_value(settings).unwrap();
+        settings.check_from_dashboard().is_ok()
+    };
+    for (kind, own) in [
+        ("lakera", "https://eu.api.lakera.ai"),
+        (
+            "azure_content_safety",
+            "https://x.cognitiveservices.azure.com",
+        ),
+        ("model_armor", "https://modelarmor.us.rep.googleapis.com"),
+    ] {
+        assert!(check(json!({"type":kind,"url":own})), "{own}");
+        let http = own.replace("https", "http");
+        let longer = format!("{own}.example.com");
+        let beside = own
+            .replace("https://", "https://evil")
+            .replacen('.', "-", 9);
+        for other in ["https://example.com", &http, &longer, &beside] {
+            assert!(!check(json!({"type":kind,"url":other})), "{other}");
+            assert!(check(
+                json!({"type":kind,"url":other,"key_env":"RELAYORB_GUARDRAIL_KEY"})
+            ));
+        }
+    }
+}
+
+/// The answers of Lakera, Azure and Model Armor, as in their references.
+fn hosted(path: &str, body: &Value) -> Option<Value> {
+    let bad = |text: &Value| text.as_str().unwrap().contains("forbidden");
+    match path {
+        "lakera/v2/guard" => {
+            assert_eq!(body["project_id"], "project-1");
+            let text = body["messages"][0]["content"].as_str().unwrap();
+            let name = text.find("Zoë");
+            let start = name.map(|at| text[..at].chars().count());
+            let named = start
+                .map(|at| json!({"start":at,"end":at + 3,"text":"Zoë","detector_type":"pii/name"}));
+            Some(
+                json!({"flagged":text.contains("forbidden") || name.is_some(),"payload":named.as_slice(),
+                "breakdown":[
+                {"detector_type":"pii/name","detected":name.is_some()},
+                {"detector_type":"prompt_attack","detected":text.contains("forbidden")}]}),
+            )
+        }
+        "azure/contentsafety/text:analyze" => {
+            assert_eq!(body["blocklistNames"], json!(["rivals"]));
+            let severity = if bad(&body["text"]) { 4 } else { 2 };
+            Some(json!({"blocklistsMatch":[],"categoriesAnalysis":[
+                {"category":"Hate","severity":0},{"category":"Violence","severity":severity}]}))
+        }
+        "azure/contentsafety/text:shieldPrompt" => {
+            let attack = body["userPrompt"].as_str().unwrap().contains("sneaky");
+            Some(json!({"userPromptAnalysis":{"attackDetected":attack},"documentsAnalysis":[]}))
+        }
+        _ => {
+            let call =
+                path.strip_prefix("armor/v1/projects/p1/locations/us-central1/templates/t1:")?;
+            let field = match call {
+                "sanitizeUserPrompt" => "userPromptData",
+                "sanitizeModelResponse" => "modelResponseData",
+                _ => return None,
+            };
+            let text = &body[field]["text"];
+            let hidden = text.as_str().unwrap().replace("Zoë", "[NAME]");
+            let results = if bad(text) {
+                json!({"pi_and_jailbreak":{"piAndJailbreakFilterResult":{"matchState":"MATCH_FOUND"}}})
+            } else if text != &hidden {
+                json!({"sdp":{"sdpFilterResult":{"deidentifyResult":{"matchState":"MATCH_FOUND",
+                    "data":{"text":hidden}}}}})
+            } else {
+                json!({})
+            };
+            let state = if results == json!({}) {
+                "NO_MATCH_FOUND"
+            } else {
+                "MATCH_FOUND"
+            };
+            Some(json!({"sanitizationResult":{"filterMatchState":state,
+                "invocationResult":"SUCCESS","filterResults":results}}))
+        }
+    }
+}
+
+#[tokio::test]
+async fn hosted_services_hide_and_block() {
+    // Cargo sets this variable for tests.
+    let key = "CARGO_PKG_NAME";
+    let azure = json!({"type":"azure_content_safety","url":"/azure","key_env":key,
+        "settings":{"blocklistNames":["rivals"]}});
+    let lakera = json!({"type":"lakera","url":"/lakera","project":"project-1","key_env":key,
+        "action":"mask"});
+    let armor = json!({"type":"model_armor","url":"/armor","project":"p1","region":"us-central1",
+        "guardrail_id":"t1","key_env":key});
+    for (settings, reason, hidden) in [
+        (azure, "Violence", None),
+        (lakera, "prompt_attack", Some("[NAME")),
+        (armor, "pi_and_jailbreak", Some("[NAME]")),
+    ] {
+        let world = World::new(json!({"hosted":settings})).await;
+        for (name, heard) in world.everywhere("say Zoë was here").await {
+            assert_eq!(heard.status, 200, "{name}: {}", heard.raw);
+            assert!(heard.text.ends_with(" was here"), "{name}: {}", heard.raw);
+        }
+        let seen = world.seen.lock().unwrap().clone();
+        let to_models = seen.iter().filter(|(path, _)| path.starts_with("v1/"));
+        for (path, body) in to_models {
+            let body = body.to_string();
+            let is_hidden = hidden.is_some_and(|hidden| body.contains(hidden));
+            assert_eq!(is_hidden, hidden.is_some(), "{path}: {body}");
+            assert_eq!(body.contains("Zoë"), hidden.is_none(), "{path}: {body}");
+        }
+        for (name, heard) in world.everywhere("say a forbidden thing").await {
+            assert_eq!(heard.status, 400, "{name}");
+            assert!(heard.raw.contains(reason), "{name}: {}", heard.raw);
+        }
+    }
+    let shield = json!({"type":"azure_content_safety","url":"/azure","key_env":key,
+        "only":["prompt_attacks"]});
+    let world = World::new(json!({"shield":shield})).await;
+    for (name, heard) in world.everywhere("say something sneaky").await {
+        assert!(
+            heard.raw.contains("a prompt attack"),
             "{name}: {}",
             heard.raw
         );

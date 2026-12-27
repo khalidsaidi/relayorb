@@ -5,6 +5,7 @@
 ### Added
 
 - User sync with SCIM 2.0. Okta, Microsoft Entra, authentik and other directories add people, turn them off and remove them, and their groups become teams and roles.
+- Guardrails from Lakera Guard, Azure AI Content Safety and Google Model Armor, in beta. An import takes them as well.
 - Names of users can have an apostrophe, as in some email addresses.
 
 ## v1.3.0
