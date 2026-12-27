@@ -160,6 +160,18 @@ fn main() {
         }
         report(info);
     }));
+    // Windows gives the first thread 1 MB of stack, which the commands can outgrow.
+    let main = std::thread::Builder::new()
+        .name("main".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(start)
+        .expect("a thread");
+    if main.join().is_err() {
+        std::process::exit(101);
+    }
+}
+
+fn start() {
     let cli = Cli::parse();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

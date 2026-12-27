@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.2.2
+
+### Fixed
+
+- `--parallel` on a key, team, user or the whole gateway counts messages to agents. Before, only a limit on the agent did.
+- An import takes files that have only agents, and brings the limits that a key, team or user has on single agents.
+
+### Added
+
+- The log has messages to agents that a key may not use, as `agent_denied`.
+- `relayorb gateway chain --limit` lists up to 200 chains.
+
 ## v1.2.1
 
 ### Fixed

@@ -27,7 +27,7 @@ Every key, user and team, and the gateway as a whole, can have:
 | `--budget-usd` | Dollars in total |
 | `--rpm` | Requests in any 60 seconds |
 | `--tpm` | Tokens in any 60 seconds, counted as requests finish |
-| `--parallel` | Requests at the same time |
+| `--parallel` | Requests at the same time. A message to an agent is one until its task ends, and what the agent asks for on the way doesn't wait for it |
 | `--model-limit a2a/NAME:rpm=10` | One [agent](/docs/agents). What it does for its caller counts toward the caller's budgets too |
 | `--tool-rpm` | Calls of [MCP tools](/docs/tools#access) in any 60 seconds |
 

@@ -148,6 +148,9 @@ enum Action {
     Chain {
         /// The chain, or the ID of any request in it [default: list the latest chains]
         id: Option<String>,
+        /// How many of the latest chains to list, up to 200
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=200))]
+        limit: u32,
         #[arg(long)]
         json: bool,
     },
@@ -510,6 +513,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "chain_limit" => "RelayOrb rejected the request because its chain of calls was as deep or had as many calls as it may. This stops loops. `relayorb gateway chain REQUEST_ID` shows the chain.",
         "invalid_json" => "RelayOrb rejected the request because its body was not valid JSON.",
         "missing_model" => "RelayOrb rejected the request because it lacked a model or route.",
+        "agent_denied" => "RelayOrb rejected the message because the key can't use this agent.",
         "route_denied" => "RelayOrb rejected the request because this app cannot use the requested model or route.",
         "unsupported_request" => "RelayOrb rejected the request because a parameter was invalid or unsupported for this route. The client response contains the details.",
         "unpriced_request" => "RelayOrb could not estimate a reliable reservation and rejected the request.",
@@ -824,8 +828,8 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             config,
             json,
         } => manage::agents(action, &config, &db, json).await?,
-        Action::Chain { id, json } => {
-            a2a::admin::show_chains(&Ledger::open(&db)?, id.as_deref(), json)?;
+        Action::Chain { id, limit, json } => {
+            a2a::admin::show_chains(&Ledger::open(&db)?, id.as_deref(), limit, json)?;
         }
         Action::Check {
             routes,

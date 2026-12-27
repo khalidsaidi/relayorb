@@ -566,6 +566,7 @@ const OUTCOMES = {
   blocked: ["Refused, customer blocked", "bad", "An admin blocked the customer that this request is for. Nothing was sent."],
   over_budget: ["Refused, over budget", "bad", "The most it could cost didn't fit the budget. Nothing was sent."],
   rate_limited: ["Refused, too fast", "bad", "A speed limit was reached. Nothing was sent."],
+  agent_denied: ["Refused, agent not allowed", "bad", "The key can't use this agent. Nothing was sent."],
   route_denied: ["Refused, model not allowed", "bad", "The key can't use this model. Nothing was sent."],
   unpriced_request: ["Refused, no price", "bad", "The cost couldn't be bounded, so nothing was sent."],
   unsupported_request: ["Refused, not supported", "bad", "The model can't do what the request asked for. The answer to the client says what."],

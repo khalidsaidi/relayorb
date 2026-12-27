@@ -132,6 +132,7 @@ pub async fn complete(
     let found = find(&state.config().agents, &name);
     let found = found.filter(|(name, agent)| agent.is_open_to(name, &caller.agents));
     let Some((name, agent)) = found else {
+        super::serve::denied(&state, &caller, &name);
         let name: String = name.chars().take(64).collect();
         let message = format!("This key can't use an agent named {name}.");
         return error(Api::Chat, StatusCode::NOT_FOUND, "unknown_agent", &message);

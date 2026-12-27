@@ -684,6 +684,51 @@ async fn many_chains_at_once_stay_within_one_budget() {
 }
 
 #[tokio::test]
+async fn a_limit_on_requests_at_once_counts_messages() {
+    let agents = json!({"alpha":{"models":["main"],"agents":["beta"]},"beta":{"models":["main"]}});
+    let setup = start(agents, json!({})).await;
+    for (name, team) in [("one", false), ("two", true)] {
+        let limit = json!({"parallel_requests":2});
+        let mut key = json!({"allowed_agents":["*"],"budget_micros":1_000_000});
+        if team {
+            let team = json!({"limits":limit,"allowed_agents":["*"]});
+            setup.gateway.ok("PUT", "teams/few", team).await;
+            key["team"] = json!("few");
+        } else {
+            key["parallel_requests"] = json!(2);
+        }
+        let key = setup.key(name, key).await;
+        let all = join_all((0..6).map(|_| setup.say(&key, "alpha", "slow"))).await;
+        let done = all.iter().filter(|text| *text == "Finally").count();
+        assert_eq!(done, 2, "{all:?}");
+        let refused = all.iter().filter(|text| text.contains("parallel requests"));
+        assert_eq!(refused.count(), 4, "{all:?}");
+        // What the messages lead to doesn't wait for them to end.
+        let work = (0..2).map(|_| setup.say(&key, "alpha", "call beta model 1"));
+        for text in join_all(work).await {
+            assert!(text.contains("200"), "{text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_agent_is_in_the_log() {
+    let setup = start(json!({"alpha":{},"beta":{}}), json!({})).await;
+    let key = setup.key("few", json!({"allowed_agents":["beta"]})).await;
+    let count = || {
+        let outcomes = setup.gateway.outcomes();
+        outcomes.iter().filter(|it| *it == "agent_denied").count()
+    };
+    let answer = setup.rpc(&key, "alpha", "SendMessage", request("hi")).await;
+    assert!(answer["error"].is_object(), "{answer}");
+    setup
+        .rpc(&key, "nobody", "SendMessage", request("hi"))
+        .await;
+    setup.rpc(&key, "beta", "SendMessage", request("hi")).await;
+    assert_eq!(count(), 1);
+}
+
+#[tokio::test]
 async fn a_message_has_a_limit_with_all_it_leads_to() {
     let agents = json!({"alpha":{"models":["main"],"call_price_micros":100,"max_calls":2000}});
     let setup = start(agents, json!({})).await;
