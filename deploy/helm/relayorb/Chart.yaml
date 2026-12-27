@@ -2,7 +2,7 @@ apiVersion: v2
 name: relayorb
 description: LLM gateway with budgets that hold
 type: application
-version: 1.2.0
-appVersion: "1.2.0"
+version: 1.2.1
+appVersion: "1.2.1"
 home: https://relayorb.com
 sources: ["https://github.com/khalidsaidi/relayorb"]

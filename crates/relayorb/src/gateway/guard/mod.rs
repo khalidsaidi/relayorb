@@ -1294,36 +1294,50 @@ impl Guard {
     /// Checks a message to an agent before it's sent. `request` has the message and what goes with
     /// it.
     pub async fn agent_message(&self, request: &mut Value) -> Result<(), Stop> {
+        walk::without_marks(request);
+        if let Some(whole) = walk::joined(request) {
+            *request = whole;
+        }
         let parts = request["message"]["parts"].as_array();
+        // Pieces of a file that isn't text are marked by an object.
         let is_unreadable =
-            |part: &Value| part["raw"].is_string() && walk::text_of_file(part).is_none();
+            |part: &Value| !part["raw"].is_null() && walk::text_of_file(part).is_none();
         if parts.into_iter().flatten().any(is_unreadable) && self.reads_texts() {
             self.unread("files that aren't plain text")?;
         }
-        self.walk(request, walk::agent_message, true).await
+        self.walk(request, walk::agent_message, true).await?;
+        walk::unjoined(request);
+        Ok(())
     }
 
     /// Checks what an agent says, and puts back what was hidden from it.
     pub async fn agent_answer(&self, event: &mut Value) -> Result<(), Stop> {
-        // An agent that streams makes a part of each piece, and a piece can end within a word.
-        let mut whole = walk::joined(event);
-        if is_unfinished(event) {
-            // What the agent wrote last may be the beginning of something to hide.
-            let event = whole.get_or_insert_with(|| event.clone());
-            for (_, text) in walk::ends(event) {
-                text.truncate(self.settled(text));
-            }
-            // Half a file is no use to anyone, so it waits as a whole.
-            walk::open_files(event, |text| self.settled(text) == text.len());
+        walk::without_marks(event);
+        if self.follows_answers() && walk::has_broken_files(event) {
+            self.unread("a file that isn't in base64")?;
         }
-        let Some(mut whole) = whole else {
-            return self.walk(event, walk::agent_answer, false).await;
-        };
-        let before = walk::joined(event);
-        self.walk(&mut whole, walk::agent_answer, false).await?;
-        if before.as_ref().unwrap_or(event) != &whole {
+        if !is_unfinished(event) {
+            return self.agent_event(event).await;
+        }
+        if let Some(whole) = walk::joined(event) {
             *event = whole;
         }
+        // What the agent wrote last may be the beginning of something to hide.
+        for (_, text) in walk::ends(event) {
+            text.truncate(self.settled(text));
+        }
+        // Half a file is no use to anyone, so it waits as a whole.
+        walk::open_files(event, |text| self.settled(text) == text.len());
+        self.agent_event(event).await
+    }
+
+    /// Checks what an agent says, also over the ends of parts.
+    pub async fn agent_event(&self, event: &mut Value) -> Result<(), Stop> {
+        if let Some(whole) = walk::joined(event) {
+            *event = whole;
+        }
+        self.walk(event, walk::agent_answer, false).await?;
+        walk::unjoined(event);
         Ok(())
     }
 

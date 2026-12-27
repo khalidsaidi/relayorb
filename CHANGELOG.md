@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.2.1
+
+### Fixed
+
+- Guardrails find personal data and secrets that an agent, or a message to one, splits over several parts.
+- A text file without a name is checked too if another file follows it.
+- PDFs and other files that arrive in pieces reach the client byte for byte.
+- Each text in a stream keeps the metadata, name and type of its own part.
+- Fields of a part that the protocol doesn't know are checked too, and so is data next to a text.
+- An agent that is just starting can be used at once. Before, "connection refused" could be repeated for five seconds.
+- Files in base64 with line breaks are checked. An answer with a file that isn't in base64 is refused.
+- Separate files in a stream no longer become one, and there's no empty text before them.
+
 ## v1.2.0
 
 ### Added

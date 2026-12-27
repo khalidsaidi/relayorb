@@ -210,7 +210,7 @@ For agents on Google Cloud or AWS, the gateway can sign in with its own account.
 
 [Guardrails](/docs/guardrails) check messages, answers, tasks and text files, also while an agent streams and when a task is read later. While an agent is still writing, the end of its text waits if it could be the beginning of something to hide. Those that check every request check agents too. `"guardrails": ["privacy"]` on an agent adds optional ones.
 
-Personal data in answers is only hidden if the guardrail's `check` has `answers`. A text file that arrives in pieces is checked and sent as a whole. Files that aren't text in UTF-8, such as PDFs, can't be read: a message with one is refused while a guardrail that blocks or hides is on, unless that guardrail has `"if_unreadable": "allow"`. In answers they pass.
+Personal data in answers is only hidden if the guardrail's `check` has `answers`. Parts of a message or an artifact that follow each other are checked together, so a value that is split over them is found. A text file that arrives in pieces is held until it's complete. Each status message is checked by itself, and so is what an agent adds to an artifact after its `lastChunk`. The pieces of a value or a file have to follow each other, with nothing else between them. This finds what agents let through by mistake. It can't stop an agent that hides a value on purpose, such as by spelling it out. Files that aren't text in UTF-8, such as PDFs, can't be read: a message with one is refused while a guardrail that blocks or hides is on, unless that guardrail has `"if_unreadable": "allow"`. In answers they pass, but a file that isn't in valid base64 is refused.
 
 ## All settings {#settings}
 
