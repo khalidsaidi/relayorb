@@ -105,6 +105,8 @@ export default function PrivacyPage() {
           You can revoke by clearing site data/local storage for this domain.
           Consent is stored locally using key
           <code className="ml-1 underline underline-offset-4">relayorb_analytics_consent</code>.
+          If you choose light or dark, that choice is stored the same way, using key
+          <code className="ml-1 underline underline-offset-4">theme</code>, and stays in your browser.
         </p>
         <p>
           Product security posture documentation is available in
