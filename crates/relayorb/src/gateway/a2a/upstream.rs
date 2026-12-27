@@ -13,7 +13,7 @@ use futures_util::{stream::BoxStream, StreamExt};
 use serde_json::{json, Value};
 
 use super::{
-    settings::{Agent, Cloud},
+    settings::{is_plain, Agent, Cloud},
     wire::{self, Answer, Method, Problem, Version},
 };
 use crate::{
@@ -630,9 +630,13 @@ pub fn forwarded(name: &str, agent: &Agent, sent: &HeaderMap) -> HeaderMap {
     let mut found = HeaderMap::new();
     for header in &agent.forward_headers {
         let theirs = format!("x-a2a-{name}-{header}").to_ascii_lowercase();
-        if let (Some(value), Ok(header)) =
-            (sent.get(&theirs), HeaderName::from_bytes(header.as_bytes()))
-        {
+        let plain = is_plain(header)
+            .then(|| sent.get(header.as_str()))
+            .flatten();
+        if let (Some(value), Ok(header)) = (
+            sent.get(&theirs).or(plain),
+            HeaderName::from_bytes(header.as_bytes()),
+        ) {
             let mut value = value.clone();
             value.set_sensitive(true);
             found.insert(header, value);

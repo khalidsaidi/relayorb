@@ -4347,6 +4347,8 @@ agents:
             .find(|(name, _)| *name != "inside")
             .unwrap();
         assert_eq!(agent.call_price_micros, Some(20_000));
+        assert!(agent.aliases.contains(&"Billing Agent".to_owned()));
+        assert_eq!(inside.aliases, ["id-1"]);
         assert_eq!(agent.max_cost_micros, Some(1_500_000));
         assert_eq!(agent.max_calls, Some(9));
         assert!(!converted.config.to_string().contains("agent-secret"));

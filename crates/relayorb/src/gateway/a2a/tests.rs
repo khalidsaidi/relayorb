@@ -697,6 +697,32 @@ async fn agents_can_be_added_blocked_and_removed_while_it_runs() {
 }
 
 #[tokio::test]
+async fn clients_can_keep_old_names_and_send_headers() {
+    let agents = json!({"alpha":{"aliases":["Old Name","0b1c"],
+        "forward_headers":["x-lang","authorization"]},"beta":{}});
+    let setup = start(agents, json!({})).await;
+    let key = json!({"allowed_agents":["beta"]});
+    let other = setup.key("other", key).await;
+    for name in ["alpha", "Old%20Name", "0b1c"] {
+        let headers = [("x-lang", "fr"), ("x-other", "no")];
+        let (_, answer) = send(&setup.gateway.url, "app-key", name, "hi", &headers).await;
+        assert_eq!(words_of(&answer), "Hello from alpha");
+        let (status, answer) = send(&setup.gateway.url, &other, name, "hi", &[]).await;
+        assert_eq!(answer["id"], 7, "{status} {answer}");
+        assert!(answer["error"].is_object(), "{answer}");
+    }
+    let own = [("x-a2a-alpha-authorization", "Bearer theirs")];
+    send(&setup.gateway.url, "app-key", "alpha", "hi", &own).await;
+    let world = setup.world.lock().unwrap();
+    for (.., headers) in &world.seen[..3] {
+        assert_eq!(headers["x-lang"], "fr");
+        // The client's key for the gateway stays here.
+        assert!(headers.get("authorization").is_none() && headers.get("x-other").is_none());
+    }
+    assert_eq!(world.seen[3].2["authorization"], "Bearer theirs");
+}
+
+#[tokio::test]
 async fn chat_clients_can_talk_to_agents() {
     let setup = start(json!({"alpha":{"call_price_micros":30}}), json!({})).await;
     let answer = setup.gateway.chat("a2a/alpha").await;

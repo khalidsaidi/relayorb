@@ -1009,6 +1009,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
         "Agent",
         &[&[
             ("url", "string", "Where the agent is. Required"),
+            ("aliases", "[string]", "Other names under which clients find it"),
             ("card_url", "string", "Where its card is, if not at the usual place"),
             ("card", "any", "Replaces fields of its card, or stands for one that it doesn't have"),
             ("protocol", "string", "1.0 or 0.3, for an agent whose card doesn't say it"),

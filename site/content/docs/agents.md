@@ -153,7 +153,7 @@ For agents on Google Cloud or AWS, the gateway can sign in with its own account.
 }
 ```
 
-`forward_headers` names headers that clients may set themselves. They send them as `x-a2a-research-HEADER`.
+`forward_headers` names headers that clients may set themselves. They send them as they are, or as `x-a2a-research-HEADER`. `Authorization` and others that can have a key for RelayOrb only work the second way.
 
 ## Guardrails {#guardrails}
 
@@ -164,6 +164,7 @@ For agents on Google Cloud or AWS, the gateway can sign in with its own account.
 | Field | Meaning |
 |---|---|
 | `url` | Where the agent is |
+| `aliases` | Other names under which clients find it |
 | `card_url` | Where its card is, if not at the usual place |
 | `card` | Fields that replace those of its card, or a card for an agent without one |
 | `protocol` | `1.0` or `0.3`, for an agent whose card doesn't say it |

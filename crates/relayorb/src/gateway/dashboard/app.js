@@ -1439,7 +1439,8 @@ async function agentForm(agent) {
       field("Tokens an answer is charged for, at most", "tokens_out", { type: "number", min: 1, value: prices.max_output_tokens ?? 8192 }),
       field("Silence before it's given up, seconds", "timeout", { type: "number", min: 1, max: 3600, placeholder: "600", value: now.timeout_seconds ?? "" }),
       field("Address of its card", "card_url", { type: "url", placeholder: "At the usual place", value: now.card_url || "" }),
-      field("Headers that clients can set", "forward_headers", { value: (now.forward_headers || []).join(", "), autocomplete: "off", placeholder: "None" }, `They send them as x-a2a-${agent?.name || "NAME"}-HEADER`))),
+      field("Headers that clients can set", "forward_headers", { value: (now.forward_headers || []).join(", "), autocomplete: "off", placeholder: "None" }, `They can also send them as x-a2a-${agent?.name || "NAME"}-HEADER`),
+      field("Other names", "aliases", { value: (now.aliases || []).join(", "), autocomplete: "off", placeholder: "None" }, "Clients find it under these too"))),
   ], agent ? "Save changes" : "Add agent", async (fields) => {
     const name = agent?.name || fields.name.value.trim();
     const price_in = micros(fields.price_in) || 0, price_out = micros(fields.price_out) || 0;
@@ -1448,7 +1449,7 @@ async function agentForm(agent) {
       call_price_micros: micros(fields.price), max_cost_micros: micros(fields.most), max_calls: whole(fields.most_calls),
       limits: { ...limits, daily_budget_micros: micros(fields.daily), monthly_budget_micros: micros(fields.monthly), requests_per_minute: whole(fields.rpm), parallel_requests: whole(fields.parallel) },
       token_prices: price_in || price_out ? { input_micros_per_million: price_in, output_micros_per_million: price_out, max_output_tokens: whole(fields.tokens_out) } : null,
-      timeout_seconds: whole(fields.timeout), card_url: fields.card_url.value.trim() || null, forward_headers: words(fields.forward_headers),
+      timeout_seconds: whole(fields.timeout), card_url: fields.card_url.value.trim() || null, forward_headers: words(fields.forward_headers), aliases: commas(fields.aliases),
       user_token: fields.sign_in.value === "token" ? { header: fields.token_header.value.trim(), prefix: fields.token_prefix.value, help: fields.token_help.value.trim() || null } : null,
       oauth: ["user", "gateway"].includes(fields.sign_in.value) ? { ...oauth, sign_in: fields.sign_in.value, client_id: fields.client_id.value.trim() || null,
         client_secret_env: fields.client_secret_env.value.trim() || null, scopes: words(fields.scopes) } : null };

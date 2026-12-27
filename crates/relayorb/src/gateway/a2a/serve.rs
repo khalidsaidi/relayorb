@@ -21,7 +21,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::{
     calls::{Flow, Visit},
     card, push,
-    settings::Agent,
+    settings::{find, Agent},
     store,
     wire::{self, Answer, Method, Problem, Version},
 };
@@ -161,6 +161,10 @@ fn refused(problem: &Problem, is_rest: bool) -> Response {
         true => problem.rest(),
         false => json!({"jsonrpc":"2.0","id":null,"error":problem.rpc()}),
     };
+    refusal(problem, body)
+}
+
+fn refusal(problem: &Problem, body: Value) -> Response {
     let mut response = (problem.status(), Json(body)).into_response();
     if problem.status() == StatusCode::UNAUTHORIZED {
         let how = HeaderValue::from_static("Bearer");
@@ -179,16 +183,15 @@ fn unknown(name: &str) -> Problem {
 }
 
 /// The agent, if this caller may use it.
-fn granted(state: &Gateway, caller: &Caller, name: &str) -> Result<Agent, Problem> {
-    let agent = state.config().agents.get(name).cloned();
-    agent
-        .filter(|agent| agent.is_open_to(name, &caller.agents))
+fn granted(state: &Gateway, caller: &Caller, name: &str) -> Result<(String, Agent), Problem> {
+    find(&state.config().agents, name)
+        .filter(|(name, agent)| agent.is_open_to(name, &caller.agents))
         .ok_or_else(|| unknown(name))
 }
 
 async fn visit(state: Arc<Gateway>, headers: HeaderMap, name: String) -> Result<Visit, Problem> {
     let caller = caller(&state, &headers).await?;
-    let agent = granted(&state, &caller, &name)?;
+    let (name, agent) = granted(&state, &caller, &name)?;
     Ok(Visit::new(state, caller, headers, name, agent))
 }
 
@@ -577,8 +580,8 @@ async fn root(
 }
 
 async fn show(state: Arc<Gateway>, headers: HeaderMap, name: String) -> Response {
-    let open = state.config().agents.get(&name).cloned();
-    if let Some(agent) = open.filter(|agent| agent.public_card && !agent.blocked) {
+    let open = find(&state.config().agents, &name);
+    if let Some((name, agent)) = open.filter(|(_, it)| it.public_card && !it.blocked) {
         // Nobody's own sign-in can be used for this.
         let nobody = Caller::default();
         let visit = Visit::new(state, nobody, headers, name, agent);
@@ -590,12 +593,24 @@ async fn show(state: Arc<Gateway>, headers: HeaderMap, name: String) -> Response
     }
 }
 
+/// The ID of a request, which its answer repeats.
+fn id_of(request: &Value) -> Value {
+    match &request["id"] {
+        id @ (Value::String(_) | Value::Number(_)) => id.clone(),
+        _ => Value::Null,
+    }
+}
+
 async fn rpc(state: Arc<Gateway>, headers: HeaderMap, name: String, body: &[u8]) -> Response {
     let said = headers.get("a2a-version").map(HeaderValue::to_str);
     let said = said.map(|said| said.unwrap_or("?").to_owned());
     let visit = match visit(state, headers, name).await {
         Ok(visit) => visit,
-        Err(problem) => return refused(&problem, false),
+        Err(problem) => {
+            let asked = serde_json::from_slice::<Value>(body).unwrap_or_default();
+            let body = json!({"jsonrpc":"2.0","id":id_of(&asked),"error":problem.rpc()});
+            return refusal(&problem, body);
+        }
     };
     let fail = |id: Value, code: i64, message: &str| {
         let way = Way::Rpc(id, Version::New);
@@ -604,10 +619,7 @@ async fn rpc(state: Arc<Gateway>, headers: HeaderMap, name: String, body: &[u8])
     let Ok(mut request) = serde_json::from_slice::<Value>(body) else {
         return fail(Value::Null, wire::PARSE_ERROR, "The request isn't JSON.");
     };
-    let id = match &request["id"] {
-        id @ (Value::String(_) | Value::Number(_)) => id.clone(),
-        _ => Value::Null,
-    };
+    let id = id_of(&request);
     if !request.is_object() || request["jsonrpc"] != "2.0" {
         let message = "Send one JSON-RPC 2.0 request.";
         return fail(id, wire::INVALID_REQUEST, message);

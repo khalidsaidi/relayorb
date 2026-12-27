@@ -7,7 +7,10 @@ use sha2::{Digest, Sha256};
 
 use super::{number, section, simple_name, text, tools::is_on, tools::list, tools::price, whole};
 use super::{unused, Converter, Fields, Notes};
-use crate::gateway::{a2a::Agent, mcp::settings::SignIn};
+use crate::gateway::{
+    a2a::{settings::is_plain, Agent},
+    mcp::settings::SignIn,
+};
 
 /// What an answer is charged for at most. LiteLLM has no such limit, and a budget needs one.
 const LONGEST_ANSWER: u32 = 8_192;
@@ -119,13 +122,13 @@ impl Converter<'_> {
             self.notes.add(
                 "agents with other names",
                 place,
-                format!("a name can't have such characters here, so clients use /a2a/{name}"),
+                format!("is {name} here. Clients can go on with the old name"),
             );
         }
         let hash = hex::encode(Sha256::digest(&given));
         let id = text(&mut fields, "agent_id").unwrap_or(hash);
         let is_public = public.contains(&id) || public.contains(&given);
-        for known in [id, given.clone()] {
+        for known in [id.clone(), given.clone()] {
             self.known.agents.names.insert(known, name.clone());
         }
         for group in list(&mut fields, "agent_access_groups")
@@ -140,6 +143,11 @@ impl Converter<'_> {
         let mut params = section(&mut fields, "litellm_params");
         let provider = text(&mut params, "custom_llm_provider");
         let mut agent = Map::new();
+        let others: Vec<&String> = [&given, &id]
+            .into_iter()
+            .filter(|other| **other != name)
+            .collect();
+        agent.insert("aliases".into(), json!(others));
         let url = text(&mut card, "url").or_else(|| text(&mut params, "api_base"));
         let url = url.and_then(|url| self.resolve(url)).unwrap_or_default();
         agent.insert("url".into(), json!(url));
@@ -206,11 +214,21 @@ impl Converter<'_> {
         }
         let passed = list(&mut fields, "extra_headers");
         if !passed.is_empty() {
-            self.notes.add(
-                "agents.extra_headers",
-                place,
-                format!("clients send them as x-a2a-{name}-<header> here"),
-            );
+            let keys: Vec<&String> = passed.iter().filter(|name| !is_plain(name)).collect();
+            if !keys.is_empty() {
+                self.notes.add(
+                    "agents.extra_headers",
+                    place,
+                    format!(
+                        "clients send {} as x-a2a-{name}-<header> here, because the header itself \
+                         can have their key",
+                        keys.iter()
+                            .map(|key| key.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                );
+            }
             agent.insert("forward_headers".into(), json!(passed));
         }
 

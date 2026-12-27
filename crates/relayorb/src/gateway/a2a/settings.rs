@@ -65,6 +65,9 @@ impl Handling {
 pub struct Agent {
     /// Where the agent is. Its card says the rest.
     pub url: String,
+    /// Other names under which clients find it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     /// Where the card is, if not at the usual place under `url`. Messages then go to `url` itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card_url: Option<String>,
@@ -77,7 +80,8 @@ pub struct Agent {
     /// Sent with every request. `${NAME}` stands for a variable.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
-    /// Headers that clients may set for this agent, by sending `x-a2a-<agent>-<header>`.
+    /// Headers that clients may set for this agent, by sending `x-a2a-<agent>-<header>`, or the
+    /// header itself if it isn't one that can have a key for the gateway.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub forward_headers: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -185,6 +189,33 @@ const RESERVED: [&str; 10] = [
     "last-event-id",
 ];
 
+/// Headers in which a client may have sent its key for the gateway.
+const KEYS: [&str; 7] = [
+    "authorization",
+    "proxy-authorization",
+    "api-key",
+    "x-api-key",
+    "x-goog-api-key",
+    "x-litellm-api-key",
+    "cookie",
+];
+
+/// Whether a client's header may go on to an agent under its own name.
+pub fn is_plain(header: &str) -> bool {
+    let header = header.to_ascii_lowercase();
+    !KEYS.contains(&header.as_str()) && !header.starts_with("x-relayorb-")
+}
+
+/// The agent with this name or alias, and its name.
+pub fn find(agents: &BTreeMap<String, Agent>, name: &str) -> Option<(String, Agent)> {
+    if let Some(agent) = agents.get(name) {
+        return Some((name.to_owned(), agent.clone()));
+    }
+    let mut all = agents.iter();
+    let known = all.find(|(_, agent)| agent.aliases.iter().any(|alias| alias == name))?;
+    Some((known.0.clone(), known.1.clone()))
+}
+
 impl Agent {
     /// Whether it gets a pass, with which it works on its caller's budget.
     pub fn has_pass(&self) -> bool {
@@ -258,6 +289,12 @@ impl Agent {
         }
         if let Some(card) = &self.card {
             ensure!(card.is_object(), "its card must be a JSON object");
+        }
+        for alias in &self.aliases {
+            ensure!(
+                (1..=200).contains(&alias.len()) && !alias.contains(['/', '*']),
+                "an alias has 1 to 200 characters, without / and *"
+            );
         }
         for name in self.headers.keys().chain(&self.forward_headers) {
             let name = name.to_ascii_lowercase();

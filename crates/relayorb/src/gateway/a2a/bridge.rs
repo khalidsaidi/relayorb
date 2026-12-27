@@ -14,6 +14,7 @@ use tokio_stream::{wrappers::ReceiverStream, StreamExt};
 
 use super::{
     calls::{Flow, Visit},
+    settings::find,
     upstream::DEFAULT_SILENCE,
     wire::{self, Problem, Tally},
 };
@@ -130,8 +131,9 @@ pub async fn complete(
         Ok(None) => return unauthorized(Api::Chat),
         Err(_) => return internal(Api::Chat),
     };
-    let agent = state.config().agents.get(&name).cloned();
-    let Some(agent) = agent.filter(|agent| agent.is_open_to(&name, &caller.agents)) else {
+    let found = find(&state.config().agents, &name);
+    let found = found.filter(|(name, agent)| agent.is_open_to(name, &caller.agents));
+    let Some((name, agent)) = found else {
         let name: String = name.chars().take(64).collect();
         let message = format!("This key can't use an agent named {name}.");
         return error(Api::Chat, StatusCode::NOT_FOUND, "unknown_agent", &message);
