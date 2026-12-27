@@ -348,7 +348,7 @@
  {
   "name": "inference_net",
   "title": "Inference.net",
-  "key": "INFERENCE_API_KEY",
+  "key": "INFERENCE_NET_API_KEY",
   "docs": "https://docs.inference.net",
   "base_url": "https://api.inference.net/v1",
   "responses": false,

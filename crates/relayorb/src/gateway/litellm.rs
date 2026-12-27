@@ -630,6 +630,11 @@ impl<'a> Converter<'a> {
             ),
             None => compatible.map(|(_, base, _)| (*base).to_owned()),
         };
+        // Other gateways add this part themselves.
+        let base = base.map(|base| match provider {
+            "elevenlabs" | "recraft" if base.matches('/').count() == 2 => format!("{base}/v1"),
+            _ => base,
+        });
         if matches!(provider, "bedrock" | "vertex") {
             for field in [
                 "aws_access_key_id",

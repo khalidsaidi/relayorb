@@ -95,8 +95,10 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
     if let Some(format) = route.format() {
         // It's written again when it is sent. Here it shows what the provider can't do.
         specialists::request(format, api, route, &body, files)?;
+        let media = route.prices.media.as_deref();
+        let by_size = media.is_some_and(|media| !media.micros_per_image.contains_key("any"));
         let has_no_size = matches!(&body["size"], Value::Null) || body["size"] == "auto";
-        if format == Format::Fal && route.listing.is_some() && has_no_size {
+        if format == Format::Fal && route.listing.is_some() && by_size && has_no_size {
             body["size"] = json!(USUAL_SIZE);
         }
     }

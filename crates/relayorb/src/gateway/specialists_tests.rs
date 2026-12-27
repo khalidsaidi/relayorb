@@ -414,7 +414,6 @@ async fn images_come_from_fal_and_recraft() {
     let asked = json!({"model":"recraftv4_1","prompt":"A dot","size":"1024x1024"});
     assert_eq!(read(&gateway.sent().2), asked);
     for more in [
-        json!({"model":"recraft","style":"vector_illustration"}),
         json!({"model":"fal","size":"9999x9999"}),
         json!({"model":"fal","enable_prompt_expansion":true}),
         json!({"model":"fal","quality":"high"}),
@@ -460,6 +459,22 @@ fn listed_models_have_prices_for_what_they_do() {
         &flux
     )
     .is_err());
+    // The names of vector styles don't always say so.
+    for (style, fits) in [
+        ("Vector art", false),
+        ("Linocut", false),
+        ("Photorealism", true),
+    ] {
+        let body = json!({"prompt":"A dot","style":style});
+        let raster = route("recraft", "recraftv3");
+        assert_eq!(
+            prepare(Api::Images, body.clone(), &[], &raster).is_ok(),
+            fits,
+            "{style}"
+        );
+        let vector = route("recraft", "recraftv3_vector");
+        assert!(prepare(Api::Images, body, &[], &vector).is_ok());
+    }
     let (price, _) = cost(
         &route("recraft", "recraftv4_1"),
         Api::Images,

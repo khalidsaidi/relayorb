@@ -1229,6 +1229,9 @@ def size(text, unit=1024):
 
 def add(models, name, context, output, rates, long=None, above=None):
     """Leaves out models without a price. The list can't show that one is free."""
+    # Several models work on one request, and each of them reads and writes.
+    if "multi-agent" in name:
+        return
     if context and rates.get("input") and rates.get("output"):
         table = prices({rate: value or None for rate, value in rates.items()}, long, above)
         models[name] = model(context, output or context, table)
@@ -1307,13 +1310,17 @@ def per_token_list(provider, least, output):
         need(table.pop("currency_unit", "USD") == "USD", f"{provider} has another currency")
         reads = table.get("input_cache_read", table.get("input_cache_reads"))
         writes = table.get("input_cache_write", table.get("input_cache_writes"))
+        known = {"prompt", "completion", "input", "output", "request", "image", "input_cache_read", "input_cache_reads", "input_cache_write", "input_cache_writes"}
         kinds = item.get("output_modalities") or item.get("architecture", {}).get("output_modalities") or ["text"]
-        if not table or Decimal(table.get("request", 0)) or Decimal(table.get("image", 0)) > Decimal(table["prompt"]):
+        if not table or not known >= table.keys() or Decimal(table.get("request", 0)) or Decimal(table.get("image", 0)) > Decimal(table["prompt"]):
             continue
         context = item.get("context_length") or (item.get("context_window") or {}).get("context_length")
         if kinds == ["embeddings"]:
             embedding(models, item["id"], context, per_token(table["prompt"]))
         elif kinds == ["text"]:
+            # Their makers charge more for longer prompts, and these lists don't say what happens then.
+            if re.search(r"gpt-5\.[4-9]|gpt-6|gemini-.*pro|grok-4", item["id"]):
+                context = min(context or 0, 200_000)
             most = item.get(output) or (item.get("context_window") or {}).get(output)
             add(models, item["id"], context, most, {
                 "input": per_token(table["prompt"]), "output": per_token(table["completion"]),
@@ -1344,7 +1351,8 @@ def aihubmix():
         table = dict(item.get("pricing") or {})
         tiers = table.pop("tiers", [])
         # `auto` and its kind go to a model of AIHubMix's choice. The list has room for one higher tier.
-        if not known >= table.keys() or item["model_id"].startswith("auto") or len(tiers) > 1:
+        # Those that search by themselves charge for it.
+        if not known >= table.keys() or item["model_id"].startswith("auto") or item["model_id"].endswith("-search") or len(tiers) > 1:
             continue
         name, kinds = item["model_id"], item["types"]
         rates = {rate: exact(value) for rate, value in table.items()}
@@ -1392,7 +1400,7 @@ def nanogpt():
         table = item["pricing"]
         need((table["currency"], table["unit"]) == ("USD", "per_million_tokens"), "NanoGPT has another unit")
         # The list has room for one higher tier. A route of NanoGPT's choice has no fixed price.
-        if not known >= table.keys() or item["id"].startswith("auto-model"):
+        if not known >= table.keys() or item["id"].startswith(("auto-model", "perplexity/", "hyperresearch/")):
             continue
         rates = {rate: exact(table.get(name), 1000) for rate, name in names.items()}
         rates |= {"input": exact(table["prompt"]), "output": exact(table["completion"])}

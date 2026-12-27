@@ -328,12 +328,13 @@ fn only_words(asked: &mut Asked, files: &[Upload]) -> Result<Upload> {
         asked.take("prompt").is_none(),
         "{title} takes no prompt for a transcription"
     );
-    // The answer has what this asks for, and comes at once when it's done.
-    for name in [
-        "timestamp_granularities",
-        "timestamp_granularities[]",
-        "stream",
-    ] {
+    let streams = asked.take("stream");
+    ensure!(
+        streams.is_none_or(|value| value == false || value == "false"),
+        "{title} can't stream a transcription here. Leave out stream"
+    );
+    // The answer has what this asks for.
+    for name in ["timestamp_granularities", "timestamp_granularities[]"] {
         asked.take(name);
     }
     files.first().cloned().context("send one audio file")
@@ -345,6 +346,11 @@ fn deepgram_transcription(mut asked: Asked, files: &[Upload]) -> Result<Sent> {
     let file = only_words(&mut asked, files)?;
     // It has no such setting, and no other changes the words less.
     asked.take("temperature");
+    let apart = asked.take("multichannel");
+    ensure!(
+        apart.is_none_or(|value| value == false || value == "false"),
+        "multichannel costs more for each channel, and the answer has room for one"
+    );
     let model = &asked.route.model;
     let several = model.strip_suffix(MULTILINGUAL);
     let mut query = vec![
@@ -487,10 +493,21 @@ fn recraft_image(mut asked: Asked) -> Result<Sent> {
         }
     }
     if let Some(style) = asked.text("style")? {
-        let is_vector = |name: &str| name.contains("vector") || name.contains("icon");
+        // Vector styles cost more, and their names don't always say what they are.
+        let plain = [
+            "photorealism",
+            "illustration",
+            "realistic_image",
+            "digital_illustration",
+        ];
+        let name = style.to_ascii_lowercase();
         ensure!(
-            !is_vector(&style) || is_vector(&asked.route.model),
-            "that style costs more. Use a model whose name ends in _vector"
+            asked.route.model.ends_with("_vector")
+                || asked.route.prices.is_some()
+                || plain.contains(&name.as_str())
+                || name == "recraft v3 raw",
+            "the style {style} can cost more. Use a model whose name ends in _vector, or set the \
+             route's own prices"
         );
         body["style"] = json!(style);
     }

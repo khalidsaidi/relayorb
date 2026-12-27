@@ -33,7 +33,7 @@ pub const SETTINGS: [&str; 14] = [
 
 /// Fields that decide what a request costs, by the names that providers and servers give them.
 /// They never pass unread.
-const COSTLY: [&str; 36] = [
+const COSTLY: [&str; 38] = [
     "audio",
     "background",
     "best_of",
@@ -41,6 +41,7 @@ const COSTLY: [&str; 36] = [
     "enable_search",
     "extra_body",
     "fallbacks",
+    "image_size",
     "inference_geo",
     "max_completion_tokens",
     "max_length",
@@ -54,6 +55,7 @@ const COSTLY: [&str; 36] = [
     "model",
     "models",
     "n",
+    "num_images",
     "num_predict",
     "num_return_sequences",
     "options",

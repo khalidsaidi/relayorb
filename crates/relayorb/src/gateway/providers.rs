@@ -229,7 +229,7 @@ pub static NAMED: &[Named] = &[
         name: "inference_net",
         title: "Inference.net",
         base_url: "https://api.inference.net/v1",
-        key: Some("INFERENCE_API_KEY"),
+        key: Some("INFERENCE_NET_API_KEY"),
         embeddings: true,
         docs: "https://docs.inference.net",
         ..HOSTED

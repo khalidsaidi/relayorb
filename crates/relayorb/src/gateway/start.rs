@@ -288,8 +288,11 @@ async fn works(client: &reqwest::Client, found: &Found) -> Option<bool> {
 async fn answered(request: reqwest::RequestBuilder) -> Option<bool> {
     let response = request.send().await.ok()?;
     match response.status().as_u16() {
-        // With 403 the key may only lack the right to list models.
-        401 => Some(false),
+        // With 403 the key may only lack the right to list models. ElevenLabs says that in words.
+        401 => {
+            let why = response.text().await.unwrap_or_default();
+            (!why.contains("missing_permissions")).then_some(false)
+        }
         200 => Some(true),
         _ => None,
     }

@@ -55,7 +55,20 @@ async fn model_info(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Re
                     (Api::Transcriptions, "audio_transcription"),
                     (Api::Rerank, "rerank"),
                 ];
-                let mode = mode.iter().find(|(api, _)| priced.supports(*api));
+                // A provider with a format of its own offers several of these, one with each model.
+                let suits = |api: Api| {
+                    let media = priced.prices.media.as_deref();
+                    let hears = media.is_some_and(|media| media.audio_micros_per_hour.is_some());
+                    priced.format().is_none()
+                        || match api {
+                            Api::Speech => !hears,
+                            Api::Embeddings => !priced.model.contains("rerank"),
+                            _ => true,
+                        }
+                };
+                let mode = mode
+                    .iter()
+                    .find(|(api, _)| priced.supports(*api) && suits(*api));
                 info["mode"] = json!(mode.map(|(_, name)| name));
                 let tokens = |count: u32| (count > 0).then_some(count);
                 info["max_input_tokens"] = json!(tokens(priced.context_tokens));
