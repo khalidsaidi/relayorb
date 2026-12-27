@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use super::{number, section, simple_name, text, tools::is_on, tools::list, tools::price, whole};
 use super::{unused, Converter, Fields, Notes};
@@ -14,6 +15,8 @@ use crate::gateway::{
 
 /// What an answer is charged for at most. LiteLLM has no such limit, and a budget needs one.
 const LONGEST_ANSWER: u32 = 8_192;
+/// The namespace in which LangGraph makes the ID of an assistant from the name of its graph.
+const LANGGRAPH: Uuid = Uuid::from_u128(0x6ba7_b821_9dad_11d1_80b4_00c0_4fd4_30c8);
 
 /// What the database has about agents besides the rows of keys, teams and users.
 #[derive(Default)]
@@ -151,8 +154,29 @@ impl Converter<'_> {
         let url = text(&mut card, "url").or_else(|| text(&mut params, "api_base"));
         let url = url.and_then(|url| self.resolve(url)).unwrap_or_default();
         agent.insert("url".into(), json!(url));
+        let model = params.get("model").and_then(Value::as_str);
+        let graph = model.and_then(|model| Some(model.strip_prefix("langgraph/")?.to_owned()));
+        let is_graph = provider.as_deref() == Some("langgraph");
         match provider.as_deref() {
             None | Some("" | "a2a" | "a2a_agent" | "pydantic_ai_agents") => {}
+            Some("langgraph") => {
+                // LangGraph's server speaks A2A too, at another address.
+                let graph = text(&mut params, "assistant_id").or(graph);
+                let graph = graph.unwrap_or_else(|| "agent".to_owned());
+                let id = Uuid::parse_str(&graph)
+                    .unwrap_or_else(|_| Uuid::new_v5(&LANGGRAPH, graph.as_bytes()));
+                let base = text(&mut params, "api_base").and_then(|base| self.resolve(base));
+                let base = base.unwrap_or(url);
+                let base = base.trim_end_matches('/');
+                agent.insert("url".into(), json!(format!("{base}/a2a/{id}")));
+                let at = format!("{base}/.well-known/agent-card.json?assistant_id={id}");
+                agent.insert("card_url".into(), json!(at));
+                self.notes.add(
+                    "agents on LangGraph",
+                    place,
+                    "are reached over A2A, which LangGraph's server has since version 0.4.21",
+                );
+            }
             Some(other) => {
                 self.notes.add(
                     "agents that don't speak A2A",
@@ -204,7 +228,10 @@ impl Converter<'_> {
             let has = headers
                 .keys()
                 .any(|name| name.eq_ignore_ascii_case("authorization"));
-            if !has {
+            if is_graph {
+                let value = self.filled(&key, &format!("{usual}_KEY"));
+                headers.insert("X-Api-Key".into(), json!(value));
+            } else if !has {
                 let value = format!("Bearer {}", self.filled(&key, &format!("{usual}_KEY")));
                 headers.insert("Authorization".into(), json!(value));
             }

@@ -4324,7 +4324,9 @@ agents:
                     "agent_card_params":{"url":"https://new.example.com"},
                     "static_headers":{"x-team":"red"},"extra_headers":["x-lang"]},
                 {"agent_name":"graph","agent_id":"id-2","agent_card_params":{"url":"https://g.example.com"},
-                    "litellm_params":{"custom_llm_provider":"langgraph"}}])),
+                    "litellm_params":{"custom_llm_provider":"azure_ai"}},
+                {"agent_name":"flow","agent_card_params":{"url":"http://127.0.0.1:2024"},
+                    "litellm_params":{"custom_llm_provider":"langgraph","model":"langgraph/agent"}}])),
             groups: rows(json!([{"access_group_id":"g","access_group_name":"finance",
                 "access_agent_ids":["id-1","id-2"]}])),
         };
@@ -4335,7 +4337,11 @@ agents:
         let config: Config = serde_json::from_value(converted.config.clone()).unwrap();
         config.validate().unwrap();
         let names: Vec<_> = config.agents.keys().map(String::as_str).collect();
-        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names.len(), 3, "{names:?}");
+        // The ID that LangGraph's server gives to a graph named agent.
+        let id = "fe096781-5601-53d2-b2f6-0d3403f7e9ca";
+        let flow = &config.agents["flow"];
+        assert_eq!(flow.url, format!("http://127.0.0.1:2024/a2a/{id}"));
         let inside = &config.agents["inside"];
         assert_eq!(inside.url, "https://new.example.com");
         assert!(inside.blocked && inside.public_card);
@@ -4344,7 +4350,7 @@ agents:
         let (billing, agent) = config
             .agents
             .iter()
-            .find(|(name, _)| *name != "inside")
+            .find(|(name, _)| name.starts_with("Billing"))
             .unwrap();
         assert_eq!(agent.call_price_micros, Some(20_000));
         assert!(agent.aliases.contains(&"Billing Agent".to_owned()));

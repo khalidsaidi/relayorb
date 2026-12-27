@@ -98,7 +98,7 @@ The database is `gateway.db` in the same folder. If you imported keys and teams,
 | Langfuse, OpenTelemetry, Prometheus, S3, Datadog (beta), Slack (beta), a Langfuse project per team | [Logging](/docs/logging) |
 | `key_management_system` for AWS, Google, Azure and Vault | [Secrets](/docs/deploy#secrets) |
 | `mcp_servers`, also with `spec_path` or `is_byok`, and `mcp_semantic_tool_filter` | [MCP gateway](/docs/tools). Tools of a REST API keep the names in its file, with capital letters |
-| Agents that speak A2A, from the config and the database, with prices, limits, headers and who may use them | [Agents](/docs/agents). Agents that need a translation, such as LangGraph's own API, are listed as not converted |
+| Agents that speak A2A, from the config and the database, with prices, limits, headers and who may use them | [Agents](/docs/agents). LangGraph's are reached over A2A, which its server speaks too. Agents that speak only an API of their own are listed as not converted |
 | `guardrails` for content filters, secrets, Presidio, moderation, Bedrock, tool permissions, prompt injection and the generic API | [Guardrails](/docs/guardrails). Others are listed as not converted, and nothing does their work until you choose something else |
 | `prompts` in the config or in `.prompt` files | [Prompts](/docs/prompts) |
 | `background_health_checks` | [Health checks](/docs/scale#health) |

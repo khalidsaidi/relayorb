@@ -118,6 +118,54 @@ agent research  completed  $0.001  (with all below it $0.0212)
 
 The answer to a message has its ID in `x-relayorb-request-id`. A chain is one trace, and agents get it in `traceparent`, so their own spans join it in [OpenTelemetry](/docs/logging#opentelemetry). If the client sends a `traceparent`, its trace goes on.
 
+## With an agent framework {#frameworks}
+
+Every framework that serves A2A works. The only thing to add is the pass. In [LangGraph](https://docs.langchain.com/langsmith/server-a2a), let the header in with `langgraph.json`, and read it in a node:
+
+```json
+"http": { "configurable_headers": { "includes": ["x-relayorb-pass"] } }
+```
+
+```python
+async def talk(state: MessagesState, config: RunnableConfig):
+    model = ChatOpenAI(model="fast", base_url="http://127.0.0.1:8787/v1",
+                       api_key=config["configurable"]["x-relayorb-pass"])
+    return {"messages": [await model.ainvoke(state["messages"])]}
+```
+
+The agent's `url` is then `https://HOST/a2a/ASSISTANT_ID`, and its `card_url` is `https://HOST/.well-known/agent-card.json?assistant_id=ASSISTANT_ID`.
+
+In Google's ADK, keep the pass of the request that is being answered, and give it to the model and the tools:
+
+```python
+PASS = contextvars.ContextVar("pass", default="")
+
+class KeepPass:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            PASS.set(dict(scope["headers"]).get(b"x-relayorb-pass", b"").decode())
+        await self.app(scope, receive, send)
+
+def use_pass(callback_context, llm_request):
+    llm_request.config.http_options = types.HttpOptions(headers={"x-goog-api-key": PASS.get()})
+
+agent = LlmAgent(
+    name="research",
+    model=Gemini(model="fast", base_url="http://127.0.0.1:8787"),
+    before_model_callback=use_pass,
+    tools=[McpToolset(
+        connection_params=StreamableHTTPConnectionParams(url="http://127.0.0.1:8787/mcp"),
+        header_provider=lambda _: {"Authorization": f"Bearer {PASS.get()}"},
+    )],
+)
+app = KeepPass(to_a2a(agent, port=9000))
+```
+
+`fast` can be any model in RelayOrb, also one from OpenAI or Anthropic.
+
 ## Prices and limits {#prices}
 
 `call_price_micros` is the price of a message in millionths of a dollar. Agents don't report tokens. With `token_prices`, RelayOrb counts four characters as one token:

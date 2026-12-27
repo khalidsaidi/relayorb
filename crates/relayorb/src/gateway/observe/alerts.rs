@@ -24,7 +24,7 @@ use crate::{
         config::{digest, Config, Limits},
         db::args,
         http::{database, Gateway},
-        ledger::{month_start, scopes, totals_with, week_start, Ledger, Scope},
+        ledger::{month_start, scopes, totals_with, week_start, Ledger, Scope, AGENT_PREFIX},
         live::Live,
         people::{self, Customer, Tag, Team, User, Whole},
         prices::today,
@@ -260,6 +260,10 @@ pub fn budgets(
     };
     for (name, app) in &config.apps {
         limited.extend(models(Scope::Key(name.clone()), app.per_model.clone()));
+    }
+    for (name, agent) in &config.agents {
+        let agents = Scope::Model(Box::new(Scope::Everything), format!("{AGENT_PREFIX}{name}"));
+        limited.push((agents, agent.limits.clone()));
     }
     for key in active {
         let limits = key.settings.limits();
