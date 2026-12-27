@@ -16,6 +16,8 @@ use super::{
     extras,
     guard::settings::Guardrail,
     health,
+    a2a::settings as a2a_settings,
+    ledger::AGENT_PREFIX,
     mcp::settings as mcp_settings,
     media::{MediaPrices, MediaUnits},
     observe::settings::Logging,
@@ -85,6 +87,8 @@ pub enum Api {
     PassThrough,
     /// A call of an MCP server's tool.
     Tool,
+    /// A message to an agent.
+    Agent,
 }
 
 impl Api {
@@ -100,7 +104,8 @@ impl Api {
             | Self::Gemini
             | Self::Search
             | Self::PassThrough
-            | Self::Tool => false,
+            | Self::Tool
+            | Self::Agent => false,
             Self::Realtime
             | Self::Images
             | Self::ImageEdits
@@ -128,6 +133,7 @@ impl Api {
             Self::ImageEdits => "image_edits",
             Self::Speech => "speech",
             Self::Tool => "tool",
+            Self::Agent => "agent",
             Self::PassThrough => "pass_through",
             Self::Realtime => "realtime",
             Self::Transcriptions => "transcriptions",
@@ -200,6 +206,12 @@ pub struct Config {
     /// How the gateway handles the tools of all servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<mcp_settings::Handling>,
+    /// Agents that clients and other agents reach through `/a2a`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<String, a2a_settings::Agent>,
+    /// How the gateway handles all agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a2a: Option<a2a_settings::Handling>,
     /// Prompts that requests name with `prompt_id`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prompts: BTreeMap<String, Prompt>,
@@ -264,6 +276,14 @@ pub struct App {
     /// its team and user may use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_mcp: Option<Vec<String>>,
+    /// Agents it may use, such as `research` or `sales-*`. Without a list, what its team and user
+    /// may use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_agents: Option<Vec<String>>,
+    /// Refuses the key without the pass of an agent's call, so that an agent that has it can't
+    /// spend outside its caller's budget.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_pass: bool,
     /// Guardrails that check its requests, besides those that check everyone's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guardrails: Vec<String>,
@@ -766,7 +786,7 @@ impl RouteSettings {
             },
             Api::Realtime => matches!(self.provider, Provider::Openai | Provider::Azure),
             // These are at other servers.
-            Api::Tool | Api::PassThrough => false,
+            Api::Tool | Api::Agent | Api::PassThrough => false,
         }
     }
 
@@ -820,6 +840,7 @@ impl RouteSettings {
             | Api::Gemini
             | Api::Messages
             | Api::Tool
+            | Api::Agent
             | Api::PassThrough => "/chat/completions",
         };
         let region = self.region.as_deref().unwrap_or("global");
@@ -1167,6 +1188,27 @@ impl Limits {
 
     pub fn any(&self) -> bool {
         *self != Self::default()
+    }
+
+    /// The lower of each limit.
+    pub fn tighter(&self, other: &Self) -> Self {
+        fn low<T: Ord>(one: Option<T>, other: Option<T>) -> Option<T> {
+            match (one, other) {
+                (Some(one), Some(other)) => Some(one.min(other)),
+                (one, other) => one.or(other),
+            }
+        }
+        Self {
+            budget_micros: low(self.budget_micros, other.budget_micros),
+            daily_budget_micros: low(self.daily_budget_micros, other.daily_budget_micros),
+            weekly_budget_micros: low(self.weekly_budget_micros, other.weekly_budget_micros),
+            monthly_budget_micros: low(self.monthly_budget_micros, other.monthly_budget_micros),
+            requests_per_minute: low(self.requests_per_minute, other.requests_per_minute),
+            tokens_per_minute: low(self.tokens_per_minute, other.tokens_per_minute),
+            parallel_requests: low(self.parallel_requests, other.parallel_requests),
+            tool_calls_per_minute: low(self.tool_calls_per_minute, other.tool_calls_per_minute),
+            temporary_budget: None,
+        }
     }
 
     /// What a budget is raised by at this moment.
@@ -1952,6 +1994,7 @@ impl Config {
         ensure!(
             !self.routes.is_empty()
                 || !self.mcp_servers.is_empty()
+                || !self.agents.is_empty()
                 || !self.pass_through.is_empty()
                 || self.admin_key_env.is_some()
                 || self.sso.is_some(),
@@ -1959,6 +2002,9 @@ impl Config {
         );
         if let Some(mcp) = &self.mcp {
             mcp.validate()?;
+        }
+        if let Some(a2a) = &self.a2a {
+            a2a.validate()?;
         }
         if let Some(sso) = &self.sso {
             sso.validate()?;
@@ -2014,6 +2060,10 @@ impl Config {
         }
         for (name, server) in &self.mcp_servers {
             server.validate(name)?;
+        }
+        for (name, agent) in &self.agents {
+            agent.validate(name)?;
+            self.check_agent(name, agent)?;
         }
         for (name, guardrail) in &self.guardrails {
             guardrail.validate(name)?;
@@ -2244,6 +2294,8 @@ impl Config {
             .with_context(|| format!("app {name}"))?;
         self.check_tools(app.allowed_mcp.as_deref(), None)
             .with_context(|| format!("app {name}"))?;
+        self.check_agents(app.allowed_agents.as_deref(), None)
+            .with_context(|| format!("app {name}"))?;
         self.check_guardrails(&app.guardrails, &[])
             .with_context(|| format!("app {name}"))?;
         // A key made at runtime may lean on the budget of its team or user instead.
@@ -2285,7 +2337,10 @@ impl Config {
         for (name, limits) in limits {
             ensure!(
                 before.contains_key(name)
-                    || self.unknown_route(std::slice::from_ref(name)).is_none(),
+                    || self.unknown_route(std::slice::from_ref(name)).is_none()
+                    || name
+                        .strip_prefix(AGENT_PREFIX)
+                        .is_some_and(|agent| self.agents.contains_key(agent)),
                 "no route, pool or model group is named {name}"
             );
             limits.check(&format!("{name}'s"))?;
@@ -2305,6 +2360,31 @@ impl Config {
             before.unwrap_or_default(),
             &servers,
         )
+    }
+
+    /// Checks a list of agents. What was there before may have left the config.
+    pub fn check_agents(&self, list: Option<&[String]>, before: Option<&[String]>) -> Result<()> {
+        let mut new = list
+            .unwrap_or_default()
+            .iter()
+            .filter(|name| !before.unwrap_or_default().contains(name));
+        match new.find(|name| !name.contains('*') && !self.agents.contains_key(*name)) {
+            Some(name) => bail!("no agent is named {name}"),
+            None => Ok(()),
+        }
+    }
+
+    /// Checks what an agent's settings say about the rest of the config.
+    pub fn check_agent(&self, name: &str, agent: &a2a_settings::Agent) -> Result<()> {
+        let check = || {
+            if let Some(route) = self.unknown_route(&agent.models) {
+                bail!("no route or pool is named {route}");
+            }
+            self.check_tools(Some(&agent.mcp), None)?;
+            self.check_agents(Some(&agent.agents), None)?;
+            self.check_guardrails(&agent.guardrails, &[])
+        };
+        check().with_context(|| format!("agent {name}"))
     }
 
     /// Checks the names of guardrails. What was there before may have left the config.

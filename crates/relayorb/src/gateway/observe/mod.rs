@@ -33,9 +33,10 @@ use axum::http::{HeaderMap, StatusCode};
 use serde_json::{json, Value};
 
 use super::{
+    a2a::chain,
     config::{self, Api, Config, RouteSettings, Usage},
     http::{database, Gateway},
-    ledger::{Caller, Scope, PASS_THROUGH, TOOLS},
+    ledger::{Caller, Scope, AGENTS, AGENT_PREFIX, PASS_THROUGH, TOOLS},
 };
 use added::{Added, Destination};
 use content::{Content, Transcript};
@@ -103,6 +104,16 @@ impl RouteInfo {
         }
     }
 
+    /// An agent.
+    fn agent(name: &str) -> Self {
+        Self {
+            alias: format!("{AGENT_PREFIX}{name}"),
+            provider: AGENTS,
+            model: name.to_owned(),
+            server: None,
+        }
+    }
+
     /// A tool of an MCP server.
     fn tool(server: &str, tool: &str) -> Self {
         Self {
@@ -123,7 +134,7 @@ pub struct TraceParent {
 }
 
 impl TraceParent {
-    fn read(headers: &HeaderMap) -> Option<Self> {
+    pub fn read(headers: &HeaderMap) -> Option<Self> {
         let text = headers.get("traceparent")?.to_str().ok()?;
         let mut parts = text.split('-');
         let (version, trace, span, flags) =
@@ -175,7 +186,11 @@ impl Attempt {
             _ if self.outcome.starts_with("completed")
                 || matches!(
                     self.outcome,
-                    "cached" | "over_reservation" | "input_required"
+                    "cached"
+                        | "over_reservation"
+                        | "input_required"
+                        | "auth_required"
+                        | "task_open"
                 ) =>
             {
                 None
@@ -192,7 +207,13 @@ impl Attempt {
             // A tool that says no, or that nobody has signed in to, does its job.
             && !matches!(
                 self.outcome,
-                "batch_cancelled" | "tool_error" | "tool_refused" | "sign_in_required"
+                "batch_cancelled"
+                    | "tool_error"
+                    | "tool_refused"
+                    | "sign_in_required"
+                    | "agent_refused"
+                    | "task_canceled"
+                    | "task_rejected"
             )
             && !matches!(self.status, Some(400 | 409 | 413 | 415 | 422))
     }
@@ -226,6 +247,8 @@ pub struct Event {
     pub duration: Duration,
     pub attempts: Vec<Attempt>,
     pub parent: Option<TraceParent>,
+    /// The chain of calls that it belongs to.
+    pub chain: Option<String>,
     pub content: Option<Content>,
     /// What guardrails found and did.
     pub guardrails: Option<Value>,
@@ -329,6 +352,9 @@ impl Event {
         if let Some(customer) = &self.customer {
             event["customer"] = json!(customer);
         }
+        if let Some(chain) = &self.chain {
+            event["chain"] = json!(chain);
+        }
         if !self.tags.is_empty() {
             event["tags"] = json!(self.tags);
         }
@@ -387,6 +413,7 @@ impl Event {
                 client_left: false,
             }],
             parent: None,
+            chain: None,
             content: content.then(|| Content {
                 input: text("user", "Is RelayOrb connected?"),
                 output: text("assistant", "Yes, this is a test event."),
@@ -414,7 +441,7 @@ fn now_nanos() -> u64 {
 }
 
 /// Nanoseconds since 1970 as `2026-12-25T18:00:00.123Z`.
-fn timestamp(nanos: u64) -> String {
+pub fn timestamp(nanos: u64) -> String {
     let millis = i64::try_from(nanos / 1_000_000).unwrap_or(0);
     let seconds = crate::show::format_utc(millis).replace(' ', "T");
     format!("{seconds}.{:03}Z", millis % 1_000)
@@ -656,6 +683,7 @@ impl Observer {
             .health
             .retain(|route, _| match route.provider {
                 TOOLS => config.mcp_servers.contains_key(&route.alias),
+                AGENTS => config.agents.contains_key(&route.model),
                 PASS_THROUGH => config.pass_through.contains_key(&route.alias),
                 _ => routes.get(&route.alias) == Some(route),
             });
@@ -929,12 +957,13 @@ struct Open {
     api: Api,
     began: Instant,
     started: u64,
-    parent: Option<TraceParent>,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
+    parent: Option<TraceParent>,
+    chain: Option<String>,
     who: Option<Spender>,
     customer: Option<String>,
     tags: Vec<String>,
@@ -969,8 +998,8 @@ impl Watch {
                 api,
                 began: Instant::now(),
                 started: now_nanos(),
-                parent: TraceParent::read(headers),
                 state: Mutex::new(State {
+                    parent: TraceParent::read(headers),
                     content: (observer.keeps_content.load(Ordering::Relaxed) && wanted)
                         .then(Content::default),
                     ..State::default()
@@ -999,6 +1028,19 @@ impl Watch {
         self.change(|_, state| {
             state.customer.clone_from(&caller.customer);
             state.tags = caller.all_tags();
+            if let Some(link) = &caller.link {
+                state.chain = Some(link.chain.clone());
+                // An agent that takes part in tracing says itself where in the trace it is.
+                let is_told = (state.parent.as_ref()).is_some_and(|it| it.trace == link.trace);
+                let is_first = link.trace == chain::trace_of(&link.chain) && link.parent.is_none();
+                if !is_told && !(is_first && link.agents.len() == 1) {
+                    state.parent = Some(TraceParent {
+                        trace: link.trace.clone(),
+                        span: link.parent.as_deref().map(chain::span_of).unwrap_or_default(),
+                        sampled: true,
+                    });
+                }
+            }
         });
     }
 
@@ -1038,6 +1080,7 @@ impl Watch {
                     Api::Tool => route
                         .split_once('/')
                         .map(|(server, _)| Arc::new(RouteInfo::tool(server, route))),
+                    Api::Agent => Some(Arc::new(RouteInfo::agent(route))),
                     Api::PassThrough => Some(Arc::new(RouteInfo::passed(route))),
                     _ => open.observer.route(route),
                 }),
@@ -1075,6 +1118,11 @@ impl Watch {
     /// Follows a call of a tool, which is named `server/tool`.
     pub fn tool(&self, id: &str, server: &str, tool: &str, reserved: i64) -> Try {
         self.follow(id, reserved, || RouteInfo::tool(server, tool))
+    }
+
+    /// Follows a message to an agent.
+    pub fn agent(&self, id: &str, name: &str, reserved: i64) -> Try {
+        self.follow(id, reserved, || RouteInfo::agent(name))
     }
 
     /// Follows a request to a path that is passed on.
@@ -1268,7 +1316,8 @@ impl Drop for Open {
             first_token: state.first_token,
             duration,
             attempts: state.attempts,
-            parent: self.parent.take(),
+            parent: state.parent,
+            chain: state.chain,
             content: state.content,
             guardrails: state.guardrails,
         });

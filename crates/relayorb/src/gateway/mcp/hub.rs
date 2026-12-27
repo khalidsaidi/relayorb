@@ -243,7 +243,7 @@ impl Hub {
             .clone()
     }
 
-    fn account(
+    pub fn account(
         &self,
         ledger: &Ledger,
         name: &str,

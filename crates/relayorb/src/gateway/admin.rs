@@ -136,6 +136,10 @@ fn check_key(config: &Config, name: &str, before: Option<&App>, app: &App) -> Re
         app.allowed_mcp.as_deref(),
         before.and_then(|before| before.allowed_mcp.as_deref()),
     )?;
+    config.check_agents(
+        app.allowed_agents.as_deref(),
+        before.and_then(|before| before.allowed_agents.as_deref()),
+    )?;
     config.check_guardrails(
         &app.guardrails,
         before.map_or(&[][..], |before| &before.guardrails),
@@ -148,6 +152,7 @@ fn check_key(config: &Config, name: &str, before: Option<&App>, app: &App) -> Re
     rest.guardrails = Vec::new();
     rest.per_model.clear();
     rest.allowed_mcp = None;
+    rest.allowed_agents = None;
     if !rest.allowed_routes.is_empty() {
         rest.allowed_routes = vec!["*".to_owned()];
     }

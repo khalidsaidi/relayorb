@@ -25,6 +25,7 @@ mod ledger;
 mod litellm;
 mod live;
 mod manage;
+mod a2a;
 mod mcp;
 mod media;
 mod media_requests;
@@ -613,6 +614,7 @@ async fn serve(
     tokio::spawn(async move { sso::check(&signing_in).await });
     tokio::spawn(observe::run(server.clone()));
     tokio::spawn(batches::follow(server.clone()));
+    tokio::spawn(a2a::push::run(server.clone()));
     tokio::spawn(health::run(server.clone()));
     tokio::spawn(secrets::follow(server.clone()));
     axum::serve(listener, http::Gateway::shared_router(server.clone()))

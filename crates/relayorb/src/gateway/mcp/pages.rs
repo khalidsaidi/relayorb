@@ -18,11 +18,15 @@ use super::{
     vault::Vault,
 };
 use crate::gateway::{
+    a2a::Agent,
     config::{is_loopback, Config},
     http::{database, Gateway},
     sso,
 };
 
+/// The start of the name under which the ledger keeps sign-ins to an agent. No MCP server can have
+/// a name like that.
+pub const AGENT: &str = "a2a:";
 const BROWSER: &str = "relayorb_mcp";
 
 /// Where a browser reaches this gateway: what the config says, or this machine.
@@ -49,15 +53,26 @@ fn vault(state: &Gateway) -> Result<Arc<Vault>> {
     )
 }
 
+/// What people sign in to: an MCP server, or an agent, which is named `a2a:` and its name.
+fn target(config: &Config, name: &str) -> Option<Server> {
+    match name.strip_prefix(AGENT) {
+        Some(agent) => config.agents.get(agent).map(Agent::as_server),
+        None => config.mcp_servers.get(name).cloned(),
+    }
+}
+
+/// The name of a target as people know it.
+fn shown(name: &str) -> &str {
+    name.strip_prefix(AGENT).unwrap_or(name)
+}
+
 /// Makes the next sign-in to a server register the gateway there again.
 pub async fn register_again(state: &Gateway, headers: &HeaderMap, server: &str) -> Result<bool> {
     let config = state.config();
-    let settings = config
-        .mcp_servers
-        .get(server)
-        .with_context(|| format!("no MCP server is named {server}"))?;
+    let settings = target(&config, server)
+        .with_context(|| format!("nothing to sign in to is named {}", shown(server)))?;
     let address = address(&config, headers)?;
-    oauth::forget_registration(state.mcp.http(), &state.ledger, settings, &address).await
+    oauth::forget_registration(state.mcp.http(), &state.ledger, &settings, &address).await
 }
 
 /// A link with which someone can sign in to a server for `owner`.
@@ -68,13 +83,12 @@ pub async fn invite(
     owner: &str,
 ) -> Result<String> {
     let config = state.config();
-    let settings = config
-        .mcp_servers
-        .get(server)
-        .with_context(|| format!("no MCP server is named {server}"))?;
+    let settings = target(&config, server)
+        .with_context(|| format!("nothing to sign in to is named {}", shown(server)))?;
     ensure!(
         settings.has_user_sign_in(),
-        "nobody has to sign in to {server}"
+        "nobody has to sign in to {}",
+        shown(server)
     );
     let address = address(&config, headers)?;
     let invitation = Invitation {
@@ -137,8 +151,8 @@ async fn invited(
         let vault = vault(state)?;
         let invitation = Invitation::read(&state.ledger, &vault, secret).await?;
         let config = state.config();
-        let server = config.mcp_servers.get(&invitation.server).cloned();
-        let server = server.context("This MCP server isn't there any more.")?;
+        let server = target(&config, &invitation.server);
+        let server = server.context("What this link signs in to isn't there any more.")?;
         Ok((invitation, server))
     };
     let (invitation, server) = read.await.map_err(|err| problem(&err))?;
@@ -256,13 +270,14 @@ pub async fn ask(
         Err(response) => return response,
     };
     let (host, whose) = (host(&server), whose(&invitation));
-    let name = escape(&invitation.server);
+    let shown = shown(&invitation.server);
+    let name = escape(shown);
     if let Some(token) = &server.user_token {
-        return token_page(&invitation.server, token, &host, &whose, None);
+        return token_page(shown, token, &host, &whose, None);
     }
     page(
         StatusCode::OK,
-        &format!("Sign in to {}", invitation.server),
+        &format!("Sign in to {shown}"),
         &format!(
             "<p>You will sign in at <b>{}</b>. After that, {whose} can use {name} with your \
              account.</p><p>Go on only if you asked for this link yourself.</p>\
@@ -309,7 +324,7 @@ pub async fn go(
         Err(response) => return response,
     };
     if let Some(token) = &server.user_token {
-        let name = &invitation.server;
+        let name = shown(&invitation.server);
         return match take_token(&state, &invitation, &server, &form).await {
             Ok(()) => done(name),
             Err(err) => {
@@ -357,7 +372,7 @@ pub async fn callback(
     match finished.await {
         Ok(invitation) => {
             state.mcp.forget(&invitation.server, &invitation.owner);
-            done(&invitation.server)
+            done(shown(&invitation.server))
         }
         Err(err) => problem(&err),
     }

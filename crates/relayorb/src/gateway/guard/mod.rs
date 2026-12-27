@@ -1291,6 +1291,31 @@ impl Guard {
         .await
     }
 
+    /// Checks a message to an agent before it's sent. `request` has the message and what goes with
+    /// it.
+    pub async fn agent_message(&self, request: &mut Value) -> Result<(), Stop> {
+        let parts = request["message"]["parts"].as_array();
+        if (parts.into_iter().flatten()).any(|part| part["raw"].is_string()) && self.reads_texts() {
+            self.unread("files that are sent to an agent")?;
+        }
+        self.walk(request, walk::agent_message, true).await
+    }
+
+    /// Checks what an agent says, and puts back what was hidden from it.
+    pub async fn agent_answer(&self, event: &mut Value) -> Result<(), Stop> {
+        self.walk(event, walk::agent_answer, false).await
+    }
+
+    /// Remembers what was hidden under the name of a task or a context, whose answers can come
+    /// much later.
+    pub fn keep_under(&self, name: &str) {
+        self.keep_for_later(&json!({"id":name}));
+    }
+
+    pub fn recall_under(&self, name: &str) {
+        self.recall(&json!({"previous_response_id":name}));
+    }
+
     /// Checks what an MCP server's tool returned.
     pub async fn mcp_result(&self, result: &mut Value) -> Result<(), Stop> {
         let spot = Spot {

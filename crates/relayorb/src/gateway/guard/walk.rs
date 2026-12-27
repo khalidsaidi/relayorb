@@ -450,6 +450,93 @@ pub fn message(value: &mut Value, spot: Spot, visit: Visit) {
 }
 
 /// Whether this is a content block rather than the fields of a form.
+/// Visits the texts in the parts of a message to or from an agent, or of what an agent made.
+fn parts(holder: &mut Value, spot: Spot, visit: Visit) {
+    if let Some(metadata) = holder.get_mut("metadata") {
+        data(metadata, spot, visit);
+    }
+    let parts = holder.get_mut("parts").and_then(Value::as_array_mut);
+    for part in parts.into_iter().flatten() {
+        if let Some(Value::String(text)) = part.get_mut("text") {
+            visit(spot, text);
+        }
+        for name in ["data", "metadata"] {
+            if let Some(value) = part.get_mut(name) {
+                data(value, spot, visit);
+            }
+        }
+        for name in ["filename", "url"] {
+            if let Some(Value::String(text)) = part.get_mut(name) {
+                visit(spot, text);
+            }
+        }
+    }
+}
+
+/// Visits the texts of a message to an agent, and of what goes with it.
+pub fn agent_message(request: &mut Value, visit: Visit) {
+    let spot = Spot {
+        place: Place::Prompts,
+        by: By::User,
+        label: None,
+    };
+    if let Some(message) = request.get_mut("message") {
+        parts(message, spot, visit);
+    }
+    if let Some(metadata) = request.get_mut("metadata") {
+        data(metadata, spot, visit);
+    }
+}
+
+/// Visits the texts of an agent's answer or event.
+pub fn agent_answer(event: &mut Value, visit: Visit) {
+    let spot = |by| Spot {
+        place: Place::Answers,
+        by,
+        label: None,
+    };
+    let own = spot(By::Assistant);
+    if let Some(message) = event.get_mut("message") {
+        parts(message, own, visit);
+    }
+    if let Some(artifact) = event.pointer_mut("/artifactUpdate/artifact") {
+        artifact_texts(artifact, own, visit);
+    }
+    for place in ["/task", "/statusUpdate"] {
+        let Some(holder) = event.pointer_mut(place) else {
+            continue;
+        };
+        if let Some(message) = holder.pointer_mut("/status/message") {
+            parts(message, own, visit);
+        }
+        if let Some(metadata) = holder.get_mut("metadata") {
+            data(metadata, own, visit);
+        }
+        let artifacts = holder.get_mut("artifacts").and_then(Value::as_array_mut);
+        for artifact in artifacts.into_iter().flatten() {
+            artifact_texts(artifact, own, visit);
+        }
+        let history = holder.get_mut("history").and_then(Value::as_array_mut);
+        for message in history.into_iter().flatten() {
+            // It repeats what the caller said.
+            let by = match message["role"] == "ROLE_USER" {
+                true => By::Echo,
+                false => By::Assistant,
+            };
+            parts(message, spot(by), visit);
+        }
+    }
+}
+
+fn artifact_texts(artifact: &mut Value, spot: Spot, visit: Visit) {
+    for name in ["name", "description"] {
+        if let Some(Value::String(text)) = artifact.get_mut(name) {
+            visit(spot, text);
+        }
+    }
+    parts(artifact, spot, visit);
+}
+
 fn is_content(value: &Value) -> bool {
     matches!(
         value["type"].as_str(),

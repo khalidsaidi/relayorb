@@ -2956,6 +2956,7 @@ impl PeopleConverter<'_> {
                     .map(|(_, team, role)| (team.clone(), *role))
                     .collect(),
                 disabled,
+                ..User::default()
             };
             let spent = micros(number(&mut row, "spend").unwrap_or_default());
             users.insert(id, name.clone());

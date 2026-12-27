@@ -55,6 +55,8 @@ enum Field {
     /// The field `delta` itself, or one inside it.
     Delta,
     Inside(&'static str),
+    /// A part of what an agent makes.
+    Artifact,
 }
 
 impl Channel {
@@ -79,6 +81,9 @@ impl Channel {
             }
             Field::Delta => event["delta"] = json!(text),
             Field::Inside(name) => event["delta"][name] = json!(text),
+            Field::Artifact => {
+                event["artifactUpdate"]["artifact"]["parts"][0]["text"] = json!(text);
+            }
         }
         event
     }
@@ -208,6 +213,7 @@ impl Stream {
         }
         match self.api {
             Api::Messages => self.messages(event, out).await,
+            Api::Agent => self.agent(event, out).await,
             _ => self.typed(event, out).await,
         }
     }
@@ -417,6 +423,96 @@ impl Stream {
         if !kept.is_empty() || !event["usageMetadata"].is_null() {
             event["candidates"] = Value::Array(kept);
             out.push(Out::Event(event));
+        }
+        Ok(())
+    }
+
+    /// The events of an agent. The text of an artifact can arrive in pieces, and all else is whole.
+    async fn agent(&mut self, mut event: Value, out: &mut Vec<Out>) -> Result<(), Stop> {
+        let update = &mut event["artifactUpdate"];
+        if !update["artifact"].is_object() {
+            if crate::gateway::a2a::wire::state_of(&event)
+                .is_none_or(|state| crate::gateway::a2a::wire::pauses(&state))
+            {
+                self.finish(|_| true, out).await?;
+            }
+            self.guard.agent_answer(&mut event).await?;
+            out.push(Out::Event(event));
+            return Ok(());
+        }
+        let key = update["artifact"]["artifactId"].to_string();
+        let is_known = self.channels.iter().any(|(own, _)| *own == key);
+        let is_first = update["append"] != true;
+        if is_first && is_known {
+            self.finish_where(|(own, _)| *own == key, out).await?;
+        }
+        let is_last = event["artifactUpdate"]["lastChunk"] == true;
+        let parts = match event["artifactUpdate"]["artifact"]["parts"].take() {
+            Value::Array(parts) => parts,
+            _ => Vec::new(),
+        };
+        // What else it has, such as its name, comes with the first piece.
+        let mut rest = json!({"task":{"artifacts":[event["artifactUpdate"]["artifact"].take()]}});
+        self.guard.agent_answer(&mut rest).await?;
+        event["artifactUpdate"]["artifact"] = rest["task"]["artifacts"][0].take();
+        let mut template = event.clone();
+        if let Some(update) = template["artifactUpdate"].as_object_mut() {
+            update.insert("append".into(), json!(true));
+            update.shift_remove("lastChunk");
+        }
+        template["artifactUpdate"]["artifact"] =
+            json!({"artifactId":event["artifactUpdate"]["artifact"]["artifactId"]});
+        let mut passed: Vec<Value> = Vec::new();
+        for mut part in parts {
+            if let Some(text) = part["text"].as_str().map(str::to_owned) {
+                let mut template = template.clone();
+                part["text"] = json!("");
+                template["artifactUpdate"]["artifact"]["parts"] = json!([part]);
+                let ready = self
+                    .more(&key, &text, || {
+                        (Place::Answers, None, template, Field::Artifact)
+                    })
+                    .await?;
+                if !ready.is_empty() {
+                    part["text"] = json!(ready);
+                    passed.push(part);
+                }
+                continue;
+            }
+            self.finish_artifact(&key, &mut passed).await?;
+            let mut whole = json!({"message":{"parts":[part]}});
+            self.guard.agent_answer(&mut whole).await?;
+            passed.push(whole["message"]["parts"][0].take());
+        }
+        if is_last {
+            self.finish_artifact(&key, &mut passed).await?;
+        }
+        if passed.is_empty() {
+            if !is_first && !is_last {
+                return Ok(());
+            }
+            passed.push(json!({"text":""}));
+        }
+        event["artifactUpdate"]["artifact"]["parts"] = Value::Array(passed);
+        out.push(Out::Event(event));
+        Ok(())
+    }
+
+    /// Ends the text of an artifact, and adds what was still held of it to these parts.
+    async fn finish_artifact(&mut self, key: &str, parts: &mut Vec<Value>) -> Result<(), Stop> {
+        let mut held = Vec::new();
+        self.finish_where(|(own, _)| own == key, &mut held).await?;
+        for event in held {
+            if let Out::Event(mut event) = event {
+                let mut part = event["artifactUpdate"]["artifact"]["parts"][0].take();
+                match parts.last_mut() {
+                    Some(last) if last["text"].is_string() => {
+                        let own = last["text"].as_str().unwrap_or_default().to_owned();
+                        last["text"] = json!(own + part["text"].as_str().unwrap_or_default());
+                    }
+                    _ => parts.push(part.take()),
+                }
+            }
         }
         Ok(())
     }
