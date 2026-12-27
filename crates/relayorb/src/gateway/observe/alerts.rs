@@ -67,6 +67,8 @@ pub struct Alert {
     scope: Option<Scope>,
     /// The team of the key that this is about.
     team: Option<String>,
+    /// The user behind the budget.
+    owner: Option<String>,
 }
 
 impl Alert {
@@ -81,6 +83,7 @@ impl Alert {
             beyond: Vec::new(),
             scope: None,
             team: None,
+            owner: None,
         }
     }
 
@@ -91,6 +94,17 @@ impl Alert {
             "RelayOrb test alert".to_owned(),
             "Alerts from RelayOrb arrive here. Nothing is wrong.".to_owned(),
         )
+    }
+
+    /// The address of whoever has the budget, if their name is one.
+    pub fn owner(&self) -> Option<&str> {
+        let owner = self.owner.as_deref();
+        owner.filter(|name| super::mail::is_address(name))
+    }
+
+    /// Whether something doesn't work at the moment.
+    pub fn is_urgent(&self) -> bool {
+        self.kind == "provider_failing" || self.details["percent"] == 100
     }
 
     pub fn json(&self) -> Value {
@@ -104,7 +118,22 @@ impl Alert {
     }
 }
 
-type Render = dyn Fn(&Alert) -> Result<Call> + Send + Sync;
+/// An alert on its way.
+pub enum Delivery {
+    Web(Call),
+    Mail(super::mail::Letter),
+}
+
+impl Delivery {
+    pub async fn send(self, client: &reqwest::Client) -> Reply {
+        match self {
+            Self::Web(call) => deliver::send(client, call).await,
+            Self::Mail(letter) => letter.send().await,
+        }
+    }
+}
+
+type Render = dyn Fn(&Alert) -> Result<Delivery> + Send + Sync;
 
 /// Where alerts go.
 #[derive(Clone)]
@@ -134,6 +163,8 @@ pub struct Budget {
     pub scope: Scope,
     /// The team of a key.
     team: Option<String>,
+    /// The user who has it, or whose key has it.
+    owner: Option<String>,
     pub period: &'static str,
     /// The UTC day the period began. Zero for a lifetime budget.
     start: i64,
@@ -202,6 +233,7 @@ impl Budget {
         let mut alert = Alert::new(id(percent), "budget", title, text);
         alert.scope = Some(self.scope.clone());
         alert.team = self.team.clone();
+        alert.owner = self.owner.clone();
         alert.expires_ms = self.end_ms();
         alert.beyond = percents
             .iter()
@@ -256,6 +288,16 @@ pub fn budgets(
         )
         .collect();
     let active: Vec<_> = active.collect();
+    let owners: HashMap<String, String> = config
+        .apps
+        .iter()
+        .filter_map(|(name, app)| Some((name.clone(), app.user.clone()?)))
+        .chain(
+            active
+                .iter()
+                .filter_map(|key| Some((key.name.clone(), key.settings.user.clone()?))),
+        )
+        .collect();
     let models = |of: Scope, limits: BTreeMap<String, Limits>| {
         let models = limits.into_iter();
         models.map(move |(name, limits)| (Scope::Model(Box::new(of.clone()), name), limits))
@@ -339,6 +381,11 @@ pub fn budgets(
                     scope: scope.clone(),
                     team: match scope.whose() {
                         Scope::Key(key) => teams.get(key).cloned(),
+                        _ => None,
+                    },
+                    owner: match scope.whose() {
+                        Scope::Key(key) => owners.get(key).cloned(),
+                        Scope::User(user) | Scope::Member(_, user) => Some(user.clone()),
                         _ => None,
                     },
                     period,
@@ -755,7 +802,7 @@ async fn tell(
     let began = Instant::now();
     let mut attempt = 0;
     loop {
-        let (why, wait) = match deliver::send(client, (channel.render)(alert)?).await {
+        let (why, wait) = match (channel.render)(alert)?.send(client).await {
             Reply::Accepted(_) => break,
             Reply::Refused { why, status, .. } => {
                 let advice = (channel.advice)(status);
@@ -795,6 +842,7 @@ mod tests {
         Budget {
             scope: Scope::Team("ml".to_owned()),
             team: None,
+            owner: None,
             period,
             start,
             limit: 1_000_000,

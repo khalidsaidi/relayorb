@@ -986,6 +986,94 @@ async fn gateways_that_share_a_ledger_send_an_alert_once() {
     assert_eq!(destination.calls("slack").len(), 2);
 }
 
+/// A mail server that takes everything except what comes for `gone@`, and remembers each line.
+async fn post_office() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufStream};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let place = listener.local_addr().unwrap().to_string();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = lines.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut wire = BufStream::new(stream);
+                let (mut answer, mut is_text) = ("220 hello", false);
+                loop {
+                    if !answer.is_empty() {
+                        wire.write_all(format!("{answer}\r\n").as_bytes())
+                            .await
+                            .unwrap();
+                        wire.flush().await.unwrap();
+                    }
+                    let mut line = String::new();
+                    if wire.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let line = line.trim_end().to_owned();
+                    answer = match line.split([' ', ':']).next().unwrap() {
+                        _ if is_text && line != "." => "",
+                        "." => "250 queued",
+                        "EHLO" => "250-office\r\n250-8BITMIME\r\n250 AUTH LOGIN PLAIN",
+                        "AUTH" => "235 welcome",
+                        "RCPT" if line.contains("gone@") => "550 nobody here",
+                        "DATA" => "354 go on",
+                        "QUIT" => "221 bye",
+                        _ => "250 fine",
+                    };
+                    is_text = !matches!(line.as_str(), "." | "QUIT") && (is_text || line == "DATA");
+                    seen.lock().unwrap().push(line);
+                }
+            });
+        }
+    });
+    (place, lines)
+}
+
+#[tokio::test]
+async fn alerts_go_to_mail_teams_and_pagerduty() {
+    let (destination, url) = Destination::start().await;
+    let (office, letters) = post_office().await;
+    let logging = json!({
+        "email":{"server":office,"username":"ann","password_env":"HOOK_SECRET",
+            "from":"relay@example.com","to":["gone@example.com","ops@example.com"],"owners":true},
+        "microsoft_teams":{"webhook_env":format!("{url}/teams")},
+        "pagerduty":{"url":format!("{url}/pager"),"routing_key_env":"HOOK_SECRET"},
+        "alerts":{"budget_percent":[80,100]}});
+    let app = json!({"daily_budget_micros":25_000,"user":"zoe@example.com"});
+    let setup = Setup::new(logging, app).await;
+    while !setup.ask("main", false).await.contains("over_budget") {}
+    let (_, card) = destination.first("teams").await;
+    let text = &card["attachments"][0]["content"]["body"][0]["text"];
+    assert!(text.as_str().unwrap().starts_with("Key app has used"));
+    until(
+        || {
+            let calls = destination.calls("pager");
+            calls
+                .last()
+                .is_some_and(|(_, page)| page["payload"]["severity"] == "critical")
+        },
+        "page",
+    )
+    .await;
+    let (_, page) = destination.calls("pager").pop().unwrap();
+    assert_eq!(page["event_action"], "trigger");
+    assert_eq!(page["payload"]["custom_details"]["kind"], "budget");
+    until(
+        || letters.lock().unwrap().iter().any(|line| line == "."),
+        "letter",
+    )
+    .await;
+    let lines = letters.lock().unwrap().clone();
+    let has = |line: &str| lines.iter().any(|one| one == line);
+    // The team hears of it even though one address is gone, and so does whoever has the key.
+    assert!(has("RCPT TO:<ops@example.com>") && has("RCPT TO:<zoe@example.com>"));
+    assert!(has("To: zoe@example.com") && has("From: RelayOrb <relay@example.com>"));
+    assert!(lines
+        .iter()
+        .any(|line| line.starts_with("Subject: Key app has used")));
+}
+
 #[tokio::test]
 async fn an_alert_that_could_not_be_sent_waits_its_turn() {
     let (destination, url) = Destination::start().await;

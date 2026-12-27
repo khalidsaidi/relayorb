@@ -10,6 +10,7 @@ pub mod content;
 mod datadog;
 mod deliver;
 pub mod kept;
+mod mail;
 mod metrics;
 mod otlp;
 mod s3;
@@ -816,6 +817,15 @@ impl Destinations {
         }
         for settings in &whole.slack {
             alerts.push(webhook::slack(settings, env)?);
+        }
+        for settings in &whole.microsoft_teams {
+            alerts.push(webhook::microsoft_teams(settings, env)?);
+        }
+        for settings in &whole.pagerduty {
+            alerts.push(webhook::pagerduty(settings, env)?);
+        }
+        for settings in &whole.email {
+            alerts.push(mail::email(settings, env)?);
         }
         // The ledger remembers by name which destination heard which alert.
         let mut names = HashSet::new();

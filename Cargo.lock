@@ -1407,6 +1407,7 @@ dependencies = [
  "eventsource-stream",
  "futures-util",
  "hex",
+ "httpdate",
  "libc",
  "regex-automata",
  "reqwest",
