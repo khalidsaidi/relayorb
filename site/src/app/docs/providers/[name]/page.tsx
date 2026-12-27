@@ -42,10 +42,10 @@ export default async function ProviderPage({ params }: Props) {
   const isClaude = name === "anthropic" || name === "bedrock";
   return (
     <Article path={path} title={title} description={describe(provider)} trail={[{ name: "Providers", path: "/docs/providers" }, { name: title, path }]}>
-      <p className="text-sm text-slate-400">
+      <p className="text-sm text-faint">
         <Link className="underline underline-offset-4" href="/docs/providers">Providers</Link>
       </p>
-      <h1 className="mt-2 text-3xl font-semibold text-white sm:text-4xl">{title}</h1>
+      <h1 className="mt-2 text-3xl font-semibold text-ink sm:text-4xl">{title}</h1>
       <div className="prose">
         <p>{describe(provider)}</p>
 
@@ -110,7 +110,7 @@ export default async function ProviderPage({ params }: Props) {
       </div>
       {prices && (
         <>
-          <p className="mt-3 text-sm text-slate-300">
+          <p className="mt-3 text-sm text-soft">
             In US dollars per million tokens, unless it says otherwise. Checked on {day(prices.checked)} against the{" "}
             <a className="underline underline-offset-4" href={prices.source}>official source</a>. A model that isn&apos;t listed
             needs a <Link className="underline underline-offset-4" href="/docs/configuration#prices">price of your own</Link>.

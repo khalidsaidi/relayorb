@@ -31,8 +31,8 @@ export default function PrivacyPage() {
     <main className="mx-auto min-h-screen w-full max-w-3xl px-6 py-20 sm:px-8">
       <h1 className="text-4xl font-semibold">Privacy</h1>
 
-      <section className="mt-6 space-y-4 text-slate-300">
-        <h2 className="text-xl font-medium text-slate-100">RelayOrb CLI</h2>
+      <section className="mt-6 space-y-4 text-soft">
+        <h2 className="text-xl font-medium text-ink">RelayOrb CLI</h2>
         <p>
           The gateway sends admitted requests to the provider you configure. The provider processes
           those requests under your provider account. The gateway ledger on your machine stores
@@ -55,8 +55,8 @@ export default function PrivacyPage() {
         </p>
       </section>
 
-      <section className="mt-8 space-y-4 text-slate-300">
-        <h2 className="text-xl font-medium text-slate-100">Hosted MCP companion</h2>
+      <section className="mt-8 space-y-4 text-soft">
+        <h2 className="text-xl font-medium text-ink">Hosted MCP companion</h2>
         <p>
           The companion receives the app label, selected routes, request limits, token prices and budget numbers
           you submit. It uses those inputs to generate a configuration or calculate a reservation and discards
@@ -73,8 +73,8 @@ export default function PrivacyPage() {
         </p>
       </section>
 
-      <section className="mt-8 space-y-4 text-slate-300" data-analytics-section="privacy_intro">
-        <h2 className="text-xl font-medium text-slate-100">Website analytics</h2>
+      <section className="mt-8 space-y-4 text-soft" data-analytics-section="privacy_intro">
+        <h2 className="text-xl font-medium text-ink">Website analytics</h2>
         <p>
           relayorb.com uses Google Analytics 4 (GA4) to understand how the site is
           used: page views, non-identifying interaction events (for example link
@@ -122,10 +122,10 @@ export default function PrivacyPage() {
       </section>
 
       <section
-        className="mt-8 rounded-lg border border-slate-700 bg-slate-950/70 p-6 text-slate-300"
+        className="mt-8 rounded-lg border border-line bg-panel p-6 text-soft"
         data-analytics-section="privacy_events"
       >
-        <h2 className="text-xl font-medium text-slate-100">Analytics events in use</h2>
+        <h2 className="text-xl font-medium text-ink">Analytics events in use</h2>
         <ul className="mt-4 list-disc space-y-2 pl-5 text-sm">
           <li>
             <code>page_view</code> on every page load and in-site navigation.
@@ -166,7 +166,7 @@ export default function PrivacyPage() {
         </ul>
       </section>
 
-      <p className="mt-8 text-sm text-slate-400">
+      <p className="mt-8 text-sm text-faint">
         This page is for transparency and is not legal advice.
       </p>
     </main>
