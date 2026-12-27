@@ -13,7 +13,7 @@ description: >-
 # RelayOrb
 
 Use the [docs](https://relayorb.com/docs), also as [one Markdown file](https://relayorb.com/llms-full.txt),
-for RelayOrb 1.3.0. Give the user a command to run locally, or their specific config.
+for RelayOrb 1.2.2. Give the user a command to run locally, or their specific config.
 Ask for `relayorb --version` when it matters. Keep credentials in environment variables
 and use sanitized excerpts of logs, configuration, and usage output.
 
