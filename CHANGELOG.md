@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- 15 more providers by name, 49 in all: AIHubMix, Chutes, Featherless, Inference.net, Jina AI, Morph, NanoGPT, Nous Research, OVHcloud AI Endpoints, Poe, Public AI, Requesty, Synthetic, Venice and Weights & Biases Inference. Their prices are compared with their own lists every day.
+- An import takes the models of ten of them.
+
+### Fixed
+
+- Requests to providers say that they come from RelayOrb. Some providers refuse a caller without a name.
+
 ## v1.2.2
 
 ### Fixed

@@ -1,6 +1,6 @@
 # RelayOrb
 
-**One gateway for all your AI models, tools and agents.** Your apps use one address and one key. RelayOrb reaches models from 34 providers, your MCP tools and your A2A agents, and looks after provider keys, fallbacks, access, budgets, guardrails and logs. It works with Claude Code, Codex and the OpenAI and Anthropic SDKs. Free, open source, and one file to run.
+**One gateway for all your AI models, tools and agents.** Your apps use one address and one key. RelayOrb reaches models from 49 providers, your MCP tools and your A2A agents, and looks after provider keys, fallbacks, access, budgets, guardrails and logs. It works with Claude Code, Codex and the OpenAI and Anthropic SDKs. Free, open source, and one file to run.
 
 ```bash
 npx @khalidsaidi/relayorb start

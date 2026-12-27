@@ -51,6 +51,15 @@ pub const LOCAL_CONTEXT: u32 = 1_048_576;
 
 pub static NAMED: &[Named] = &[
     Named {
+        name: "aihubmix",
+        title: "AIHubMix",
+        base_url: "https://aihubmix.com/v1",
+        key: Some("AIHUBMIX_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.aihubmix.com",
+        ..HOSTED
+    },
+    Named {
         name: "baseten",
         title: "Baseten",
         base_url: "https://inference.baseten.co/v1",
@@ -65,6 +74,14 @@ pub static NAMED: &[Named] = &[
         key: Some("CEREBRAS_API_KEY"),
         limit: "max_completion_tokens",
         docs: "https://inference-docs.cerebras.ai/api-reference/chat-completions",
+        ..HOSTED
+    },
+    Named {
+        name: "chutes",
+        title: "Chutes",
+        base_url: "https://llm.chutes.ai/v1",
+        key: Some("CHUTES_API_KEY"),
+        docs: "https://chutes.ai/docs/examples/llm-chat",
         ..HOSTED
     },
     Named {
@@ -113,6 +130,14 @@ pub static NAMED: &[Named] = &[
         key: Some("DEEPSEEK_API_KEY"),
         responses: true,
         docs: "https://api-docs.deepseek.com",
+        ..HOSTED
+    },
+    Named {
+        name: "featherless",
+        title: "Featherless",
+        base_url: "https://api.featherless.ai/v1",
+        key: Some("FEATHERLESS_API_KEY"),
+        docs: "https://featherless.ai/docs/quickstart-guide",
         ..HOSTED
     },
     Named {
@@ -171,6 +196,24 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "inference_net",
+        title: "Inference.net",
+        base_url: "https://api.inference.net/v1",
+        key: Some("INFERENCE_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.inference.net",
+        ..HOSTED
+    },
+    Named {
+        name: "jina",
+        title: "Jina AI",
+        base_url: "https://api.jina.ai/v1",
+        key: Some("JINA_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.jina.ai",
+        ..HOSTED
+    },
+    Named {
         name: "llama_cpp",
         title: "llama.cpp",
         base_url: "http://localhost:8080/v1",
@@ -213,6 +256,31 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "morph",
+        title: "Morph",
+        base_url: "https://api.morphllm.com/v1",
+        key: Some("MORPH_API_KEY"),
+        docs: "https://docs.morphllm.com",
+        ..HOSTED
+    },
+    Named {
+        name: "nanogpt",
+        title: "NanoGPT",
+        base_url: "https://nano-gpt.com/api/v1",
+        key: Some("NANOGPT_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.nano-gpt.com",
+        ..HOSTED
+    },
+    Named {
+        name: "nous",
+        title: "Nous Research",
+        base_url: "https://inference-api.nousresearch.com/v1",
+        key: Some("NOUS_API_KEY"),
+        docs: "https://portal.nousresearch.com/api-docs",
+        ..HOSTED
+    },
+    Named {
         name: "novita",
         title: "Novita AI",
         base_url: "https://api.novita.ai/openai/v1",
@@ -238,6 +306,15 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "ovhcloud",
+        title: "OVHcloud AI Endpoints",
+        base_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+        key: Some("OVH_AI_ENDPOINTS_ACCESS_TOKEN"),
+        embeddings: true,
+        docs: "https://endpoints.ai.cloud.ovh.net",
+        ..HOSTED
+    },
+    Named {
         name: "perplexity",
         title: "Perplexity",
         base_url: "https://api.perplexity.ai/orchestrator/v1",
@@ -245,6 +322,31 @@ pub static NAMED: &[Named] = &[
         limit: "max_completion_tokens",
         responses: true,
         docs: "https://docs.perplexity.ai/docs/orchestrator/models",
+        ..HOSTED
+    },
+    Named {
+        name: "poe",
+        title: "Poe",
+        base_url: "https://api.poe.com/v1",
+        key: Some("POE_API_KEY"),
+        docs: "https://creator.poe.com/docs/external-applications/openai-compatible-api",
+        ..HOSTED
+    },
+    Named {
+        name: "publicai",
+        title: "Public AI",
+        base_url: "https://api.publicai.co/v1",
+        key: Some("PUBLICAI_API_KEY"),
+        docs: "https://platform.publicai.co/docs",
+        ..HOSTED
+    },
+    Named {
+        name: "requesty",
+        title: "Requesty",
+        base_url: "https://router.requesty.ai/v1",
+        key: Some("REQUESTY_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.requesty.ai",
         ..HOSTED
     },
     Named {
@@ -264,6 +366,15 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "synthetic",
+        title: "Synthetic",
+        base_url: "https://api.synthetic.new/openai/v1",
+        key: Some("SYNTHETIC_API_KEY"),
+        embeddings: true,
+        docs: "https://dev.synthetic.new/docs/openai/chat-completions",
+        ..HOSTED
+    },
+    Named {
         name: "together",
         title: "Together AI",
         base_url: "https://api.together.ai/v1",
@@ -271,6 +382,15 @@ pub static NAMED: &[Named] = &[
         key: Some("TOGETHER_API_KEY"),
         embeddings: true,
         docs: "https://docs.together.ai/docs/openai-api-compatibility",
+        ..HOSTED
+    },
+    Named {
+        name: "venice",
+        title: "Venice",
+        base_url: "https://api.venice.ai/api/v1",
+        key: Some("VENICE_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.venice.ai",
         ..HOSTED
     },
     Named {
@@ -289,6 +409,14 @@ pub static NAMED: &[Named] = &[
         base_url: "http://localhost:8000/v1",
         docs: "https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html",
         ..LOCAL
+    },
+    Named {
+        name: "wandb",
+        title: "Weights & Biases Inference",
+        base_url: "https://api.inference.wandb.ai/v1",
+        key: Some("WANDB_API_KEY"),
+        docs: "https://docs.coreweave.com/products/inference/serverless/models.md",
+        ..HOSTED
     },
     Named {
         name: "xai",

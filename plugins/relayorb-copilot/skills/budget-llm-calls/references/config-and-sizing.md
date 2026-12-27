@@ -19,7 +19,7 @@ cannot carry notes.
 | `apps.<name>.budget_micros` | Lifetime budget in USD micros. 1 dollar is 1,000,000. The app, its team, its user or the gateway needs a budget |
 | `apps.<name>.daily_budget_micros`, `weekly_budget_micros`, `monthly_budget_micros` | Optional budgets for each UTC day, week from Monday, and month |
 | `apps.<name>.cache_ttl_seconds` | Optional. Answers identical requests from memory for this long |
-| `routes.<alias>.provider` | One of the 34 [providers](https://relayorb.com/docs/providers), such as `openai`, `anthropic`, `gemini` or `groq` |
+| `routes.<alias>.provider` | One of the 49 [providers](https://relayorb.com/docs/providers), such as `openai`, `anthropic`, `gemini` or `groq` |
 | `routes.<alias>.model` | The provider's model ID, or the Azure deployment name |
 | `routes.<alias>.key_env` | Name of the variable holding the provider key. Optional when it is the usual one, such as `OPENAI_API_KEY`. Not used by `vertex` and local servers |
 | `routes.<alias>.base_url` | Required for `azure`. Optional for other servers that speak the provider's API; include `/v1` for OpenAI-style ones |

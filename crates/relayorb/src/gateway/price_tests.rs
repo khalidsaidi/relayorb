@@ -465,17 +465,19 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
                 let providers = list["providers"].as_object_mut().unwrap();
                 providers.remove("openrouter");
                 providers.remove("huggingface");
+                providers.remove("requesty");
+                providers.remove("nanogpt");
             }),
             "drops",
         ),
         (
             StatusCode::OK,
             edited(|list| {
-                let azure = list["providers"]["azure"]["models"]
-                    .as_object_mut()
-                    .unwrap();
-                for model in azure.values_mut() {
-                    model["prices"]["input_micros_per_million"] = json!(1);
+                for provider in ["azure", "requesty"] {
+                    let models = &mut list["providers"][provider]["models"];
+                    for model in models.as_object_mut().unwrap().values_mut() {
+                        model["prices"]["input_micros_per_million"] = json!(1);
+                    }
                 }
             }),
             "prices more than",
@@ -1222,6 +1224,8 @@ fn accepting_changes_does_not_accept_a_truncated_list() {
         let providers = list["providers"].as_object_mut().unwrap();
         providers.remove("openrouter");
         providers.remove("huggingface");
+        providers.remove("requesty");
+        providers.remove("nanogpt");
     });
     let mut config = config(dir.path(), "https://example.com/v1.json", |_| {});
     assert!(prices::adopt_for_test(&short, &config, &ledger, true).is_ok());

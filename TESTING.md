@@ -40,7 +40,7 @@ stand-ins for the providers, run on Linux, macOS and Windows for every change. S
 | Claude on Vertex | the test project had no quota for it | not live tested |
 | Azure files and batches, Groq speech | the Azure test resource had no deployment for them, and Groq asks the account owner to accept terms first | not live tested |
 | Amazon Bedrock | no working AWS account was available. Signing is checked against AWS’s own test vector | not live tested |
-| Alibaba Cloud Model Studio, Baseten, Cerebras, Cloudflare Workers AI, DeepInfra, Fireworks AI, Friendli, Hugging Face Inference Providers, Inception, MiniMax, Moonshot AI (Kimi), Novita AI, Perplexity, SambaNova, StepFun, Together AI, Vercel AI Gateway, Z.ai | no account was available. Its server was reached and refused a wrong key, as expected | not live tested |
+| AIHubMix, Alibaba Cloud Model Studio, Baseten, Cerebras, Chutes, Cloudflare Workers AI, DeepInfra, Featherless, Fireworks AI, Friendli, Hugging Face Inference Providers, Inception, Inference.net, Jina AI, MiniMax, Moonshot AI (Kimi), Morph, NanoGPT, Nous Research, Novita AI, OVHcloud AI Endpoints, Perplexity, Poe, Public AI, Requesty, SambaNova, StepFun, Synthetic, Together AI, Venice, Vercel AI Gateway, Weights & Biases Inference, Z.ai | no account was available. Its server was reached and refused a wrong key, as expected | not live tested |
 | LM Studio | no server with a model was running. Automated tests use a stand-in | not live tested |
 | Mistral | the account needs a paid plan | not live tested |
 | OpenRouter | no account was available | not live tested |

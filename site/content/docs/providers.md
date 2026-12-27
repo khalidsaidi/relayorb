@@ -1,6 +1,6 @@
 ---
 title: Providers
-description: The 34 providers that RelayOrb knows by name, the variable each key is read from, and how to add any other server with an OpenAI-compatible API.
+description: The 49 providers that RelayOrb knows by name, the variable each key is read from, and how to add any other server with an OpenAI-compatible API.
 ---
 Set a provider's key and run `relayorb start`, or add the provider in the dashboard. Each has a page with its setup, its models and their prices.
 

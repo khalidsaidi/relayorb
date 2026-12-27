@@ -51,14 +51,30 @@ DASHSCOPE = "https://www.alibabacloud.com/help/en/model-studio/"
 GEMINI_API = "https://ai.google.dev/gemini-api/docs/"
 # Model lists with prices that need no key.
 LISTINGS = {
+    "aihubmix": "https://aihubmix.com/api/v1/models",
     "cerebras": "https://api.cerebras.ai/public/v1/models",
+    "chutes": "https://llm.chutes.ai/v1/models",
     "deepinfra": "https://api.deepinfra.com/v1/openai/models",
+    "featherless": "https://api.featherless.ai/v1/models",
     "friendli": "https://api.friendli.ai/serverless/v1/models",
     "huggingface": "https://router.huggingface.co/v1/models",
+    "inference_net": "https://api.inference.net/v1/models",
+    "jina": "https://api.jina.ai/v1/models",
+    "morph": "https://www.morphllm.com/api/models/json?prices=list",
+    "nanogpt": "https://nano-gpt.com/api/v1/models?detailed=true",
+    "nous": "https://inference-api.nousresearch.com/v1/models",
     "novita": "https://api.novita.ai/v3/openai/models",
+    "ovhcloud": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models",
+    "poe": "https://api.poe.com/v1/models",
+    "publicai": "https://api.publicai.co/v1/models",
+    "requesty": "https://router.requesty.ai/v1/models",
     "sambanova": "https://api.sambanova.ai/v1/models",
+    "synthetic": "https://api.synthetic.new/openai/v1/models",
+    "venice": "https://api.venice.ai/api/v1/models",
     "vercel": "https://ai-gateway.vercel.sh/v1/models",
 }
+WANDB = "https://wandb.ai/site/pricing/inference/"
+WANDB_MODELS = "https://docs.coreweave.com/products/inference/serverless/models.md"
 COHERE = "https://cohere.com/pricing"
 COHERE_MODELS = "https://docs.cohere.com/docs/rerank.md"
 
@@ -92,6 +108,21 @@ SOURCES = {
     "stepfun": STEPFUN + "guides/pricing/details",
     "together": "https://docs.together.ai/docs/serverless/models",
     "vercel": LISTINGS["vercel"],
+    "aihubmix": LISTINGS["aihubmix"],
+    "chutes": LISTINGS["chutes"],
+    "featherless": LISTINGS["featherless"],
+    "inference_net": LISTINGS["inference_net"],
+    "jina": LISTINGS["jina"],
+    "morph": LISTINGS["morph"],
+    "nanogpt": LISTINGS["nanogpt"],
+    "nous": LISTINGS["nous"],
+    "ovhcloud": LISTINGS["ovhcloud"],
+    "poe": LISTINGS["poe"],
+    "publicai": LISTINGS["publicai"],
+    "requesty": LISTINGS["requesty"],
+    "synthetic": LISTINGS["synthetic"],
+    "venice": LISTINGS["venice"],
+    "wandb": WANDB,
     "xai": XAI + "models",
     "zai": ZAI + "overview/pricing.md",
 }
@@ -975,10 +1006,13 @@ OPENROUTER_RATES = {
     "prompt", "completion", "input_cache_read", "input_cache_write", "input_cache_write_1h",
     "web_search", "overrides", "internal_reasoning", "image", "image_token", "request",
     "audio", "input_audio_cache", "min_prompt_tokens",
+    # Nous: the price before a discount.
+    "original",
 }
 
 
-def openrouter():
+def openrouter(url=OPENROUTER):
+    """OpenRouter's list, or that of Nous, which has the same form."""
     models = {}
     fields = {
         "input": "prompt", "output": "completion", "cache_read": "input_cache_read",
@@ -998,7 +1032,7 @@ def openrouter():
             table["cache_write"] += table["input"]
         return table
 
-    for item in json.loads(fetch(OPENROUTER))["data"]:
+    for item in json.loads(fetch(url))["data"]:
         table, limits = item["pricing"], item["top_provider"]
         tiers = table.get("overrides", [])
         # Leave out batch prices, moving aliases, routers, fees per request and prices that
@@ -1016,6 +1050,8 @@ def openrouter():
 
         if (
             item["architecture"]["output_modalities"] != ["text"]
+            # The gateway knows only OpenRouter's own models as free.
+            or url != OPENROUTER and not (Decimal(table["prompt"]) and Decimal(table["completion"]))
             or item["id"].endswith(":batch") or "multi-agent" in item["id"] or item["id"].startswith(("~", "perplexity/"))
             or len(tiers) > 1 or any("min_prompt_tokens" not in tier for tier in tiers)
             or any(unclear({**table, **tier}) for tier in [{}, *tiers])
@@ -1027,11 +1063,11 @@ def openrouter():
         long = rates(item["id"], {**table, **tiers[0]}) if tiers else None
         search = table.get("web_search")
         models[item["id"]] = model(
-            context, limits["max_completion_tokens"] or context,
+            context, limits.get("max_completion_tokens") or context,
             prices(rates(item["id"], table), long, tiers and tiers[0]["min_prompt_tokens"] - 1,
                    search and int(Decimal(search) * 1_000_000)),
         )
-    need(len(models) >= 100, "OpenRouter lists too few models")
+    need(len(models) >= 100, f"{url} lists too few models")
     return models, []
 
 
@@ -1128,6 +1164,158 @@ def novita():
         rates = {rate: exact(table[of]["price_per_m_decimal"]) for rate, of in fields.items() if of in table}
         add(models, item["id"], item["context_size"], item["max_output_tokens"], rates)
     need(len(models) >= 15, "Novita lists too few models")
+    return models, []
+
+
+def per_token_list(provider, least, output):
+    """Lists with OpenRouter's names for the rates. `output` is the field with the output limit."""
+    models = {}
+    for item in listing(provider):
+        table = {name: str(value or 0).lstrip("$") for name, value in (item["pricing"] or {}).items()}
+        need(table.pop("currency_unit", "USD") == "USD", f"{provider} has another currency")
+        reads = table.get("input_cache_read", table.get("input_cache_reads"))
+        writes = table.get("input_cache_write", table.get("input_cache_writes"))
+        kinds = item.get("output_modalities") or item.get("architecture", {}).get("output_modalities") or ["text"]
+        if not table or Decimal(table.get("request", 0)) or Decimal(table.get("image", 0)) > Decimal(table["prompt"]):
+            continue
+        context = item.get("context_length") or (item.get("context_window") or {}).get("context_length")
+        if kinds == ["embeddings"]:
+            embedding(models, item["id"], context, per_token(table["prompt"]))
+        elif kinds == ["text"]:
+            most = item.get(output) or (item.get("context_window") or {}).get(output)
+            add(models, item["id"], context, most, {
+                "input": per_token(table["prompt"]), "output": per_token(table["completion"]),
+                "cache_read": per_token(reads), "cache_write": per_token(writes),
+            })
+    need(len(models) >= least, f"{provider} lists too few models")
+    return models, []
+
+
+def per_million_list(provider, least):
+    """Chutes and Public AI, whose prices are dollars per million tokens."""
+    models = {}
+    for item in listing(provider):
+        table = item["pricing"]
+        add(models, item["id"], item.get("context_length"), item.get("max_output_length") or item.get("max_output_tokens"), {
+            "input": exact(table.get("prompt", table.get("input"))),
+            "output": exact(table.get("completion", table.get("output"))),
+            "cache_read": exact(table.get("input_cache_read")),
+        })
+    need(len(models) >= least, f"{provider} lists too few models")
+    return models, []
+
+
+def aihubmix():
+    models = {}
+    known = {"input", "output", "cache_read", "cache_write"}
+    for item in listing("aihubmix"):
+        table = dict(item.get("pricing") or {})
+        tiers = table.pop("tiers", [])
+        # `auto` and its kind go to a model of AIHubMix's choice. The list has room for one higher tier.
+        if not known >= table.keys() or item["model_id"].startswith("auto") or len(tiers) > 1:
+            continue
+        name, kinds = item["model_id"], item["types"]
+        rates = {rate: exact(value) for rate, value in table.items()}
+        long, above = None, None
+        if tiers:
+            start = tiers[0]["tier"]
+            if start["type"] != "context" or not known | {"tier"} >= tiers[0].keys():
+                continue
+            long, above = {rate: exact(tiers[0].get(rate)) for rate in table}, start["size"]
+        if kinds == "embedding":
+            embedding(models, name, item["context_length"], rates.get("input"))
+        elif kinds == "llm" and item["output_modalities"] == "text" and "chat_completions" in item["endpoints"]:
+            add(models, name, item["context_length"], item["max_output"], rates, long, above)
+    need(len(models) >= 100, "AIHubMix lists too few models")
+    return models, []
+
+
+def morph():
+    models = {}
+    for item in listing("morph"):
+        text, reply = item["input_modalities"], item["output_modalities"]
+        if [kind["type"] for kind in reply] != ["text"] or text[0]["type"] != "text":
+            continue
+        charges = {part["type"]: part for kind in [*text, *reply] for part in kind.get("pricing", [])}
+        known = {"prompt": "input", "completion": "output", "cached_prompt": "cache_read", "cache_write": "cache_write"}
+        if not known.keys() >= charges.keys() or any(part["unit"] != "token" for part in charges.values()):
+            continue
+        context = text[0]["supported_inputs"]["max_context_length"]["value"]
+        add(models, item["id"], context, reply[0]["max_length"]["value"],
+            {known[name]: per_token(part["cost_usd"]) for name, part in charges.items()})
+    need(models, "Morph lists no prices")
+    return models, []
+
+
+def nanogpt():
+    """Dollars per million, but the other rates per thousand."""
+    models = {}
+    names = {
+        "input": "inputPer1kTokens", "output": "outputPer1kTokens", "cache_read": "cacheReadInputPer1kTokens",
+        "cache_write": "cacheWriteInputPer1kTokens", "cache_write_1h": "cacheWriteInputPer1kTokens1h",
+    }
+    known = {"prompt", "completion", "currency", "unit", "highContextThresholdTokens"}
+    known |= {name + tail for name in names.values() for tail in ("", "Above200k")}
+    for item in listing("nanogpt"):
+        table = item["pricing"]
+        need((table["currency"], table["unit"]) == ("USD", "per_million_tokens"), "NanoGPT has another unit")
+        # The list has room for one higher tier. A route of NanoGPT's choice has no fixed price.
+        if not known >= table.keys() or item["id"].startswith("auto-model"):
+            continue
+        rates = {rate: exact(table.get(name), 1000) for rate, name in names.items()}
+        rates |= {"input": exact(table["prompt"]), "output": exact(table["completion"])}
+        above = table.get("highContextThresholdTokens")
+        long = {rate: exact(table.get(name + "Above200k"), 1000) for rate, name in names.items()} if above else None
+        add(models, item["id"], item["context_length"], item["max_output_tokens"], rates, long, above)
+    need(len(models) >= 100, "NanoGPT lists too few models")
+    return models, []
+
+
+def requesty():
+    models = {}
+    fields = {"input": "input_price", "output": "output_price", "cache_read": "cached_price", "cache_write": "caching_price"}
+    for item in listing("requesty"):
+        tiers = [{rate: per_token(tier.get(name)) for rate, name in fields.items()} for tier in item["pricing"]]
+        starts = [tier["prompt_tokens_threshold"] for tier in item["pricing"]]
+        # Perplexity's models search, and charge for it, without being asked to.
+        if len(tiers) > 2 or starts[0] or item["supports_image_generation"] or item["id"].startswith("perplexity/"):
+            continue
+        long = (tiers[1], starts[1]) if len(tiers) == 2 else ()
+        add(models, item["id"], item["context_window"], item["max_output_tokens"], tiers[0], *long)
+    need(len(models) >= 100, "Requesty lists too few models")
+    return models, []
+
+
+def venice():
+    models = {}
+    names = {"input": "input", "output": "output", "cache_read": "cache_input", "cache_write": "cache_write", "cache_write_1h": "cache_write_1h"}
+    for item in listing("venice"):
+        about = item["model_spec"]
+        table = about["pricing"]
+        if item["type"] != "text" or not {*names.values(), "extended"} >= table.keys():
+            continue
+        rates, long = (
+            {rate: exact(of[name]["usd"]) for rate, name in names.items() if name in of}
+            for of in (table, table.get("extended", {}))
+        )
+        above = table["extended"]["context_token_threshold"] if long else None
+        add(models, item["id"], about["availableContextTokens"], about.get("maxCompletionTokens"), rates, long or None, above)
+    need(len(models) >= 30, "Venice lists too few models")
+    return models, []
+
+
+def wandb():
+    """The prices are under a model's title, and its documentation has the name for the API."""
+    page = re.sub(r"\s*(?:<[^>]*>\s*)+", "|", re.sub(r"<(script|style).*?</\1>", "", fetch(WANDB), flags=re.S))
+    found = re.findall(r"\|Model\|([^|]+)\|Input tokens\|([^|]+)\|Output tokens\|([^|]+)\|Cache hit\|([^|]+)", page)
+    rates = {html.unescape(title).strip(): [micros(value) for value in values] for title, *values in found}
+    models = {}
+    for cells in markdown_rows(fetch(WANDB_MODELS)):
+        if len(cells) >= 4 and cells[0] in rates and cells[1].startswith("`"):
+            # "131k" is 131,072 tokens.
+            context = size(cells[3], 1024)
+            add(models, cells[1].strip("`"), context, context, dict(zip(["input", "output", "cache_read"], rates[cells[0]])))
+    need(len(models) >= 10, "Weights & Biases' price page or model list changed")
     return models, []
 
 
@@ -1604,6 +1792,16 @@ def collect(today):
         "mistral": lambda: mistral(today), "moonshot": moonshot, "novita": novita,
         "perplexity": perplexity, "sambanova": lambda: openrouter_style("sambanova"),
         "stepfun": stepfun, "together": together, "vercel": vercel, "xai": xai, "zai": zai,
+        "aihubmix": aihubmix, "chutes": lambda: per_million_list("chutes", 10),
+        "featherless": lambda: per_token_list("featherless", 10, "max_completion_tokens"),
+        "inference_net": lambda: per_token_list("inference_net", 20, "max_completion_tokens"),
+        "jina": lambda: per_token_list("jina", 5, "max_output_length"), "morph": morph, "nanogpt": nanogpt,
+        "nous": lambda: openrouter(LISTINGS["nous"]),
+        "ovhcloud": lambda: per_token_list("ovhcloud", 5, "max_completion_tokens"),
+        "poe": lambda: per_token_list("poe", 40, "max_output_tokens"),
+        "publicai": lambda: per_million_list("publicai", 3), "requesty": requesty,
+        "synthetic": lambda: per_token_list("synthetic", 5, "max_output_length"),
+        "venice": venice, "wandb": wandb,
     }
     found, errors = {}, {}
     for provider, reader in readers.items():

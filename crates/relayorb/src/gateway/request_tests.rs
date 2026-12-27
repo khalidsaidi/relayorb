@@ -590,6 +590,8 @@ async fn headers_reach_the_provider() {
     );
     assert_eq!(headers["authorization"], "Bearer provider-key");
     assert!(!headers.contains_key("cookie"));
+    // Some providers turn away a caller that doesn't say what it is.
+    assert_eq!(headers["user-agent"], crate::gateway::USER_AGENT);
 }
 
 #[tokio::test]

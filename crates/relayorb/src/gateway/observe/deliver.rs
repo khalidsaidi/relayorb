@@ -133,7 +133,7 @@ pub fn client() -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .no_proxy()
-        .user_agent(concat!("relayorb/", env!("CARGO_PKG_VERSION")))
+        .user_agent(crate::gateway::USER_AGENT)
         .connect_timeout(Duration::from_secs(5))
         .build()?)
 }

@@ -229,7 +229,7 @@ docker exec relayorb relayorb gateway user link ana@example.com --url https://ai
       },
       {
         q: "Which providers can it use?",
-        a: "34 by name, OpenAI, Anthropic, Azure, Bedrock, Vertex, Gemini, Groq and Mistral among them, and any server with a compatible API.",
+        a: "49 by name, OpenAI, Anthropic, Azure, Bedrock, Vertex, Gemini, Groq and Mistral among them, and any server with a compatible API.",
       },
     ],
     updated: "2026-12-26",

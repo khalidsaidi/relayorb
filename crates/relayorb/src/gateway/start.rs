@@ -418,6 +418,7 @@ pub async fn set_up(
     // What an earlier try left.
     config::load_variables(path)?;
     let client = reqwest::Client::builder()
+        .user_agent(super::USER_AGENT)
         .timeout(Duration::from_secs(4))
         .build()?;
     let mut found = find_keys();

@@ -160,6 +160,16 @@ const PROVIDERS: &[(&str, &str, &[&str])] = &[
         &["VERCEL_AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
     ),
     ("xai", "xai", &["XAI_API_KEY"]),
+    ("aihubmix", "aihubmix", &["AIHUBMIX_API_KEY"]),
+    ("chutes", "chutes", &["CHUTES_API_KEY"]),
+    ("featherless_ai", "featherless", &["FEATHERLESS_AI_API_KEY"]),
+    ("morph", "morph", &["MORPH_API_KEY"]),
+    ("nano-gpt", "nanogpt", &["NANOGPT_API_KEY"]),
+    ("ovhcloud", "ovhcloud", &["OVHCLOUD_API_KEY"]),
+    ("poe", "poe", &["POE_API_KEY"]),
+    ("publicai", "publicai", &["PUBLICAI_API_KEY"]),
+    ("synthetic", "synthetic", &["SYNTHETIC_API_KEY"]),
+    ("wandb", "wandb", &["WANDB_API_KEY"]),
     ("zai", "zai", &["ZAI_API_KEY"]),
 ];
 
@@ -169,11 +179,6 @@ const COMPATIBLE: &[(&str, &str, &str)] = &[
         "codestral",
         "https://codestral.mistral.ai/v1",
         "CODESTRAL_API_KEY",
-    ),
-    (
-        "featherless_ai",
-        "https://api.featherless.ai/v1",
-        "FEATHERLESS_AI_API_KEY",
     ),
     (
         "github",

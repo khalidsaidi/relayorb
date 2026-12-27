@@ -64,6 +64,9 @@ use ledger::Ledger;
 use manage::{CustomerAction, KeyAction, TagAction, TeamAction, UserAction, WholeArgs, TERMINAL};
 use prices::{List, Priced};
 
+/// What the gateway calls itself to providers. Some, such as Nous Research, refuse a caller without a name.
+pub const USER_AGENT: &str = concat!("relayorb/", env!("CARGO_PKG_VERSION"));
+
 #[derive(Args)]
 pub struct Command {
     #[command(subcommand)]
