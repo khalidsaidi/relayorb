@@ -314,7 +314,7 @@ impl Agent {
                 .any(|own| own.eq_ignore_ascii_case(name));
             let signs_in = self.oauth.is_some() || self.cloud.is_some();
             ensure!(
-                !twice && !(signs_in && name.eq_ignore_ascii_case("authorization")),
+                !(twice || signs_in && name.eq_ignore_ascii_case("authorization")),
                 "clients can't set {name}, because the gateway does"
             );
         }

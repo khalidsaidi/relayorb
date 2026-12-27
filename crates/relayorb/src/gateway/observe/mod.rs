@@ -1033,7 +1033,7 @@ impl Watch {
                 // An agent that takes part in tracing says itself where in the trace it is.
                 let is_told = (state.parent.as_ref()).is_some_and(|it| it.trace == link.trace);
                 let is_first = link.trace == chain::trace_of(&link.chain) && link.parent.is_none();
-                if !is_told && !(is_first && link.agents.len() == 1) {
+                if !(is_told || is_first && link.agents.len() == 1) {
                     state.parent = Some(TraceParent {
                         trace: link.trace.clone(),
                         span: link

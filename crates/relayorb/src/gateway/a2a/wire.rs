@@ -101,7 +101,7 @@ const ERRORS: [(i64, &str, u16, &str); 9] = [
 pub struct Problem {
     pub code: i64,
     pub message: String,
-    pub data: Option<Value>,
+    pub data: Option<Box<Value>>,
     /// Why the gateway refused, for programs, and the status that says so over plain HTTP.
     pub refusal: Option<(&'static str, StatusCode)>,
 }
@@ -136,7 +136,7 @@ impl Problem {
                 "domain":domain}])
         };
         match (&self.data, self.refusal) {
-            (Some(data), _) => data.clone(),
+            (Some(data), _) => (**data).clone(),
             (None, Some((reason, _))) => info(&reason.to_ascii_uppercase(), "relayorb.com"),
             (None, None) => ERRORS
                 .iter()
@@ -215,7 +215,7 @@ impl Problem {
             Some(data) => Some(data.clone()),
         };
         Self {
-            data,
+            data: data.map(Box::new),
             ..Self::new(code, message)
         }
     }

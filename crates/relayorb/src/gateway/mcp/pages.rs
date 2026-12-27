@@ -253,7 +253,8 @@ async fn take_token(
     // The one that they have may still work.
     ensure!(
         !state.mcp.refuses(&state.ledger, name, server, &token).await,
-        "{name} didn't accept this token."
+        "{} didn't accept this token.",
+        shown(name)
     );
     oauth::keep_token(&state.ledger, &vault, invitation, server, &token).await?;
     state.mcp.forget(name, owner);

@@ -7,7 +7,7 @@ use std::{
 };
 
 use axum::{
-    extract::{Path, State},
+    extract::{Form, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -102,13 +102,24 @@ async fn agent(
         Json(json!({"jsonrpc":"2.0","id":asked["id"],"result":result})).into_response()
     };
     let method = asked["method"].as_str().unwrap();
+    if name.starts_with("guarded") {
+        let token = headers.get("authorization").map(|it| it.to_str().unwrap());
+        if !token.is_some_and(|token| token.starts_with("Bearer good")) {
+            let how = [("www-authenticate", "Bearer")];
+            return (StatusCode::UNAUTHORIZED, how).into_response();
+        }
+    }
     let params = &asked["params"];
     let found = |id: &Value| id.as_str().unwrap_or_default().to_owned();
     match method {
         "GetTask" | "tasks/get" => {
             let id = found(&params["id"]);
             let mut world = world.lock().unwrap();
-            let (now, asked) = world.tasks.get_mut(&id).unwrap();
+            let Some((now, asked)) = world.tasks.get_mut(&id) else {
+                let error = json!({"code":-32001,"message":"no such task"});
+                let error = json!({"jsonrpc":"2.0","id":asked["id"],"error":error});
+                return Json(error).into_response();
+            };
             *asked += 1;
             if *asked > 1 && now == "working" {
                 *now = "completed".to_owned();
@@ -241,6 +252,20 @@ async fn agent(
     }
 }
 
+/// Someone who agrees to everything.
+async fn authorize(Query(asked): Query<BTreeMap<String, String>>) -> Response {
+    let back = format!("{}?code=c&state={}", asked["redirect_uri"], asked["state"]);
+    (StatusCode::FOUND, [("location", back)]).into_response()
+}
+
+async fn token(Form(asked): Form<BTreeMap<String, String>>) -> Response {
+    let access = match asked["grant_type"].as_str() {
+        "client_credentials" => "good-gateway",
+        _ => "good-person",
+    };
+    Json(json!({"access_token":access,"token_type":"Bearer","expires_in":3600})).into_response()
+}
+
 /// The text of an answer, or what went wrong.
 fn words_of(answer: &Value) -> String {
     let message = &answer["result"]["message"]["parts"][0]["text"];
@@ -298,6 +323,8 @@ async fn start(mut agents: Value, extra: Value) -> Setup {
     let app = Router::new()
         .route("/a/{name}/.well-known/agent-card.json", get(card))
         .route("/a/{name}", post(agent))
+        .route("/auth/authorize", get(authorize))
+        .route("/auth/token", post(token))
         .with_state(world.clone());
     tokio::spawn(async move { axum::serve(socket, app).await });
     for (name, agent) in agents.as_object_mut().unwrap() {
@@ -694,6 +721,80 @@ async fn agents_can_be_added_blocked_and_removed_while_it_runs() {
     assert!(!setup.say("app-key", "late", "hi").await.contains("Hello"));
     let (status, _) = gateway.admin("PUT", "agents/none/block", Value::Null).await;
     assert!(status.is_client_error());
+}
+
+#[tokio::test]
+async fn people_sign_in_to_agents() {
+    let setup = start(json!({"plain":{}}), json!({})).await;
+    let gateway = &setup.gateway;
+    let list = gateway.ok("GET", "agents", Value::Null).await;
+    let there = list["agents"][0]["url"].as_str().unwrap().to_owned();
+    let place = there.replace("/a/plain", "/auth");
+    let guarded = |name: &str| there.replace("plain", name);
+    for user in ["ann", "bob"] {
+        gateway.ok("PUT", &format!("users/{user}"), json!({})).await;
+    }
+    let key = |user: &str| json!({"allowed_agents":["*"],"user":user});
+    let ann = setup.key("ann-1", key("ann")).await;
+    let bob = setup.key("bob-1", key("bob")).await;
+    let browser = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let ways = [
+        json!({"url":guarded("guarded"),"user_token":{}}),
+        json!({"url":guarded("guarded-2"),"oauth":{"sign_in":"user","client_id":"us",
+            "authorize_url":format!("{place}/authorize"),"token_url":format!("{place}/token")}}),
+    ];
+    for (settings, seen) in ways.into_iter().zip(["good-token", "good-person"]) {
+        gateway.ok("PUT", "agents/guarded", settings).await;
+        let (_, answer) = send(&gateway.url, &ann, "guarded", "hi", &[]).await;
+        let link = &answer["error"]["data"][0]["metadata"]["sign_in_url"];
+        let link = link.as_str().unwrap_or_else(|| panic!("{answer}"));
+        assert_eq!(
+            browser.get(link).send().await.unwrap().status(),
+            StatusCode::OK
+        );
+        if seen == "good-token" {
+            let wrong = browser.post(link).form(&[("token", "bad")]);
+            let wrong = wrong.send().await.unwrap();
+            assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+        }
+        let sent = browser.post(link).form(&[("token", "good-token")]);
+        let sent = sent.send().await.unwrap();
+        if sent.status().is_redirection() {
+            let cookie = sent.headers()["set-cookie"].to_str().unwrap();
+            let cookie = cookie.split(';').next().unwrap().to_owned();
+            let next = sent.headers()["location"].to_str().unwrap().to_owned();
+            let agreed = browser.get(next).send().await.unwrap();
+            let back = agreed.headers()["location"].to_str().unwrap().to_owned();
+            let last = browser
+                .get(back)
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                last.status(),
+                StatusCode::OK,
+                "{}",
+                last.text().await.unwrap()
+            );
+        }
+        let text = setup.say(&ann, "guarded", "hi").await;
+        assert!(text.starts_with("Hello"), "{text}");
+        assert!(setup
+            .say(&bob, "guarded", "hi")
+            .await
+            .contains("Open this link"));
+        let world = setup.world.lock().unwrap();
+        let sent = world
+            .seen
+            .iter()
+            .rfind(|(name, ..)| name.starts_with("guarded"))
+            .unwrap();
+        assert_eq!(sent.2["authorization"], format!("Bearer {seen}"));
+    }
 }
 
 #[tokio::test]

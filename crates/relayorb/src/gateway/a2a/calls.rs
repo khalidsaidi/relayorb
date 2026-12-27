@@ -79,9 +79,11 @@ fn failed(name: &str, failure: &Failure, link: Option<String>) -> Problem {
                      try again: {link}"
                 ),
             );
-            problem.data = Some(json!([{"@type":"type.googleapis.com/google.rpc.ErrorInfo",
+            problem.data = Some(Box::new(
+                json!([{"@type":"type.googleapis.com/google.rpc.ErrorInfo",
                 "reason":"SIGN_IN_REQUIRED","domain":"relayorb.com",
-                "metadata":{"sign_in_url":link}}]));
+                "metadata":{"sign_in_url":link}}]),
+            ));
             problem
         }
         (Failure::TimedOut(_), _) => Problem::refused(
