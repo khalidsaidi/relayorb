@@ -559,6 +559,7 @@ fn takes_passes(path: &str) -> bool {
         || under("/a2a")
         || under("/mcp")
         || under("/mcp-rest")
+        || under("/v1/search")
         // `/<server>/mcp` is another address for an MCP server.
         || (path.ends_with("/mcp") && path.matches('/').count() == 2)
 }

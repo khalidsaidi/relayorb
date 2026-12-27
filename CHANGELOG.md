@@ -5,6 +5,7 @@
 ### Added
 
 - 15 more providers by name, 49 in all: AIHubMix, Chutes, Featherless, Inference.net, Jina AI, Morph, NanoGPT, Nous Research, OVHcloud AI Endpoints, Poe, Public AI, Requesty, Synthetic, Venice and Weights & Biases Inference. Their prices are compared with their own lists every day.
+- Web search for every model, through Brave, Exa, Firecrawl, Linkup, Perplexity, SearXNG, Serper or Tavily. Claude Code, Codex and the SDKs search as they do with OpenAI and Anthropic, and each search counts toward budgets.
 - Speech from Deepgram and ElevenLabs, images from fal and Recraft, and embeddings and reranking from Voyage AI, 54 providers in all. Clients use OpenAI's endpoints for them, with transcripts as text, JSON, SRT or VTT.
 - An import takes the models of ten of them, and those of Deepgram, ElevenLabs, fal, Recraft and Voyage AI.
 

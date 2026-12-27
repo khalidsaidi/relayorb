@@ -286,6 +286,13 @@ async fn rest(
         .and_then(|key| key.to_str().ok());
     match path.as_str() {
         "/pets/404" => (StatusCode::NOT_FOUND, "no such pet").into_response(),
+        "/search" => {
+            let page = |name: &str| {
+                json!({"title":name,"url":format!("https://{name}/x"),"content":"News.",
+                    "published_date":"2026-12-01"})
+            };
+            Json(json!({"results":[page("a.example"), page("b.example")]})).into_response()
+        }
         "/photo" => ([("content-type", "image/png")], vec![1, 2, 255]).into_response(),
         "/mine" if !sent.is_some_and(|key| world.access.contains(key)) => {
             StatusCode::UNAUTHORIZED.into_response()
@@ -429,7 +436,9 @@ pub(super) async fn start(mut servers: Value, extra: Value) -> Setup {
         .with_state(world.clone());
     tokio::spawn(async move { axum::serve(socket, app).await });
     for (name, server) in servers.as_object_mut().unwrap() {
-        if server.get("url").is_none() {
+        if server.get("search").is_some() {
+            server["url"] = format!("{address}/api/search").into();
+        } else if server.get("url").is_none() {
             server["url"] = format!("{address}/s/{name}").into();
         }
     }

@@ -22,6 +22,7 @@ use tokio::{
 };
 
 use super::{
+    engines::Desk,
     oauth::Account,
     openapi::{self, Document, Library, Source},
     settings::{self, Server, Transport},
@@ -102,6 +103,7 @@ enum Line {
     Http(Http),
     Duplex(Arc<Duplex>),
     Rest(Rest),
+    Search(Desk),
 }
 
 /// A REST API that an OpenAPI file describes. It has no connection to keep.
@@ -178,6 +180,9 @@ impl Link {
                     let duplex = Duplex::subscribe(&target).await?;
                     Self::greet(duplex, client, silence).await
                 }
+                Transport::Http if target.server.search.is_some() => {
+                    Self::ready(&target, client, silence)
+                }
                 Transport::Http if target.server.openapi.is_some() => {
                     Self::describe(&target, client, silence).await
                 }
@@ -221,6 +226,38 @@ impl Link {
             client,
             silence,
             line: Line::Duplex(duplex),
+        })
+    }
+
+    /// A search service says nothing about itself, and needs no greeting.
+    fn ready(target: &Target<'_>, client: Client, silence: Duration) -> Result<Self, Failure> {
+        let Http {
+            client: http,
+            url,
+            mut headers,
+            ..
+        } = Http::new(target)?;
+        let Some(engine) = target.server.search else {
+            return Err(unreachable("it isn't a search service"));
+        };
+        Desk::sign(engine, target.server.key_env.as_deref(), &mut headers)
+            .map_err(|err| Failure::SignIn(format!("{err:#}")))?;
+        Ok(Self {
+            about: About {
+                info: json!({"name":engine.title(),"version":env!("CARGO_PKG_VERSION")}),
+                capabilities: json!({"tools":{}}),
+                instructions: None,
+                version: "Search".to_owned(),
+            },
+            modern: false,
+            client,
+            silence,
+            line: Line::Search(Desk {
+                engine,
+                http,
+                url,
+                headers,
+            }),
         })
     }
 
@@ -342,7 +379,7 @@ impl Link {
     pub fn is_open(&self) -> bool {
         match &self.line {
             Line::Http(http) => !http.gone.load(Ordering::Relaxed),
-            Line::Rest(_) => true,
+            Line::Rest(_) | Line::Search(_) => true,
             Line::Duplex(duplex) => {
                 !duplex.stopped.load(Ordering::SeqCst) && !duplex.outgoing.is_closed()
             }
@@ -430,6 +467,21 @@ impl Link {
     ) -> Result<Answer, Failure> {
         match &self.line {
             Line::Duplex(duplex) => duplex.ask(method, params, events, self.silence).await,
+            Line::Search(desk) => {
+                let answer = async {
+                    match method {
+                        "tools/list" => Ok(Ok(json!({"tools":[Desk::tool()]}))),
+                        "tools/call" => desk.search(&params["arguments"]).await.map(Ok),
+                        _ => Ok(Err(RpcError::new(
+                            wire::METHOD_NOT_FOUND,
+                            format!("A search service has no {method}."),
+                        ))),
+                    }
+                };
+                tokio::time::timeout(self.silence, answer)
+                    .await
+                    .unwrap_or(Err(Failure::TimedOut(self.silence.as_secs())))
+            }
             Line::Rest(rest) => tokio::time::timeout(self.silence, rest.ask(method, &params))
                 .await
                 .unwrap_or(Err(Failure::TimedOut(self.silence.as_secs()))),
@@ -618,7 +670,7 @@ impl Rest {
 
 impl Http {
     fn new(target: &Target<'_>) -> Result<Self, Failure> {
-        let url = target.server.url.as_deref().unwrap_or_default();
+        let url = target.server.place();
         let mut headers = set_headers(target.server)?;
         headers.extend(target.forwarded.clone());
         Ok(Self {

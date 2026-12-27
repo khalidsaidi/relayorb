@@ -1,10 +1,13 @@
 //! The MCP servers and guardrails of a LiteLLM config, and who may use them.
 
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::gateway::{guard::settings::Guardrail, mcp::settings::Server};
+use crate::gateway::{
+    guard::settings::Guardrail,
+    mcp::{engines::Engine, settings::Server},
+};
 
 /// The names that things have here, by those that LiteLLM's database uses.
 #[derive(Clone, Default)]
@@ -207,7 +210,53 @@ impl Converter<'_> {
                 self.mcp_server(&name, alias, fields, &mut servers);
             }
         }
+        self.searches(file, &mut servers);
         servers
+    }
+
+    /// Converts `search_tools`, the services that search the web.
+    fn searches(&mut self, file: &mut Fields, servers: &mut Map<String, Value>) {
+        let Some(Value::Array(tools)) = file.shift_remove("search_tools") else {
+            return;
+        };
+        for tool in tools {
+            let Value::Object(mut fields) = tool else {
+                continue;
+            };
+            let given = text(&mut fields, "search_tool_name").unwrap_or_default();
+            let mut params = section(&mut fields, "litellm_params");
+            let provider = text(&mut params, "search_provider").unwrap_or_default();
+            let Some(engine) = Engine::by_name(&provider) else {
+                let why = format!("{provider} isn't a search service that RelayOrb knows");
+                self.notes.add("search_tools", &given, why);
+                continue;
+            };
+            let wanted: String = simple_name(&given).replace('.', "_");
+            let wanted: String = wanted.chars().take(40).collect();
+            if servers.contains_key(&wanted) {
+                let why = "has the name of another one, so it was left out";
+                self.notes.add("search_tools", &given, why);
+                continue;
+            }
+            // Every key could use it.
+            let mut server = json!({"search":engine,"everyone":true});
+            if let Some(key) = text(&mut params, "api_key") {
+                let usual = engine.key_env().unwrap_or("SEARXNG_API_KEY");
+                let (header, value) = engine.signed(&self.filled(&key, usual));
+                server["headers"] = json!({header:value});
+            }
+            if let Some(base) = text(&mut params, "api_base") {
+                let base = self.resolve(base).unwrap_or_default();
+                if engine == Engine::Searxng {
+                    server["url"] = json!(format!("{}/search", base.trim_end_matches('/')));
+                } else {
+                    let why = "keeps the service's usual address. Set url if you need another";
+                    self.notes.add("search_tools.api_base", &given, why);
+                }
+            }
+            self.known.servers.insert(given, wanted.clone());
+            servers.insert(wanted, server);
+        }
     }
 
     /// Converts the search among many tools.
@@ -1140,6 +1189,24 @@ mod tests {
         ] {
             assert_eq!(as_glob(regex).as_deref(), glob, "{regex}");
         }
+    }
+
+    #[test]
+    fn search_services_convert() {
+        let file = "model_list:\n\
+            - {model_name: m, litellm_params: {model: openai/gpt-6-luna, api_key: sk-1}}\n\
+            search_tools:\n\
+            - {search_tool_name: my.search, litellm_params: {search_provider: exa_ai, api_key: exa-1}}\n\
+            - {search_tool_name: own, litellm_params: {search_provider: searxng, api_base: 'http://127.0.0.1:8888/'}}\n\
+            - {search_tool_name: other, litellm_params: {search_provider: dataforseo}}\n";
+        let (converted, notes, config) = convert(file);
+        let servers = &config.mcp_servers;
+        let header = &servers["my_search"].headers["x-api-key"];
+        let variable = header.trim_start_matches("${").trim_end_matches('}');
+        assert_eq!(converted.secrets[variable], "exa-1");
+        assert_eq!(servers["own"].place(), "http://127.0.0.1:8888/search");
+        assert!(servers["own"].everyone && !servers.contains_key("other"));
+        assert!(notes.open["search_tools"].1.contains("other"));
     }
 
     #[test]

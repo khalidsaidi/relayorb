@@ -19,6 +19,7 @@ RelayOrb serves the OpenAI, Anthropic and Gemini APIs on the same address. A cli
 | `/v1/audio/speech` | Text to speech |
 | `/v1/audio/transcriptions`, `/v1/audio/translations` | Speech to text |
 | `/v1/rerank`, `/v2/rerank` | Cohere's reranking API |
+| `/v1/search` | [Web search](/docs/tools#web) without a model |
 | `/v1/files`, `/v1/batches` | OpenAI's batch API |
 | `/v1/messages/batches` | Anthropic's batch API |
 | `/v1/models` | The models the key may use, with their limits and prices. `/v1/model/info` has the same in dollars per token |
@@ -86,9 +87,9 @@ Any text model works, with tools, images and streaming. Google Search, code exec
 
 Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and Codex works on Claude and others. Some things only exist at the original provider:
 
-- **Claude Code's web search** needs a Claude model. Elsewhere, start it with `--disallowedTools WebSearch`.
+- **Claude Code's web search** needs a Claude model or a [search service](/docs/tools#web). Without either, start it with `--disallowedTools WebSearch`.
 - **PDFs** in user messages, uploaded files, containers and hosted MCP servers of the Messages API are refused on other providers.
-- **Codex's web search** works on OpenAI. A search can read a lot, so RelayOrb reserves a full context window for it. When the budget is too short for that, and elsewhere, it's left out of the request, and everything else works.
+- **Codex's web search** works on OpenAI. A search can read a lot, so RelayOrb reserves a full context window for it. When the budget is too short for that, it's left out of the request, and everything else works. Other models search with a [search service](/docs/tools#web), or go without.
 - **Stored conversations** of the Responses API (`previous_response_id`, `conversation`) work on OpenAI and Azure. RelayOrb can't see how long they are, so it reserves a full context window. `background` is refused.
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.

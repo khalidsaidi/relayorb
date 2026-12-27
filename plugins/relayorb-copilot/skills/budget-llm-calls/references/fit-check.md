@@ -30,7 +30,7 @@ On every endpoint, the gateway refuses hosted tools other than web search and fi
 prompts stored at OpenAI, fast mode, regional inference, background responses and server-side compaction. `service_tier`
 works where the tier's price is known, and OpenAI is asked for its default tier elsewhere. Web search is limited to the route's `max_web_searches`, 3 by default.
 
-These need the original provider: Anthropic's web search tool, PDFs in Messages and
+These need the original provider: PDFs in Messages and
 `container` need a Claude model.
 
 ## Chat completions
