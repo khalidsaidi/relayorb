@@ -1786,6 +1786,7 @@ function sinkRows({ logging, destinations }) {
 // What each kind is, and its fields: name, label, more about the control, and a hint.
 const variable = (example) => ({ required: true, placeholder: `RELAYORB_LOG_${example}`, spellcheck: false });
 const VARIABLE_HINT = "The name of a variable where the gateway runs, not the key itself. It starts with RELAYORB_LOG_.";
+const ALERTS_ONLY = ["slack", "microsoft_teams", "pagerduty", "email"];
 const DESTINATIONS = {
   langfuse: ["Langfuse", [["project", "Public key", { required: true, placeholder: "pk-lf-…" }], ["secret_key_env", "Variable with its secret key", variable("LANGFUSE"), VARIABLE_HINT], ["url", "Address", { type: "url", placeholder: "https://cloud.langfuse.com" }]]],
   opentelemetry: ["OpenTelemetry", [["endpoint", "Address", { type: "url", required: true, placeholder: "https://collector.example.com:4318" }, "For OTLP over HTTP, without /v1/traces"], ["headers_env", "Variable with its headers", { ...variable("OTEL"), required: false }, "Holds name=value, with commas in between. Its own name starts with RELAYORB_LOG_."]]],
@@ -1793,6 +1794,10 @@ const DESTINATIONS = {
   s3: ["S3 storage", [["bucket", "Bucket", { required: true }], ["region", "Region", { placeholder: "us-east-1" }], ["prefix", "Start of each file's name", { placeholder: "relayorb/" }], ["endpoint", "Address, if it isn't Amazon's", { type: "url" }],
     ["access_key_id_env", "Variable with the access key ID", variable("S3_ID"), "Its name starts with RELAYORB_LOG_."], ["secret_access_key_env", "Variable with the secret key", variable("S3_KEY"), "Its name starts with RELAYORB_LOG_."]]],
   datadog: ["Datadog (beta)", [["api_key_env", "Variable with the API key", variable("DATADOG"), VARIABLE_HINT], ["site", "Site", { placeholder: "datadoghq.com" }], ["ml_app", "Name of the application", { placeholder: "relayorb" }]]],
+  email: ["Email", [["server", "Mail server", { required: true, placeholder: "smtp.example.com:587" }], ["from", "From", { type: "email", required: true, placeholder: "relayorb@example.com" }], ["to", "To", { required: true, placeholder: "ops@example.com, ann@example.com" }, "Addresses with commas in between"],
+    ["username", "User name", {}], ["password_env", "Variable with the password", { ...variable("SMTP"), required: false }, VARIABLE_HINT]]],
+  microsoft_teams: ["Microsoft Teams (beta)", [["webhook_env", "Variable with the workflow's address", variable("TEAMS"), "Teams gets alerts about budgets, not requests. The name starts with RELAYORB_LOG_."]]],
+  pagerduty: ["PagerDuty (beta)", [["routing_key_env", "Variable with the integration key", variable("PAGERDUTY"), "From an Events API v2 integration. The variable's name starts with RELAYORB_LOG_."], ["url", "Address, if the account isn't in the US", { type: "url", placeholder: "https://events.eu.pagerduty.com/v2/enqueue" }]]],
   slack: ["Slack (beta)", [["webhook_env", "Variable with the webhook's address", variable("SLACK"), "Slack gets alerts about budgets, not requests. The name starts with RELAYORB_LOG_."]]],
 };
 async function destinationForm(one) {
@@ -1804,9 +1809,10 @@ async function destinationForm(one) {
   const own = el("div", { className: "stack" }), list = el("div", { className: "stack", id: "some" });
   const redraw = () => {
     const kind = $("select", type).value;
-    own.replaceChildren(el("div", { className: "fields" }, DESTINATIONS[kind][1].map(([name, label, props, hint]) => field(label, name, { autocomplete: "off", ...props, value: now[name] ?? "" }, hint))),
+    own.replaceChildren(el("div", { className: "fields" }, DESTINATIONS[kind][1].map(([name, label, props, hint]) => field(label, name, { autocomplete: "off", ...props, value: Array.isArray(now[name]) ? now[name].join(", ") : now[name] ?? "" }, hint))),
       ...(kind === "webhook" ? [el("div", { className: "checks" }, [["requests", "Requests"], ["alerts", "Alerts about budgets"]].map(([name, label]) => el("label", {}, el("input", { type: "checkbox", name, checked: now[name] ?? true }), label)))] : []),
-      ...(kind === "slack" ? [] : [field("Prompts and answers", "content", { options: [["", "As the config file says"], ["yes", "Send them"], ["no", "Leave them out"]], value: now.content === undefined ? "" : now.content ? "yes" : "no" })]));
+      ...(kind === "email" ? [el("div", { className: "checks" }, el("label", {}, el("input", { type: "checkbox", name: "owners", checked: Boolean(now.owners) }), "Also write to those who have the budget"))] : []),
+      ...(ALERTS_ONLY.includes(kind) ? [] : [field("Prompts and answers", "content", { options: [["", "As the config file says"], ["yes", "Send them"], ["no", "Leave them out"]], value: now.content === undefined ? "" : now.content ? "yes" : "no" })]));
   };
   const who = field("Whose requests", "who", { options: [["some", "Those of some teams or keys"], ["all", "Everyone's"]], value: one && !now.only ? "all" : "some", onchange: (event) => { list.hidden = event.target.value === "all"; } });
   const all = [...new Set([...teams, ...chosen])];
@@ -1821,6 +1827,10 @@ async function destinationForm(one) {
     for (const [field] of DESTINATIONS[kind][1]) {
       const value = fields[field].value.trim();
       if (value) settings[field] = value; else delete settings[field];
+    }
+    if (kind === "email") {
+      settings.to = fields.to.value.split(",").map((one) => one.trim()).filter(Boolean);
+      settings.owners = fields.owners.checked;
     }
     if (kind === "webhook") Object.assign(settings, { requests: fields.requests.checked, alerts: fields.alerts.checked });
     delete settings.content;

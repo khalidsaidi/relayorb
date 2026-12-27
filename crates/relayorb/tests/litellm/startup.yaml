@@ -25,9 +25,14 @@ litellm_settings:
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
-  alerting: [slack]
+  alerting: [slack, "email", "pagerduty"]
 
 environment_variables:
+  SMTP_HOST: smtp.example.com
+  SMTP_USERNAME: relay
+  SMTP_PASSWORD: example
+  SMTP_SENDER_EMAIL: relay@example.com
+  PAGERDUTY_API_KEY: example-key
   CLOUDFLARE_ACCOUNT_ID: abc123
   LANGFUSE_PUBLIC_KEY: pk-lf-example
   LANGFUSE_SECRET_KEY: sk-lf-example

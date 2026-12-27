@@ -357,7 +357,7 @@ enum LoggingAction {
     Set {
         name: String,
         /// The same JSON as in the config, with a type: opentelemetry, langfuse, datadog, webhook,
-        /// s3 or slack. Use - to read it from standard input
+        /// s3, slack, microsoft_teams, pagerduty or email. Use - to read it from standard input
         settings: String,
         /// Only for this team. Repeat it for more
         #[arg(long = "team", value_name = "NAME")]

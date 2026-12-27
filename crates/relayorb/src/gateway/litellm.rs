@@ -1686,7 +1686,44 @@ impl<'a> Converter<'a> {
                 "slack alerts" => {
                     let missing = self.value("SLACK_WEBHOOK_URL").is_none();
                     let missing = missing.then_some("SLACK_WEBHOOK_URL");
-                    ("slack", json!({"webhook_env":"SLACK_WEBHOOK_URL"}), missing)
+                    // LiteLLM posts to Teams with the same setting.
+                    let address = self.value("SLACK_WEBHOOK_URL").unwrap_or_default();
+                    let is_teams = ["office.com", "logic.azure.com", "powerplatform.com"]
+                        .iter()
+                        .any(|host| address.contains(host));
+                    let field = if is_teams { "microsoft_teams" } else { "slack" };
+                    (field, json!({"webhook_env":"SLACK_WEBHOOK_URL"}), missing)
+                }
+                "pagerduty alerts" | "pagerduty" => {
+                    let missing = self.value("PAGERDUTY_API_KEY").is_none();
+                    let missing = missing.then_some("PAGERDUTY_API_KEY");
+                    (
+                        "pagerduty",
+                        json!({"routing_key_env":"PAGERDUTY_API_KEY"}),
+                        missing,
+                    )
+                }
+                "email alerts" | "smtp_email" => {
+                    let (host, from) = (self.value("SMTP_HOST"), self.value("SMTP_SENDER_EMAIL"));
+                    let port = self.value("SMTP_PORT").unwrap_or_else(|| "587".to_owned());
+                    let ready = host.is_some() && from.is_some();
+                    let mut value = json!({"server":format!("{}:{port}", host.unwrap_or_default()),
+                        "from":from,"to":[from],"owners":true});
+                    let user = self.value("SMTP_USERNAME");
+                    if let Some(user) = user.filter(|_| self.value("SMTP_PASSWORD").is_some()) {
+                        value["username"] = json!(user);
+                        value["password_env"] = json!("SMTP_PASSWORD");
+                    }
+                    if ready {
+                        self.notes.add(
+                            "email",
+                            "",
+                            "alerts go to whoever has the budget and to the sender's address. \
+                             Set `logging.email.to` to those who should hear of all of them",
+                        );
+                    }
+                    let missing = "SMTP_HOST and SMTP_SENDER_EMAIL";
+                    ("email", value, (!ready).then_some(missing))
                 }
                 _ => {
                     self.notes.add(
@@ -4022,6 +4059,10 @@ mod tests {
         assert_eq!(logging.langfuse[0].project, "pk-lf-example");
         assert!(logging.prometheus.is_some() && !logging.slack.is_empty());
         assert!(logging.datadog.is_empty());
+        let email = &logging.email[0];
+        assert_eq!(email.server, "smtp.example.com:587");
+        assert!(email.owners && email.password_env.as_deref() == Some("SMTP_PASSWORD"));
+        assert_eq!(logging.pagerduty.len(), 1);
         assert!(notes.open["datadog"].0.contains("DD_API_KEY"));
         let sso = config.sso.as_ref().unwrap();
         assert_eq!(sso.issuer, "https://accounts.google.com");

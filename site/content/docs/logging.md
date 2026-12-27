@@ -1,6 +1,6 @@
 ---
 title: Logging, metrics and alerts
-description: Send usage and costs to Prometheus, OpenTelemetry, Langfuse, S3, webhooks, Datadog (beta) and Slack (beta). Prompts are never logged unless you turn that on.
+description: Send usage and costs to Prometheus, OpenTelemetry, Langfuse, S3, webhooks and Datadog (beta), and alerts to email, Slack, Teams and PagerDuty. Prompts are never logged unless you turn that on.
 ---
 Add what you use to `relayorb.json`, or [add destinations while the gateway runs](#running). Secrets are read from environment variables or from `relayorb.env` next to the file.
 
@@ -19,11 +19,20 @@ Add what you use to `relayorb.json`, or [add destinations while the gateway runs
   ],
   "s3": { "bucket": "my-logs", "region": "eu-west-1", "prefix": "relayorb/" },
   "slack": { "webhook_env": "SLACK_WEBHOOK_URL" },
+  "email": {
+    "server": "smtp.example.com:587",
+    "username": "relayorb",
+    "password_env": "SMTP_PASSWORD",
+    "from": "relayorb@example.com",
+    "to": ["ops@example.com"]
+  },
+  "microsoft_teams": { "webhook_env": "TEAMS_WEBHOOK_URL" },
+  "pagerduty": { "routing_key_env": "PAGERDUTY_KEY" },
   "alerts": { "budget_percent": [80, 100], "providers": true, "prices": true, "dropped_events": true }
 }
 ```
 
-Datadog and Slack are in beta. They follow those services' documentation and pass our tests with stand-ins, but we have not run them with a real account yet.
+Datadog, Slack, Microsoft Teams and PagerDuty are in beta. They follow those services' documentation and pass our tests with stand-ins, but we have not run them with a real account yet.
 
 Send a sample to each destination and see what happened:
 
@@ -33,7 +42,7 @@ relayorb gateway logging test --config relayorb.json
 
 ## Prompts and answers {#content}
 
-They are left out by default. `"content": true` sends them to OpenTelemetry, Langfuse, Datadog, S3 and webhooks, up to `content_bytes` of each. Slack and Prometheus never get them. A client can keep a single request out with the header `x-relayorb-log-content: false`.
+They are left out by default. `"content": true` sends them to OpenTelemetry, Langfuse, Datadog, S3 and webhooks, up to `content_bytes` of each. Prometheus and the ones that only get alerts never get them. A client can keep a single request out with the header `x-relayorb-log-content: false`.
 
 `content` on a destination overrides the setting for that one alone, so prompts can go to your own Langfuse and nowhere else.
 
@@ -57,7 +66,7 @@ This keeps prompts and answers in RelayOrb's own database for 30 days and then r
 
 ## A destination for some teams {#teams}
 
-OpenTelemetry, Langfuse, Datadog, S3 and Slack take a list as well as a single destination, as webhooks do. `only` and `except` choose whose requests each one gets, by team or by key. A name may end in `*`.
+All of them except Prometheus take a list as well as a single destination, as webhooks do. `only` and `except` choose whose requests each one gets, by team or by key. A name may end in `*`.
 
 ```json
 "langfuse": [
@@ -70,7 +79,7 @@ OpenTelemetry, Langfuse, Datadog, S3 and Slack take a list as well as a single d
 ]
 ```
 
-A Slack channel or webhook with `only` hears about the budgets of those teams and keys, and not about providers, prices or the whole gateway. Metrics are about the whole gateway too, so OpenTelemetry and Datadog get none with `only` or `except`. A second OpenTelemetry server takes its keys from the variable that `headers_env` names, written as in `OTEL_EXPORTER_OTLP_HEADERS`. The headers in `OTEL_EXPORTER_OTLP_HEADERS` itself go only to the server in `OTEL_EXPORTER_OTLP_ENDPOINT`, or to the one in the config file if it's the only one there.
+A webhook or a place for alerts with `only` hears about the budgets of those teams and keys, and not about providers, prices or the whole gateway. Metrics are about the whole gateway too, so OpenTelemetry and Datadog get none with `only` or `except`. A second OpenTelemetry server takes its keys from the variable that `headers_env` names, written as in `OTEL_EXPORTER_OTLP_HEADERS`. The headers in `OTEL_EXPORTER_OTLP_HEADERS` itself go only to the server in `OTEL_EXPORTER_OTLP_ENDPOINT`, or to the one in the config file if it's the only one there.
 
 ## Add a destination while the gateway runs {#running}
 
@@ -83,7 +92,7 @@ relayorb gateway logging list
 relayorb gateway logging remove research-langfuse
 ```
 
-Every gateway on the same database uses it within seconds. `type` is `langfuse`, `opentelemetry`, `webhook`, `s3`, `datadog` or `slack`, and the other settings are those of the config file. Without `--team` or `--key`, it gets everyone's requests.
+Every gateway on the same database uses it within seconds. `type` is `langfuse`, `opentelemetry`, `webhook`, `s3`, `datadog`, `slack`, `microsoft_teams`, `pagerduty` or `email`, and the other settings are those of the config file. Without `--team` or `--key`, it gets everyone's requests.
 
 Keys are never entered here, only the name of a variable where the gateway runs. The name has to start with `RELAYORB_LOG_`, unless the config file already uses that variable for the same server. This way nobody can send another key of the gateway to a server of their own. A new variable needs a restart, except in a [secret manager](/docs/deploy). If a variable isn't set, the dashboard says so and the other destinations go on.
 
@@ -124,7 +133,11 @@ Each request says its key, team, user, `customer` and `tags`, in every destinati
 
 ## Alerts {#alerts}
 
-Slack and webhooks can tell you when a budget reaches the percentages you choose, a provider keeps failing, a price changes a lot, or events were dropped. The alert about a provider comes within 20 seconds if every request to a model fails, and after a minute if it's only the rate limit.
+Email, Slack, Microsoft Teams, PagerDuty and webhooks can tell you when a budget reaches the percentages you choose, a provider keeps failing, a price changes a lot, or events were dropped. The alert about a provider comes within 20 seconds if every request to a model fails, and after a minute if it's only the rate limit.
+
+- **Email** goes through any mail server or service that speaks SMTP, such as Amazon SES, SendGrid, Resend, Microsoft 365 or Gmail. On port 465 the connection is encrypted from the start. On others it switches to encryption before anything is sent, and only a server in your own network may go without. For a certificate authority of your own, name its file in `RELAYORB_SMTP_CA`. With `"owners": true`, people also hear about their own budgets and those of their keys, if their name in RelayOrb is their email address.
+- **Microsoft Teams**: in the channel's **Workflows**, choose the one that posts when a webhook request is received, and put its address in the variable.
+- **PagerDuty**: add an **Events API v2** integration to a service and put its key in the variable. A used-up budget and a failing provider are critical, the rest are warnings. Accounts in Europe also need `"url": "https://events.eu.pagerduty.com/v2/enqueue"`.
 
 A webhook gets requests and alerts, unless `"requests": false` or `"alerts": false` leaves one out. Webhooks are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can check them.
 

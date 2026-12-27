@@ -190,7 +190,8 @@ impl Setup {
             .write(move |db| {
                 db.batch(
                     "INSERT INTO gateway_groups (kind, name, settings, created_ms)
-                     VALUES ('team','ml','{\"limits\":{\"monthly_budget_micros\":500000000}}',1), ('user','ana','{\"teams\":{\"ml\":\"member\"}}',1)
+                     VALUES ('team','ml','{\"limits\":{\"monthly_budget_micros\":500000000}}',1), ('user','ana','{\"teams\":{\"ml\":\"member\"}}',1),
+                         ('user','zoe@example.com','{\"teams\":{\"ml\":\"member\"}}',1)
                      ON CONFLICT (kind, name) DO NOTHING",
                 )?;
                 db.execute(
