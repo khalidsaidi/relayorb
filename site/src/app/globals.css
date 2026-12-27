@@ -1,21 +1,60 @@
 @import "tailwindcss";
 
+/* Every colour is a pair: on a light page, on a dark page. */
 :root {
-  --background: #050812;
-  --foreground: #e5efff;
+  color-scheme: light dark;
+  --paper: light-dark(#ffffff, #051a18);
+  --panel: light-dark(#eef5f4, #0b2724);
+  --tint: light-dark(#d3f7f2, #0f3b36);
+  --line: light-dark(#d5e2e0, #1b3f3b);
+  --edge: light-dark(#7d9894, #5b827c);
+  --ink: light-dark(#04211e, #effaf8);
+  --soft: light-dark(#33504c, #b9d3cf);
+  --faint: light-dark(#56716d, #8daca7);
+  --brand: light-dark(#006a61, #3fe0cf);
+  --stop: light-dark(#c2310f, #ff8a6b);
+  --warn: light-dark(#8a5a00, #f2c14e);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-paper: var(--paper);
+  --color-panel: var(--panel);
+  --color-tint: var(--tint);
+  --color-line: var(--line);
+  --color-edge: var(--edge);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-faint: var(--faint);
+  --color-brand: var(--brand);
+  --color-stop: var(--stop);
+  --color-warn: var(--warn);
+  /* These are the same on both. */
+  --color-aqua: #19d3c0;
+  --color-deep: #04211e;
+  --color-coral: #ff6b47;
   --font-sans: var(--font-text), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-code), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+@utility wide {
+  font-stretch: 122%;
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  line-height: 1;
+}
+
 @layer base {
   body {
-    background: var(--background);
-    color: var(--foreground);
+    background: var(--paper);
+    color: var(--ink);
     font-family: var(--font-text), ui-sans-serif, system-ui, sans-serif;
     text-rendering: optimizeLegibility;
   }
@@ -26,7 +65,7 @@
 
   /* Keep focus states obvious for keyboard users. */
   :where(a, button, summary, input, [tabindex]):focus-visible {
-    outline: 2px solid #5cdaff;
+    outline: 2px solid var(--brand);
     outline-offset: 2px;
   }
 
@@ -40,14 +79,14 @@
 /* The docs, which come from Markdown. */
 @layer components {
   .prose {
-    color: #cbd5e1;
+    color: var(--soft);
     line-height: 1.7;
 
     > * {
       margin-top: 1rem;
     }
     :is(h2, h3) {
-      color: #fff;
+      color: var(--ink);
       font-weight: 600;
       line-height: 1.3;
       scroll-margin-top: 5.5rem;
@@ -70,17 +109,17 @@
       list-style: decimal;
     }
     :is(p, li, td) a {
-      color: #a5f3fc;
+      color: var(--brand);
       text-decoration: underline;
       text-underline-offset: 4px;
     }
     strong {
-      color: #fff;
+      color: var(--ink);
       font-weight: 600;
     }
     :is(p, li, td, th) code {
       border-radius: 0.25rem;
-      background: #131c2e;
+      background: var(--panel);
       padding: 0.1rem 0.3rem;
       font-size: 0.875em;
       overflow-wrap: anywhere;
@@ -96,13 +135,13 @@
     }
     th {
       padding: 0.5rem 1rem 0.5rem 0;
-      border-bottom: 1px solid #334155;
-      color: #fff;
+      border-bottom: 1px solid var(--edge);
+      color: var(--ink);
       font-weight: 600;
     }
     td {
       padding: 0.55rem 1rem 0.55rem 0;
-      border-bottom: 1px solid #1e293b;
+      border-bottom: 1px solid var(--line);
       vertical-align: top;
     }
     td:first-child {

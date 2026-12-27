@@ -14,12 +14,11 @@ type Props = AnchorHTMLAttributes<HTMLAnchorElement> & {
 
 const variantClass: Record<NonNullable<Props["variant"]>, string> = {
   primary:
-    "rounded-xl border border-cyan-300/50 bg-cyan-400/20 px-4 py-2 text-sm font-medium text-cyan-100 transition hover:bg-cyan-300/35",
+    "inline-flex items-center rounded-lg bg-deep px-5 py-3 font-semibold text-white transition-colors hover:bg-[#0d3f3a]",
   secondary:
-    "rounded-xl border border-indigo-300/40 bg-indigo-400/20 px-4 py-2 text-sm font-medium text-indigo-100 transition hover:bg-indigo-300/35",
-  ghost:
-    "rounded-xl border border-slate-500/60 bg-slate-900/70 px-4 py-2 text-sm text-slate-100 transition hover:border-slate-300",
-  link: "text-cyan-200 hover:text-white",
+    "inline-flex items-center rounded-lg px-5 py-3 font-semibold text-deep underline-offset-4 ring-2 ring-deep/30 transition-shadow ring-inset hover:ring-deep",
+  ghost: "inline-flex items-center rounded-lg border border-line bg-panel px-5 py-3 font-semibold text-ink hover:border-edge",
+  link: "text-brand hover:text-ink",
 };
 
 export function TrackedLink({

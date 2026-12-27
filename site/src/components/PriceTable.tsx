@@ -9,12 +9,12 @@ function Price({ prices, rate }: { prices: Prices; rate: keyof Rates }) {
     <td className="px-3 py-2 text-right align-top tabular-nums">
       {usd(prices[rate])}
       {long?.[rate] !== undefined && (
-        <span className="block text-xs text-slate-400">
+        <span className="block text-xs text-faint">
           {usd(long[rate])} above {count(long.above_input_tokens)}
         </span>
       )}
       {batch !== undefined && batch !== prices[rate] && (
-        <span className="block text-xs text-slate-400">{usd(batch)} in a batch</span>
+        <span className="block text-xs text-faint">{usd(batch)} in a batch</span>
       )}
     </td>
   );
@@ -35,9 +35,9 @@ export function PriceTable({ provider, name }: { provider: PriceSource; name: st
   const hasOther = models.some(([, model]) => otherPrices(model.prices).length > 0);
   const head = "px-3 py-2 text-right font-medium";
   return (
-    <div className="mt-4 max-h-[40rem] overflow-auto rounded-lg border border-slate-800" tabIndex={0} role="region" aria-label={`${name} prices`}>
-      <table className="w-full text-left text-sm whitespace-nowrap text-slate-300">
-        <thead className="sticky top-0 bg-slate-900 text-xs text-slate-300">
+    <div className="mt-4 max-h-[40rem] overflow-auto rounded-lg border border-line" tabIndex={0} role="region" aria-label={`${name} prices`}>
+      <table className="w-full text-left text-sm whitespace-nowrap text-soft">
+        <thead className="sticky top-0 bg-panel text-xs text-soft">
           <tr>
             <th scope="col" className="px-3 py-2 font-medium">Model</th>
             {used.map(([title]) => <th key={title} scope="col" className={head}>{title}</th>)}
@@ -46,19 +46,19 @@ export function PriceTable({ provider, name }: { provider: PriceSource; name: st
             <th scope="col" className={head}>Max output</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-800">
+        <tbody className="divide-y divide-line">
           {models.map(([id, model]) => (
             <tr key={id}>
-              <th scope="row" className="px-3 py-2 align-top font-normal text-slate-100">
+              <th scope="row" className="px-3 py-2 align-top font-normal text-ink">
                 <code>{id}</code>
                 {model.changes?.map(change => (
-                  <span key={change.from} className="block text-xs text-amber-200">
+                  <span key={change.from} className="block text-xs text-warn">
                     From {day(change.from)}: {usd(change.prices.input_micros_per_million)} input,{" "}
                     {usd(change.prices.output_micros_per_million)} output
                   </span>
                 ))}
                 {model.checked && (
-                  <span className="block text-xs text-amber-200">Last matched its source on {day(model.checked)}</span>
+                  <span className="block text-xs text-warn">Last matched its source on {day(model.checked)}</span>
                 )}
               </th>
               {used.map(([title, rate]) => <Price key={title} prices={model.prices} rate={rate} />)}

@@ -15,8 +15,8 @@ const footerLinks = [
 
 export function Footer() {
   return (
-    <footer className="mt-16 border-t border-slate-800">
-      <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-3 px-4 py-6 text-sm text-slate-300 sm:flex-row sm:px-8">
+    <footer className="border-t border-line">
+      <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-3 px-4 py-6 text-sm text-soft sm:flex-row sm:px-8">
         <span>RelayOrb is free under Apache-2.0</span>
         <nav className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
           {footerLinks.map(link => (
