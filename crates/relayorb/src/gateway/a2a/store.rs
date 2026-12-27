@@ -4,13 +4,17 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::chain::{Fence, Link, PASS_PREFIX};
+use super::{
+    admin::ChainFilter,
+    chain::{trace_of, Fence, Link, PASS_PREFIX},
+};
 use crate::{
     gateway::{
         config::{digest, App, Config},
-        db::{args, Db},
-        ledger::{bounded, Caller, Ledger},
+        db::{args, Db, Row},
+        ledger::{bounded, rows, Caller, Ledger, RequestRow},
         mcp::settings::Access,
+        people::Actor,
     },
     store::now_ms,
 };
@@ -80,6 +84,97 @@ pub fn so_far(db: &mut Db, fence: &Fence) -> Result<(i64, i64, u32)> {
         args![&fence.chain, &fence.path, fence.path.len() as u64],
     )?;
     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+}
+
+/// All that a chain did, or as much of it as someone may see.
+#[derive(Clone, Debug, Serialize)]
+pub struct Whole {
+    pub chain: String,
+    pub app: String,
+    pub started_ms: i64,
+    pub requests: u64,
+    pub running: u64,
+    pub cost_micros: i64,
+    pub held_micros: i64,
+    pub trace_id: String,
+    /// The first agent that was called.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+const WHOLE: &str = "chain, MIN(app), MIN(started_ms), COUNT(*),
+    COUNT(CASE WHEN outcome='pending' THEN 1 END),
+    CAST(COALESCE(SUM(cost_micros),0) AS BIGINT),
+    CAST(COALESCE(SUM(CASE WHEN outcome IN ('pending','unresolved')
+        THEN reserved_micros END),0) AS BIGINT), MIN(trace)";
+
+fn whole(db: &mut Db, row: &Row) -> Result<Whole> {
+    let chain: String = row.get(0)?;
+    let first = db.query(
+        "SELECT model FROM gateway_requests WHERE chain=?1 AND provider='a2a'
+         ORDER BY started_ms, LENGTH(path), id LIMIT 1",
+        args![&chain],
+    )?;
+    let agent = first.first().map(|row| row.get(0)).transpose()?;
+    let trace: Option<String> = row.get(7)?;
+    Ok(Whole {
+        trace_id: trace.unwrap_or_else(|| trace_of(&chain)),
+        chain,
+        app: row.get(1)?,
+        started_ms: row.get(2)?,
+        requests: row.get(3)?,
+        running: row.get(4)?,
+        cost_micros: row.get(5)?,
+        held_micros: row.get(6)?,
+        agent,
+    })
+}
+
+/// How many steps of a chain are read.
+const STEPS: i64 = 2_000;
+
+/// The latest chains first.
+pub fn chains(db: &mut Db, actor: &Actor, filter: &ChainFilter) -> Result<Vec<Whole>> {
+    let mut args = args![filter.since_ms.unwrap_or(0)];
+    let mut condition = "chain IS NOT NULL AND started_ms>=?1".to_owned();
+    if let Some(app) = filter.app.as_ref().filter(|app| !app.is_empty()) {
+        args.push(app.into());
+        condition += &format!(" AND app=?{}", args.len());
+    }
+    condition += &actor.sight(&mut args);
+    args.push(i64::from(filter.limit.unwrap_or(50)).into());
+    args.push(i64::from(filter.offset.unwrap_or(0)).into());
+    let sql = format!(
+        "SELECT {WHOLE} FROM gateway_requests WHERE {condition} GROUP BY chain
+         ORDER BY MIN(started_ms) DESC, chain LIMIT ?{} OFFSET ?{}",
+        args.len() - 1,
+        args.len()
+    );
+    let found = db.query(&sql, args)?;
+    found.iter().map(|row| whole(db, row)).collect()
+}
+
+/// The chain with this name, or that a request with this ID is in, with its steps from the first
+/// on.
+pub fn chain(db: &mut Db, actor: &Actor, id: &str) -> Result<Option<(Whole, Vec<RequestRow>)>> {
+    let by_request = db.query("SELECT chain FROM gateway_requests WHERE id=?1", args![id])?;
+    let chain: Option<String> = match by_request.first() {
+        Some(row) => row.get(0)?,
+        None => None,
+    };
+    let mut args = args![chain.unwrap_or_else(|| id.to_owned())];
+    let condition = "chain=?1".to_owned() + &actor.sight(&mut args);
+    let sql = format!("SELECT {WHOLE} FROM gateway_requests WHERE {condition} GROUP BY chain");
+    let found = db.query(&sql, args.clone())?;
+    let Some(row) = found.first() else {
+        return Ok(None);
+    };
+    let whole = whole(db, row)?;
+    // The newest come first, and of a long chain the first steps say more.
+    let skipped = i64::try_from(whole.requests)?.saturating_sub(STEPS).max(0);
+    let mut steps = rows(db, &condition, args, STEPS, skipped)?;
+    steps.reverse();
+    Ok(Some((whole, steps)))
 }
 
 /// Whose pass it is: the caller that everything is charged to.

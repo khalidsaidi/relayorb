@@ -200,6 +200,7 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
         .route("/admin/api/limits", get(limits).put(put_limits))
         .route("/admin/api/audit", get(audit))
         .merge(admin_setup::router())
+        .merge(super::a2a::admin::router())
         .merge(prompts::router())
         .merge(admin_limits::router())
         .route_layer(middleware::from_fn_with_state(state, identify));

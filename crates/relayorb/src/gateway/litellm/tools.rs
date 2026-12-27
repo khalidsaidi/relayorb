@@ -9,10 +9,11 @@ use crate::gateway::{guard::settings::Guardrail, mcp::settings::Server};
 /// The names that things have here, by those that LiteLLM's database uses.
 #[derive(Clone, Default)]
 pub(super) struct Names {
+    pub(super) agents: super::agents::Known,
     /// By ID, name and alias.
     servers: BTreeMap<String, String>,
     access_groups: BTreeMap<String, Vec<String>>,
-    guardrails: BTreeMap<String, String>,
+    pub(super) guardrails: BTreeMap<String, String>,
 }
 
 /// What a filter of LiteLLM's is called here, and which type of guardrail finds it.
@@ -93,7 +94,7 @@ const ENTITIES: &[(&str, &str)] = &[
 const STRICTER: &str =
     "is one kind with others here that had another action, so the stricter one, block, counts";
 
-fn list(fields: &mut Fields, name: &str) -> Vec<String> {
+pub(super) fn list(fields: &mut Fields, name: &str) -> Vec<String> {
     match fields.shift_remove(name) {
         Some(Value::Array(items)) => items
             .into_iter()
@@ -108,7 +109,7 @@ fn list(fields: &mut Fields, name: &str) -> Vec<String> {
     }
 }
 
-fn is_on(fields: &mut Fields, name: &str) -> bool {
+pub(super) fn is_on(fields: &mut Fields, name: &str) -> bool {
     match fields.shift_remove(name) {
         Some(Value::Bool(on)) => on,
         Some(Value::String(text)) => text.eq_ignore_ascii_case("true"),
@@ -116,7 +117,7 @@ fn is_on(fields: &mut Fields, name: &str) -> bool {
     }
 }
 
-fn price(value: &Value) -> Option<i64> {
+pub(super) fn price(value: &Value) -> Option<i64> {
     let dollars = value.as_f64().or_else(|| value.as_str()?.parse().ok())?;
     (dollars >= 0.0).then(|| micros(dollars))
 }
@@ -157,7 +158,7 @@ fn as_glob(regex: &str) -> Option<String> {
 
 impl Converter<'_> {
     /// A value with each secret in a variable. `os.environ/NAME` becomes `${NAME}`.
-    fn filled(&mut self, value: &str, usual: &str) -> String {
+    pub(super) fn filled(&mut self, value: &str, usual: &str) -> String {
         if let Some(name) = value.strip_prefix("os.environ/") {
             return format!("${{{name}}}");
         }
@@ -171,7 +172,7 @@ impl Converter<'_> {
     }
 
     /// A header or variable, which may or may not hold a secret.
-    fn header(&mut self, name: &str, value: &str, usual: &str) -> String {
+    pub(super) fn header(&mut self, name: &str, value: &str, usual: &str) -> String {
         let lower = name.to_ascii_lowercase();
         let is_secret = [
             "auth",

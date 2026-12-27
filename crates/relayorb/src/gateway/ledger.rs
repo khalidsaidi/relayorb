@@ -651,7 +651,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
     );";
 
 /// Columns introduced after v0.4.0. Existing ledgers gain them on open.
-const ADDED_COLUMNS: [(&str, &str); 21] = [
+const ADDED_COLUMNS: [(&str, &str); 22] = [
     ("cache_write_1h_tokens", "INTEGER"),
     ("web_searches", "INTEGER"),
     ("retry_of", "TEXT"),
@@ -676,6 +676,8 @@ const ADDED_COLUMNS: [(&str, &str); 21] = [
     ("chain", "TEXT"),
     ("parent", "TEXT"),
     ("path", "TEXT"),
+    // The trace that whoever began the chain put it in.
+    ("trace", "TEXT"),
 ];
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
@@ -1700,8 +1702,9 @@ impl Ledger {
         })
     }
 
-    /// What each key of a user may use on MCP servers. Without keys, what one would get.
-    pub fn tools_of(&self, user: &str) -> Result<Vec<Access>> {
+    /// Which MCP servers and which agents each key of a user may use. Without keys, what one would
+    /// get.
+    pub fn access_of(&self, user: &str) -> Result<Vec<(Access, Access)>> {
         let name = user.to_owned();
         self.read(move |db| {
             let Some(user) = people::group::<User>(db, &name)? else {
@@ -1712,16 +1715,21 @@ impl Ledger {
                 if key.revoked_ms.is_some() || key.settings.user.as_ref() != Some(&name) {
                     continue;
                 }
-                let mut tools = Access::default();
+                let (mut tools, mut agents) = (Access::default(), Access::default());
                 tools.add(key.settings.allowed_mcp);
+                agents.add(key.settings.allowed_agents);
                 if let Some(team) = &key.settings.team {
-                    tools.add(people::group::<Team>(db, team)?.and_then(|team| team.allowed_mcp));
+                    let team = people::group::<Team>(db, team)?.unwrap_or_default();
+                    tools.add(team.allowed_mcp);
+                    agents.add(team.allowed_agents);
                 }
                 tools.add(user.allowed_mcp.clone());
-                all.push(tools);
+                agents.add(user.allowed_agents.clone());
+                all.push((tools, agents));
             }
             if all.is_empty() {
-                all.push(Access(user.allowed_mcp.into_iter().collect()));
+                let one = |list: Option<Vec<String>>| Access(list.into_iter().collect());
+                all.push((one(user.allowed_mcp), one(user.allowed_agents)));
             }
             Ok(all)
         })
@@ -2288,8 +2296,8 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
 
 const INSERT_REQUEST: &str = "INSERT INTO gateway_requests (id, started_ms, app, team, member,
         outcome, route, provider, model, reserved_micros, instance, retry_of, customer, tags,
-        chain, parent, path)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+        chain, parent, path, trace)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
      ON CONFLICT (id) DO NOTHING";
 
 /// When each request has its turn. Those in one turn don't have callers with the same name and
@@ -2749,6 +2757,8 @@ fn row(
         link.map(|link| &link.chain),
         link.and_then(|link| link.parent.clone()),
         link.map(|link| &link.path),
+        link.filter(|link| link.trace != a2a::chain::trace_of(&link.chain))
+            .map(|link| &link.trace),
     ]
 }
 
@@ -3443,7 +3453,7 @@ fn report(db: &mut Db, app: Option<&str>, limit: i64, holds_only: bool) -> Resul
     rows(db, &condition, args, limit, 0)
 }
 
-fn rows(
+pub fn rows(
     db: &mut Db,
     condition: &str,
     mut args: Args,
