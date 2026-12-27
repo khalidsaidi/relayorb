@@ -24,7 +24,7 @@ use super::{
     manage::TERMINAL,
     parse_usd,
     pass_through::PassThrough,
-    people::{record, Customer, Role, Tag, Team, TeamRole, User, Whole},
+    people::{record, Customer, Organization, Role, Tag, Team, TeamRole, User, Whole},
     prices::List,
     prompts::Prompt,
     short_usd,
@@ -2451,7 +2451,9 @@ struct Tables {
     members: Vec<Fields>,
     customers: Vec<Fields>,
     tags: Vec<Fields>,
-    organizations: usize,
+    organizations: Vec<Fields>,
+    /// Who has which role in an organization.
+    organization_members: Vec<Fields>,
 }
 
 fn read_tables(url: String) -> Result<Tables> {
@@ -2490,6 +2492,7 @@ fn read_tables(url: String) -> Result<Tables> {
                 groups: maybe("LiteLLM_AccessGroupTable")?,
             };
             let tags = maybe("LiteLLM_TagTable")?;
+            let organization_members = maybe("LiteLLM_OrganizationMembership")?;
             Ok(Tables {
                 permissions,
                 mcp_servers,
@@ -2506,7 +2509,8 @@ fn read_tables(url: String) -> Result<Tables> {
                 members: rows("LiteLLM_TeamMembership", "WHERE budget_id IS NOT NULL")?,
                 customers: rows("LiteLLM_EndUserTable", "ORDER BY user_id")?,
                 tags,
-                organizations: rows("LiteLLM_OrganizationTable", "")?.len(),
+                organizations: rows("LiteLLM_OrganizationTable", "ORDER BY created_at")?,
+                organization_members,
             })
         })
     })
@@ -2519,6 +2523,7 @@ fn read_tables(url: String) -> Result<Tables> {
 struct People {
     keys: Vec<ImportedKey>,
     teams: Vec<(String, Team, i64)>,
+    organizations: Vec<(String, Organization, i64)>,
     users: Vec<(String, User, i64)>,
     customers: Vec<(String, Customer, i64)>,
     tags: Vec<(String, Tag, i64)>,
@@ -2923,6 +2928,49 @@ impl PeopleConverter<'_> {
                 shares.entry(team).or_default().push(row);
             }
         }
+        let (mut organizations, mut taken) = (BTreeMap::new(), BTreeSet::new());
+        for mut row in tables.organizations {
+            let Some(id) = text(&mut row, "organization_id") else {
+                continue;
+            };
+            self.fill(&mut row);
+            let alias = text(&mut row, "organization_alias").unwrap_or_else(|| id.clone());
+            let name = unused(simple_name(&alias), &mut taken);
+            let place = format!("organization {name}");
+            let disabled = Self::is_stopped(&row);
+            Self::without_zeros(&mut row);
+            let one = Organization {
+                per_model: self.per_model(&mut row, &place),
+                limits: self.limits(&mut row, &place),
+                allowed_routes: self.routes(&mut row, &place),
+                allowed_mcp: self.grants(&row, &tables.permissions, &place),
+                allowed_agents: self.agents(&row, &tables.permissions, &place),
+                guardrails: self.rails(&row, &place),
+                disabled,
+                ..Organization::default()
+            };
+            let spent = micros(number(&mut row, "spend").unwrap_or_default());
+            organizations.insert(id, name.clone());
+            people.organizations.push((name, one, spent));
+        }
+        let mut runs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for mut row in tables.organization_members {
+            let organization = text(&mut row, "organization_id");
+            let organization = organization.and_then(|id| organizations.get(&id));
+            let (Some(name), Some(user)) = (organization, text(&mut row, "user_id")) else {
+                continue;
+            };
+            if row.get("user_role").and_then(Value::as_str) == Some("org_admin") {
+                runs.entry(user.clone()).or_default().insert(name.clone());
+            }
+            if row.get("budget_id").is_some_and(|budget| !budget.is_null()) {
+                self.notes.add(
+                    "budgets of people within an organization",
+                    name,
+                    "have no equivalent. Give the person a budget, or a share of a team",
+                );
+            }
+        }
         // A person's share needs their name here, which comes later.
         let mut own_shares = Vec::new();
         for mut row in tables.teams {
@@ -2962,8 +3010,11 @@ impl PeopleConverter<'_> {
             people
                 .left_out
                 .push((name.clone(), self.converted.known.left_out(&row)));
+            let organization = row.get("organization_id").and_then(Value::as_str);
+            let organization = organization.and_then(|id| organizations.get(id).cloned());
             let team = Team {
                 per_model,
+                organization,
                 per_member,
                 limits: self.limits(&mut row, &format!("team {name}")),
                 allowed_routes: self.routes(&mut row, &format!("team {name}")),
@@ -3039,6 +3090,7 @@ impl PeopleConverter<'_> {
                     .map(|(_, team, role)| (team.clone(), *role))
                     .collect(),
                 disabled,
+                organizations: runs.remove(&id).unwrap_or_default(),
                 ..User::default()
             };
             let spent = micros(number(&mut row, "spend").unwrap_or_default());
@@ -3162,6 +3214,18 @@ impl PeopleConverter<'_> {
             if app.allowed_routes.is_empty() {
                 app.allowed_routes.push("*".to_owned());
             }
+            let alone = row.get("organization_id").and_then(Value::as_str);
+            if let Some(above) = alone.and_then(|id| organizations.get(id)) {
+                if app.team.is_none() {
+                    self.notes.add(
+                        "keys of an organization without a team",
+                        &name,
+                        format!(
+                            "isn't held to the limits of {above}, which hold for teams. Put it in a team there"
+                        ),
+                    );
+                }
+            }
             app.set_limits(&limits);
             let of_team = app.team.as_ref().and_then(|team| {
                 let (_, team, _) = people.teams.iter().find(|(name, ..)| name == team)?;
@@ -3216,16 +3280,6 @@ impl PeopleConverter<'_> {
                     "have their secrets encrypted there; add them by hand",
                 );
             }
-        }
-        if tables.organizations > 0 {
-            self.notes.add(
-                "organizations",
-                "",
-                format!(
-                    "{} have no equivalent; their teams were kept",
-                    tables.organizations
-                ),
-            );
         }
         if !tables.models.is_empty() {
             let names: Vec<_> = tables
@@ -3386,6 +3440,11 @@ fn fit(
             clashes.push(format!("team {name}"));
         }
     }
+    for (name, one, _) in &people.organizations {
+        if differs("organization", name, serde_json::to_string(one)?) {
+            clashes.push(format!("organization {name}"));
+        }
+    }
     for (name, user, _) in &people.users {
         if differs("user", name, serde_json::to_string(user)?) {
             clashes.push(format!("user {name}"));
@@ -3441,6 +3500,9 @@ fn save(ledger: &Ledger, people: People, whole: Option<Whole>) -> Result<()> {
         if let Some(whole) = whole {
             put("all", "", serde_json::to_string(&whole)?)?;
         }
+        for (name, one, _) in &people.organizations {
+            put("organization", name, serde_json::to_string(one)?)?;
+        }
         for (name, team, _) in &people.teams {
             put("team", name, serde_json::to_string(team)?)?;
         }
@@ -3484,10 +3546,11 @@ fn save(ledger: &Ledger, people: People, whole: Option<Whole>) -> Result<()> {
             let rest = (spent - in_users.get(name).copied().unwrap_or_default()).max(0);
             carry(db, &format!("litellm-user-{name}"), "(earlier keys)", None, Some(name), rest)?;
         }
-        // The keys above have paid already, so this counts only for the customers and tags.
+        // The keys above have paid already, so this counts only for these.
+        let above = people.organizations.iter().map(|(name, _, spent)| (format!("organization:{name}"), spent));
         let customers = people.customers.iter().map(|(name, _, spent)| (format!("customer:{name}"), spent));
         let tags = people.tags.iter().map(|(name, _, spent)| (format!("tag:{name}"), spent));
-        for (label, spent) in customers.chain(tags).filter(|(_, spent)| **spent > 0) {
+        for (label, spent) in customers.chain(tags).chain(above).filter(|(_, spent)| **spent > 0) {
             // A second import on another day must not count the same money again.
             let known = db.execute(
                 "UPDATE gateway_label_usage SET spent_micros=?2
@@ -4232,7 +4295,7 @@ litellm_settings:
         let tables = Tables {
             teams: rows(
                 json!([{"team_id":"t1","team_alias":"shut","budget_id":"none"},
-                {"team_id":"t2","team_alias":"open"}]),
+                {"team_id":"t2","team_alias":"open","organization_id":"o1"}]),
             ),
             users: rows(json!([{"user_id":"u1","user_email":"a@example.com","budget_id":"none"}])),
             keys: rows(
@@ -4248,7 +4311,12 @@ litellm_settings:
             members: rows(json!([{"user_id":"u1","team_id":"t2","budget_id":"none"}])),
             customers: rows(json!([{"user_id":"carl","budget_id":"none"}])),
             tags: rows(json!([{"tag_name":"shop","budget_id":"none"}])),
-            organizations: 0,
+            organizations: rows(
+                json!([{"organization_id":"o1","organization_alias":"Big Co","budget_id":"none","models":[],"spend":2.0}]),
+            ),
+            organization_members: rows(
+                json!([{"user_id":"u1","organization_id":"o1","user_role":"org_admin"}]),
+            ),
         };
         let people = PeopleConverter {
             converted: &converted,
@@ -4257,6 +4325,11 @@ litellm_settings:
         }
         .run(tables);
         assert_eq!(people.teams.len(), 1);
+        let (name, above, spent) = &people.organizations[0];
+        assert_eq!((name.as_str(), *spent), ("Big-Co", 2_000_000));
+        assert!(above.disabled);
+        assert_eq!(people.teams[0].1.organization.as_deref(), Some("Big-Co"));
+        assert!(people.users[0].1.organizations.contains("Big-Co"));
         assert_eq!(people.keys.len(), 1);
         assert!(people.users[0].1.disabled);
         assert!(people.customers[0].1.blocked);
@@ -4492,7 +4565,8 @@ agents:
                 members: Vec::new(),
                 customers: Vec::new(),
                 tags: Vec::new(),
-                organizations: 0,
+                organizations: Vec::new(),
+                organization_members: Vec::new(),
             };
             let mut people = PeopleConverter {
                 converted: &converted,
@@ -4627,7 +4701,8 @@ agents:
                 customers: rows(json!([{"user_id":"carl","alias":"Carl","spend":0.4,
                     "blocked":false,"budget_id":"b2"},{"user_id":"mallory","blocked":true}])),
                 tags: rows(json!([{"tag_name":"shop","spend":0.3,"budget_id":"b2"}])),
-                organizations: 0,
+                organizations: Vec::new(),
+                organization_members: Vec::new(),
             };
             let budgets = tables.budgets.clone();
             PeopleConverter {

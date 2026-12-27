@@ -63,7 +63,10 @@ use clap::{Args, Subcommand};
 
 use config::Config;
 use ledger::Ledger;
-use manage::{CustomerAction, KeyAction, TagAction, TeamAction, UserAction, WholeArgs, TERMINAL};
+use manage::{
+    CustomerAction, KeyAction, OrganizationAction, TagAction, TeamAction, UserAction, WholeArgs,
+    TERMINAL,
+};
 use prices::{List, Priced};
 
 /// What the gateway calls itself to providers. Some, such as Nous Research, refuse a caller without a name.
@@ -184,6 +187,19 @@ enum Action {
     Team {
         #[command(subcommand)]
         action: TeamAction,
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
+        config: PathBuf,
+    },
+    /// Manage organizations, whose teams share their limits
+    #[command(alias = "org")]
+    Organization {
+        #[command(subcommand)]
+        action: OrganizationAction,
         #[arg(
             long,
             env = "RELAYORB_CONFIG",
@@ -855,6 +871,9 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
         }
         Action::Key { action, config } => manage::keys(action, &config, &db)?,
         Action::Team { action, config } => manage::teams(action, &config, &db)?,
+        Action::Organization { action, config } => {
+            manage::organizations(action, &config, &db)?;
+        }
         Action::User { action, config } => manage::users(action, &config, &db)?,
         Action::Customer { action, config } => manage::customers(action, &config, &db)?,
         Action::Tag { action, config } => manage::tags(action, &config, &db)?,
@@ -1062,6 +1081,8 @@ mod health_tests;
 mod live_tests;
 #[cfg(test)]
 mod media_tests;
+#[cfg(test)]
+mod organization_tests;
 #[cfg(test)]
 mod own_tests;
 #[cfg(test)]

@@ -22,7 +22,7 @@ use super::{
     http::{database, sent_key, Gateway},
     ledger::{Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
     observe::kept,
-    people::{self, Actor, Group, Team, TeamRole, User, Whole},
+    people::{self, Actor, Group, Role, Team, TeamRole, User, Whole},
     prompts, sso,
 };
 use crate::store::now_ms;
@@ -391,15 +391,21 @@ async fn sign_out(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Resp
 }
 
 async fn me(Extension(actor): Extension<Actor>) -> Response {
-    let (role, teams) = match &actor {
-        Actor::Operator(_) => ("admin".into(), json!({})),
-        Actor::User(_, user) => (json!(user.role), json!(user.teams)),
+    let (role, teams, organizations) = match &actor {
+        Actor::Operator(_) => ("admin".into(), json!({}), json!([])),
+        Actor::User(_, user) => {
+            let mut teams = user.teams.clone();
+            // They can do there what a lead can.
+            teams.extend(user.runs.iter().map(|team| (team.clone(), TeamRole::Lead)));
+            (json!(user.role), json!(teams), json!(user.organizations))
+        }
     };
     Json(json!({
         "name":actor.name(),
         "operator":matches!(actor, Actor::Operator(_)),
         "role":role,
         "teams":teams,
+        "organizations":organizations,
         "version":env!("CARGO_PKG_VERSION"),
     }))
     .into_response()
@@ -663,6 +669,16 @@ pub async fn put_group<G: Group>(
     if !actor.is_admin() {
         return forbidden();
     }
+    save_group::<G>(state, actor, name, body).await
+}
+
+/// The same for those who may change some of them, which the ledger checks.
+async fn save_group<G: Group>(
+    state: Arc<Gateway>,
+    actor: Actor,
+    name: String,
+    body: Bytes,
+) -> Response {
     let settings: G = match parse(&body) {
         Ok(settings) => settings,
         Err(refused) => return *refused,
@@ -682,7 +698,13 @@ async fn put_team(
     Path(name): Path<String>,
     body: Bytes,
 ) -> Response {
-    put_group::<Team>(state, actor, name, body).await
+    // Someone who runs an organization can make teams in it.
+    let runs_one = matches!(&actor, Actor::User(_, user)
+        if user.role == Role::Member && !user.organizations.is_empty());
+    match runs_one {
+        true => save_group::<Team>(state, actor, name, body).await,
+        false => put_group::<Team>(state, actor, name, body).await,
+    }
 }
 
 async fn put_limits(
@@ -694,7 +716,7 @@ async fn put_limits(
 }
 
 pub async fn remove<G: Group>(state: Arc<Gateway>, actor: Actor, name: String) -> Response {
-    if !actor.is_admin() {
+    if !(actor.is_admin() || G::KIND == Team::KIND && actor.runs_team(&name)) {
         return forbidden();
     }
     change(StatusCode::OK, move || {
@@ -760,8 +782,13 @@ async fn member(
     if !actor.leads(&team) {
         return forbidden();
     }
+    // Someone who runs the team's organization can also bring people in.
+    let brings = role.is_some() && !actor.is_admin() && actor.runs_team(&team);
     change(StatusCode::OK, move || {
         let changed = name.clone();
+        if brings && !state.ledger.has_group::<User>(&name)? {
+            state.ledger.bring_in(&actor, &state.config(), &name)?;
+        }
         state
             .ledger
             .save_user(&actor, &state.config(), &name, move |user| {

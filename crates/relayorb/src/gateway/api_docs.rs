@@ -53,10 +53,13 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         &[
             ("GET /admin/api/me", SignedIn, "Says who is signed in", "", "Me"),
             ("GET /admin/api/teams", SignedIn, "Lists teams with their members and spending", "", "[TeamWithMembers]"),
-            ("PUT /admin/api/teams/{name}", Admin, "Makes a team, or replaces its settings", "Team", "Name"),
-            ("DELETE /admin/api/teams/{name}", Admin, "Removes a team that has no active keys", "", "Name"),
-            ("PUT /admin/api/teams/{name}/members/{user}", SignedIn, "Adds a user to a team, or changes their role in it. The team's leads may do this too", "Membership", "Name"),
+            ("PUT /admin/api/teams/{name}", SignedIn, "Makes a team, or replaces its settings. Besides admins, those who run its organization may do this", "Team", "Name"),
+            ("DELETE /admin/api/teams/{name}", SignedIn, "Removes a team and revokes its keys. Besides admins, those who run its organization may do this", "", "Name"),
+            ("PUT /admin/api/teams/{name}/members/{user}", SignedIn, "Adds a user to a team, or changes their role in it. The team's leads may do this too, and those who run its organization, who can also name someone new", "Membership", "Name"),
             ("DELETE /admin/api/teams/{name}/members/{user}", SignedIn, "Takes a user out of a team. The team's leads may do this too", "", "Name"),
+            ("GET /admin/api/organizations", SignedIn, "Lists organizations with their teams, admins and spending. Those who run one see theirs", "", "[OrganizationWithTeams]"),
+            ("PUT /admin/api/organizations/{name}", Admin, "Makes an organization, or replaces its settings", "Organization", "Name"),
+            ("DELETE /admin/api/organizations/{name}", Admin, "Removes an organization that has no teams", "", "Name"),
             ("GET /admin/api/users", SignedIn, "Lists users with their spending", "", "[UserRecord]"),
             ("PUT /admin/api/users/{name}", Admin, "Makes a user, or replaces their settings", "ChangedUser", "Name"),
             ("DELETE /admin/api/users/{name}", Admin, "Removes a user who has no active keys", "", "Name"),
@@ -308,7 +311,7 @@ const QUERIES: &[(&str, &[Field])] = &[
             (
                 "by",
                 "string",
-                "What a row stands for: key, team, user, customer, tag, provider or model, which is the default",
+                "What a row stands for: key, team, organization, user, customer, tag, provider or model, which is the default",
             ),
             (
                 "split",
@@ -469,7 +472,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
     (
         "Reset",
         &[&[
-            ("kind", "string", "key, user, team, team_member, customer, tag, provider or gateway. Required"),
+            ("kind", "string", "key, user, team, team_member, organization, customer, tag, provider or gateway. Required"),
             ("name", "string", "A member is named TEAM/USER. Not needed for the gateway"),
         ]],
     ),
@@ -590,11 +593,30 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("operator", "boolean", "Whether this is the admin key"),
             ("role", "string", "admin, viewer or member"),
             ("teams", "{string}", "The role in each team: lead or member"),
+            ("organizations", "[string]", "Those whose teams they manage"),
             ("version", "string", ""),
         ]],
     ),
     ("Team", &[&[TEAM_LIMITS], TEAM, GRANTS]),
     ("User", &[USER]),
+    ("Organization", &[ORGANIZATION, GRANTS]),
+    (
+        "OrganizationRecord",
+        &[
+            &[("name", "string", ""), ("created_ms", "integer", "")],
+            ORGANIZATION,
+            GRANTS,
+            TOTALS,
+        ],
+    ),
+    (
+        "OrganizationWithTeams",
+        &[&[
+            ("organization", "OrganizationRecord", ""),
+            ("teams", "[string]", ""),
+            ("admins", "[string]", "The users who run it"),
+        ]],
+    ),
     (
         "ChangedUser",
         &[
@@ -1376,6 +1398,17 @@ const TEAM: &[Field] = &[
         "What each user can use of the team's money",
     ),
     ("members", "{Limits}", "Users whose share is another"),
+    (
+        "organization",
+        "string?",
+        "The one that it's in, whose limits hold for it as well",
+    ),
+];
+const ORGANIZATION: &[Field] = &[
+    ("limits", "Limits", "For all its teams together"),
+    PER_MODEL,
+    ("disabled", "boolean", "Stops the keys of all its teams"),
+    ("note", "string", "For people"),
 ];
 const TEAM_LIMITS: Field = ("limits", "Limits", "For all its keys together");
 const GRANTS: &[Field] = &[
@@ -1425,6 +1458,7 @@ const USER: &[Field] = &[
         "Optional guardrails that check their requests",
     ),
     ("teams", "{string}", "The role in each team: lead or member"),
+    ("organizations", "[string]", "Those whose teams they manage"),
     ("disabled", "boolean", "Stops their keys and signs them out"),
 ];
 const PRICES: &[Field] = &[
@@ -1605,7 +1639,7 @@ mod tests {
         config::{App, Limits, LongContext, Pool, Prices, RouteSettings},
         guard::settings::Guardrail,
         mcp::settings::{Server, UserToken},
-        people::{Customer, Tag, Team, User, Whole},
+        people::{Customer, Organization, Tag, Team, User, Whole},
         prompts::Prompt,
         routing_tests::Harness,
     };
@@ -1722,6 +1756,7 @@ mod tests {
         assert_eq!(accepts::<Limits>(), described("Limits"));
         assert_eq!(accepts::<Team>(), described("Team"));
         assert_eq!(accepts::<User>(), described("User"));
+        assert_eq!(accepts::<Organization>(), described("Organization"));
         assert_eq!(accepts::<Whole>(), described("WholeLimits"));
         assert_eq!(accepts::<Customer>(), described("Customer"));
         assert_eq!(accepts::<Tag>(), described("Tag"));

@@ -14,7 +14,7 @@ use super::{
     live::{self, Addition},
     observe::{self, added::Destination},
     parse_usd,
-    people::{Actor, Customer, Role, Tag, Team, TeamRole, User, Whole},
+    people::{Actor, Customer, Organization, Role, Tag, Team, TeamRole, User, Whole},
     secrets, usd, LoggingAction,
 };
 use crate::store::now_ms;
@@ -471,6 +471,41 @@ fn set_named(changes: Vec<Named>, all: &mut BTreeMap<String, Limits>) {
 #[derive(Subcommand)]
 // Read once from the command line, so the size doesn't matter.
 #[allow(clippy::large_enum_variant)]
+pub enum OrganizationAction {
+    /// Add an organization, or change some of its limits
+    Set {
+        name: String,
+        /// Route or pool that its teams may use (repeatable) [default: all of them]
+        #[arg(long = "route", value_name = "ROUTE")]
+        routes: Vec<String>,
+        /// Whether the keys of its teams work
+        #[arg(long, value_enum)]
+        access: Option<Access>,
+        /// A note for people
+        #[arg(long)]
+        note: Option<String>,
+        #[command(flatten)]
+        limits: LimitArgs,
+        #[command(flatten)]
+        models: ModelArgs,
+        #[command(flatten)]
+        mcp: McpArg,
+        #[command(flatten)]
+        agents: AgentArg,
+        #[command(flatten)]
+        rails: GuardrailArg,
+    },
+    /// Count its spending from zero again. Its requests stay in the reports
+    Reset { name: String },
+    /// Remove an organization that has no teams
+    Remove { name: String },
+    /// Show every organization with its limits, spending, teams and admins
+    List,
+}
+
+#[derive(Subcommand)]
+// Read once from the command line, so the size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 pub enum TeamAction {
     /// Add a team, or change some of its limits
     Set {
@@ -485,6 +520,9 @@ pub enum TeamAction {
         /// (repeatable). USER:none gives them the usual ones again
         #[arg(long = "member-limit", value_name = "USER:LIMITS", value_parser = parse_named)]
         members: Vec<Named>,
+        /// Put the team in this organization, or in none
+        #[arg(long, value_name = "ORGANIZATION")]
+        organization: Option<String>,
         #[command(flatten)]
         limits: LimitArgs,
         #[command(flatten)]
@@ -521,6 +559,10 @@ pub enum UserAction {
         /// Take the user out of a team and revoke their keys in it (repeatable)
         #[arg(long = "leave", value_name = "TEAM")]
         leave: Vec<String>,
+        /// Let the user manage the teams of an organization (repeatable). `none` takes all of them
+        /// away
+        #[arg(long = "runs", value_name = "ORGANIZATION")]
+        runs: Vec<String>,
         /// Route or pool the user's keys may use (repeatable) [default: all of them]
         #[arg(long = "route", value_name = "ROUTE")]
         routes: Vec<String>,
@@ -995,6 +1037,7 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
             routes,
             each_member,
             members,
+            organization,
             limits,
             models,
             mcp,
@@ -1014,6 +1057,9 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
                 mcp.apply(&mut team.allowed_mcp);
                 agents.apply(&mut team.allowed_agents);
                 rails.apply(&mut team.guardrails);
+                if let Some(name) = organization {
+                    team.organization = Some(name).filter(|name| name != "none");
+                }
                 if !routes.is_empty() {
                     team.allowed_routes = routes;
                 }
@@ -1029,7 +1075,10 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
         TeamAction::List => {
             let users = ledger.groups::<User>()?;
             for team in ledger.groups::<Team>()? {
-                println!("{}", team.name);
+                match &team.settings.organization {
+                    Some(above) => println!("{}  in {above}", team.name),
+                    None => println!("{}", team.name),
+                }
                 show_limits(&team.settings.limits, &team.totals);
                 show_named("model", &team.settings.per_model);
                 if team.settings.per_member.any() {
@@ -1055,6 +1104,79 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn organizations(action: OrganizationAction, config: &Path, db: &Path) -> Result<()> {
+    let ledger = Ledger::open(db)?;
+    match action {
+        OrganizationAction::Set {
+            name,
+            routes,
+            access,
+            note,
+            limits,
+            models,
+            mcp,
+            agents,
+            rails,
+        } => {
+            let config = live::config(&Config::read(config)?, &ledger)?;
+            ledger.save_group::<Organization>(&TERMINAL, &config, &name, move |known| {
+                let mut one = known.unwrap_or_default();
+                limits.apply(&mut one.limits);
+                set_named(models.models, &mut one.per_model);
+                mcp.apply(&mut one.allowed_mcp);
+                agents.apply(&mut one.allowed_agents);
+                rails.apply(&mut one.guardrails);
+                if !routes.is_empty() {
+                    one.allowed_routes = routes;
+                }
+                if let Some(access) = access {
+                    one.disabled = access == Access::Off;
+                }
+                one.note = note.unwrap_or(one.note);
+                Ok(one)
+            })?;
+            println!("Saved organization {name}");
+        }
+        OrganizationAction::Reset { name } => reset(&ledger, "organization", &name)?,
+        OrganizationAction::Remove { name } => {
+            ledger.remove_group::<Organization>(&TERMINAL, &name)?;
+            println!("Removed organization {name}");
+        }
+        OrganizationAction::List => {
+            let (teams, users) = (ledger.groups::<Team>()?, ledger.groups::<User>()?);
+            for one in ledger.groups::<Organization>()? {
+                let state = match one.settings.disabled {
+                    true => "  access off",
+                    false => "",
+                };
+                println!("{}{state}", one.name);
+                show_limits(&one.settings.limits, &one.totals);
+                show_named("model", &one.settings.per_model);
+                show_tools(one.settings.allowed_mcp.as_ref());
+                show_agents(one.settings.allowed_agents.as_ref());
+                show_guardrails(&one.settings.guardrails);
+                if !one.settings.allowed_routes.is_empty() {
+                    println!("  routes {}", one.settings.allowed_routes.join(","));
+                }
+                for team in &teams {
+                    if team.settings.organization.as_ref() == Some(&one.name) {
+                        println!("  team {}", team.name);
+                    }
+                }
+                for user in &users {
+                    if user.settings.organizations.contains(&one.name) {
+                        println!("  {}  admin", user.name);
+                    }
+                }
+                if !one.settings.note.is_empty() {
+                    println!("  {}", one.settings.note.replace('\n', "\n  "));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
     let ledger = Ledger::open(db)?;
     match action {
@@ -1063,6 +1185,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
             role,
             teams,
             leave,
+            runs,
             routes,
             access,
             limits,
@@ -1086,6 +1209,11 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
                 user.role = role.unwrap_or(user.role);
                 user.teams.extend(teams);
                 user.teams.retain(|team, _| !leave.contains(team));
+                if runs.iter().any(|name| name == "none") {
+                    user.organizations.clear();
+                }
+                let runs = runs.into_iter().filter(|name| name != "none");
+                user.organizations.extend(runs);
                 if !routes.is_empty() {
                     user.allowed_routes = routes;
                 }
@@ -1140,6 +1268,9 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
                         ""
                     };
                     println!("  team {team}{lead}");
+                }
+                for name in &user.settings.organizations {
+                    println!("  runs organization {name}");
                 }
             }
         }

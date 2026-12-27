@@ -28,7 +28,7 @@ use crate::{
             month_start, scopes, totals_with, week_start, Ledger, Scope, AGENTS, AGENT_PREFIX,
         },
         live::Live,
-        people::{self, Customer, Tag, Team, User, Whole},
+        people::{self, Customer, Organization, Tag, Team, User, Whole},
         prices::today,
     },
     store::now_ms,
@@ -277,12 +277,17 @@ pub fn budgets(
             && only.is_none_or(|only| only.contains(scope.owner_of_limits()))
     };
     limited.retain(wanted);
-    let only_groups = only.cloned();
+    let mut only_groups = only.cloned();
     let names = config.names();
     ledger.read(move |db| {
         let mut all: Vec<(Scope, Limits)> = Vec::new();
         let users = people::groups::<User>(db)?;
         for (name, team, _) in people::groups::<Team>(db)? {
+            if let (Some(only), Some(above)) = (&mut only_groups, &team.organization) {
+                if only.contains(&Scope::Team(name.clone())) {
+                    only.insert(Scope::Organization(above.clone()));
+                }
+            }
             let members = users
                 .iter()
                 .filter(|(_, user, _)| user.teams.contains_key(&name));
@@ -304,6 +309,10 @@ pub fn budgets(
             for (provider, limits) in whole.per_provider {
                 all.push((Scope::Provider(provider), limits));
             }
+        }
+        for (name, above, _) in people::groups::<Organization>(db)? {
+            all.extend(models(Scope::Organization(name.clone()), above.per_model));
+            all.push((Scope::Organization(name), above.limits));
         }
         for (name, tag, _) in people::groups::<Tag>(db)? {
             all.push((Scope::Tag(name), tag.limits));

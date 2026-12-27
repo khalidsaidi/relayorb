@@ -17,7 +17,7 @@ use super::{
 };
 
 /// Two routes whose requests reserve about 230 micros and cost 14.
-async fn start(extra: Value) -> Harness {
+pub(super) async fn start(extra: Value) -> Harness {
     Harness::start_with(
         extra,
         json!({"requests_per_minute":1000}),
@@ -30,7 +30,7 @@ async fn start(extra: Value) -> Harness {
 }
 
 impl Harness {
-    async fn chat_as(&self, key: &str, model: &str) -> (StatusCode, Value) {
+    pub(super) async fn chat_as(&self, key: &str, model: &str) -> (StatusCode, Value) {
         let response = self
             .client
             .post(format!("{}/v1/chat/completions", self.url))

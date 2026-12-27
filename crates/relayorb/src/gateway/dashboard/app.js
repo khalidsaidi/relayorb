@@ -585,6 +585,8 @@ const active = (key) => key.source === "config" || (!key.revoked_ms && !(key.exp
 const top = (title, ...actions) => el("div", { className: "top" }, text("h1", title), el("div", { className: "actions" }, actions));
 const admin = () => me.role === "admin";
 const seesAll = () => me.role !== "member";
+const runs = (organization) => admin() || (me.role === "member" && !!me.organizations?.includes(organization));
+const runsAny = () => admin() || (me.role === "member" && !!me.organizations?.length);
 const leads = (team) => admin() || me.teams?.[team] === "lead";
 const canMakeKeys = () => me.role !== "viewer";
 
@@ -606,6 +608,7 @@ function warnings() {
 
 // Budgets that are only about a part of what someone does.
 const NARROW = { team_member: ["member's share", "teams"], key_model: ["model of a key", "keys"], user_model: ["model of a user", "users"], team_model: ["model of a team", "teams"],
+  organization: ["organization", "organizations"], organization_model: ["model of an organization", "organizations"],
   gateway_model: ["model", "settings"], provider: ["provider", "settings"], customer: ["customer", "customers"], tag: ["tag", "customers"] };
 async function overviewPage() {
   const [usage, teams, users, narrow] = await Promise.all([api("usage?days=30&by=model"), api("teams"), api("users"), seesAll() ? api("budgets") : []]);
@@ -642,8 +645,8 @@ async function overviewPage() {
 
 const usageView = { days: 30, by: "model", split: "" };
 async function usagePage() {
-  const isLabel = ["customer", "tag"].includes(usageView.by);
-  const split = isLabel || usageView.split === usageView.by ? "" : usageView.split;
+  const LABELS = ["customer", "tag", "organization"], isLabel = LABELS.includes(usageView.by);
+  const split = usageView.split === usageView.by || (isLabel && ["model", "provider"].includes(usageView.split)) ? "" : usageView.split;
   const query = `usage?days=${usageView.days}&by=${usageView.by}${split && `&split=${split}`}`;
   const rows = await api(query);
   const totals = new Map();
@@ -662,12 +665,12 @@ async function usagePage() {
     saveCsv(`relayorb-usage-by-${usageView.by}${split && `-and-${split}`}.csv`, [["day", "name", ...(split ? ["split"] : []), "requests", "input_tokens", "output_tokens", "spent_usd"],
       ...rows.map((row) => [new Date(row.day * DAY).toISOString().slice(0, 10), row.name, ...(split ? [row.split] : []), row.requests, row.input_tokens, row.output_tokens, row.spent_micros / 1e6])]);
   };
-  const names = { model: "Model", key: "Key", team: "Team", user: "User", customer: "Customer", tag: "Tag", provider: "Provider" };
+  const names = { model: "Model", key: "Key", team: "Team", user: "User", ...((seesAll() || me.organizations?.length) && { organization: "Organization" }), customer: "Customer", tag: "Tag", provider: "Provider" };
   return [
     top("Usage",
       pick("Time", "days", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "A year"]]),
       pick("Show by", "by", Object.entries(names)),
-      isLabel ? null : pick("And by", "split", [["", "Nothing else"], ...Object.entries(names).filter(([name]) => !["customer", "tag", usageView.by].includes(name))]), button("Download CSV", download)),
+      pick("And by", "split", [["", "Nothing else"], ...Object.entries(names).filter(([name]) => ![...LABELS, usageView.by, ...(isLabel ? ["model", "provider"] : [])].includes(name))]), button("Download CSV", download)),
     el("section", { className: "panel" }, usageView.by === "tag" ? text("p", "A request with several tags counts for each of them.", "hint") : null, chart(rows, usageView.days)),
     el("section", { className: "panel" }, table(
       [[names[usageView.by]], ...(split ? [[names[split]]] : []), ["Requests", "num"], ["Tokens in", "num"], ["Tokens out", "num"], ["Spent", "num"]],
@@ -874,22 +877,24 @@ function secret(title, key, allowed, tools = false) {
 async function teamsPage() {
   const teams = await api("teams");
   return [
-    top("Teams", admin() ? button("New team", () => teamForm(null), "primary") : null),
+    top("Teams", runsAny() ? button("New team", () => teamForm(null), "primary") : null),
     el("section", { className: "panel" }, table([["Name"], ["Budget"], ["Limits"], ["Members"], [""]], teams.map(({ team, members }) => [
-      [text("span", team.name, "name"), team.allowed_routes?.length ? small(team.allowed_routes.join(", ")) : null],
+      [text("span", team.name, "name"), team.organization ? small(`in ${team.organization}`) : null, team.allowed_routes?.length ? small(team.allowed_routes.join(", ")) : null],
       gauges(team), [rates(team).map((line) => text("div", line)), narrower(team.per_model), says(team.per_member) ? small(`Each member: ${says(team.per_member)}`) : null, narrower(team.members)],
       members.length ? members.map((member) => text("div", member.name + (member.role === "lead" ? " (lead)" : ""))) : "Nobody",
-      [leads(team.name) ? button("Members", () => membersForm(team.name), "plain") : null, admin() ? [button("Edit", () => teamForm(team), "plain"),
+      [leads(team.name) ? button("Members", () => membersForm(team.name), "plain") : null, (admin() || (team.organization && runs(team.organization))) ? [button("Edit", () => teamForm(team), "plain"),
         button("Remove", () => confirm(`Remove team ${team.name}?`, "Its keys stop working for good. Its members stay, and its spending stays in the records.", "Remove team",
           async () => { await api(`teams/${path(team.name)}`, "DELETE"); say(`Removed ${team.name}`); }), "plain danger")] : null],
-    ]), admin() ? "No teams yet. A team's keys share its budget, and its leads manage its keys and members." : "You aren't in a team."),
+    ]), runsAny() ? "No teams yet. A team's keys share its budget, and its leads manage its keys and members." : "You aren't in a team."),
     teams.length ? gaugeKey() : null),
   ];
 }
 async function teamForm(team) {
-  const [servers, rails, people, agents] = await Promise.all([mcpServers(), allRails(), api("users"), agentList()]);
+  const [servers, rails, people, agents, above] = await Promise.all([mcpServers(), allRails(), api("users"), agentList(), api("organizations")]);
+  const inside = above.map(({ organization }) => organization.name);
   form(team ? `Edit ${team.name}` : "New team", [
-    team ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
+    el("div", { className: "fields" }, team ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
+      inside.length ? field("Organization", "organization", { options: [...(admin() ? [["", "None"]] : []), ...inside.map((name) => [name, name])], value: team?.organization || (admin() ? "" : inside[0]) }, "Its limits hold for the team as well") : null),
     limitFields(team?.limits || {}, "All keys of the team together stay within these."), modelFields(team?.allowed_routes, "All models"),
     toolFields(team?.allowed_mcp, servers, "What each key may use"), agentFields(team?.allowed_agents, agents, "What each key may use"),
     railFields(team?.guardrails, rails, "For all keys of the team, besides those that check every request"),
@@ -901,7 +906,49 @@ async function teamForm(team) {
   ], team ? "Save changes" : "Add team", async (fields) => {
     const name = team?.name || fields.name.value;
     await api(`teams/${path(name)}`, "PUT", { limits: { ...readLimits(fields), temporary_budget: team ? readRaise(fields, team.limits?.temporary_budget) : null },
-      per_model: readRows("per_model"), per_member: $("dialog #per-member > fieldset").read(), members: readRows("members"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, team?.allowed_mcp), allowed_agents: readAgents(fields, team?.allowed_agents), guardrails: readRails() });
+      per_model: readRows("per_model"), per_member: $("dialog #per-member > fieldset").read(), members: readRows("members"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, team?.allowed_mcp), allowed_agents: readAgents(fields, team?.allowed_agents), guardrails: readRails(), organization: fields.organization?.value || null });
+    say(`Saved ${name}`);
+  });
+}
+async function organizationsPage() {
+  const all = await api("organizations");
+  return [
+    top("Organizations", admin() ? button("New organization", () => organizationForm(null), "primary") : null),
+    el("section", { className: "panel" }, table([["Name"], ["Budget"], ["Limits"], ["Teams"], ["Admins"], [""]], all.map(({ organization: one, teams, admins }) => [
+      [text("span", one.name, "name"), one.disabled ? el("small", { textContent: "Access is off", className: "bad" }) : null, one.note ? small(one.note) : null, one.allowed_routes?.length ? small(one.allowed_routes.join(", ")) : null],
+      gauges(one), [rates(one).map((line) => text("div", line)), narrower(one.per_model)],
+      teams.length ? teams.map((name) => text("div", name)) : "None", admins.length ? admins.map((name) => text("div", name)) : "Nobody",
+      admin() ? [button("Edit", () => organizationForm(one, admins), "plain"),
+        button("Remove", () => confirm(`Remove organization ${one.name}?`, teams.length ? "Move or remove its teams first." : "Its spending stays in the records.", "Remove organization",
+          async () => { await api(`organizations/${path(one.name)}`, "DELETE"); say(`Removed ${one.name}`); }), "plain danger")] : null,
+    ]), "No organizations yet. An organization holds several teams to limits that they share, and its admins manage those teams."),
+    all.length ? gaugeKey() : null),
+  ];
+}
+async function organizationForm(one, admins = []) {
+  const [servers, rails, agents, users] = await Promise.all([mcpServers(), allRails(), agentList(), api("users")]);
+  const people = users.filter((user) => user.role === "member" || admins.includes(user.name));
+  form(one ? `Edit ${one.name}` : "New organization", [
+    el("div", { className: "fields" }, one ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
+      one ? field("Access", "access", { options: [["on", "On"], ["off", "Off"]], value: one.disabled ? "off" : "on" }, "Off stops the keys of all its teams") : null,
+      field("Note", "note", { value: one?.note || "", autocomplete: "off" })),
+    limitFields(one?.limits || {}, "All its teams together stay within these."), modelFields(one?.allowed_routes, "All models"),
+    toolFields(one?.allowed_mcp, servers, "What each team may use"), agentFields(one?.allowed_agents, agents, "What each team may use"),
+    railFields(one?.guardrails, rails, "For all its teams, besides those that check every request"),
+    modelRows(one?.per_model),
+    people.length ? el("fieldset", {}, text("legend", "Admins"), text("p", "They make and manage its teams within these limits.", "hint"),
+      el("div", { className: "checks" }, people.map((user) => el("label", {}, el("input", { type: "checkbox", name: "admin", value: user.name, checked: admins.includes(user.name) }), user.name)))) : null,
+    one ? el("details", {}, text("summary", "More settings"), raiseFields(one.limits?.temporary_budget), resetFor("organization", one.name)) : null,
+  ], one ? "Save changes" : "Add organization", async (fields) => {
+    const name = one?.name || fields.name.value;
+    await api(`organizations/${path(name)}`, "PUT", { limits: { ...readLimits(fields), temporary_budget: one ? readRaise(fields, one.limits?.temporary_budget) : null }, note: fields.note.value.trim(), disabled: fields.access?.value === "off",
+      per_model: readRows("per_model"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, one?.allowed_mcp), allowed_agents: readAgents(fields, one?.allowed_agents), guardrails: readRails() });
+    const chosen = [...document.querySelectorAll("dialog [name=admin]:checked")].map((box) => box.value);
+    for (const user of people.filter((user) => chosen.includes(user.name) !== admins.includes(user.name))) {
+      const who = user.name;
+      const now = userSettings(user), organizations = (user.organizations || []).filter((other) => other !== name);
+      await api(`users/${path(who)}`, "PUT", { ...now, organizations: chosen.includes(who) ? [...organizations, name] : organizations, was: now });
+    }
     say(`Saved ${name}`);
   });
 }
@@ -909,7 +956,7 @@ async function membersForm(name) {
   const members = (await api("teams")).find(({ team }) => team.name === name)?.members || [];
   const act = (work) => async () => { try { await work(); box.close(); membersForm(name); } catch (error) { wrong.textContent = error.message; wrong.hidden = false; } };
   const wrong = el("p", { className: "problem", role: "alert", hidden: true });
-  const who = field("Person", "who", { type: "email", autocomplete: "off", required: true }, admin() ? "" : "An admin adds people to the gateway first.");
+  const who = field("Person", "who", { type: "email", autocomplete: "off", required: true }, admin() || runsAny() ? "" : "An admin adds people to the gateway first.");
   const role = field("Role", "role", { options: [["member", "Member"], ["lead", "Lead"]], value: "member" });
   const put = (person, role) => api(`teams/${path(name)}/members/${path(person)}`, "PUT", { role });
   const box = dialog(`Members of ${name}`,
@@ -932,7 +979,7 @@ async function usersPage() {
     el("section", { className: "panel" }, table([["Name"], ["Role"], ["Budget"], ["Teams"], [""]], users.map((user) => [
       [text("span", user.name, "name"), user.disabled ? el("small", { textContent: "Access is off", className: "bad" }) : null], ROLES[user.role],
       [gauges(user), rates(user).map((line) => small(line)), narrower(user.per_model)],
-      Object.entries(user.teams || {}).map(([team, role]) => text("div", team + (role === "lead" ? " (lead)" : ""))),
+      Object.entries(user.teams || {}).map(([team, role]) => text("div", team + (role === "lead" ? " (lead)" : ""))).concat((user.organizations || []).map((name) => text("div", `${name} (admin)`))),
       admin() ? [button("Edit", () => userForm(user), "plain"), user.disabled ? null : button("Sign-in link", () => linkFor(user.name), "plain"),
         button("Remove", () => confirm(`Remove ${user.name}?`, "Their keys and sessions stop working for good. Their spending stays in the records.", "Remove user",
           async () => { await api(`users/${path(user.name)}`, "DELETE"); say(`Removed ${user.name}`); }), "plain danger")] : null,
@@ -940,6 +987,8 @@ async function usersPage() {
     users.length ? gaugeKey() : null),
   ];
 }
+// What a change of a user starts from, so that it can't undo someone else's.
+const userSettings = (user) => ({ role: user.role, limits: user.limits || {}, per_model: user.per_model || {}, allowed_routes: user.allowed_routes || [], allowed_mcp: user.allowed_mcp ?? null, allowed_agents: user.allowed_agents ?? null, guardrails: user.guardrails || [], teams: user.teams || {}, organizations: user.organizations || [], disabled: !!user.disabled });
 async function userForm(user) {
   const [servers, rails, agents] = await Promise.all([mcpServers(), allRails(), agentList()]);
   form(user ? `Edit ${user.name}` : "Add user", [
@@ -957,7 +1006,7 @@ async function userForm(user) {
     await api(`users/${path(name)}`, "PUT", { role: fields.role.value, limits: { ...readLimits(fields), temporary_budget: user ? readRaise(fields, user.limits?.temporary_budget) : null },
       per_model: readRows("per_model"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, user?.allowed_mcp), allowed_agents: readAgents(fields, user?.allowed_agents), guardrails: readRails(),
       teams: user?.teams || {}, disabled: fields.access?.value === "off",
-      ...(user && { was: { role: user.role, limits: user.limits || {}, per_model: user.per_model || {}, allowed_routes: user.allowed_routes || [], allowed_mcp: user.allowed_mcp ?? null, allowed_agents: user.allowed_agents ?? null, guardrails: user.guardrails || [], teams: user.teams || {}, disabled: !!user.disabled } }) });
+      organizations: user?.organizations || [], ...(user && { was: userSettings(user) }) });
     say(`Saved ${name}`);
     return user ? null : () => linkFor(name);
   });
@@ -1922,7 +1971,7 @@ async function auditPage() {
 
 const PAGES = {
   overview: ["Overview", overviewPage], usage: ["Usage", usagePage], requests: ["Requests", requestsPage], keys: ["Keys", keysPage],
-  teams: ["Teams", teamsPage], users: ["Users", usersPage, seesAll], customers: ["Customers", customersPage, seesAll], models: ["Models", modelsPage], prompts: ["Prompts", promptsPage], mcp: ["MCP servers", toolsPage], agents: ["Agents", agentsPage], guardrails: ["Guardrails", railsPage],
+  organizations: ["Organizations", organizationsPage, () => seesAll() || !!me.organizations?.length], teams: ["Teams", teamsPage], users: ["Users", usersPage, seesAll], customers: ["Customers", customersPage, seesAll], models: ["Models", modelsPage], prompts: ["Prompts", promptsPage], mcp: ["MCP servers", toolsPage], agents: ["Agents", agentsPage], guardrails: ["Guardrails", railsPage],
   settings: ["Settings", settingsPage, seesAll], audit: ["Audit log", auditPage, seesAll],
 };
 const current = () => {
