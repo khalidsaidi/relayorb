@@ -1,6 +1,7 @@
 //! One attempt at a provider: credentials, sending, streaming, and settling the cost.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io,
     pin::Pin,
@@ -34,6 +35,7 @@ use super::{
     media_requests,
     observe::{self, Listener},
     provider::{self, against_policy, prompt_too_long, Estimate, Step},
+    specialists::{self, Content},
     translate,
     uploads::Upload,
 };
@@ -126,6 +128,11 @@ impl Credentials {
             value.set_sensitive(true);
             anyhow::Ok(value)
         };
+        if let (Some(format), Some(key)) = (route.format(), key) {
+            let (name, value) = format.key_header(key)?;
+            headers.insert(name, value);
+            return extras::add_headers(&route.headers, headers);
+        }
         match (route.provider, key) {
             (Provider::Openai | Provider::Bedrock | Provider::Named(_), Some(key)) => {
                 headers.insert(header::AUTHORIZATION, bearer(key)?);
@@ -453,15 +460,19 @@ impl SendError {
 }
 
 /// Puts a request into the form its platform expects and sends it.
+#[allow(clippy::too_many_arguments)]
 async fn send(
     state: &Gateway,
     route: &RouteSettings,
+    api: Api,
     mut url: String,
     mut body: Value,
-    files: &[Upload],
+    mut files: Cow<'_, [Upload]>,
     client: &HeaderMap,
     waits_for_whole_reply: bool,
 ) -> Result<reqwest::Response, SendError> {
+    const NOT_BUILT: SendError =
+        SendError::NotSent("RelayOrb could not build the provider request.");
     const NO_CREDENTIALS: SendError =
         SendError::NotSent("RelayOrb could not get credentials for the model provider.");
     let mut headers = HeaderMap::new();
@@ -508,11 +519,30 @@ async fn send(
         }
     }
     extras::forward_headers(&route.forward_headers, client, &mut headers);
-    let (Ok(url), Ok(bytes)) = (reqwest::Url::parse(&url), serde_json::to_vec(&body)) else {
-        return Err(SendError::NotSent(
-            "RelayOrb could not build the provider request.",
-        ));
+    let mut query = Vec::new();
+    let mut whole = None;
+    if let Some(format) = route.format() {
+        let Ok(sent) = specialists::request(format, api, route, &body, &files) else {
+            return Err(NOT_BUILT);
+        };
+        url = route.openai_root() + &sent.path;
+        query = sent.query;
+        files = Cow::Borrowed(&[]);
+        match sent.body {
+            Content::Json(value) => body = value,
+            Content::Form(value, attached) => {
+                body = value;
+                files = Cow::Owned(attached);
+            }
+            Content::File(file) => whole = Some(file),
+        }
+    }
+    let (Ok(mut url), Ok(bytes)) = (reqwest::Url::parse(&url), serde_json::to_vec(&body)) else {
+        return Err(NOT_BUILT);
     };
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
     if let Err(err) = state
         .live()
         .credentials
@@ -527,11 +557,18 @@ async fn send(
     } else {
         &state.client
     };
-    let request = if files.is_empty() {
+    let request = if let Some(file) = whole {
+        let kind = file.content_type.and_then(|kind| kind.parse().ok());
+        let kind = kind.unwrap_or(HeaderValue::from_static("application/octet-stream"));
+        headers.insert(header::CONTENT_TYPE, kind);
+        http.post(url).headers(headers).body(file.data)
+    } else if files.is_empty() {
         http.post(url).headers(headers).body(bytes)
     } else {
         headers.remove(header::CONTENT_TYPE);
-        http.post(url).headers(headers).multipart(form(body, files))
+        http.post(url)
+            .headers(headers)
+            .multipart(form(body, &files))
     };
     request.send().await.map_err(SendError::from)
 }
@@ -621,9 +658,18 @@ pub async fn count_tokens(
         endpoint(state, route, Api::Messages, false)
     );
     let counted = async {
-        let response = send(state, route, url, body, &[], client, false)
-            .await
-            .ok()?;
+        let response = send(
+            state,
+            route,
+            Api::Messages,
+            url,
+            body,
+            Cow::Borrowed(&[]),
+            client,
+            false,
+        )
+        .await
+        .ok()?;
         Some((response.status(), response.bytes().await.ok()?))
     };
     tokio::time::timeout(Duration::from_secs(60), counted)
@@ -661,9 +707,10 @@ pub async fn attempt(
     let sending = send(
         state,
         &charge.route,
+        upstream_api,
         url,
         body,
-        files,
+        Cow::Borrowed(files),
         client,
         !prepared.stream,
     );
@@ -739,7 +786,7 @@ pub async fn attempt(
         )
         .into();
     }
-    let bytes = match response.bytes().await {
+    let mut bytes = match response.bytes().await {
         Ok(bytes) => bytes,
         Err(_) => {
             let settled = charge.settle(
@@ -764,7 +811,13 @@ pub async fn attempt(
             };
         }
     };
-    let json = serde_json::from_slice::<Value>(&bytes).ok();
+    let mut json = serde_json::from_slice::<Value>(&bytes).ok();
+    if let Some((format, reply)) = charge.route.format().zip(json.as_mut()) {
+        if status.is_success() {
+            *reply = specialists::answer(format, api, reply.take());
+            bytes = reply.to_string().into();
+        }
+    }
     let message = json.as_ref().and_then(provider::error_message);
     // Gemini and xAI answer a wrong key with 400, which clients read as their own mistake.
     if status == StatusCode::BAD_REQUEST

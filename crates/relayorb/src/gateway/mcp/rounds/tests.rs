@@ -244,7 +244,12 @@ async fn stage(lines: Vec<Line>, extra: Value) -> Stage {
         .route("/{*path}", post(model))
         .with_state(script.clone());
     tokio::spawn(async move { axum::serve(socket, app).await });
-    let servers = json!({"files":{},"paid":{"call_price_micros":1000}});
+    let mut servers = json!({"files":{},"paid":{"call_price_micros":1000}});
+    let mut extra = extra;
+    let extra = extra.as_object_mut().unwrap();
+    if extra.shift_remove("searching").is_some() {
+        servers["web"] = json!({"search":"tavily","headers":{"authorization":"Bearer k"}});
+    }
     let prices =
         json!({"input_micros_per_million":1_000_000,"output_micros_per_million":2_000_000});
     let mut config = json!({"routes":{}});
@@ -252,13 +257,20 @@ async fn stage(lines: Vec<Line>, extra: Value) -> Stage {
         config["routes"][name] = json!({"provider":provider,"model":"m","key_env":"PROVIDER",
             "base_url":address,"context_tokens":100_000,"max_output_tokens":100,"prices":prices});
     }
-    for (name, value) in extra.as_object().unwrap() {
-        config[name] = value.clone();
+    for (name, value) in extra {
+        config[name.as_str()] = value.clone();
     }
     Stage {
         setup: start(servers, config).await,
         model: script,
     }
+}
+
+/// The same with a search service.
+async fn searching(lines: Vec<Line>, extra: Value) -> Stage {
+    let mut extra = extra;
+    extra["searching"] = true.into();
+    stage(lines, extra).await
 }
 
 impl Stage {
@@ -1085,4 +1097,231 @@ async fn an_allow_list_works_with_a_search() {
     assert_eq!(offered(&asked[0]), ["search_tools"]);
     assert_eq!(offered(&asked[1]), ["search_tools", "paid-write"]);
     assert_eq!(stage.setup.calls_at("paid"), 1, "{answer}");
+}
+
+/// A web search that a client asks for as its provider wants it, on models without one.
+#[tokio::test]
+async fn models_without_a_search_of_their_own_get_one() {
+    let entry = |path: &str| match path {
+        "chat/completions" => json!({"web_search_options":{},"tools":null}),
+        "responses" => json!({"tools":[{"type":"web_search","external_web_access":true,
+            "filters":{"allowed_domains":["a.example"]}}],
+            "include":["web_search_call.action.sources"]}),
+        _ => json!({"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":1,
+            "allowed_domains":["a.example"]}],
+            "tool_choice":{"type":"tool","name":"web_search"}}),
+    };
+    let web = json!({});
+    for streams in [false, true] {
+        for path in PATHS {
+            let question = ("web_search", r#"{"query":"news"}"#);
+            let lines = vec![("Let me look.", vec![question]), ("Found it.", vec![])];
+            let stage = searching(lines, web.clone()).await;
+            let answer = match streams {
+                true => {
+                    let events = stage.stream(path, entry(path)).await;
+                    match path {
+                        "responses" => events.last().unwrap()["response"].clone(),
+                        "messages" => {
+                            let blocks = events
+                                .iter()
+                                .filter(|it| it["type"] == "content_block_start");
+                            let content: Vec<Value> =
+                                blocks.map(|it| it["content_block"].clone()).collect();
+                            let usage = events
+                                .iter()
+                                .find(|it| it["type"] == "message_delta")
+                                .unwrap();
+                            json!({"content":content,"usage":usage["usage"]})
+                        }
+                        _ => {
+                            let mut calls = events
+                                .iter()
+                                .map(|it| &it["choices"][0]["delta"]["mcp_calls"]);
+                            let calls = calls.find(|it| it.is_array()).cloned().unwrap();
+                            json!({"choices":[{"message":{"mcp_calls":calls}}]})
+                        }
+                    }
+                }
+                false => {
+                    let (status, answer) = stage.ask(path, entry(path)).await;
+                    assert_eq!(status, StatusCode::OK, "{answer}");
+                    answer
+                }
+            };
+            let asked = stage.asked();
+            assert_eq!(asked.len(), 2, "{path}");
+            assert_eq!(offered(&asked[0]), ["web_search"], "{path}");
+            assert!(asked[0].get("web_search_options").is_none());
+            let told = asked[1].to_string();
+            assert!(
+                told.contains("https://a.example/x") && told.contains("News."),
+                "{told}"
+            );
+            // Only where the client named domains.
+            assert_eq!(
+                told.contains("b.example"),
+                path == "chat/completions",
+                "{told}"
+            );
+            match path {
+                "responses" => {
+                    let output = answer["output"].as_array().unwrap();
+                    let call = output
+                        .iter()
+                        .find(|it| it["type"] == "web_search_call")
+                        .unwrap();
+                    assert_eq!(call["action"]["query"], "news");
+                    assert_eq!(
+                        call["action"]["sources"],
+                        json!([{"type":"url","url":"https://a.example/x"}])
+                    );
+                    assert_eq!(answer["tools"], entry(path)["tools"]);
+                }
+                "messages" => {
+                    let content = answer["content"].as_array().unwrap();
+                    let kind = |kind: &str| content.iter().find(|it| it["type"] == kind).unwrap();
+                    assert_eq!(kind("server_tool_use")["name"], "web_search");
+                    let found = &kind("web_search_tool_result")["content"][0];
+                    assert_eq!(found["title"], "a.example");
+                    assert_eq!(found["page_age"], "2026-12-01");
+                    assert_eq!(answer["usage"]["server_tool_use"]["web_search_requests"], 1);
+                }
+                _ => assert!(answer["choices"][0]["message"]["mcp_calls"][0]["output"]
+                    .as_str()
+                    .unwrap()
+                    .contains("a.example")),
+            }
+            let rows = stage.setup.gateway.ledger.report(None, 10).unwrap();
+            let spent: i64 = rows.iter().filter_map(|row| row.cost_micros).sum();
+            assert_eq!(spent, 2 * 20 + 8_000, "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn searches_keep_to_the_clients_limit_and_come_back_later() {
+    let tools = json!([{"type":"web_search_20250305","name":"web_search","max_uses":1}]);
+    let search = ("web_search", r#"{"query":"news"}"#);
+    let lines = vec![
+        ("", vec![search, search]),
+        ("Done.", vec![]),
+        ("Again.", vec![]),
+    ];
+    let stage = searching(lines, json!({})).await;
+    let (_, answer) = stage.ask("messages", json!({"tools":tools})).await;
+    let errors = answer["content"].as_array().unwrap().iter();
+    let errors = errors.filter(|it| it["content"]["type"] == "web_search_tool_result_error");
+    assert_eq!(errors.count(), 1, "{answer}");
+    let messages = json!([{"role":"user","content":"Go"},
+        {"role":"assistant","content":answer["content"]},{"role":"user","content":"And?"}]);
+    let (status, answer) = stage
+        .ask("messages", json!({"tools":tools,"messages":messages}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let last = stage.asked().pop().unwrap();
+    let told = last["messages"].to_string();
+    assert!(
+        told.contains("News.") && told.contains("tool_result"),
+        "{told}"
+    );
+    assert!(
+        !told.contains("server_tool_use") && !told.contains("encrypted"),
+        "{told}"
+    );
+}
+
+#[tokio::test]
+async fn apps_can_search_without_a_model() {
+    let stage = searching(vec![], json!({})).await;
+    let asked = json!({"query":"news","search_domain_filter":["-b.example"]});
+    for path in ["search", "search/web"] {
+        let response = stage.post(path, &asked).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let answer: Value = response.json().await.unwrap();
+        let page = json!({"title":"a.example","url":"https://a.example/x","snippet":"News.",
+            "date":"2026-12-01"});
+        assert_eq!(answer, json!({"object":"search","results":[page]}));
+    }
+    // `files` is a server, but searches nothing.
+    for (path, status) in [("search/files", 404), ("search/gone", 404)] {
+        assert_eq!(stage.post(path, &asked).await.status().as_u16(), status);
+    }
+    assert_eq!(
+        stage.post("search", &json!({})).await.status().as_u16(),
+        400
+    );
+    let rows = stage.setup.gateway.ledger.report(None, 10).unwrap();
+    let spent: i64 = rows.iter().filter_map(|row| row.cost_micros).sum();
+    assert_eq!(spent, 2 * 8_000);
+}
+
+#[tokio::test]
+async fn searches_leave_the_clients_own_tools_and_limits_alone() {
+    let search = ("web_search", r#"{"query":"news"}"#);
+    // One of its own with the same name.
+    let own = json!({"tools":[{"type":"function","name":"web_search","parameters":{"type":"object"}},
+        {"type":"web_search"}]});
+    let stage = searching(vec![("", vec![search])], json!({})).await;
+    let (_, answer) = stage.ask("responses", own).await;
+    assert_eq!(offered(&stage.asked()[0]), ["web_search", "web_search_2"]);
+    assert_eq!(answer["output"][1]["type"], "function_call", "{answer}");
+
+    let limited = json!({"tools":[{"type":"web_search"}],"max_tool_calls":1});
+    let stage = searching(vec![("", vec![search, search])], json!({})).await;
+    let (_, answer) = stage.ask("responses", limited).await;
+    assert_eq!(
+        answer["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|it| it["status"] == "failed")
+            .count(),
+        1,
+        "{answer}"
+    );
+    assert_eq!(stage.asked()[1]["tool_choice"], "none");
+
+    // A name that nobody has is the model's mistake, which it can put right.
+    let only = json!({"tools":[{"type":"web_search_20250305","name":"web_search"}]});
+    let stage = searching(
+        vec![("", vec![("search", "{}")]), ("Fine.", vec![])],
+        json!({}),
+    )
+    .await;
+    let (_, answer) = stage.ask("messages", only).await;
+    assert_eq!(answer["stop_reason"], "end_turn", "{answer}");
+    // A search without a question costs nothing.
+    let stage = searching(vec![("", vec![("web_search", "{}")])], json!({})).await;
+    let more = json!({"web_search_options":{"user_location":"US"},"tools":null});
+    let (status, answer) = stage.ask("chat/completions", more).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let rows = stage.setup.gateway.ledger.report(None, 10).unwrap();
+    assert_eq!(
+        rows.iter().filter_map(|row| row.cost_micros).sum::<i64>(),
+        2 * 20
+    );
+
+    // What was found stays in a chat.
+    let stage = searching(vec![("", vec![search])], json!({})).await;
+    let options = json!({"web_search_options":{},"tools":null});
+    let (_, answer) = stage.ask("chat/completions", options).await;
+    let next = json!({"web_search_options":{},"tools":null,"messages":[{"role":"user","content":"Go"},
+        answer["choices"][0]["message"],{"role":"user","content":"And?"}]});
+    stage.ask("chat/completions", next).await;
+    assert!(stage.asked().pop().unwrap()["messages"]
+        .to_string()
+        .contains("News."));
+
+    let gateway = &stage.setup.gateway;
+    let list = gateway.client.get(format!("{}/v1/models", gateway.url));
+    let list: Value = list
+        .bearer_auth("app-key")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["web_search"], true);
 }

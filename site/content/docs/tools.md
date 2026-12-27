@@ -65,6 +65,47 @@ Any API with an OpenAPI or Swagger file works like an MCP server. Each operation
 
 `url` is where the API itself is. `openapi` is an address or, in the config file, a path. JSON and YAML both work, and RelayOrb looks for changes every 5 minutes. A tool has its operation's `operationId` as its name, or its method and path if there is none. If the API answers with an error, the model sees it as one. Large APIs have many operations, so choose the ones that models need.
 
+## Search the web with any model {#web}
+
+Add a search service, and every model can search:
+
+```json
+"mcp_servers": {
+  "web": { "search": "tavily", "everyone": true }
+}
+```
+
+| `search` | Key | One search |
+|---|---|---|
+| `brave` | `BRAVE_API_KEY` | $0.005 |
+| `exa` | `EXA_API_KEY` | $0.007 |
+| `firecrawl` | `FIRECRAWL_API_KEY` | $0.004 |
+| `linkup` | `LINKUP_API_KEY` | $0.005 |
+| `perplexity` | `PERPLEXITY_API_KEY` | $0.005 |
+| `searxng` | none | free, on your own server with its `url`, such as `http://127.0.0.1:8888/search` |
+| `serper` | `SERPER_API_KEY` | $0.001 |
+| `tavily` | `TAVILY_API_KEY` | $0.008 |
+
+These are list prices from December 2026, and they count toward budgets. If your plan has another price, set `call_price_micros`. `key_env` names another variable for the key. SearXNG has to allow `json` under `search.formats` in its `settings.yml`.
+
+Clients don't change. They ask for a web search the way they do with OpenAI or Anthropic:
+
+- **Claude Code**'s WebSearch tool works on any model.
+- **Codex** searches on any model. `relayorb codex` turns that on.
+- **SDKs** use `{"type": "web_search"}` in responses, `{"type": "web_search_20250305", "name": "web_search"}` in messages, or `"web_search_options": {}` in chat completions. Allowed and blocked domains and `max_uses` are followed. So is the country, except with Linkup and SearXNG, which have no setting for it. Brave, SearXNG and Serper have room for about 20 allowed domains, and the answer says if some were left out.
+
+OpenAI's and Anthropic's own models keep their provider's search in responses and messages. The gateway searches for all others, and for those whose route has `"max_web_searches": 0`. If a key can use several search services, the first by name is used.
+
+Apps can search without a model, too. `/v1/search/web` names the service:
+
+```sh
+curl http://127.0.0.1:8787/v1/search \
+  -H "Authorization: Bearer $RELAYORB_KEY" -H "Content-Type: application/json" \
+  -d '{ "query": "Rust release notes", "max_results": 5, "search_domain_filter": ["rust-lang.org"] }'
+```
+
+MCP clients see it as the tool `web_search`, with the same access rules, guardrails and logs as other tools.
+
 ## Let everyone use their own account {#own}
 
 Servers with OAuth take `"oauth": {"sign_in": "user"}`. People press **Sign in** next to the server in the dashboard, or open the link that the model gets. **Sign out** works for every gateway on the same database within seconds.

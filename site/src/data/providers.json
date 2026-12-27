@@ -64,19 +64,17 @@
   ]
  },
  {
-  "name": "dashscope",
-  "title": "Alibaba Cloud Model Studio",
-  "key": "DASHSCOPE_API_KEY",
-  "docs": "https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions",
-  "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+  "name": "aihubmix",
+  "title": "AIHubMix",
+  "key": "AIHUBMIX_API_KEY",
+  "docs": "https://docs.aihubmix.com",
+  "base_url": "https://aihubmix.com/v1",
   "responses": false,
   "embeddings": true,
   "local": false,
-  "example": "qwen3.8-flash",
+  "example": "gpt-6.1-sol",
   "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
-  "notes": [
-   "This is the international address. For another region, set `base_url`."
-  ]
+  "notes": []
  },
  {
   "name": "baseten",
@@ -101,6 +99,19 @@
   "embeddings": false,
   "local": false,
   "example": "gpt-oss-120b",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "chutes",
+  "title": "Chutes",
+  "key": "CHUTES_API_KEY",
+  "docs": "https://chutes.ai/docs/examples/llm-chat",
+  "base_url": "https://llm.chutes.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "moonshotai/Kimi-K3.1-Pro-TEE",
   "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
   "notes": []
  },
@@ -133,6 +144,43 @@
   "notes": []
  },
  {
+  "name": "dashscope",
+  "title": "Alibaba Cloud Model Studio",
+  "key": "DASHSCOPE_API_KEY",
+  "docs": "https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions",
+  "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "qwen3.8-flash",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "This is the international address. For another region, set `base_url`."
+  ]
+ },
+ {
+  "name": "deepgram",
+  "title": "Deepgram",
+  "key": "DEEPGRAM_API_KEY",
+  "docs": "https://developers.deepgram.com/reference/deepgram-api-overview",
+  "base_url": "https://api.deepgram.com/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "nova-3",
+  "only": [
+   "Transcription",
+   "Text to speech"
+  ],
+  "ask": "transcription",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "`nova-3` is for one language in a recording, and finds out which one unless you name it. `nova-3:multilingual` follows several.",
+   "Its speech models are voices, such as `aura-2-thalia-en`. A request can name another voice of the same generation.",
+   "Extras such as `diarize` and `keyterm` cost more. Allow them on a route with `extra_fields`, and set its price."
+  ]
+ },
+ {
   "name": "deepinfra",
   "title": "DeepInfra",
   "key": "DEEPINFRA_API_KEY",
@@ -159,6 +207,59 @@
   "notes": [
    "DeepSeek charges less at some hours. The listed price is the higher one, so costs can be shown too high but never too low."
   ]
+ },
+ {
+  "name": "elevenlabs",
+  "title": "ElevenLabs",
+  "key": "ELEVENLABS_API_KEY",
+  "docs": "https://elevenlabs.io/docs/api-reference/introduction",
+  "base_url": "https://api.elevenlabs.io/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "eleven_v4",
+  "only": [
+   "Text to speech",
+   "Transcription"
+  ],
+  "ask": "speech",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "`voice` is the ID of a voice in your account, or an OpenAI name such as `alloy`, which gets a similar voice."
+  ]
+ },
+ {
+  "name": "fal",
+  "title": "fal",
+  "key": "FAL_KEY",
+  "docs": "https://fal.ai/docs",
+  "base_url": "https://fal.run",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "fal-ai/flux/dev",
+  "only": [
+   "Images"
+  ],
+  "ask": "image",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "Models that charge by the megapixel take the sizes in the table below. Without a `size`, an image is 1024x1024.",
+   "fal has many more models, whose prices depend on more. They work with a price of your own."
+  ]
+ },
+ {
+  "name": "featherless",
+  "title": "Featherless",
+  "key": "FEATHERLESS_API_KEY",
+  "docs": "https://featherless.ai/docs/quickstart-guide",
+  "base_url": "https://api.featherless.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "google/gemma-4-31B-it",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
  },
  {
   "name": "fireworks",
@@ -245,6 +346,34 @@
   "notes": []
  },
  {
+  "name": "inference_net",
+  "title": "Inference.net",
+  "key": "INFERENCE_NET_API_KEY",
+  "docs": "https://docs.inference.net",
+  "base_url": "https://api.inference.net/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "ergo-1.0",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "jina",
+  "title": "Jina AI",
+  "key": "JINA_API_KEY",
+  "docs": "https://docs.jina.ai",
+  "base_url": "https://api.jina.ai/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "jina-ai/jina-ocr-v1",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "Its embedding models work with /v1/embeddings."
+  ]
+ },
+ {
   "name": "llama_cpp",
   "title": "llama.cpp",
   "key": null,
@@ -312,6 +441,45 @@
   "notes": []
  },
  {
+  "name": "morph",
+  "title": "Morph",
+  "key": "MORPH_API_KEY",
+  "docs": "https://docs.morphllm.com",
+  "base_url": "https://api.morphllm.com/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "morph-v3-fast",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "nanogpt",
+  "title": "NanoGPT",
+  "key": "NANOGPT_API_KEY",
+  "docs": "https://docs.nano-gpt.com",
+  "base_url": "https://nano-gpt.com/api/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "z-ai/glm-4.6",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "nous",
+  "title": "Nous Research",
+  "key": "NOUS_API_KEY",
+  "docs": "https://portal.nousresearch.com/api-docs",
+  "base_url": "https://inference-api.nousresearch.com/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "moonshotai/kimi-k3.2-flash",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
   "name": "novita",
   "title": "Novita AI",
   "key": "NOVITA_API_KEY",
@@ -355,6 +523,19 @@
   ]
  },
  {
+  "name": "ovhcloud",
+  "title": "OVHcloud AI Endpoints",
+  "key": "OVH_AI_ENDPOINTS_ACCESS_TOKEN",
+  "docs": "https://endpoints.ai.cloud.ovh.net",
+  "base_url": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "nemotron3-omni-30b",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
   "name": "perplexity",
   "title": "Perplexity",
   "key": "PERPLEXITY_API_KEY",
@@ -368,6 +549,66 @@
   "notes": [
    "This is Perplexity's API for models of many makers. Its Sonar models have prices that depend on the search, so they are refused."
   ]
+ },
+ {
+  "name": "poe",
+  "title": "Poe",
+  "key": "POE_API_KEY",
+  "docs": "https://creator.poe.com/docs/external-applications/openai-compatible-api",
+  "base_url": "https://api.poe.com/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "claude-opus-5.6",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "Some of its bots have no listed price and are refused."
+  ]
+ },
+ {
+  "name": "publicai",
+  "title": "Public AI",
+  "key": "PUBLICAI_API_KEY",
+  "docs": "https://platform.publicai.co/docs",
+  "base_url": "https://api.publicai.co/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "BSC-LT/ALIA-40b-instruct",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "recraft",
+  "title": "Recraft",
+  "key": "RECRAFT_API_TOKEN",
+  "docs": "https://www.recraft.ai/docs",
+  "base_url": "https://external.api.recraft.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "recraftv4_1",
+  "only": [
+   "Images"
+  ],
+  "ask": "image",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "Models whose name ends in `_vector` make SVG files."
+  ]
+ },
+ {
+  "name": "requesty",
+  "title": "Requesty",
+  "key": "REQUESTY_API_KEY",
+  "docs": "https://docs.requesty.ai",
+  "base_url": "https://router.requesty.ai/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "tencent/hy4.1-flash",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
  },
  {
   "name": "sambanova",
@@ -398,6 +639,19 @@
   ]
  },
  {
+  "name": "synthetic",
+  "title": "Synthetic",
+  "key": "SYNTHETIC_API_KEY",
+  "docs": "https://dev.synthetic.new/docs/openai/chat-completions",
+  "base_url": "https://api.synthetic.new/openai/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "hf:zai-org/GLM-5.3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
   "name": "together",
   "title": "Together AI",
   "key": "TOGETHER_API_KEY",
@@ -407,6 +661,19 @@
   "embeddings": true,
   "local": false,
   "example": "moonshotai/Kimi-K3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": []
+ },
+ {
+  "name": "venice",
+  "title": "Venice",
+  "key": "VENICE_API_KEY",
+  "docs": "https://docs.venice.ai",
+  "base_url": "https://api.venice.ai/api/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "gemini-4-carbon",
   "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
   "notes": []
  },
@@ -435,6 +702,41 @@
   "example": "Qwen/Qwen3.5-9B",
   "live": "2026-12-26",
   "notes": []
+ },
+ {
+  "name": "voyage",
+  "title": "Voyage AI",
+  "key": "VOYAGE_API_KEY",
+  "docs": "https://docs.voyageai.com/docs/introduction",
+  "base_url": "https://api.voyageai.com/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "voyage-4",
+  "only": [
+   "Embeddings",
+   "Reranking"
+  ],
+  "ask": "embedding",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "`input_type`, `output_dtype` and `truncation` work too. Reranking models such as `rerank-3` work with /v1/rerank and /v2/rerank."
+  ]
+ },
+ {
+  "name": "wandb",
+  "title": "Weights & Biases Inference",
+  "key": "WANDB_API_KEY",
+  "docs": "https://docs.coreweave.com/products/inference/serverless/models.md",
+  "base_url": "https://api.inference.wandb.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "zai-org/GLM-5.3",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "Its key is the one from your Weights & Biases account."
+  ]
  },
  {
   "name": "xai",

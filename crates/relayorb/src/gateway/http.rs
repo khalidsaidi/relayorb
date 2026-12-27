@@ -77,6 +77,19 @@ pub struct Gateway {
     pub endpoints: Option<BTreeMap<&'static str, String>>,
 }
 
+/// The client for requests to providers, which may be silent for so many seconds.
+pub(super) fn to_providers(silence: u64) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(super::USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(silence))
+        .timeout(Duration::from_secs(3_600))
+        .build()
+}
+
 impl Gateway {
     /// `admin_key` overrides the one named in the config.
     pub fn new(config: Config, ledger: Ledger, admin_key: Option<String>) -> Result<Self> {
@@ -118,17 +131,7 @@ impl Gateway {
             })
             .transpose()?;
         let observer = Observer::start(&config, admin_key.is_some(), config::variable)?;
-        let client = |silence| {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .no_proxy()
-                .connect_timeout(Duration::from_secs(15))
-                .read_timeout(Duration::from_secs(silence))
-                .timeout(Duration::from_secs(3_600))
-                .build()
-        };
-        let (client, patient_client) = (client(300)?, client(600)?);
+        let (client, patient_client) = (to_providers(300)?, to_providers(600)?);
         let live = Live::load(&config, &ledger, &client, None, None)?;
         observer.know(&live.config);
         observer.adopt(&live.managed.logs);
@@ -178,7 +181,7 @@ impl Gateway {
         let env: fn(&str) -> Option<String> =
             |name| (!name.starts_with("OTEL_")).then(|| name.to_owned());
         let known = upstream::Credentials::for_test(provider_keys);
-        let client = reqwest::Client::new();
+        let client = to_providers(300).unwrap();
         let live = Live::load(&config, &ledger, &client, None, Some(&known)).unwrap();
         let observer = Observer::start(&config, true, env).unwrap();
         observer.know(&live.config);
@@ -192,8 +195,8 @@ impl Gateway {
             keys: app_keys,
             admin_key: None,
             ledger,
-            client: reqwest::Client::new(),
-            patient_client: reqwest::Client::new(),
+            client: to_providers(300).unwrap(),
+            patient_client: to_providers(300).unwrap(),
             cooldowns: Cooldowns::default(),
             checks: health::Checks::default(),
             traffic: Traffic::default(),
@@ -556,6 +559,7 @@ fn takes_passes(path: &str) -> bool {
         || under("/a2a")
         || under("/mcp")
         || under("/mcp-rest")
+        || under("/v1/search")
         // `/<server>/mcp` is another address for an MCP server.
         || (path.ends_with("/mcp") && path.matches('/').count() == 2)
 }
@@ -604,11 +608,13 @@ fn native_api(route: &RouteSettings) -> &'static str {
 }
 
 async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
-    let app = match state.app(&headers).await {
-        Ok(Some(caller)) => caller.app,
+    let caller = match state.app(&headers).await {
+        Ok(Some(caller)) => caller,
         Ok(None) => return unauthorized(Api::Chat),
         Err(_) => return internal(Api::Chat),
     };
+    let searches = mcp::rounds::native::engine(&state, &caller).is_some();
+    let app = caller.app;
     let live = state.live();
     let mut models: BTreeMap<&String, Value> = BTreeMap::new();
     let own_names = live.config.own_model_names;
@@ -662,6 +668,9 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
         .into_response();
     }
     let mut list = json!({"object":"list","data":models.into_values().collect::<Vec<_>>()});
+    if searches {
+        list["web_search"] = json!(true);
+    }
     if own_names {
         // Requests can also name what isn't in the list.
         list["has_other_names"] = json!(true);

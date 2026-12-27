@@ -398,7 +398,8 @@ async fn mcp_servers(
                     "description": server.description,
                     "transport": server.transport(),
                     // The address can hold a secret, and says where it leads.
-                    "url": server.url.as_deref().filter(|_| actor.sees_everything()).map(mcp::address),
+                    "url": Some(server.place()).filter(|place| !place.is_empty() && actor.sees_everything()).map(mcp::address),
+                    "search": server.search,
                     "command": server.command.as_deref().filter(|_| actor.sees_everything()),
                     "sign_in": server.oauth.as_ref().map(|oauth| oauth.sign_in),
                     "signed_in": signed_in.contains(name),

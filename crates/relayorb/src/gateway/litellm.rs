@@ -160,7 +160,22 @@ const PROVIDERS: &[(&str, &str, &[&str])] = &[
         &["VERCEL_AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
     ),
     ("xai", "xai", &["XAI_API_KEY"]),
+    ("aihubmix", "aihubmix", &["AIHUBMIX_API_KEY"]),
+    ("chutes", "chutes", &["CHUTES_API_KEY"]),
+    ("featherless_ai", "featherless", &["FEATHERLESS_AI_API_KEY"]),
+    ("morph", "morph", &["MORPH_API_KEY"]),
+    ("nano-gpt", "nanogpt", &["NANOGPT_API_KEY"]),
+    ("ovhcloud", "ovhcloud", &["OVHCLOUD_API_KEY"]),
+    ("poe", "poe", &["POE_API_KEY"]),
+    ("publicai", "publicai", &["PUBLICAI_API_KEY"]),
+    ("synthetic", "synthetic", &["SYNTHETIC_API_KEY"]),
+    ("wandb", "wandb", &["WANDB_API_KEY"]),
     ("zai", "zai", &["ZAI_API_KEY"]),
+    ("deepgram", "deepgram", &["DEEPGRAM_API_KEY"]),
+    ("elevenlabs", "elevenlabs", &["ELEVENLABS_API_KEY"]),
+    ("fal_ai", "fal", &["FAL_AI_API_KEY", "FAL_KEY"]),
+    ("recraft", "recraft", &["RECRAFT_API_KEY"]),
+    ("voyage", "voyage", &["VOYAGE_API_KEY"]),
 ];
 
 /// Providers without a name here that speak OpenAI's format, with the address LiteLLM uses.
@@ -169,11 +184,6 @@ const COMPATIBLE: &[(&str, &str, &str)] = &[
         "codestral",
         "https://codestral.mistral.ai/v1",
         "CODESTRAL_API_KEY",
-    ),
-    (
-        "featherless_ai",
-        "https://api.featherless.ai/v1",
-        "FEATHERLESS_AI_API_KEY",
     ),
     (
         "github",
@@ -620,6 +630,11 @@ impl<'a> Converter<'a> {
             ),
             None => compatible.map(|(_, base, _)| (*base).to_owned()),
         };
+        // Other gateways add this part themselves.
+        let base = base.map(|base| match provider {
+            "elevenlabs" | "recraft" if base.matches('/').count() == 2 => format!("{base}/v1"),
+            _ => base,
+        });
         if matches!(provider, "bedrock" | "vertex") {
             for field in [
                 "aws_access_key_id",

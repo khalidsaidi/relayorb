@@ -272,15 +272,27 @@ async fn works(client: &reqwest::Client, found: &Found) -> Option<bool> {
             .bearer_auth(&found.key),
         name => {
             let named = NAMED.iter().find(|named| named.name == name)?;
+            let Some(format) = named.format else {
+                let url = format!("{}/models", named.base_url);
+                return answered(client.get(url).bearer_auth(&found.key)).await;
+            };
+            let (header, key) = format.key_header(&found.key.parse().ok()?).ok()?;
             client
-                .get(format!("{}/models", named.base_url))
-                .bearer_auth(&found.key)
+                .get(format!("{}{}", named.base_url, format.key_check()?))
+                .header(header, key)
         }
     };
+    answered(request).await
+}
+
+async fn answered(request: reqwest::RequestBuilder) -> Option<bool> {
     let response = request.send().await.ok()?;
     match response.status().as_u16() {
-        // With 403 the key may only lack the right to list models.
-        401 => Some(false),
+        // With 403 the key may only lack the right to list models. ElevenLabs says that in words.
+        401 => {
+            let why = response.text().await.unwrap_or_default();
+            (!why.contains("missing_permissions")).then_some(false)
+        }
         200 => Some(true),
         _ => None,
     }
@@ -418,6 +430,7 @@ pub async fn set_up(
     // What an earlier try left.
     config::load_variables(path)?;
     let client = reqwest::Client::builder()
+        .user_agent(super::USER_AGENT)
         .timeout(Duration::from_secs(4))
         .build()?;
     let mut found = find_keys();

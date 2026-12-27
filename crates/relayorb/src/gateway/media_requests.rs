@@ -18,10 +18,12 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::{
     audio,
     config::{Api, CacheWrites, Demand, Provider, Route, Usage},
+    extras,
     guard::{self, Guard},
     http::{error, internal},
     media::{MediaPrices, MediaUnits},
     provider::{self, Estimate, Request},
+    specialists::{self, Format, USUAL_SIZE},
     translate,
     uploads::Upload,
     upstream::{events, Charge},
@@ -90,6 +92,16 @@ const PARTIAL_IMAGE_TOKENS: u64 = 100;
 
 /// Bounds a request by the highest price that its choices allow, and refuses what has no bound.
 pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Result<Request> {
+    if let Some(format) = route.format() {
+        // It's written again when it is sent. Here it shows what the provider can't do.
+        specialists::request(format, api, route, &body, files)?;
+        let media = route.prices.media.as_deref();
+        let by_size = media.is_some_and(|media| !media.micros_per_image.contains_key("any"));
+        let has_no_size = matches!(&body["size"], Value::Null) || body["size"] == "auto";
+        if format == Format::Fal && route.listing.is_some() && by_size && has_no_size {
+            body["size"] = json!(USUAL_SIZE);
+        }
+    }
     if translate::needed(api, route) {
         return translate::prepare(api, &body, route);
     }
@@ -165,7 +177,10 @@ fn known_fields(data: &Map<String, Value>, allowed: &[&str], route: &Route) -> R
         // Forms write lists and objects as `name[]` and `name[field]`.
         let name = name.split('[').next().unwrap_or_default();
         ensure!(
-            value.is_null() || name == "user" || allowed.contains(&name),
+            value.is_null()
+                || name == "user"
+                || allowed.contains(&name)
+                || extras::passes(route, name),
             "{name} is not supported by this gateway, which can't tell what it costs"
         );
     }
@@ -499,7 +514,7 @@ pub async fn respond(
 ) -> Response {
     // Only these answers are texts.
     let guard = guard.filter(|_| matches!(api, Api::Transcriptions | Api::Translations));
-    let content_type = response
+    let mut content_type = response
         .headers()
         .get(header::CONTENT_TYPE)
         .cloned()
@@ -533,10 +548,26 @@ pub async fn respond(
         );
     };
     // Subtitles and plain text say nothing about usage.
-    let reply = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let mut reply = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let format = charge.route.format();
+    if let Some(format) = format {
+        reply = specialists::answer(format, api, reply);
+    }
     let used = usage(api, &charge.route, &charge.demand, &reply);
     if charge.settle("completed", used, estimate()).is_err() {
         return internal(api);
+    }
+    if format.is_some() {
+        let (text, kind) = match api {
+            Api::Transcriptions => specialists::written(&prepared.body, reply),
+            _ => (reply.to_string(), "application/json"),
+        };
+        content_type = HeaderValue::from_static(kind);
+        reply = match kind {
+            "application/json" => serde_json::from_str(&text).unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        bytes = text.into();
     }
     if let Some(guard) = guard {
         let checked = match reply.is_object() {

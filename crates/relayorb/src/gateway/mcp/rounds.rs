@@ -6,6 +6,7 @@
 //! is the last.
 
 mod left;
+pub mod native;
 mod shape;
 mod stream;
 #[cfg(test)]
@@ -47,6 +48,8 @@ const OURS: [&str; 2] = ["relayorb", "litellm_proxy"];
 /// The start of the IDs of calls that the gateway ran itself.
 const RAN_CHAT: &str = "mcp_rb_";
 const RAN_MESSAGES: &str = "mcptoolu_rb_";
+const SEARCHED_MESSAGES: &str = "srvtoolu_rb_";
+const SEARCHED_RESPONSES: &str = "ws_rb_";
 const LISTED: &str = "mcpl_rb_";
 /// The longest name that all providers take for a tool.
 const LONGEST_NAME: usize = 64;
@@ -87,6 +90,8 @@ struct Tool {
     definition: Value,
     /// Whether the gateway runs it without asking. Otherwise the client gets the call.
     runs: bool,
+    /// The client's entry, if it asked for the provider's web search and gets this instead.
+    native: Option<Value>,
 }
 
 /// Something that the model wants to run.
@@ -104,6 +109,8 @@ struct Ran {
     server: String,
     own: String,
     content: Vec<Value>,
+    /// The pages of a web search that the client asked for in its API's own way.
+    pages: Option<Vec<Value>>,
     failed: bool,
 }
 
@@ -129,6 +136,8 @@ struct Talk {
     rounds: u32,
     /// How many calls the client allows.
     calls: Option<u64>,
+    /// How many web searches.
+    searches: Option<u64>,
     usage: Value,
 }
 
@@ -139,6 +148,8 @@ pub struct Wanted {
     body: Bytes,
     /// Whether it names the gateway's tools, or has calls in its history that the gateway ran.
     has_tools: bool,
+    /// Whether it asks for a web search in its API's own way.
+    searches: bool,
 }
 
 /// Finds requests that name the gateway's tools, or go on from a request that did.
@@ -149,16 +160,24 @@ pub fn wanted(state: &Gateway, api: Api, body: &Bytes) -> Option<Wanted> {
     // Nearly all requests end here, without being read twice.
     let has = |word: &[u8]| body.windows(word.len()).any(|part| part == word);
     let goes_on = || has(b"\"previous_response_id\"") || has(b"\"conversation\"");
-    if !(has(b"\"mcp") || api == Api::Responses && goes_on()) {
+    let config = state.config();
+    let has_engine = config
+        .mcp_servers
+        .values()
+        .any(|server| server.search.is_some());
+    let searched = has(SEARCHED_MESSAGES.as_bytes()) || has(SEARCHED_RESPONSES.as_bytes());
+    let searches = has_engine && has(b"\"web_search");
+    if !(has(b"\"mcp") || searched || searches || api == Api::Responses && goes_on()) {
         return None;
     }
     let value: Value = serde_json::from_slice(body).ok()?;
-    let config = state.config();
     let mut tools = value["tools"].as_array().into_iter().flatten();
     let ours = tools.any(|tool| meant(tool, &config.mcp_servers).is_some());
     let has_tools = ours || history::has_ours(api, &value);
     let goes_on = api == Api::Responses && !config.mcp_servers.is_empty() && left::goes_on(&value);
-    (has_tools || goes_on).then(|| Wanted {
+    let searches = searches && native::asks(api, &value);
+    (has_tools || goes_on || searches).then(|| Wanted {
+        searches,
         request: value,
         body: body.clone(),
         has_tools,
@@ -295,6 +314,7 @@ impl Talk {
         caller: Caller,
         api: Api,
         mut request: Value,
+        searches: bool,
     ) -> Result<Self, Response> {
         let bad = |message: &str| refused(api, StatusCode::BAD_REQUEST, message);
         if request["n"].as_u64().is_some_and(|n| n > 1) {
@@ -306,9 +326,15 @@ impl Talk {
         let config = state.config();
         let handling = config.mcp.clone().unwrap_or_default();
         let tools = request["tools"].take();
-        let entries: Vec<Value> = tools.as_array().cloned().unwrap_or_default();
+        let mut entries: Vec<Value> = tools.as_array().cloned().unwrap_or_default();
+        if searches {
+            native::tidy(api, &mut request, &mut entries);
+        }
+        // Anthropic's entry for a search has a name, but isn't a tool of the client's.
+        let replaced = |entry: &&Value| searches && native::is_search(entry);
         let mut taken: BTreeSet<String> = entries
             .iter()
+            .filter(|entry| !replaced(entry))
             .filter_map(|tool| tool["name"].as_str().or(tool["function"]["name"].as_str()))
             .map(str::to_owned)
             .collect();
@@ -342,10 +368,25 @@ impl Talk {
             modern: false,
         };
         let mut offered = Vec::new();
+        let engine = match searches {
+            true => native::engine(state, &call.visitor.caller),
+            false => None,
+        };
         let (mut known, mut all_lists) = (Vec::<Tool>::new(), Vec::new());
         for entry in entries {
             let Some(named) = meant(&entry, &config.mcp_servers) else {
-                offered.push(entry);
+                match engine.as_ref().filter(|_| native::is_search(&entry)) {
+                    Some((name, server)) if !known.iter().any(|tool| tool.native.is_some()) => {
+                        let mut tool = native::tool(name, server, entry, &mut taken);
+                        call.servers.insert(name.clone(), server.clone());
+                        // Only one server can leave names without its own in front.
+                        tool.name = format!("{name}{}{}", super::settings::SEPARATOR, tool.own);
+                        known.push(tool);
+                    }
+                    // Another way to say the same.
+                    Some(_) => {}
+                    None => offered.push(entry),
+                }
                 continue;
             };
             let servers = serve::reachable(state, &call.visitor.caller, named.as_deref())
@@ -385,6 +426,7 @@ impl Talk {
                     own: own.to_owned(),
                     definition: definition.clone(),
                     runs: approved(&entry, [name, own]),
+                    native: None,
                 });
             }
             let label = entry["server_label"].as_str().unwrap_or("relayorb");
@@ -403,10 +445,11 @@ impl Talk {
             }
             all_lists.push((label.to_owned(), list));
         }
-        let with_tools = tools.as_array().is_some_and(|tools| !tools.is_empty());
+        let with_tools = !known.is_empty() || !offered.is_empty();
         history::restore(api, &mut request, with_tools);
         let mut calls = None;
-        if let (false, Some(fields)) = (all_lists.is_empty(), request.as_object_mut()) {
+        let runs_some = !all_lists.is_empty() || known.iter().any(|tool| tool.native.is_some());
+        if let (true, Some(fields)) = (runs_some, request.as_object_mut()) {
             // Providers count only their own tools for this.
             let most = fields.shift_remove("max_tool_calls");
             calls = most.and_then(|most| most.as_u64());
@@ -425,7 +468,10 @@ impl Talk {
         let mut finder = None;
         // What needs the client's yes can't hide behind a search, because the client has to know
         // what it says yes to.
-        let searchable = known.iter().filter(|tool| tool.runs).count();
+        let searchable = known
+            .iter()
+            .filter(|tool| tool.runs && tool.native.is_none())
+            .count();
         if let Some(most) = handling.searches(searchable).filter(|_| can_run) {
             let name = shown_as(serve::SEARCH, &mut taken);
             let about = format!(
@@ -438,7 +484,7 @@ impl Talk {
             let is_chosen = |tool: &Tool| chosen.as_ref().is_some_and(|name| tool.is_named(name));
             (hidden, known) = known
                 .into_iter()
-                .partition(|tool| tool.runs && !is_chosen(tool));
+                .partition(|tool| tool.runs && tool.native.is_none() && !is_chosen(tool));
             let alias = Alias {
                 names: Vec::new(),
                 runs: true,
@@ -457,6 +503,9 @@ impl Talk {
                 fields.insert("tools".into(), offered.into());
             }
         }
+        let most_searches = known
+            .iter()
+            .find_map(|tool| tool.native.as_ref()?["max_uses"].as_u64());
         let mut talk = Self {
             api,
             headers: headers.clone(),
@@ -470,12 +519,13 @@ impl Talk {
             client_has_tools,
             rounds: handling.max_rounds,
             calls,
+            searches: most_searches,
             usage: Value::Null,
             call,
             request,
         };
         talk.translate_choice();
-        if !can_run && !talk.lists.is_empty() {
+        if !can_run && talk.has_tools() {
             let chosen = chosen(&talk.request["tool_choice"]).and_then(|name| talk.tool(name));
             if !others {
                 talk.choose("none");
@@ -493,10 +543,11 @@ impl Talk {
         let Some(mut choice) = self.choice.clone() else {
             return;
         };
-        let found = chosen(&choice).and_then(|name| {
-            let mut tools = self.known.iter().chain(&self.hidden);
-            tools.find(|tool| tool.is_named(name))
-        });
+        let mut tools = self.known.iter().chain(&self.hidden);
+        let found = match native::is_search(&choice) {
+            true => tools.find(|tool| tool.native.is_some()),
+            false => chosen(&choice).and_then(|name| tools.find(|tool| tool.is_named(name))),
+        };
         let shown = found.map(|tool| tool.shown.clone());
         self.request["tool_choice"] = match (self.api, shown) {
             (Api::Responses, Some(name)) => json!({"type":"function","name":name}),
@@ -523,6 +574,11 @@ impl Talk {
         tools.find(|tool| tool.shown == shown)
     }
 
+    /// Whether the request had anything for the gateway to run.
+    fn has_tools(&self) -> bool {
+        !self.lists.is_empty() || self.known.iter().any(|tool| tool.native.is_some())
+    }
+
     fn is_search(&self, shown: &str) -> bool {
         self.search.as_ref().is_some_and(|(name, _)| name == shown)
     }
@@ -534,7 +590,7 @@ impl Talk {
             Some(tool) => tool.runs,
             None => {
                 self.is_search(shown)
-                    || (!self.lists.is_empty()
+                    || (self.has_tools()
                         && !self.client_has_tools
                         && self.known.iter().all(|tool| tool.runs))
             }
@@ -548,11 +604,23 @@ impl Talk {
             .then(|| round.calls.clone())
     }
 
+    fn is_native(&self, shown: &str) -> bool {
+        self.tool(shown).is_some_and(|tool| tool.native.is_some())
+    }
+
     /// Runs what the model called in one round, as far as the client lets it.
     async fn run_all(&self, asked: Vec<Asked>) -> Vec<Ran> {
         let most = self.calls.unwrap_or(u64::MAX);
-        let running = asked.into_iter().zip(0..).map(|(asked, place)| async move {
-            if place < most {
+        let mut searches = self.searches.unwrap_or(u64::MAX);
+        let allowed = asked.into_iter().zip(0..).map(|(asked, place)| {
+            let is_native = self.is_native(&asked.name);
+            let runs = place < most && (!is_native || searches > 0);
+            searches -= u64::from(runs && is_native);
+            (asked, runs)
+        });
+        let allowed: Vec<(Asked, bool)> = allowed.collect();
+        let running = allowed.into_iter().map(|(asked, runs)| async move {
+            if runs {
                 return self.run(asked).await;
             }
             let why = "This wasn't run, because the request allows no more tool calls.";
@@ -560,6 +628,7 @@ impl Talk {
             Ran {
                 server: tool.map_or("relayorb".to_owned(), |tool| tool.server.clone()),
                 own: tool.map_or(asked.name.clone(), |tool| tool.own.clone()),
+                pages: self.is_native(&asked.name).then(Vec::new),
                 asked,
                 content: vec![json!({"type":"text","text":why})],
                 failed: true,
@@ -573,11 +642,14 @@ impl Talk {
             Some(tool) => (tool.server.clone(), tool.own.clone()),
             None => ("relayorb".to_owned(), asked.name.clone()),
         };
-        let done = |asked, content, failed| Ran {
+        let native = self.tool(&asked.name).and_then(|tool| tool.native.clone());
+        let mut pages = native.is_some().then(Vec::new);
+        let done = |asked, content, failed, pages| Ran {
             asked,
             server,
             own,
             content,
+            pages,
             failed,
         };
         let words = |text: String| vec![json!({"type":"text","text":text})];
@@ -585,10 +657,10 @@ impl Talk {
             "" => Ok(json!({})),
             text => serde_json::from_str::<Value>(text),
         };
-        let Ok(arguments @ Value::Object(_)) = arguments else {
+        let Ok(mut arguments @ Value::Object(_)) = arguments else {
             let sent: String = asked.arguments.chars().take(500).collect();
             let why = format!("The arguments have to be a JSON object. These were not: {sent}");
-            return done(asked, words(why), true);
+            return done(asked, words(why), true, pages);
         };
         if self.is_search(&asked.name) {
             let found: Vec<Value> = self
@@ -600,12 +672,15 @@ impl Talk {
                 true => "No tool fits. Try other words.".to_owned(),
                 false => format!("You can call these now: {}", Value::from(found)),
             };
-            return done(asked, words(text), false);
+            return done(asked, words(text), false, pages);
         }
         let Some(tool) = self.tool(&asked.name) else {
             let why = format!("There is no tool named {}.", asked.name);
-            return done(asked, words(why), true);
+            return done(asked, words(why), true, pages);
         };
+        if let Some(entry) = &native {
+            native::narrow(entry, &mut arguments);
+        }
         // Permissions, guardrails, limits and prices are the same as for any MCP client.
         match self.call.clone().use_tool(&tool.name, arguments).await {
             Ok(result) => {
@@ -613,9 +688,13 @@ impl Talk {
                 if content.is_empty() && !result["structuredContent"].is_null() {
                     content = words(result["structuredContent"].to_string());
                 }
-                done(asked, content, result["isError"] == true)
+                if let Some(pages) = &mut pages {
+                    let found = result["structuredContent"]["results"].as_array();
+                    pages.extend(found.into_iter().flatten().cloned());
+                }
+                done(asked, content, result["isError"] == true, pages)
             }
-            Err(err) => done(asked, words(err.message), true),
+            Err(err) => done(asked, words(err.message), true, pages),
         }
     }
 
@@ -657,6 +736,18 @@ impl Talk {
                 }
                 self.known.push(tool);
             }
+        }
+        let searches = ran.iter().filter(|done| done.pages.is_some()).count() as u64;
+        if let Some(left) = &mut self.searches {
+            *left = left.saturating_sub(searches);
+        }
+        let worked = ran
+            .iter()
+            .filter(|done| done.pages.is_some() && !done.failed)
+            .count();
+        if self.api == Api::Messages && worked > 0 {
+            let more = json!({"server_tool_use":{"web_search_requests":worked}});
+            shape::add_usage(&mut self.usage, &more);
         }
         if let Some(calls) = &mut self.calls {
             *calls = calls.saturating_sub(ran.len() as u64);
@@ -700,7 +791,7 @@ impl Talk {
 
     /// Responses repeat the request's tools, which should look as the client sent them.
     fn echo(&self, response: &mut Value) {
-        if self.api != Api::Responses || self.lists.is_empty() {
+        if self.api != Api::Responses || !self.has_tools() {
             return;
         }
         if response.get("tools").is_some() {
@@ -738,6 +829,7 @@ pub async fn answer(
         mut request,
         mut body,
         has_tools,
+        searches,
     } = wanted;
     let caller = match state.app(&headers).await {
         Ok(Some(mut caller)) => {
@@ -752,7 +844,8 @@ pub async fn answer(
         _ => return one_request(&state, &headers, body, api, Some(watch)).await,
     };
     let is_restored = api == Api::Responses && left::restore(&state, &mut request).await;
-    if !has_tools {
+    let searches = searches && native::is_needed(&state, &caller, api, &request);
+    if !has_tools && !searches {
         if is_restored {
             body = request.to_string().into();
         }
@@ -771,7 +864,7 @@ pub async fn answer(
         return answer;
     }
     let streams = request["stream"] == true;
-    let mut talk = match Talk::new(&state, &headers, caller, api, request).await {
+    let mut talk = match Talk::new(&state, &headers, caller, api, request, searches).await {
         Ok(talk) => talk,
         Err(response) => {
             watch.answered(response.status());

@@ -481,5 +481,100 @@ Standard
             prices.micros("$0.00000001")
 
 
+class Listings(unittest.TestCase):
+    """Lists that quote the same thing in different units."""
+
+    def read(self, reader, items):
+        # Enough other models for the lists that have a least number of them.
+        with mock.patch.object(prices, "listing", lambda _: items), mock.patch.object(prices, "need", self.check):
+            return reader()[0]
+
+    def check(self, condition, message):
+        if "too few" not in message:
+            self.assertTrue(condition, message)
+
+    def rates(self, entry):
+        table = entry["prices"]
+        return [table.get(f"{name}_micros_per_million") for name in prices.RATES[:4]]
+
+    def test_nanogpt_has_two_units(self):
+        item = {"id": "a", "context_length": 500_000, "max_output_tokens": 100, "pricing": {
+            "currency": "USD", "unit": "per_million_tokens", "prompt": 4, "completion": 20,
+            "cacheReadInputPer1kTokens": 0.0004, "highContextThresholdTokens": 272_000,
+            "inputPer1kTokensAbove200k": 0.008, "outputPer1kTokensAbove200k": 0.03,
+        }}
+        fee = {**item, "id": "fee", "pricing": {**item["pricing"], "request": 0.1}}
+        found = self.read(prices.nanogpt, [item, fee])
+        self.assertEqual(list(found), ["a"])
+        self.assertEqual(self.rates(found["a"]), [4_000_000, 20_000_000, 400_000, None])
+        long = found["a"]["prices"]["long_context"]
+        self.assertEqual((long["above_input_tokens"], long["input_micros_per_million"]), (272_000, 8_000_000))
+
+    def test_prices_per_token(self):
+        item = {"id": "a", "context_length": 1000, "max": 100, "pricing": {
+            "prompt": "$0.0000014", "completion": "$0.0000044", "request": "0", "image": "0", "input_cache_reads": "$0.00000026",
+        }}
+        fee = {**item, "id": "fee", "pricing": {**item["pricing"], "request": "0.01"}}
+        free = {**item, "id": "free", "pricing": {"prompt": "0", "completion": "0"}}
+        image = {**item, "id": "image", "output_modalities": ["image"]}
+        found = self.read(lambda: prices.per_token_list("synthetic", 1, "max"), [item, fee, free, image])
+        self.assertEqual(list(found), ["a"])
+        self.assertEqual(self.rates(found["a"]), [1_400_000, 4_400_000, 260_000, None])
+
+    def test_requesty_and_aihubmix_have_a_higher_tier(self):
+        tiers = [{"prompt_tokens_threshold": start, "input_price": 1e-6 * by, "output_price": 5e-6 * by} for start, by in ((0, 1), (200, 2), (400, 3))]
+        item = {"context_window": 1000, "max_output_tokens": 100, "supports_image_generation": False}
+        found = self.read(prices.requesty, [{**item, "id": "two", "pricing": tiers[:2]}, {**item, "id": "three", "pricing": tiers}])
+        self.assertEqual(list(found), ["two"])
+        self.assertEqual(found["two"]["prices"]["long_context"]["output_micros_per_million"], 10_000_000)
+        higher = {"input": 4, "output": 15, "tier": {"size": 272, "type": "context"}}
+        item = {"model_id": "a", "types": "llm", "output_modalities": "text", "endpoints": "chat_completions", "context_length": 1000, "max_output": 100}
+        found = self.read(prices.aihubmix, [{**item, "pricing": {"input": 2, "output": 10, "tiers": [higher]}}])
+        self.assertEqual(found["a"]["prices"]["long_context"], {
+            "above_input_tokens": 272, "input_micros_per_million": 4_000_000, "output_micros_per_million": 15_000_000,
+        })
+
+
+class Specialists(unittest.TestCase):
+    """Pages with prices for sound and images."""
+
+    def read(self, reader, pages):
+        def fetch(url):
+            return next(text for part, text in pages.items() if part in url)
+        quiet = lambda condition, message: self.assertTrue(condition or "changed" in message, message)
+        with mock.patch.object(prices, "fetch", fetch), mock.patch.object(prices, "need", quiet):
+            return reader()[0]
+
+    def test_fal_lists_plain_prices_only(self):
+        page = lambda pricing: f"x\n## Pricing (USD)\n\n{pricing}\n\n## API\n- **`image_size`**"
+        table = "| Billing unit | List price |\n| --- | --- |\n| {} | $0.025 |"
+        names = ["a/mega", "a/image", "a/words", "a/flux-lora"]
+        found = self.read(prices.fal, {
+            "api.fal.ai": json.dumps({"models": [{"endpoint_id": name} for name in names], "has_more": False}),
+            "a/mega": page(table.format("megapixel")), "a/image": page(table.format("image")),
+            "a/words": page("$0.03 at 1K and $0.06 at 2K"), "a/flux-lora": page(table.format("image")),
+        })
+        self.assertEqual(list(found), ["a/mega", "a/image"])
+        sizes = found["a/mega"]["prices"]["media"]["micros_per_image"]
+        self.assertEqual([sizes[size] for size in ("512x512", "1024x1024", "1536x1024", "2048x2048")], [25_000, 25_000, 50_000, 100_000])
+        self.assertEqual(found["a/image"]["prices"]["media"]["micros_per_image"], {"any": 25_000})
+
+    def test_voyage_and_recraft(self):
+        found = self.read(prices.voyage, {
+            "embeddings.md": "| Model | Context |  |\n| - | - | - |\n| `voyage-4` | 32,000 | x |",
+            "reranker.md": "number of tokens in any single document cannot exceed 32,000 for `rerank-3`, `rerank-3-lite` and `rerank-2.5`; and 4,000 for `rerank-lite-1`.",
+            "pricing.md": "| M | a | b |\n| - | - | - |\n| `voyage-4`<br />`voyage-context-4` | $0.00006 | $0.06 |\n| `rerank-lite-1`<br />`rerank-3` | $0.00005 | $0.05 |",
+        })
+        limits = {name: entry["context_tokens"] for name, entry in found.items()}
+        self.assertEqual(limits, {"voyage-4": 32_000, "rerank-lite-1": 4_000, "rerank-3": 32_000})
+        found = self.read(prices.recraft, {
+            "pricing.md": "| Model | Price | API units |\n| - | - | - |\n| [V4.1](https://x) | \\$0.035 | 35 |\n| V4.1 Pro Vector | \\$0.30 | 300 |\n| Vectorization | \\$0.01 | 10 |",
+            "agents.md": "`recraftv4_1` and `recraftv4_1_pro_vector`",
+        })
+        table = {name: entry["prices"]["media"]["micros_per_image"]["any"] for name, entry in found.items()}
+        self.assertEqual(table, {"recraftv4_1": 35_000, "recraftv4_1_pro_vector": 300_000})
+
+
+
 if __name__ == "__main__":
     unittest.main()

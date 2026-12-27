@@ -352,7 +352,7 @@ impl Harness {
     }
 }
 
-async fn serve(config: &std::path::Path, ledger: &Ledger) -> (String, Arc<Gateway>) {
+pub async fn serve(config: &std::path::Path, ledger: &Ledger) -> (String, Arc<Gateway>) {
     let gateway = Arc::new(Gateway::for_test(
         Config::read(config).unwrap(),
         ledger.clone(),
@@ -369,7 +369,7 @@ async fn serve(config: &std::path::Path, ledger: &Ledger) -> (String, Arc<Gatewa
     (url, gateway)
 }
 
-fn sound() -> Part {
+pub fn sound() -> Part {
     let file = include_bytes!("../../tests/fixtures/audio/tone.mp3");
     Part::bytes(file.as_slice())
         .file_name("tone.mp3")

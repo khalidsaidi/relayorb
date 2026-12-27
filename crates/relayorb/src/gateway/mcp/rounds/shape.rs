@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::{Asked, Ran, Talk, LISTED, RAN_CHAT, RAN_MESSAGES};
+use super::{
+    native, Asked, Ran, Talk, LISTED, RAN_CHAT, RAN_MESSAGES, SEARCHED_MESSAGES, SEARCHED_RESPONSES,
+};
 use crate::gateway::config::Api;
 
 /// One answer of the model.
@@ -166,6 +168,10 @@ impl Ran {
         let Self {
             asked, server, own, ..
         } = self;
+        // Chat completions have no form of their own for a search.
+        if let Some(pages) = self.pages.as_ref().filter(|_| api != Api::Chat) {
+            return native::shown(api, self, pages);
+        }
         match api {
             Api::Responses => {
                 let output = Value::String(self.text());
@@ -386,18 +392,24 @@ pub mod history {
         value.as_str()?.strip_prefix(start)
     }
 
+    /// The model's own ID of a call that the gateway ran.
+    fn called(id: &Value) -> Option<&str> {
+        ran(id, RAN_MESSAGES).or(ran(id, SEARCHED_MESSAGES))
+    }
+
     fn has_calls(message: &Value) -> bool {
         let blocks = message["content"].as_array().into_iter().flatten();
         blocks
             .into_iter()
-            .any(|block| ran(&block["id"], RAN_MESSAGES).is_some())
+            .any(|block| called(&block["id"]).is_some())
     }
 
     pub fn has_ours(api: Api, request: &Value) -> bool {
         let list = |name: &str| request[name].as_array().into_iter().flatten();
         match api {
             Api::Responses => list("input").any(|item| {
-                ran(&item["id"], RAN_CHAT).is_some() || ran(&item["id"], LISTED).is_some()
+                let starts = [RAN_CHAT, LISTED, SEARCHED_RESPONSES];
+                starts.iter().any(|start| ran(&item["id"], start).is_some())
             }),
             Api::Messages => list("messages").any(has_calls),
             Api::Chat => list("messages").any(|message| message.get("mcp_calls").is_some()),
@@ -408,7 +420,8 @@ pub mod history {
     fn name(server: &Value, own: &Value) -> String {
         let (server, own) = (text(server), text(own));
         let name = match server.as_str() {
-            "relayorb" => own,
+            // A search in the API's own way names no server.
+            "relayorb" | "" => own,
             _ => format!("{server}{SEPARATOR}{own}"),
         };
         shown_as(&name, &mut BTreeSet::new())
@@ -438,7 +451,11 @@ pub mod history {
     }
 
     fn restore_item(item: Value, items: &mut Vec<Value>) {
-        if ran(&item["id"], LISTED).is_some() {
+        // What a search found isn't in it. The answer that came of it follows.
+        if ran(&item["id"], LISTED)
+            .or(ran(&item["id"], SEARCHED_RESPONSES))
+            .is_some()
+        {
             return;
         }
         let Some(id) = ran(&item["id"], RAN_CHAT) else {
@@ -490,6 +507,13 @@ pub mod history {
             }
         };
         for block in blocks {
+            if let Some(id) = ran(&block["tool_use_id"], SEARCHED_MESSAGES) {
+                let text = or_nothing(native::restore(&block["content"]));
+                results.push(json!({"type":"tool_result","tool_use_id":id,
+                    "is_error":!block["content"].is_array(),
+                    "content":[{"type":"text","text":text}]}));
+                continue;
+            }
             if let Some(id) = ran(&block["tool_use_id"], RAN_MESSAGES) {
                 results.push(json!({"type":"tool_result","tool_use_id":id,
                     "is_error":block["is_error"] == true,"content":block["content"]}));
@@ -499,7 +523,7 @@ pub mod history {
             if !results.is_empty() {
                 flush(&mut said, &mut results);
             }
-            said.push(match ran(&block["id"], RAN_MESSAGES) {
+            said.push(match called(&block["id"]) {
                 Some(id) => json!({"type":"tool_use","id":id,
                     "name":name(&block["server_name"], &block["name"]),"input":block["input"]}),
                 None => block,

@@ -463,6 +463,25 @@ impl Flow {
                     let id = item["id"].clone();
                     let mut begun = item.clone();
                     begun["status"] = "in_progress".into();
+                    if item["type"] == "web_search_call" {
+                        begun["action"] = Value::Null;
+                        self.send(
+                            json!({"type":"response.output_item.added","output_index":index,
+                            "item":begun}),
+                        )
+                        .await;
+                        for word in ["in_progress", "searching", "completed"] {
+                            self.send(json!({"type":format!("response.web_search_call.{word}"),
+                                "output_index":index,"item_id":id}))
+                                .await;
+                        }
+                        self.send(
+                            json!({"type":"response.output_item.done","output_index":index,
+                            "item":item}),
+                        )
+                        .await;
+                        continue;
+                    }
                     begun["arguments"] = "".into();
                     begun["output"] = Value::Null;
                     begun["error"] = Value::Null;

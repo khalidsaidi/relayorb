@@ -28,7 +28,7 @@ const code = JetBrains_Mono({
 
 const defaultTitle = "RelayOrb | One gateway for all your AI models, tools and agents";
 const defaultDescription =
-  "Free, self-hosted AI gateway. Reach models from 34 providers, MCP tools and A2A agents through one address, with fallbacks, budgets, access control and logs.";
+  "Free, self-hosted AI gateway. Reach models from 54 providers, MCP tools and A2A agents through one address, with fallbacks, budgets, access control and logs.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://relayorb.com"),

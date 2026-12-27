@@ -171,6 +171,8 @@ async fn run_elsewhere(tool: Tool, gateway: &str, args: &[String]) -> Result<i32
         /// Whether requests can also name models that aren't in the list.
         #[serde(default)]
         has_other_names: bool,
+        #[serde(default)]
+        web_search: bool,
     }
     let at = gateway.trim_end_matches('/').trim_end_matches("/v1");
     let url = reqwest::Url::parse(at).ok();
@@ -200,7 +202,8 @@ async fn run_elsewhere(tool: Tool, gateway: &str, args: &[String]) -> Result<i32
         .json()
         .await
         .with_context(|| format!("{at} didn't list its models as RelayOrb does"))?;
-    let models = Models::elsewhere(tool, list.data, list.has_other_names, args)?;
+    let mut models = Models::elsewhere(tool, list.data, list.has_other_names, args)?;
+    models.searches = list.web_search;
     start_tool(tool, at, &key, &models, args).await
 }
 
@@ -541,6 +544,8 @@ impl Lineup {
 struct Models {
     /// Set when the gateway has none of the models that the tool asks for by itself.
     lineup: Option<Lineup>,
+    /// Whether the gateway can search the web for models that can't.
+    searches: bool,
     /// Whether the user chose the model.
     chosen: bool,
     /// Claude Code's own settings that name a model which this gateway doesn't have.
@@ -581,6 +586,10 @@ impl Models {
         Self {
             unknown,
             lineup,
+            searches: config
+                .mcp_servers
+                .values()
+                .any(|server| server.search.is_some()),
             chosen: named.is_some(),
             context_tokens: route.map(|route| route.context_tokens),
             max_output_tokens: route.map(|route| route.max_output_tokens),
@@ -654,6 +663,7 @@ impl Models {
             chosen: chosen.is_some(),
             context_tokens: used.and_then(|model| model.context_tokens),
             max_output_tokens: used.and_then(|model| model.max_output_tokens),
+            searches: false,
             lineup,
         })
     }
@@ -762,8 +772,9 @@ fn command(
                 &provider,
             ]);
             if let Some(lineup) = &models.lineup {
-                // Only OpenAI's models can use its search.
-                command.args(["-c", "web_search=\"disabled\""]);
+                // Only OpenAI's models can use its search. Others need the gateway's.
+                let word = if models.searches { "live" } else { "disabled" };
+                command.args(["-c", &format!("web_search=\"{word}\"")]);
                 if !models.chosen {
                     command.args(["-c", &format!("model=\"{}\"", lineup.opus)]);
                 }

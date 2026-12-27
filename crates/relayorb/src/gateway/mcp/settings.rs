@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use super::engines::Engine;
 use crate::gateway::{
     config::{self, is_loopback, is_private},
     hidden,
@@ -110,6 +111,12 @@ pub struct Server {
     /// operations become the tools, and `url` is where the API itself is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub openapi: Option<String>,
+    /// A service that searches the web. It needs no `url`, unless people run it themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<Engine>,
+    /// The variable with the search service's key, if it isn't the usual one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_env: Option<String>,
     /// Each person has a token of their own, which they enter in the dashboard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_token: Option<UserToken>,
@@ -212,7 +219,14 @@ impl Server {
             .get(tool)
             .copied()
             .or(self.call_price_micros)
+            .or(self.search.map(Engine::price))
             .unwrap_or(0)
+    }
+
+    /// Its address.
+    pub fn place(&self) -> &str {
+        let usual = || self.search.and_then(Engine::address);
+        self.url.as_deref().or_else(usual).unwrap_or_default()
     }
 
     /// Whether the config offers this tool to anyone.
@@ -241,6 +255,26 @@ impl Server {
             "a name needs 1 to 40 letters, digits, dashes or underscores, and starts with a letter \
              or digit"
         );
+        ensure!(
+            self.search.is_some() || self.key_env.is_none(),
+            "key_env is for search services; use headers"
+        );
+        if let Some(engine) = self.search {
+            ensure!(
+                self.transport.is_none()
+                    && self.openapi.is_none()
+                    && self.oauth.is_none()
+                    && self.user_token.is_none()
+                    && self.command.is_none(),
+                "a search service takes url, key_env and headers, but no type, openapi, oauth, \
+                 user_token or command"
+            );
+            ensure!(
+                !self.place().is_empty(),
+                "{} needs the url of its search page, such as http://127.0.0.1:8888/search",
+                engine.title()
+            );
+        }
         match self.transport() {
             Transport::Stdio => {
                 ensure!(
@@ -261,7 +295,8 @@ impl Server {
                 );
             }
             Transport::Http | Transport::Sse => {
-                let url = self.url.as_deref().context("it needs a url or a command")?;
+                let url = Some(self.place()).filter(|place| !place.is_empty());
+                let url = url.context("it needs a url or a command")?;
                 ensure!(
                     self.command.is_none()
                         && self.args.is_empty()
@@ -280,8 +315,11 @@ impl Server {
                     url.username().is_empty() && url.password().is_none(),
                     "its url must not contain a password; use headers"
                 );
-                let secret =
-                    self.oauth.is_some() || self.user_token.is_some() || !self.headers.is_empty();
+                let secret = self.key_env.is_some()
+                    || self.search.is_some_and(|engine| engine.key_env().is_some())
+                    || self.oauth.is_some()
+                    || self.user_token.is_some()
+                    || !self.headers.is_empty();
                 ensure!(
                     url.scheme() == "https" || !secret || is_private(&url),
                     "its url must use https, because secrets are sent there"
@@ -378,6 +416,10 @@ impl Server {
                 .iter()
                 .filter_map(|oauth| oauth.client_secret_env.clone()),
         );
+        // The usual key goes only to the service that it belongs to.
+        let usual = self.search.and_then(Engine::key_env);
+        let usual = usual.filter(|_| self.url.is_some()).map(str::to_owned);
+        names.extend(self.key_env.clone().or(usual));
         if let Some(name) = names.iter().find(|name| !name.starts_with(VARIABLE_PREFIX)) {
             bail!(
                 "to send what is in {name} to this server, add the server to the config file, or \

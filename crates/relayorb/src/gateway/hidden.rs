@@ -131,7 +131,9 @@ pub fn in_audit(mut detail: Value) -> Value {
 
 /// Takes the values that weren't changed from the settings before, and seals the new ones.
 pub fn settle(before: Option<&Value>, after: &mut Value) -> Result<()> {
-    const PLACES: [&str; 5] = ["url", "base_url", "openapi", "provider", "card_url"];
+    const PLACES: [&str; 6] = [
+        "url", "base_url", "openapi", "provider", "card_url", "search",
+    ];
     let is_same_server =
         before.is_some_and(|before| PLACES.iter().all(|name| before[*name] == after[*name]));
     for (name, value) in headers(after).into_iter().flatten() {

@@ -1,7 +1,7 @@
 {
   "name": "@khalidsaidi/relayorb",
   "version": "0.0.0-dev",
-  "description": "One gateway for all your AI models, MCP tools and A2A agents. 34 providers, fallbacks, budgets, teams, guardrails and a dashboard.",
+  "description": "One gateway for all your AI models, MCP tools and A2A agents. 54 providers, fallbacks, budgets, teams, guardrails and a dashboard.",
   "keywords": [
     "llm-gateway",
     "ai-gateway",

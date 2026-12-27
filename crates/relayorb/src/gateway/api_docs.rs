@@ -254,6 +254,8 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("DELETE /mcp", Key, "Ends a session", "", ""),
             ("POST /mcp/{servers}", Key, "Only the named servers, with commas between them. /{servers}/mcp works too", "any", "any"),
             ("GET /mcp-rest/tools/list", Key, "Lists the tools, without the protocol", "", "any"),
+            ("POST /v1/search", Key, "Searches the web with the key's first search service", "WebSearch", "any"),
+            ("POST /v1/search/{name}", Key, "Searches the web with one of them", "WebSearch", "any"),
             ("POST /mcp-rest/tools/call", Key, "Calls a tool, without the protocol", "ToolCall", "any"),
             ("GET /mcp/{servers}", Key, "Messages from these servers, as a stream", "", ""),
             ("DELETE /mcp/{servers}", Key, "Ends a session", "", ""),
@@ -918,6 +920,15 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
         ]],
     ),
     (
+        "WebSearch",
+        &[&[
+            ("query", "string", ""),
+            ("max_results", "integer?", "Up to 10, and 5 if left out"),
+            ("search_domain_filter", "[string]?", "Only these domains. With a dash in front, never that one"),
+            ("country", "string?", "Two letters, such as US"),
+        ]],
+    ),
+    (
         "McpServer",
         &[&[
             ("type", "string", "http, sse or stdio"),
@@ -934,6 +945,8 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("shared", "boolean", "Runs one program for all keys"),
             ("description", "string", ""),
             ("openapi", "string", "Where the OpenAPI file of a REST API is. Its operations become the tools"),
+            ("search", "string", "A service that searches the web: brave, exa, firecrawl, linkup, perplexity, searxng, serper or tavily"),
+            ("key_env", "string", "The variable with the search service's key, if it isn't the usual one"),
             ("user_token", "UserToken", "Each person enters a token of their own"),
             ("oauth", "Oauth", "How to sign in to the server"),
             (

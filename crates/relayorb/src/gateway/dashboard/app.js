@@ -1251,10 +1251,13 @@ async function signInTo(what, name) {
 const open_page = () => { const page = window.open("about:blank", "_blank"); if (page) page.opener = null; return page; };
 function toolServerForm(server) {
   const now = server?.settings || {}, oauth = now.oauth || {}, token = now.user_token || {};
-  const kinds = [["mcp", "An MCP server"], ["sse", "An MCP server with the older SSE transport"], ["openapi", "A REST API with an OpenAPI file"]];
-  const kind = now.openapi ? "openapi" : now.type === "sse" ? "sse" : "mcp";
+  const kinds = [["mcp", "An MCP server"], ["sse", "An MCP server with the older SSE transport"], ["openapi", "A REST API with an OpenAPI file"], ["search", "A web search service"]];
+  const engines = { brave: "Brave Search", exa: "Exa", firecrawl: "Firecrawl", linkup: "Linkup", perplexity: "Perplexity", searxng: "SearXNG", serper: "Serper", tavily: "Tavily" };
+  const kind = now.search ? "search" : now.openapi ? "openapi" : now.type === "sse" ? "sse" : "mcp";
   const file = el("div", { hidden: kind !== "openapi" },
     field("Address of the OpenAPI file", "openapi", { type: "url", required: kind === "openapi", value: now.openapi || "", placeholder: "https://example.com/openapi.json" }, "Each operation in it becomes a tool"));
+  const engine = el("div", { hidden: kind !== "search" },
+    field("Service", "search", { value: now.search || "tavily", options: Object.entries(engines) }, "Every model can then search the web. The key comes from the service’s usual variable, such as TAVILY_API_KEY, or from a header below. SearXNG needs its address"));
   const lines = (list) => (list || []).join(", ");
   const pasted = el("div", { className: "fields", hidden: !now.user_token },
     field("Header", "token_header", { value: token.header || "Authorization", autocomplete: "off" }),
@@ -1267,12 +1270,15 @@ function toolServerForm(server) {
   form(server ? `Edit ${server.name}` : "Add MCP server", [
     el("div", { className: "fields" },
       server ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9][A-Za-z0-9_\\-]{0,39}", autocomplete: "off", title: "Letters, digits, dashes and underscores" }, "Its tools get this name in front"),
-      field("Address", "url", { type: "url", required: true, value: now.url || "", placeholder: "https://example.com/mcp" })),
+      field("Address", "url", { type: "url", required: kind !== "search", value: now.url || "", placeholder: "https://example.com/mcp" })),
     field("What is there", "kind", { value: kind, options: kinds, onchange: (event) => {
       const api = event.target.value === "openapi";
       file.hidden = !api;
       $("input", file).required = api;
-    } }), file,
+      const searches = event.target.value === "search";
+      engine.hidden = !searches;
+      event.target.form.elements.url.required = !searches;
+    } }), file, engine,
     field("What it's for", "description", { value: now.description || "", autocomplete: "off" }, "Models read this, too"),
     field("Sign-in", "sign_in", { value: now.user_token ? "token" : oauth.sign_in || "", options: [["", "None, or a key in a header"], ...Object.entries(SIGN_INS)],
       onchange: (event) => { own.hidden = !["user", "gateway"].includes(event.target.value); pasted.hidden = event.target.value !== "token"; } }), own, pasted,
@@ -1286,7 +1292,7 @@ function toolServerForm(server) {
   ], server ? "Save changes" : "Add server", async (fields) => {
     const name = server?.name || fields.name.value.trim();
     const headers = readHeaders(fields.headers);
-    const settings = { ...now, url: fields.url.value.trim(), description: fields.description.value.trim() || null, headers, everyone: fields.everyone.checked,
+    const settings = { ...now, url: fields.url.value.trim() || null, description: fields.description.value.trim() || null, headers, search: fields.kind.value === "search" ? fields.search.value : null, everyone: fields.everyone.checked,
       allowed_tools: words(fields.allowed_tools), blocked_tools: words(fields.blocked_tools), call_price_micros: micros(fields.price),
       openapi: fields.kind.value === "openapi" ? fields.openapi.value.trim() : null, type: fields.kind.value === "sse" ? "sse" : null,
       user_token: fields.sign_in.value === "token" ? { header: fields.token_header.value.trim(), prefix: fields.token_prefix.value, help: fields.token_help.value.trim() || null } : null,

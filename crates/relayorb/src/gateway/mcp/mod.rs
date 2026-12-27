@@ -2,6 +2,7 @@
 //! one of them.
 
 mod calls;
+pub mod engines;
 #[cfg(test)]
 mod extras_tests;
 mod hub;

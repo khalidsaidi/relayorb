@@ -3,7 +3,7 @@ import { links } from "@/lib/site";
 
 export const siteUrl = "https://relayorb.com";
 export const siteName = "RelayOrb";
-export const latestVersion = "1.2.2";
+export const latestVersion = "1.3.0";
 
 export const softwareApplication = {
   "@context": "https://schema.org",
@@ -11,7 +11,7 @@ export const softwareApplication = {
   name: siteName,
   url: siteUrl,
   description:
-    "Free, self-hosted AI gateway: one address for models from 34 providers, MCP tools and A2A agents, with fallbacks, budgets, access control, guardrails, logs and a dashboard.",
+    "Free, self-hosted AI gateway: one address for models from 54 providers, MCP tools and A2A agents, with fallbacks, budgets, access control, guardrails, logs and a dashboard.",
   applicationCategory: "DeveloperApplication",
   applicationSubCategory: "LLM gateway and MCP debugging",
   operatingSystem: "macOS, Linux, Windows",

@@ -1,6 +1,6 @@
 # Fit check
 
-These rules come from the gateway's request handling in RelayOrb 1.2.2
+These rules come from the gateway's request handling in RelayOrb 1.3.0
 (`crates/relayorb/src/gateway/provider.rs`, `http.rs` and `config.rs`). A call site fits
 only if every rule for its endpoint holds. The gateway rejects a request that breaks a
 rule with `400 unsupported_request`, before anything is sent to a provider.
@@ -20,7 +20,7 @@ rule with `400 unsupported_request`, before anything is sent to a provider.
 
 Vector stores and `/v1/realtime` are in beta and work only on OpenAI, and realtime on Azure too.
 Fine-tuning, assistants and video do not fit. The
-[provider pages](https://relayorb.com/docs/providers) say what each of the 34 providers has.
+[provider pages](https://relayorb.com/docs/providers) say what each of the 54 providers has.
 A `base_url` on an `openai` or `anthropic` route reaches any other compatible server, with
 prices set by hand.
 
@@ -30,7 +30,7 @@ On every endpoint, the gateway refuses hosted tools other than web search and fi
 prompts stored at OpenAI, fast mode, regional inference, background responses and server-side compaction. `service_tier`
 works where the tier's price is known, and OpenAI is asked for its default tier elsewhere. Web search is limited to the route's `max_web_searches`, 3 by default.
 
-These need the original provider: Anthropic's web search tool, PDFs in Messages and
+These need the original provider: PDFs in Messages and
 `container` need a Claude model.
 
 ## Chat completions

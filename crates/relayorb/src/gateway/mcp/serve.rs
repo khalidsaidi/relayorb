@@ -22,8 +22,11 @@ use uuid::Uuid;
 
 use super::{
     calls::{self, Out, Work},
+    engines,
     hub::{lock, Catalog, Parked, Question, Visitor},
-    pages, search,
+    pages,
+    rounds::native,
+    search,
     settings::{Server, SEPARATOR},
     upstream::{Client, Failure},
     wire::{self, Answer, Kind, RpcError},
@@ -66,6 +69,8 @@ pub fn router() -> Router<Arc<Gateway>> {
         // For programs that want a tool without the protocol. LiteLLM has the same addresses.
         .route("/mcp-rest/tools/list", get(rest_list))
         .route("/mcp-rest/tools/call", post(rest_call))
+        .route("/v1/search", post(rest_search))
+        .route("/v1/search/{name}", post(rest_search))
         .route("/admin/mcp/callback", get(pages::callback))
         .route(super::oauth::DOCUMENT, get(pages::document))
 }
@@ -282,6 +287,14 @@ async fn rest_call(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: 
         Value::Null => json!({}),
         arguments => arguments,
     };
+    match call.use_tool(&wish.name, arguments).await {
+        Ok(result) => Json(result).into_response(),
+        Err(error) => rest_failure(&error),
+    }
+}
+
+/// An error of a call, for clients that don't speak the protocol.
+fn rest_failure(error: &RpcError) -> Response {
     let sign_in = |error: &RpcError| {
         let link = error
             .data
@@ -289,29 +302,99 @@ async fn rest_call(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: 
             .map(|data| data["sign_in_url"].is_string());
         link == Some(true)
     };
-    match call.use_tool(&wish.name, arguments).await {
-        Ok(result) => Json(result).into_response(),
-        Err(error) => {
-            let is_limit = error
-                .data
-                .as_ref()
-                .is_some_and(|data| data["reason"] == "rate_limited");
-            if is_limit {
-                let status = StatusCode::TOO_MANY_REQUESTS;
-                let mut response = rest_error(status, "rate_limited", &error.message);
-                let wait = HeaderValue::from_static("60");
-                response.headers_mut().insert(header::RETRY_AFTER, wait);
-                return response;
-            }
-            let (status, code) = match error.code {
-                _ if sign_in(&error) => (StatusCode::UNAUTHORIZED, "sign_in_required"),
-                wire::INVALID_PARAMS => (StatusCode::NOT_FOUND, "unknown_tool"),
-                wire::REFUSED => (StatusCode::FORBIDDEN, "refused"),
-                _ => (StatusCode::BAD_GATEWAY, "server_failed"),
-            };
-            rest_error(status, code, &error.message)
+    let is_limit = error
+        .data
+        .as_ref()
+        .is_some_and(|data| data["reason"] == "rate_limited");
+    if is_limit {
+        let status = StatusCode::TOO_MANY_REQUESTS;
+        let mut response = rest_error(status, "rate_limited", &error.message);
+        let wait = HeaderValue::from_static("60");
+        response.headers_mut().insert(header::RETRY_AFTER, wait);
+        return response;
+    }
+    let (status, code) = match error.code {
+        _ if sign_in(error) => (StatusCode::UNAUTHORIZED, "sign_in_required"),
+        wire::INVALID_PARAMS => (StatusCode::NOT_FOUND, "unknown_tool"),
+        wire::REFUSED => (StatusCode::FORBIDDEN, "refused"),
+        _ => (StatusCode::BAD_GATEWAY, "server_failed"),
+    };
+    rest_error(status, code, &error.message)
+}
+
+/// A web search without the protocol. The answer has the form of Perplexity's, which other
+/// gateways use as well.
+async fn rest_search(
+    State(state): State<Arc<Gateway>>,
+    named: Option<Path<String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let bad = |why: &str| rest_error(StatusCode::BAD_REQUEST, "invalid_request", why);
+    let Ok(asked @ Value::Object(_)) = serde_json::from_slice::<Value>(&body) else {
+        return bad("Expected a JSON object with a query.");
+    };
+    if asked["query"]
+        .as_str()
+        .is_none_or(|query| query.trim().is_empty())
+    {
+        return bad("query has to be a text that says what to search for.");
+    }
+    let named = named.map(|Path(name)| name);
+    let named = named.or(asked["search_tool_name"].as_str().map(str::to_owned));
+    let mut call = match rest_visitor(state, headers, named.as_deref()).await {
+        Ok(call) => call,
+        Err(refused) => return refused,
+    };
+    let caller = call.visitor.caller.clone();
+    call.servers
+        .retain(|name, server| native::finds(&caller, name, server));
+    let Some(first) = call.servers.keys().next().cloned() else {
+        let why =
+            "This key can't use a search service. Add one to mcp_servers, and give it to the \
+                   key with allowed_mcp.";
+        return rest_error(StatusCode::NOT_FOUND, "unknown_server", why);
+    };
+    call.servers.retain(|name, _| *name == first);
+    call.single = false;
+    let mut arguments = json!({});
+    for name in [
+        "query",
+        "max_results",
+        "country",
+        "allowed_domains",
+        "blocked_domains",
+    ] {
+        if !asked[name].is_null() {
+            arguments[name] = asked[name].clone();
         }
     }
+    // Perplexity has one list for both, with a dash in front of those to leave out.
+    let filter = asked["search_domain_filter"].as_array();
+    for domain in filter.into_iter().flatten().filter_map(Value::as_str) {
+        let (list, domain) = match domain.strip_prefix('-') {
+            Some(domain) => ("blocked_domains", domain),
+            None => ("allowed_domains", domain),
+        };
+        match arguments[list].as_array_mut() {
+            Some(list) => list.push(domain.into()),
+            None => arguments[list] = json!([domain]),
+        }
+    }
+    let name = format!("{first}{SEPARATOR}{}", engines::TOOL);
+    let result = match call.use_tool(&name, arguments).await {
+        Ok(result) if result["isError"] != true => result,
+        Ok(result) => {
+            let why = result["content"][0]["text"].as_str().unwrap_or_default();
+            return rest_error(StatusCode::BAD_GATEWAY, "server_failed", why);
+        }
+        Err(error) => return rest_failure(&error),
+    };
+    let found = result["structuredContent"]["results"].as_array();
+    let found = found.into_iter().flatten().map(|page| {
+        json!({"title":page["title"],"url":page["url"],"snippet":page["text"],"date":page["date"]})
+    });
+    Json(json!({"object":"search","results":found.collect::<Vec<_>>()})).into_response()
 }
 
 /// Finds the server that a tool's name begins with. Both can have the separator in them.

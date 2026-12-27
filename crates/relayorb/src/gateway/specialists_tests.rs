@@ -1,0 +1,497 @@
+//! Providers with formats of their own, from the client's request to the ledger.
+
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    body::Bytes,
+    http::{HeaderMap, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::any,
+    Json, Router,
+};
+use reqwest::multipart::{Form, Part};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+use super::super::{
+    ledger::{test_path, Ledger},
+    media_tests::{serve, sound},
+};
+
+type Call = (String, HeaderMap, Bytes);
+
+struct Harness {
+    url: String,
+    calls: Arc<Mutex<Vec<Call>>>,
+    ledger: Ledger,
+    client: reqwest::Client,
+    _dir: TempDir,
+}
+
+fn hears(words: &[(&str, f64, f64)]) -> Vec<Value> {
+    let word = |(text, start, end): &(&str, f64, f64)| json!({"word":text.to_lowercase(),"punctuated_word":text,"start":start,"end":end});
+    words.iter().map(word).collect()
+}
+
+async fn answers(
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+    calls: Arc<Mutex<Vec<Call>>>,
+) -> Response {
+    let text = String::from_utf8_lossy(&body).into_owned();
+    calls.lock().unwrap().push((uri.to_string(), headers, body));
+    if text.contains("make it fail") {
+        let detail = json!({"detail":{"status":"voice_not_found","message":"No such voice."}});
+        return (StatusCode::BAD_REQUEST, Json(detail)).into_response();
+    }
+    match uri.path() {
+        "/v1/speak" => ([("content-type", "audio/mpeg")], "deep").into_response(),
+        path if path.starts_with("/v1/text-to-speech/") => {
+            ([("content-type", "audio/mpeg")], "eleven").into_response()
+        }
+        "/v1/listen" => Json(json!({
+            "metadata":{"duration":2.4,"channels":1},
+            "results":{"channels":[{"detected_language":"en","alternatives":[{
+                "transcript":"Hello there. It works.",
+                "words":hears(&[("Hello", 0.0, 0.5), ("there.", 0.5, 1.0), ("It", 1.2, 1.4), ("works.", 1.4, 2.0)]),
+            }]}]}
+        }))
+        .into_response(),
+        "/v1/speech-to-text" => Json(json!({"language_code":"eng","text":"Hi you","audio_duration_secs":2.0,
+            "words":[{"text":"Hi","type":"word","start":0.1,"end":0.2},{"text":" ","type":"spacing","start":0.2,"end":0.3},
+                {"text":"you","type":"word","start":3661.5,"end":3662.0}]}))
+        .into_response(),
+        "/v1/images/generations" => Json(json!({"created":1,"credits":35,"data":[{"url":"https://img/1"}]}))
+            .into_response(),
+        "/v1/fal-ai/flux/dev" => {
+            let url = match text.contains("sync_mode") {
+                true => "data:image/png;base64,QUJD",
+                false => "https://fal/1.png",
+            };
+            Json(json!({"images":[{"url":url,"width":1}],"seed":1})).into_response()
+        }
+        "/v1/embeddings" => Json(json!({"object":"list","model":"voyage-4","data":[{"object":"embedding",
+            "index":0,"embedding":[0.5,1.0]}],"usage":{"total_tokens":4}}))
+        .into_response(),
+        "/v1/rerank" => Json(json!({"object":"list","model":"rerank-3","data":[{"index":1,
+            "relevance_score":0.9,"document":"Rome"}],"usage":{"total_tokens":20}}))
+        .into_response(),
+        other => panic!("unexpected call {other}"),
+    }
+}
+
+impl Harness {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&test_path(dir.path())).unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let mock = Router::new().fallback(any(move |uri, headers, body| {
+            answers(uri, headers, body, seen.clone())
+        }));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", socket.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(socket, mock).await });
+        let route = |provider: &str, model: &str, prices: Value| {
+            json!({"provider":provider,"model":model,"key_env":"PROVIDER","base_url":base,
+                "retries":0,"prices":prices})
+        };
+        let hour = json!({"media":{"audio_micros_per_hour":3_600_000}});
+        let letters = json!({"media":{"characters_micros_per_million":30_000_000}});
+        let tokens = json!({"input_micros_per_million":1_000_000,"output_micros_per_million":1});
+        let mut embed = route("voyage", "voyage-4", tokens.clone());
+        let mut rerank = route("voyage", "rerank-3", tokens);
+        for route in [&mut embed, &mut rerank] {
+            route["context_tokens"] = json!(32_000);
+            route["max_output_tokens"] = json!(1);
+        }
+        let mut diarizes = route("deepgram", "nova-3:multilingual", hour.clone());
+        diarizes["extra_fields"] = json!(["diarize"]);
+        let routes = json!({
+            "deep-voice": route("deepgram", "aura-2-thalia-en", letters.clone()),
+            "deep-ear": route("deepgram", "nova-3", hour.clone()),
+            "deep-ears": diarizes,
+            "eleven-voice": route("elevenlabs", "eleven_v4", letters),
+            "eleven-ear": route("elevenlabs", "scribe_v3", hour),
+            "fal": route("fal", "fal-ai/flux/dev", json!({"media":{"micros_per_image":{"1024x1024":25_000,"1536x1024":50_000}}})),
+            "recraft": route("recraft", "recraftv4_1", json!({"media":{"micros_per_image":{"any":35_000}}})),
+            "embed": embed,
+            "rerank": rerank,
+        });
+        let config = dir.path().join("relayorb.json");
+        let settings = json!({"apps":{"app":{"key_env":"APP","budget_micros":100_000_000,
+            "allowed_routes":["*"]}},"routes":routes});
+        std::fs::write(&config, settings.to_string()).unwrap();
+        let (url, _) = serve(&config, &ledger).await;
+        Self {
+            url,
+            calls,
+            ledger,
+            client: reqwest::Client::new(),
+            _dir: dir,
+        }
+    }
+
+    async fn answer(&self, request: reqwest::RequestBuilder) -> (StatusCode, String, String) {
+        let response = request.bearer_auth("app-key").send().await.unwrap();
+        let kind = response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        (response.status(), kind, response.text().await.unwrap())
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (StatusCode, String, String) {
+        let request = self.client.post(format!("{}{path}", self.url)).json(&body);
+        self.answer(request).await
+    }
+
+    async fn hear(&self, model: &str, fields: &[(&str, &str)]) -> (StatusCode, String, String) {
+        let mut form = Form::new().text("model", model.to_owned());
+        for (name, value) in fields {
+            form = form.text((*name).to_owned(), (*value).to_owned());
+        }
+        let file: Part = sound();
+        let url = format!("{}/v1/audio/transcriptions", self.url);
+        let request = self.client.post(url).multipart(form.part("file", file));
+        self.answer(request).await
+    }
+
+    fn sent(&self) -> Call {
+        self.calls.lock().unwrap().last().unwrap().clone()
+    }
+
+    fn cost(&self) -> i64 {
+        let rows = self.ledger.report(None, 1).unwrap();
+        rows[0].cost_micros.unwrap_or(0)
+    }
+}
+
+fn read(body: &[u8]) -> Value {
+    serde_json::from_slice(body).unwrap()
+}
+
+#[tokio::test]
+async fn speech_goes_out_in_each_format() {
+    let gateway = Harness::start().await;
+    let say = |model: &str, more: Value| {
+        let mut body = json!({"model":model,"input":"Hello","voice":"alloy"});
+        let more = more.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(more);
+        body
+    };
+    let path = "/v1/audio/speech";
+    let (status, kind, sound) = gateway.post(path, say("deep-voice", json!({}))).await;
+    assert_eq!(
+        (status, kind.as_str(), sound.as_str()),
+        (StatusCode::OK, "audio/mpeg", "deep")
+    );
+    let (url, headers, body) = gateway.sent();
+    assert_eq!(url, "/v1/speak?model=aura-2-thalia-en&encoding=mp3");
+    assert_eq!(headers["authorization"], "Token secret");
+    assert_eq!(read(&body), json!({"text":"Hello"}));
+    assert_eq!(gateway.cost(), 150);
+
+    let other = json!({"voice":"aura-2-zeus-en","response_format":"wav","speed":1.2});
+    gateway.post(path, say("deep-voice", other)).await;
+    let url = "/v1/speak?model=aura-2-zeus-en&encoding=linear16&container=wav&speed=1.2";
+    assert_eq!(gateway.sent().0, url);
+
+    let faster = json!({"speed":1.1,"response_format":"opus"});
+    let (_, _, sound) = gateway.post(path, say("eleven-voice", faster)).await;
+    assert_eq!(sound, "eleven");
+    let (url, headers, body) = gateway.sent();
+    assert_eq!(
+        url,
+        "/v1/text-to-speech/SAz9YHcvj6GT2YYXdXww?output_format=opus_48000_64"
+    );
+    assert_eq!(headers["xi-api-key"], "secret");
+    assert!(!headers.contains_key("authorization"));
+    let sent = json!({"text":"Hello","model_id":"eleven_v4","voice_settings":{"speed":1.1}});
+    assert_eq!(read(&body), sent);
+
+    // Nothing that costs more, or that the provider would leave out without a word.
+    let before = gateway.calls.lock().unwrap().len();
+    for (model, more) in [
+        ("deep-voice", json!({"voice":"aura-zeus-en"})),
+        ("deep-voice", json!({"voice":"flux-zeus-en"})),
+        ("deep-voice", json!({"instructions":"Whisper"})),
+        ("deep-voice", json!({"stream_format":"sse"})),
+        ("eleven-voice", json!({"voice":"../../v1/history"})),
+        ("eleven-voice", json!({"response_format":"aac"})),
+        ("eleven-voice", json!({"audio_effects":{}})),
+    ] {
+        let (status, _, body) = gateway.post(path, say(model, more)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(gateway.calls.lock().unwrap().len(), before);
+
+    let fails = say("eleven-voice", json!({"input":"make it fail"}));
+    let (status, _, body) = gateway.post(path, fails).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(read(body.as_bytes())["error"]["message"], "No such voice.");
+    assert_eq!(gateway.cost(), 0);
+}
+
+#[tokio::test]
+async fn transcripts_come_back_in_openais_formats() {
+    let gateway = Harness::start().await;
+    let (status, kind, body) = gateway.hear("deep-ear", &[]).await;
+    assert_eq!(
+        (status, kind.as_str()),
+        (StatusCode::OK, "application/json")
+    );
+    let usage = json!({"type":"duration","seconds":3});
+    assert_eq!(
+        read(body.as_bytes()),
+        json!({"text":"Hello there. It works.","usage":usage})
+    );
+    let (url, headers, sent) = gateway.sent();
+    assert_eq!(
+        url,
+        "/v1/listen?model=nova-3&smart_format=true&detect_language=true"
+    );
+    assert_eq!(headers["content-type"], "audio/mpeg");
+    assert_eq!(
+        sent,
+        include_bytes!("../../tests/fixtures/audio/tone.mp3").as_slice()
+    );
+    assert_eq!(gateway.cost(), 3_000);
+
+    let (_, _, body) = gateway
+        .hear(
+            "deep-ear",
+            &[("language", "en"), ("response_format", "verbose_json")],
+        )
+        .await;
+    assert!(gateway.sent().0.ends_with("&language=en"));
+    let reply = read(body.as_bytes());
+    assert_eq!(
+        (&reply["language"], &reply["duration"]),
+        (&json!("en"), &json!(2.4))
+    );
+    let piece = |id: u64, start: f64, end: f64, text: &str| json!({"id":id,"start":start,"end":end,"text":text});
+    let pieces = [
+        piece(0, 0.0, 1.0, "Hello there."),
+        piece(1, 1.2, 2.0, "It works."),
+    ];
+    assert_eq!(reply["segments"], json!(pieces));
+    assert!(reply["words"].is_null());
+
+    let words = [
+        ("response_format", "verbose_json"),
+        ("timestamp_granularities[]", "word"),
+    ];
+    let (_, _, body) = gateway.hear("deep-ear", &words).await;
+    let reply = read(body.as_bytes());
+    assert_eq!(
+        reply["words"][1],
+        json!({"word":"there.","start":0.5,"end":1.0})
+    );
+    assert!(reply["segments"].is_null());
+
+    let (_, kind, body) = gateway
+        .hear(
+            "eleven-ear",
+            &[("response_format", "srt"), ("language", "en")],
+        )
+        .await;
+    assert_eq!(kind, "text/plain; charset=utf-8");
+    let subtitles =
+        "1\n00:00:00,100 --> 00:00:00,200\nHi\n\n2\n01:01:01,500 --> 01:01:02,000\nyou\n\n";
+    assert_eq!(body, subtitles);
+    assert_eq!(gateway.cost(), 2_000);
+    let (url, headers, sent) = gateway.sent();
+    assert_eq!(url, "/v1/speech-to-text");
+    assert_eq!(headers["xi-api-key"], "secret");
+    let sent = String::from_utf8_lossy(&sent).into_owned();
+    for part in [
+        "name=\"model_id\"\r\n\r\nscribe_v3",
+        "name=\"language_code\"\r\n\r\nen",
+        "name=\"file\"; filename=",
+    ] {
+        assert!(sent.contains(part), "{part}");
+    }
+    let (_, _, body) = gateway
+        .hear("eleven-ear", &[("response_format", "vtt")])
+        .await;
+    assert!(body.starts_with("WEBVTT\n\n00:00:00.100 --> 00:00:00.200\nHi\n\n"));
+    let (_, _, body) = gateway
+        .hear("eleven-ear", &[("response_format", "text")])
+        .await;
+    assert_eq!(body, "Hi you\n");
+
+    gateway.hear("deep-ears", &[("diarize", "true")]).await;
+    assert_eq!(
+        gateway.sent().0,
+        "/v1/listen?model=nova-3&smart_format=true&language=multi&diarize=true"
+    );
+    for field in [
+        ("diarize", "true"),
+        ("prompt", "Names"),
+        ("response_format", "diarized_json"),
+    ] {
+        let (status, _, body) = gateway.hear("deep-ear", &[field]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn voyage_answers_openais_and_coheres_clients() {
+    let gateway = Harness::start().await;
+    let body = json!({"model":"embed","input":["a","b"],"dimensions":256,"encoding_format":"float",
+        "user":"u","input_type":"query"});
+    let (status, _, body) = gateway.post("/v1/embeddings", body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = read(body.as_bytes());
+    assert_eq!(reply["usage"], json!({"total_tokens":4,"prompt_tokens":4}));
+    assert_eq!(gateway.cost(), 4);
+    let (_, headers, sent) = gateway.sent();
+    assert_eq!(headers["authorization"], "Bearer secret");
+    let asked =
+        json!({"input_type":"query","model":"voyage-4","input":["a","b"],"output_dimension":256});
+    assert_eq!(read(&sent), asked);
+
+    let body = json!({"model":"rerank","query":"Italy","documents":["Paris",{"text":"Rome"}],
+        "top_n":1,"return_documents":true});
+    let (_, _, body) = gateway.post("/v2/rerank", body).await;
+    let results = json!([{"index":1,"relevance_score":0.9,"document":{"text":"Rome"}}]);
+    assert_eq!(read(body.as_bytes())["results"], results);
+    assert_eq!(gateway.cost(), 20);
+    let asked = json!({"model":"rerank-3","documents":["Paris","Rome"],"query":"Italy","top_k":1,
+        "return_documents":true});
+    assert_eq!(read(&gateway.sent().2), asked);
+
+    // It has no chat, and says so before anything is sent.
+    let before = gateway.calls.lock().unwrap().len();
+    let chat = json!({"model":"embed","messages":[{"role":"user","content":"hi"}]});
+    let (status, _, body) = gateway.post("/v1/chat/completions", chat).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body.contains("Voyage AI is for embeddings and reranking"),
+        "{body}"
+    );
+    let tokens = json!({"model":"embed","input":[[1,2]]});
+    assert_eq!(
+        gateway.post("/v1/embeddings", tokens).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(gateway.calls.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn images_come_from_fal_and_recraft() {
+    let gateway = Harness::start().await;
+    let path = "/v1/images/generations";
+    let body = json!({"model":"fal","prompt":"A dot","size":"1536x1024","n":2,"quality":"auto","seed":null});
+    let (status, _, body) = gateway.post(path, body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        read(body.as_bytes())["data"],
+        json!([{"url":"https://fal/1.png"}])
+    );
+    let (url, headers, sent) = gateway.sent();
+    assert_eq!(
+        (url.as_str(), &headers["authorization"]),
+        ("/v1/fal-ai/flux/dev", &"Key secret".parse().unwrap())
+    );
+    let asked = json!({"prompt":"A dot","image_size":{"width":1536,"height":1024},"num_images":2});
+    assert_eq!(read(&sent), asked);
+    // It made one of the two.
+    assert_eq!(gateway.cost(), 50_000);
+    let body = json!({"model":"fal","prompt":"A dot","response_format":"b64_json"});
+    let (_, _, body) = gateway.post(path, body).await;
+    assert_eq!(read(body.as_bytes())["data"], json!([{"b64_json":"QUJD"}]));
+
+    let body = json!({"model":"recraft","prompt":"A dot","style":"vivid","size":"1024x1024"});
+    let (_, _, body) = gateway.post(path, body).await;
+    assert_eq!(
+        read(body.as_bytes())["data"],
+        json!([{"url":"https://img/1"}])
+    );
+    assert_eq!(gateway.cost(), 35_000);
+    let asked = json!({"model":"recraftv4_1","prompt":"A dot","size":"1024x1024"});
+    assert_eq!(read(&gateway.sent().2), asked);
+    for more in [
+        json!({"model":"fal","size":"9999x9999"}),
+        json!({"model":"fal","enable_prompt_expansion":true}),
+        json!({"model":"fal","quality":"high"}),
+    ] {
+        let mut body = json!({"prompt":"A dot"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let (status, _, body) = gateway.post(path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+/// With a listed price, an image without a size gets the one that the price is for.
+#[test]
+fn listed_models_have_prices_for_what_they_do() {
+    use super::super::{
+        config::Api,
+        media_requests::prepare,
+        prices::{today, List},
+    };
+    let route = |provider: &str, model: &str| {
+        let settings = serde_json::from_value(json!({"provider":provider,"model":model})).unwrap();
+        List::shipped().resolve(&settings, today()).unwrap()
+    };
+    let cost = |route: &super::super::config::Route, api: Api, body: Value| {
+        let request = prepare(api, body, &[], route).unwrap();
+        (route.prices.reserve(request.demand).unwrap(), request.body)
+    };
+    let flux = route("fal", "fal-ai/flux/dev");
+    let (price, body) = cost(&flux, Api::Images, json!({"prompt":"A dot"}));
+    assert_eq!(body["size"], "1024x1024");
+    let (wide, _) = cost(
+        &flux,
+        Api::Images,
+        json!({"prompt":"A dot","size":"1536x1024"}),
+    );
+    assert_eq!(wide, price * 2);
+    assert!(prepare(
+        Api::Images,
+        json!({"prompt":"A dot","size":"3000x3000"}),
+        &[],
+        &flux
+    )
+    .is_err());
+    // The names of vector styles don't always say so.
+    for (style, fits) in [
+        ("Vector art", false),
+        ("Linocut", false),
+        ("Photorealism", true),
+    ] {
+        let body = json!({"prompt":"A dot","style":style});
+        let raster = route("recraft", "recraftv3");
+        assert_eq!(
+            prepare(Api::Images, body.clone(), &[], &raster).is_ok(),
+            fits,
+            "{style}"
+        );
+        let vector = route("recraft", "recraftv3_vector");
+        assert!(prepare(Api::Images, body, &[], &vector).is_ok());
+    }
+    let (price, _) = cost(
+        &route("recraft", "recraftv4_1"),
+        Api::Images,
+        json!({"prompt":"A dot"}),
+    );
+    assert!(price > 0);
+    for (provider, model) in [
+        ("deepgram", "aura-2-thalia-en"),
+        ("elevenlabs", "eleven_v4"),
+    ] {
+        let body = json!({"input":"Hello","voice":"alloy"});
+        assert!(cost(&route(provider, model), Api::Speech, body).0 > 0);
+    }
+    let (price, _) = cost(
+        &route("voyage", "voyage-4"),
+        Api::Embeddings,
+        json!({"input":"Hello"}),
+    );
+    assert!(price > 0);
+}
