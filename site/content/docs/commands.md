@@ -26,6 +26,8 @@ These manage a gateway while it runs. They use `relayorb.json` in this folder, o
 | `relayorb gateway usage [--app NAME] [--json]` | Spending, what is left, and recent requests |
 | `relayorb gateway usage --by WHAT [--split WHAT] [--days 30] [--csv]` | Totals for each day by key, team, user, customer, tag, provider or model |
 | `relayorb gateway guardrail [try TEXT]` | List the [guardrails](/docs/guardrails), or see what they do to a text |
+| `relayorb gateway agent` | Ask each [agent](/docs/agents) whether it's ready. `set`, `block`, `allow` and `remove` go with it |
+| `relayorb gateway chain [ID]` | What a call of an agent led to, with the cost of each step |
 | `relayorb gateway diagnose` | Explain the last request |
 | `relayorb gateway audit` | Who changed what |
 | `relayorb gateway prices [update [--accept]]` | What each route costs and where the price is from |

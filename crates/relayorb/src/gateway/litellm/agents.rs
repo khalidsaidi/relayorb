@@ -257,8 +257,9 @@ impl Converter<'_> {
             self.notes.add(
                 "limits on what an agent does in a session",
                 place,
-                "count for one message and all it leads to. What the agent asks for counts when it \
-                 sends the x-relayorb-pass header along, which needs no key",
+                "count for one message and all it leads to. Name what the agent may use in its \
+                 models, mcp and agents. Then it gets a pass with each message, in the \
+                 x-relayorb-pass header, and what it asks for with that instead of a key counts",
             );
         }
         if is_on(&mut params, "require_trace_id_on_calls_to_agent")

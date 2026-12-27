@@ -23,7 +23,7 @@ I'm Ana, mail [EMAIL_KVVW], card [CARD_NFSK]
 privacy masked: 1 credit_card, 1 email
 ```
 
-They work the same in chat completions, responses, messages, the Gemini API, embeddings, batches and [MCP tools](/docs/tools).
+They work the same in chat completions, responses, messages, the Gemini API, embeddings, batches, [MCP tools](/docs/tools) and [agents](/docs/agents).
 
 ## What each type does {#types}
 

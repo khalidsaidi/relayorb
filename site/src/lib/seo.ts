@@ -11,7 +11,7 @@ export const softwareApplication = {
   name: siteName,
   url: siteUrl,
   description:
-    "Free, self-hosted LLM gateway for Claude Code, Codex and apps, with budgets for keys, users and teams, 34 providers, an MCP gateway, guardrails and a dashboard.",
+    "Free, self-hosted LLM gateway for Claude Code, Codex and apps, with budgets for keys, users and teams, 34 providers, an MCP gateway, an A2A gateway for agents, guardrails and a dashboard.",
   applicationCategory: "DeveloperApplication",
   applicationSubCategory: "LLM gateway and MCP debugging",
   operatingSystem: "macOS, Linux, Windows",
@@ -23,7 +23,7 @@ export const softwareApplication = {
   isAccessibleForFree: true,
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   keywords:
-    "LLM gateway, AI gateway, OpenAI, Claude, Azure OpenAI, Bedrock, Vertex AI, model routing, LLM budgets, MCP gateway, guardrails, MCP recording, MCP replay",
+    "LLM gateway, AI gateway, OpenAI, Claude, Azure OpenAI, Bedrock, Vertex AI, model routing, LLM budgets, MCP gateway, A2A gateway, guardrails, MCP recording, MCP replay",
 };
 
 export const website = {

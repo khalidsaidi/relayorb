@@ -4302,6 +4302,81 @@ litellm_settings:
     }
 
     #[test]
+    fn agents_come_along_with_who_may_use_them() {
+        let yaml = r#"
+model_list:
+  - {model_name: good, litellm_params: {model: openai/gpt-4o-mini, api_key: sk-1}}
+general_settings: { master_key: sk-1234, agent_access_default_deny: true }
+litellm_settings: { public_agent_groups: ["id-1"] }
+agents:
+  - agent_name: Billing Agent
+    agent_card_params: { url: "https://billing.example.com", protocolVersion: "0.3.0", name: Billing Agent }
+    litellm_params: { cost_per_query: 0.02, max_budget_per_session: 1.5, max_iterations: 9, api_key: agent-secret }
+  - agent_name: inside
+    agent_card_params: { url: "https://old.example.com" }
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, yaml).unwrap();
+        let rows = agents::Rows {
+            agents: rows(json!([
+                {"agent_name":"inside","agent_id":"id-1","rpm_limit":7,"enabled":false,
+                    "agent_card_params":{"url":"https://new.example.com"},
+                    "static_headers":{"x-team":"red"},"extra_headers":["x-lang"]},
+                {"agent_name":"graph","agent_id":"id-2","agent_card_params":{"url":"https://g.example.com"},
+                    "litellm_params":{"custom_llm_provider":"langgraph"}}])),
+            groups: rows(json!([{"access_group_id":"g","access_group_name":"finance",
+                "access_agent_ids":["id-1","id-2"]}])),
+        };
+        let list = List::shipped();
+        let (converted, mut notes) = Converter::new(&list)
+            .convert(read_yaml(&path).unwrap(), 100_000_000, rows)
+            .unwrap();
+        let config: Config = serde_json::from_value(converted.config.clone()).unwrap();
+        config.validate().unwrap();
+        let names: Vec<_> = config.agents.keys().map(String::as_str).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        let inside = &config.agents["inside"];
+        assert_eq!(inside.url, "https://new.example.com");
+        assert!(inside.blocked && inside.public_card);
+        assert_eq!(inside.limits.requests_per_minute, Some(7));
+        assert_eq!(inside.forward_headers, ["x-lang"]);
+        let (billing, agent) = config
+            .agents
+            .iter()
+            .find(|(name, _)| *name != "inside")
+            .unwrap();
+        assert_eq!(agent.call_price_micros, Some(20_000));
+        assert_eq!(agent.max_cost_micros, Some(1_500_000));
+        assert_eq!(agent.max_calls, Some(9));
+        assert!(!converted.config.to_string().contains("agent-secret"));
+        assert!(converted
+            .secrets
+            .values()
+            .any(|value| value == "agent-secret"));
+        assert!(notes.open.contains_key("agents that don't speak A2A"));
+
+        let grants = |permission: Value, notes: &mut Notes| {
+            let permission: Fields = serde_json::from_value(permission).unwrap();
+            let known = config.agents.keys().cloned().collect();
+            converted
+                .known
+                .agents
+                .grants(&Fields::new(), Some(&permission), &known, "k", notes)
+        };
+        let all = json!({"agents":["Billing Agent"],"agent_access_groups":["finance"]});
+        let both = grants(all, &mut notes).unwrap();
+        assert_eq!(both.len(), 2);
+        assert!(both.contains(billing) && both.contains(&"inside".to_owned()));
+        // Only an agent that isn't here: no agent at all, rather than no limit.
+        assert_eq!(
+            grants(json!({"agents":["id-2"]}), &mut notes),
+            Some(Vec::new())
+        );
+        assert_eq!(grants(json!({}), &mut notes), None);
+    }
+
+    #[test]
     fn an_import_changes_nothing_that_is_there_unless_asked() {
         let (converted, _, _) = convert(include_str!("../../tests/litellm/small.yaml"));
         let token = |key: &str| hex::encode(super::super::config::digest(key));
