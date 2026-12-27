@@ -149,6 +149,7 @@ client.videos.download_content(video.id).write_to_file("lighthouse.mp4")
 - The price of the whole video is held from the budget until it's done, also when the gateway restarts in between. A video that fails is free, unless the provider charges for it.
 - Download it soon. Providers keep videos only for a while, and `/content` gets them from there.
 - Only the key that began a video can see it. The prompt isn't kept.
+- Google also charges for the prompt and for what the model thinks. If the route has prices for input and output, those count too.
 - fal and Google are beta: they're tested against stand-ins, not with paid accounts. A model that isn't in the [price list](/prices) needs `micros_per_video_second` on its route, by resolution or as `any`:
 
 ```json

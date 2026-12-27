@@ -133,7 +133,11 @@ impl Credentials {
             headers.insert(name, value);
             return extras::add_headers(&route.headers, headers);
         }
-        if let Some(key) = key.filter(|_| url.path().contains("/v1beta/interactions")) {
+        let is_own_format = route.provider.name() == "gemini"
+            && ["/v1beta/interactions", "/v1beta/files"]
+                .iter()
+                .any(|part| url.path().contains(part));
+        if let Some(key) = key.filter(|_| is_own_format) {
             // The part of Google's API that isn't in OpenAI's format.
             headers.insert("x-goog-api-key", key.clone());
             return extras::add_headers(&route.headers, headers);

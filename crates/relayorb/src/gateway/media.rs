@@ -149,6 +149,18 @@ pub fn dimensions(size: &str) -> Option<(u64, u64)> {
     Some((side(width)?.into(), side(height)?.into()))
 }
 
+/// Whether this is how resolutions of videos are written, such as `720p` and `4k`. Only one
+/// spelling is taken, so that none misses its price.
+pub fn is_resolution(name: &str) -> bool {
+    let number = name.strip_suffix('p').or(name.strip_suffix('k'));
+    number.is_some_and(|number| {
+        !number.is_empty()
+            && !number.starts_with('0')
+            && number.len() <= 4
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 impl MediaPrices {
     /// The most output tokens of one image. Tokens grow with the size along a line that OpenAI's
     /// image guide publishes: in proportion to two million plus the number of pixels.
@@ -217,7 +229,14 @@ impl MediaPrices {
             None if any.is_some() => (prices.len() > 1).then_some(USUAL),
             None => cheapest().map(|(name, _)| name.as_str()),
         };
-        let own = resolution.and_then(|resolution| prices.get(resolution));
+        let own = resolution.and_then(|resolution| {
+            let other_name = match resolution {
+                "4k" => "2160p",
+                "2160p" => "4k",
+                same => same,
+            };
+            prices.get(resolution).or(prices.get(other_name))
+        });
         let price = own.or(any).with_context(|| {
             let known: Vec<&str> = prices.keys().map(String::as_str).collect();
             let known = known.join(", ");
@@ -355,6 +374,12 @@ impl MediaPrices {
         ensure!(
             self.image_output_tokens.values().all(|tokens| *tokens > 0),
             "image_output_tokens must be positive"
+        );
+        ensure!(
+            self.micros_per_video_second
+                .keys()
+                .all(|name| name == "any" || is_resolution(name)),
+            "micros_per_video_second has prices by resolution, such as 720p, 1080p or 4k, or any"
         );
         Ok(())
     }

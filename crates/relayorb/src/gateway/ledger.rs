@@ -1562,7 +1562,8 @@ impl Ledger {
                 "UPDATE gateway_requests SET outcome='reconciled', cost_micros=?2,
                     instance=CASE WHEN instance='batch' THEN instance END
                  WHERE id=?1
-                 AND outcome IN ('unresolved','interrupted_estimate','completed_estimate')",
+                 AND outcome IN ('unresolved','interrupted_estimate','completed_estimate',
+                    'video_failed_estimate')",
                 args![&id, cost],
             )?;
             ensure!(

@@ -553,6 +553,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "unresolved" => "This is a batch that the provider hasn't finished. Its reservation is held until RelayOrb settles it to the usage in the results.",
         "pending" => "The request is awaiting settlement and its reservation is held.",
         "batch_file" => "RelayOrb checked a batch file against the budget before it uploaded it. Nothing was charged.",
+        "video_failed_estimate" => "The video failed, and the provider didn't say whether it charges for it. RelayOrb charged the most it could cost. Use reconcile to correct it.",
         "video_failed" => "The provider couldn't make the video.",
         "batch_failed" | "batch_cancelled" | "batch_expired" => "The batch ended early. RelayOrb charged the requests that had finished.",
         "completed" => "RelayOrb recorded this request as completed and settled its usage.",

@@ -794,7 +794,10 @@ impl<'a> Converter<'a> {
                     }
                 }
                 if !seconds.is_empty() {
-                    route["prices"] = json!({"media":{"micros_per_video_second":seconds}});
+                    if route["prices"].is_null() {
+                        route["prices"] = json!({});
+                    }
+                    route["prices"]["media"] = json!({"micros_per_video_second":seconds});
                 }
             }
             let costs: Vec<String> = source

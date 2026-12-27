@@ -20,7 +20,7 @@ use super::{
     batches::{
         answer, choose, fail_held, find_caller, hold, not_found, page, unavailable, Sending, Window,
     },
-    config::{micros, Api, CacheWrites, Demand, Route, RouteSettings, Usage},
+    config::{micros, Api, CacheWrites, Demand, Prices, Route, RouteSettings, Usage},
     db::{args, Db, Row},
     extras,
     guard::Stop,
@@ -30,7 +30,7 @@ use super::{
     },
     labels,
     ledger::{self, Finish},
-    media::{dimensions, MediaPrices, MediaUnits},
+    media::{dimensions, is_resolution, MediaPrices, MediaUnits},
     observe::Watch,
     specialists::Format,
     uploads::{Refusal, Upload, MIB},
@@ -196,6 +196,11 @@ fn shape(size: &str) -> Result<(String, String)> {
     Ok((resolution, format!("{wide}:{high}")))
 }
 
+/// Whether text next to a video has a price. Without one, that of the video is the whole price.
+fn counts_tokens(prices: &Prices) -> bool {
+    prices.input_rate().is_some() && prices.output_rate().is_some()
+}
+
 fn plan(body: Value, picture: Option<&str>, route: &Route) -> Result<Plan> {
     let maker = Maker::of(route).context("this route makes no videos")?;
     let nothing = MediaPrices::default();
@@ -223,7 +228,11 @@ fn plan(body: Value, picture: Option<&str>, route: &Route) -> Result<Plan> {
         "prompt is required"
     );
     // OpenAI's clients send the number as text.
-    let seconds = match take("seconds").or(take("duration")) {
+    let length = take("seconds").or(take("duration"));
+    let has_unit = length.as_ref().and_then(Value::as_str);
+    // Some models at fal take only `8s`.
+    let has_unit = has_unit.is_some_and(|text| text.ends_with('s')) || route.model.contains("/veo");
+    let seconds = match length {
         None => Some(USUAL_SECONDS),
         Some(Value::String(text)) => text.trim_end_matches('s').parse().ok(),
         Some(value) => value.as_u64().and_then(|seconds| seconds.try_into().ok()),
@@ -241,7 +250,11 @@ fn plan(body: Value, picture: Option<&str>, route: &Route) -> Result<Plan> {
     };
     // Those who know the provider can say it in its words.
     if let Some(own) = text("resolution", take("resolution"))? {
-        resolution = Some(own.to_ascii_lowercase());
+        ensure!(
+            is_resolution(&own),
+            "resolution is one such as 720p, 1080p or 4k"
+        );
+        resolution = Some(own);
     }
     if let Some(own) = text("aspect_ratio", take("aspect_ratio"))? {
         aspect = Some(own);
@@ -254,7 +267,7 @@ fn plan(body: Value, picture: Option<&str>, route: &Route) -> Result<Plan> {
         ..MediaUnits::default()
     };
     let (mut input_tokens, mut output_tokens) = (0, 0);
-    if maker == Maker::Google {
+    if maker == Maker::Google && counts_tokens(&route.prices) {
         let words = prompt.as_ref().map_or(0, String::len) + 512;
         input_tokens = u32::try_from(words)? + if picture.is_some() { 4_096 } else { 0 };
         output_tokens = MOST_THOUGHTS;
@@ -273,7 +286,8 @@ fn plan(body: Value, picture: Option<&str>, route: &Route) -> Result<Plan> {
             "resolution":resolution,"aspect_ratio":aspect,
             "image":picture.map(|url| json!({"url":url}))}),
         // Its models take the length as text, and most others would refuse a number.
-        Maker::Fal => json!({"prompt":prompt,"duration":seconds.to_string(),
+        Maker::Fal => json!({"prompt":prompt,
+            "duration":format!("{seconds}{}", if has_unit { "s" } else { "" }),
             "resolution":resolution,"aspect_ratio":aspect,"image_url":picture}),
         Maker::Google => {
             let mut input = vec![json!({"type":"text","text":prompt})];
@@ -417,7 +431,8 @@ fn whole_seconds(value: &Value) -> Option<u64> {
     value
         .as_f64()
         .filter(|seconds| *seconds > 0.0)
-        .map(|seconds| seconds.ceil() as u64)
+        // Files are often a few frames longer than what is charged for.
+        .map(|seconds| (seconds.round() as u64).max(1))
 }
 
 /// A video at a provider, and the key that pays for it.
@@ -529,28 +544,35 @@ impl Video {
             Maker::Google => from_google(&reply),
             Maker::Fal => match reply["status"].as_str() {
                 Some("COMPLETED") => {
+                    let failed = |why: Option<&str>| {
+                        let why = why.unwrap_or("The provider couldn't make the video.");
+                        Ok(Some(Progress::Failed {
+                            why: why.to_owned(),
+                            is_billed: false,
+                        }))
+                    };
+                    if let Some(why) = reply.get("error").filter(|why| !why.is_null()) {
+                        return failed(why.as_str());
+                    }
                     let result = self.ask(state, Method::GET, &place).await?;
                     let status = result.status();
-                    let failed = |why: Option<&str>| Progress::Failed {
-                        why: why
-                            .unwrap_or("The provider couldn't make the video.")
-                            .to_owned(),
-                        is_billed: false,
-                    };
-                    if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS {
+                    // It says so if it couldn't use the request. Anything else is about this call,
+                    // and the video may well be there.
+                    if matches!(status.as_u16(), 400 | 422) {
                         let said: Value = result.json().await.unwrap_or_default();
                         let why = said["detail"][0]["msg"].as_str();
-                        return Ok(Some(failed(why.or(said["detail"].as_str()))));
+                        return failed(why.or(said["detail"].as_str()));
                     }
                     ensure!(status.is_success(), "the provider answered {status}");
                     let result: Value = result.json().await?;
                     match result["video"]["url"].as_str() {
+                        // The length of the file can be off a little from what is charged for.
                         Some(url) => Progress::Done {
                             url: Some(url.to_owned()),
-                            seconds: whole_seconds(&result["video"]["duration"]),
+                            seconds: None,
                             tokens: Some((0, 0)),
                         },
-                        None => failed(result["error"].as_str().or(reply["error"].as_str())),
+                        None => return failed(result["error"].as_str()),
                     }
                 }
                 _ => Progress::Running(0),
@@ -564,7 +586,10 @@ impl Video {
             return Ok(());
         }
         let age = now_ms() - self.created_ms;
-        let found = match self.progress(state).await {
+        // A provider that doesn't answer must not hold up the others.
+        let progress = tokio::time::timeout(Duration::from_secs(60), self.progress(state)).await;
+        let progress = progress.unwrap_or_else(|_| bail!("the provider doesn't answer"));
+        let found = match progress {
             Ok(found) => found,
             Err(_) if age > LONGEST_MS => None,
             Err(err) => return Err(err),
@@ -631,6 +656,9 @@ impl Video {
             .prices
             .as_ref()
             .context("a video has a price")?;
+        if !counts_tokens(prices) {
+            (usage.input, usage.output) = (0, 0);
+        }
         let mut cost = prices.cost(usage)?;
         if !is_known {
             cost = cost.max(self.reserve);
@@ -638,6 +666,7 @@ impl Video {
         let outcome = match outcome {
             "completed" if !is_known => "completed_estimate",
             "completed" if cost > self.reserve => "over_reservation",
+            "video_failed" if !is_known => "video_failed_estimate",
             outcome => outcome,
         };
         let finish = Finish {
@@ -910,6 +939,31 @@ struct Wanted {
     variant: Option<String>,
 }
 
+/// Fetches a file of Google's. The key goes to nobody else, wherever the address leads.
+async fn google_file(state: &Gateway, video: &Video, url: &str) -> Result<reqwest::Response> {
+    let origin = |url: &str| anyhow::Ok(reqwest::Url::parse(url)?.origin());
+    let own = origin(&video.settings.openai_root())?;
+    let mut url = url.to_owned();
+    for _ in 0..4 {
+        let reply = if origin(&url)? == own {
+            video.ask(state, Method::GET, &url).await?
+        } else {
+            ensure!(
+                url.starts_with("https://"),
+                "the file isn't at a safe place"
+            );
+            state.patient_client.get(&url).send().await?
+        };
+        let next = reply.headers().get(header::LOCATION);
+        let next = next.filter(|_| reply.status().is_redirection());
+        let Some(next) = next else {
+            return Ok(reply);
+        };
+        url = reply.url().join(next.to_str()?)?.into();
+    }
+    bail!("the file moves around")
+}
+
 /// Passes on the video itself.
 async fn content(
     State(state): State<Arc<Gateway>>,
@@ -938,7 +992,7 @@ async fn content(
     }
     let is_google = Maker::of(&video.settings) == Some(Maker::Google);
     let found = match (&video.url, is_google) {
-        (Some(url), true) => video.ask(&state, Method::GET, url).await,
+        (Some(url), true) => google_file(&state, &video, url).await,
         (Some(url), false) => {
             // It's a public address, which must not get the provider's key.
             let mut ask = state.patient_client.get(url);
@@ -1005,11 +1059,19 @@ async fn content(
 pub async fn follow(state: Arc<Gateway>) {
     loop {
         // A busy ledger only delays this until the next pass.
+        let mut work = tokio::task::JoinSet::new();
         for mut video in due(&state).await.unwrap_or_default() {
-            if let Err(err) = video.refresh(&state).await {
-                eprintln!("Video {} keeps its reservation for now: {err:#}", video.id);
+            if work.len() >= 16 {
+                work.join_next().await;
             }
+            let state = state.clone();
+            work.spawn(async move {
+                if let Err(err) = video.refresh(&state).await {
+                    eprintln!("Video {} keeps its reservation for now: {err:#}", video.id);
+                }
+            });
         }
+        while work.join_next().await.is_some() {}
         tokio::time::sleep(Duration::from_secs(15)).await;
     }
 }

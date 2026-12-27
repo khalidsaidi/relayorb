@@ -1580,6 +1580,15 @@ def perplexity():
     return models, []
 
 
+# xAI's page has one price per model. These are what its answers said that each second cost, on
+# 2026-12-27. They go when the page no longer names the model.
+XAI_VIDEOS = {
+    "grok-imagine-video": ({"480p": 50_000, "720p": 70_000}, 2_000),
+    "grok-imagine-video-1.5": ({"480p": 80_000, "720p": 140_000, "1080p": 250_000}, 10_000),
+    "grok-imagine-video-1.5-lite": ({"480p": 20_000, "720p": 30_000, "1080p": 140_000}, 10_000),
+}
+
+
 def xai():
     rows = {}
     for cells in markdown_rows(fetch(XAI + "models.md")):
@@ -1596,6 +1605,11 @@ def xai():
         aliases = re.search(r"\*\*Aliases:\*\* (.*)", page)
         for name_id in [name, *re.findall(r"`([^`]+)`", aliases[1] if aliases else "")]:
             add(models, name_id, number(context[1]), None, rows[name]["<"][0], *rows[name]["≥"])
+    listed = fetch(XAI + "models.md")
+    for name, (seconds, picture) in XAI_VIDEOS.items():
+        if re.search(rf"\b{re.escape(name)}(?![\w.-])", listed):
+            media = {"micros_per_video_second": dict(seconds), "micros_per_video_picture": picture}
+            models[name] = media_model(media)
     return models, []
 
 

@@ -18842,19 +18842,6 @@
      },
      "checked": "2026-12-27"
     },
-    "grok-imagine-video-1.5-2026-05-30": {
-     "prices": {
-      "media": {
-       "micros_per_video_second": {
-        "480p": 80000,
-        "720p": 140000,
-        "1080p": 250000
-       },
-       "micros_per_video_picture": 10000
-      }
-     },
-     "checked": "2026-12-27"
-    },
     "grok-imagine-video-1.5-lite": {
      "prices": {
       "media": {
@@ -18862,19 +18849,6 @@
         "480p": 20000,
         "720p": 30000,
         "1080p": 140000
-       },
-       "micros_per_video_picture": 10000
-      }
-     },
-     "checked": "2026-12-27"
-    },
-    "grok-imagine-video-1.5-preview": {
-     "prices": {
-      "media": {
-       "micros_per_video_second": {
-        "480p": 80000,
-        "720p": 140000,
-        "1080p": 250000
        },
        "micros_per_video_picture": 10000
       }

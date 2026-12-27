@@ -1741,11 +1741,11 @@ impl Prices {
         self.output_rate().is_some()
     }
 
-    fn input_rate(&self) -> Option<i64> {
+    pub fn input_rate(&self) -> Option<i64> {
         Some(self.input_micros_per_million).filter(|rate| *rate != UNSET)
     }
 
-    fn output_rate(&self) -> Option<i64> {
+    pub fn output_rate(&self) -> Option<i64> {
         Some(self.output_micros_per_million).filter(|rate| *rate != UNSET)
     }
 

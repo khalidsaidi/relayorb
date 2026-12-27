@@ -49,6 +49,23 @@ async fn studio(
     if says["missing"] == true {
         return StatusCode::NOT_FOUND.into_response();
     }
+    if let Some(status) = says["refuses"]
+        .as_u64()
+        .filter(|_| !path.ends_with("/status"))
+    {
+        return StatusCode::from_u16(status as u16).unwrap().into_response();
+    }
+    if path.ends_with(":download") {
+        let place = [("location", "/v1beta/files/a:real")];
+        return (StatusCode::FOUND, place).into_response();
+    }
+    if path.ends_with(":real") {
+        return if headers.contains_key("x-goog-api-key") {
+            "FILE".into_response()
+        } else {
+            StatusCode::UNAUTHORIZED.into_response()
+        };
+    }
     let part = if path.ends_with("/status") {
         "status_reply"
     } else {
@@ -251,7 +268,12 @@ async fn every_way_a_video_can_fail_is_paid_for_as_it_should_be() {
         let video = set.look(&place).await;
         assert_eq!(video["status"], "failed", "{video}");
         assert!(video["error"]["message"].is_string());
-        assert_eq!(set.money(), (0, Some(cost), "video_failed".to_owned()));
+        let outcome = if cost > 0 {
+            "video_failed_estimate"
+        } else {
+            "video_failed"
+        };
+        assert_eq!(set.money(), (0, Some(cost), outcome.to_owned()));
         let content = format!("{place}/content");
         let none = set.call(Method::GET, &content, Value::Null).await;
         assert_eq!(none.0, StatusCode::CONFLICT);
@@ -285,6 +307,7 @@ async fn every_way_a_video_can_fail_is_paid_for_as_it_should_be() {
         ("input_reference", json!({"file_id":"file-1"})),
         ("input_reference", json!("file:///etc/passwd")),
         ("n", json!(4)),
+        ("resolution", json!("720P")),
         ("model", json!("gpt")),
     ] {
         let mut wrong = ask.clone();
@@ -317,9 +340,13 @@ async fn fal_and_google_make_videos_in_their_own_formats() {
     );
     set.says(json!({"status_reply":{"status":"IN_PROGRESS"}}));
     assert_eq!(set.look(&place).await["status"], "in_progress");
+    // A finished video whose place doesn't answer for a moment isn't a failed one.
+    set.says(json!({"status_reply":{"status":"COMPLETED"},"refuses":403}));
+    assert_eq!(set.look(&place).await["status"], "in_progress");
+    assert_eq!(set.money().0, 500_000);
     let film = format!("{}/file.mp4", set.url);
     set.says(json!({"status_reply":{"status":"COMPLETED"},
-        "reply":{"video":{"url":film,"duration":5.0}}}));
+        "reply":{"video":{"url":film,"duration":5.4}}}));
     assert_eq!(set.look(&place).await["status"], "completed");
     let (path, _) = set.last();
     assert!(path.starts_with("GET fal-ai/wan/requests/theirs-1 Key "));
@@ -346,6 +373,36 @@ async fn fal_and_google_make_videos_in_their_own_formats() {
     let content = format!("{place}/content");
     let (_, film) = set.call(Method::GET, &content, Value::Null).await;
     assert_eq!(film, "MOVIE");
+
+    // A long one is a file, behind an address that leads elsewhere.
+    set.gateway
+        .ledger
+        .write(|db| db.execute("UPDATE gateway_requests SET cost_micros=0", Vec::new()))
+        .unwrap();
+    let place = set
+        .begin(json!({"model":"omni","prompt":"A dog","seconds":4}))
+        .await;
+    let file = format!("{}/v1beta/files/a:download", set.url);
+    set.says(
+        json!({"reply":{"status":"completed","steps":[{"type":"model_output",
+        "content":[{"type":"video","uri":file}]}]}}),
+    );
+    assert_eq!(set.look(&place).await["status"], "completed");
+    // It didn't say how much it wrote.
+    assert_eq!(set.money().2, "completed_estimate");
+    let content = format!("{place}/content");
+    let (_, film) = set.call(Method::GET, &content, Value::Null).await;
+    assert_eq!(film, "FILE");
+
+    // fal says at once when a job broke, and charges nothing.
+    let place = set
+        .begin(json!({"model":"wan","prompt":"x","seconds":"8s"}))
+        .await;
+    assert_eq!(set.last().1["duration"], "8s");
+    set.says(json!({"status_reply":{"status":"COMPLETED","error":"Runner died"},"refuses":500}));
+    let video = set.look(&place).await;
+    assert_eq!(video["error"]["message"], "Runner died");
+    assert_eq!(set.money(), (0, Some(0), "video_failed".to_owned()));
 }
 
 #[test]
