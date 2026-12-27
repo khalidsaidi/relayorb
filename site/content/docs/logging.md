@@ -116,12 +116,14 @@ scrape_configs:
 
 Traces and metrics follow the conventions for generative AI and go out as OTLP over HTTP with JSON. gRPC and Protobuf aren't supported. The usual `OTEL_*` variables work too.
 
+Each request says its key, team, user, `customer` and `tags`, in every destination.
+
 ## Alerts {#alerts}
 
 Slack and webhooks can tell you when a budget reaches the percentages you choose, a provider keeps failing, a price changes a lot, or events were dropped. The alert about a provider comes within 20 seconds if every request to a model fails, and after a minute if it's only the rate limit.
 
-Webhooks are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can check them.
+A webhook gets requests and alerts, unless `"requests": false` or `"alerts": false` leaves one out. Webhooks are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can check them.
 
 ## If a destination is down {#delivery}
 
-Requests don't wait for logging. Each destination has a queue of 10,000 events or 64 MB and tries again. Beyond that, events are dropped, counted and announced. The amounts in RelayOrb's own database are always complete.
+Requests don't wait for logging. Each destination has a queue of 10,000 events or 64 MB and tries again. Beyond that, events are dropped, counted and announced. A gateway that is told to stop delivers what it has first. One that is killed loses the events of its last seconds. The amounts in RelayOrb's own database are always complete.

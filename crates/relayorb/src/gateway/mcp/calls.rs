@@ -363,6 +363,7 @@ async fn reserve(
         },
         reserve: price,
         record_shortfall: true,
+        least: None,
     };
     match admit(&state.ledger, &visitor.caller, claim).await {
         Ok(Admission::Accepted(grant)) => {
@@ -385,6 +386,10 @@ async fn reserve(
                 wire::REFUSED,
                 format!("{message} Wait a minute before the next call."),
             ))
+        }
+        Ok(Admission::Held(id, message)) => {
+            watch.refused("over_budget", &id, Some(&model));
+            Err(RpcError::new(wire::REFUSED, message))
         }
         Ok(Admission::OverBudget(id, message, budget)) => {
             watch.refused("over_budget", &id, Some(&model));

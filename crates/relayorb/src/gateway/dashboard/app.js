@@ -591,25 +591,29 @@ async function overviewPage() {
   ];
 }
 
-const usageView = { days: 30, by: "model" };
+const usageView = { days: 30, by: "model", split: "" };
 async function usagePage() {
-  const rows = await api(`usage?days=${usageView.days}&by=${usageView.by}`);
+  const isLabel = ["customer", "tag"].includes(usageView.by);
+  const split = isLabel || usageView.split === usageView.by ? "" : usageView.split;
+  const query = `usage?days=${usageView.days}&by=${usageView.by}${split && `&split=${split}`}`;
+  const rows = await api(query);
   const totals = new Map();
   for (const row of rows) {
-    const sum = totals.get(row.name) || { requests: 0, input: 0, output: 0, spent: 0 };
+    const key = JSON.stringify([row.name, row.split]);
+    const sum = totals.get(key) || { name: row.name, split: row.split, requests: 0, input: 0, output: 0, spent: 0 };
     sum.requests += row.requests; sum.input += row.input_tokens; sum.output += row.output_tokens; sum.spent += row.spent_micros;
-    totals.set(row.name, sum);
+    totals.set(key, sum);
   }
-  const all = [...totals].sort((a, b) => b[1].spent - a[1].spent);
+  const all = [...totals.values()].sort((a, b) => b.spent - a.spent);
   const pick = (label, name, options) => field(label, name, { options, value: String(usageView[name]), onchange: (event) => {
     usageView[name] = name === "days" ? Number(event.target.value) : event.target.value;
     show();
   } });
   const download = () => {
     const quote = (value) => `"${String(value).replace(/^([=+\-@])/, "'$1").replaceAll('"', '""')}"`;
-    const lines = [["day", usageView.by, "requests", "input_tokens", "output_tokens", "cost_usd"].join(","),
-      ...rows.map((row) => [new Date(row.day * DAY).toISOString().slice(0, 10), quote(row.name), row.requests, row.input_tokens, row.output_tokens, row.spent_micros / 1e6].join(","))];
-    const link = el("a", { href: URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" })), download: `relayorb-usage-by-${usageView.by}.csv` });
+    const lines = [["day", "name", ...(split ? ["split"] : []), "requests", "input_tokens", "output_tokens", "spent_usd"].join(","),
+      ...rows.map((row) => [new Date(row.day * DAY).toISOString().slice(0, 10), quote(row.name), ...(split ? [quote(row.split)] : []), row.requests, row.input_tokens, row.output_tokens, row.spent_micros / 1e6].join(","))];
+    const link = el("a", { href: URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" })), download: `relayorb-usage-by-${usageView.by}${split && `-and-${split}`}.csv` });
     link.click();
     URL.revokeObjectURL(link.href);
   };
@@ -617,11 +621,12 @@ async function usagePage() {
   return [
     top("Usage",
       pick("Time", "days", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "A year"]]),
-      pick("Split by", "by", Object.entries(names)), button("Download CSV", download)),
+      pick("Show by", "by", Object.entries(names)),
+      isLabel ? null : pick("And by", "split", [["", "Nothing else"], ...Object.entries(names).filter(([name]) => !["customer", "tag", usageView.by].includes(name))]), button("Download CSV", download)),
     el("section", { className: "panel" }, usageView.by === "tag" ? text("p", "A request with several tags counts for each of them.", "hint") : null, chart(rows, usageView.days)),
     el("section", { className: "panel" }, table(
-      [[names[usageView.by]], ["Requests", "num"], ["Tokens in", "num"], ["Tokens out", "num"], ["Spent", "num"]],
-      all.map(([name, sum]) => [text("span", nameless(name), "name"), count(sum.requests), count(sum.input), count(sum.output), usd(sum.spent)]),
+      [[names[usageView.by]], ...(split ? [[names[split]]] : []), ["Requests", "num"], ["Tokens in", "num"], ["Tokens out", "num"], ["Spent", "num"]],
+      all.map((sum) => [text("span", nameless(sum.name), "name"), ...(split ? [nameless(sum.split)] : []), count(sum.requests), count(sum.input), count(sum.output), usd(sum.spent)]),
       "No requests in this time.")),
   ];
 }
@@ -643,7 +648,7 @@ async function requestsPage() {
       table([["Time"], ["Key"], ["Model or tool"], ["Result"], ["Tokens in", "num"], ["Tokens out", "num"], ["Cost", "num"], [""]], rows.slice(0, size).map((row) => {
         const usage = row.usage;
         const input = usage ? usage.input + usage.cache_read + usage.cache_write + usage.cache_write_1h : null;
-        return [when(row.started_ms), row.app, row.provider === "mcp" ? row.model : [row.route || "–", row.model && row.model !== row.route ? small(row.model) : null], [outcome(row.outcome), row.guardrails && !row.outcome.startsWith("guardrail") ? small(railShort(row.guardrails)) : null],
+        return [when(row.started_ms), row.app, row.provider === "mcp" ? row.model : [row.route || "–", row.model && row.model !== row.route ? small(row.model) : null], [outcome(isStopped(row) ? "guardrail_blocked" : row.outcome), row.guardrails && !row.outcome.startsWith("guardrail") ? small(railShort(row.guardrails)) : null],
           [input === null ? "–" : count(input), usage?.cache_read ? small(`${count(usage.cache_read)} cached`) : null], usage ? count(usage.output) : "–",
           row.cost_micros !== null ? usd(row.cost_micros) : row.reserved_micros !== null ? `${usd(row.reserved_micros)} held` : "–",
           button("Details", () => requestDetails(row), "plain")];
@@ -652,6 +657,7 @@ async function requestsPage() {
         requestView.offset ? button("Newer", go(-size)) : null, rows.length > size ? button("Older", go(size)) : null)),
   ];
 }
+const isStopped = (row) => row.guardrails?.some((note) => note.action === "blocked") && !row.outcome.startsWith("guardrail");
 const railNote = (note) => `${note.guardrail} ${note.action} ${Object.entries(note.found).map(([kind, times]) => `${count(times)} ${kindName(kind)}`).join(", ")}`;
 const railShort = (notes) => {
   const totals = {};
@@ -677,7 +683,7 @@ async function readText(row, place) {
 }
 function requestDetails(row) {
   const facts = [
-    ["Result", OUTCOMES[row.outcome]?.[2] || row.outcome], ["Time", when(row.started_ms)], ["Key", row.app], ["Team", row.team], ["User", row.user], ["Customer", row.customer], ["Tags", row.tags?.join(", ")],
+    ["Result", isStopped(row) ? "A guardrail stopped the answer. The provider had written it, so it costs as usual." : OUTCOMES[row.outcome]?.[2] || row.outcome], ["Time", when(row.started_ms)], ["Key", row.app], ["Team", row.team], ["User", row.user], ["Customer", row.customer], ["Tags", row.tags?.join(", ")],
     ...(row.provider === "mcp" ? [["Tool", row.model]] : [["Model", [row.provider, row.model].filter(Boolean).join(", ")], ["Route", row.route]]),
     ["Held at first", row.reserved_micros === null ? null : usd(row.reserved_micros)], ["Cost", row.cost_micros === null ? null : usd(row.cost_micros)],
     ["Tokens", row.usage && `${count(row.usage.input)} in, ${count(row.usage.cache_read)} from cache, ${count(row.usage.cache_write + row.usage.cache_write_1h)} to cache, ${count(row.usage.output)} out`],
@@ -1245,7 +1251,7 @@ async function railsPage() {
       [text("span", rail.name, "name"), rail.description ? small(rail.description) : null, rail.problem ? el("small", { className: "bad", textContent: `Can't work, so requests are refused: ${rail.problem}` }) : null],
       rail.type ? [RAILS[rail.type][0], small(DOES[rail.action])] : "–",
       rail.check ? titled(listed(rail.check.map((place) => PLACES[place].toLowerCase()))) : "–",
-      rail.optional ? "Those that name it" : "Every request",
+      rail.optional ? "Those that name it" : rail.except?.length ? ["Every request", small(`except ${listed(rail.except.map((one) => one.replace(":", " ")))}`)] : "Every request",
       ...(seesAll() ? [did(rail)] : []),
       [button("Try", () => railTry(rail.name), "plain"),
         admin() && rail.managed ? [rail.settings ? button("Edit", () => railForm(rail, kinds), "plain") : null,
@@ -1329,7 +1335,7 @@ function railForm(rail, kinds) {
   };
   const read = () => {
     const fields = node.elements, kind = fields.type.value, get = (name) => fields[name]?.value.trim();
-    const settings = { ...(rail ? now : {}), type: kind, description: get("description") || null, optional: fields.who.value === "some", action: fields.action.value };
+    const settings = { ...(rail ? now : {}), type: kind, description: get("description") || null, optional: fields.who.value === "some", except: fields.who.value === "some" ? [] : get("except").split(",").map((one) => one.trim()).filter(Boolean), action: fields.action.value };
     for (const name of ["only", "actions"]) delete settings[name];
     const check = [...node.querySelectorAll("[name=check]:checked")].map((box) => box.value);
     if (kind !== "tools") {
@@ -1363,6 +1369,7 @@ function railForm(rail, kinds) {
       rail ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }, "People see it when it blocks something"), type), about, own,
     el("div", { className: "fields" },
       field("Checks", "who", { options: [["all", "Every request"], ["some", "Only those that name it"]], value: now.optional ? "some" : "all" }),
+      field("Except", "except", { value: (now.except || []).join(", "), autocomplete: "off", placeholder: "team:legal, user:ana" }, "Teams and users that it leaves alone"),
       field("Note", "description", { value: now.description || "", autocomplete: "off" })), tryout,
   ], rail ? "Save changes" : "Add guardrail", async (fields) => {
     const name = rail?.name || fields.name.value.trim();

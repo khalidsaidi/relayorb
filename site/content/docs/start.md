@@ -126,7 +126,7 @@ docker run -d --name relayorb -p 127.0.0.1:8787:8787 -v relayorb:/data \
 docker logs relayorb
 ```
 
-The logs show the dashboard address, the admin key and the first key. Name the provider keys that you have, with the variables from the [provider list](/docs/providers). Everything is kept in the `relayorb` volume. Run commands with `docker exec relayorb relayorb gateway usage`.
+The logs show the dashboard address, the admin key and the first key. Name the provider keys that you have, with the variables from the [provider list](/docs/providers). Everything is kept in the `relayorb` volume. Run commands with `docker exec relayorb relayorb gateway usage`. For [MCP servers](/docs/tools) that start with `npx` or `uvx`, use the image with the tag `tools`.
 
 ## Where things are {#files}
 

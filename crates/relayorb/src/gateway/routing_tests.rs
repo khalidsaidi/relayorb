@@ -116,6 +116,10 @@ async fn upstream(
             Json(message).into_response()
         }
         "good" => Json(chat).into_response(),
+        "brief" => {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            Json(chat).into_response()
+        }
         "odd" => {
             Json(json!({"error":{"message":"no answer"},"usage":chat["usage"]})).into_response()
         }
@@ -509,10 +513,12 @@ async fn skips_waits_that_are_too_long_and_surfaces_permanent_errors() {
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(header(&response, "retry-after"), "3600");
 
-    // A bad provider key is a configuration problem. Falling back would hide it.
+    // A provider key that was revoked says nothing about the other routes.
     let response = gateway.chat("denied").await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(gateway.servers().last().unwrap(), "denied");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(gateway.servers()[3..], ["denied", "good"]);
+    assert_eq!(gateway.chat("denied").await.status(), StatusCode::OK);
+    assert_eq!(gateway.servers()[5..], ["good"]);
 }
 
 #[tokio::test]
@@ -1214,6 +1220,7 @@ fn claim(route: &Route, reserve: i64) -> Claim {
         served: route.settings().into(),
         reserve,
         record_shortfall: true,
+        least: None,
     }
 }
 
@@ -1349,7 +1356,8 @@ fn chat_options_translate_to_claude() {
     );
     assert_eq!(body["metadata"]["user_id"], "u1");
     assert!(prepare(json!({"seed":1})).is_ok());
-    assert!(prepare(json!({"response_format":{"type":"json_object"}})).is_err());
+    let json = prepare(json!({"response_format":{"type":"json_object"}})).unwrap();
+    assert!(super::provider::wants_only_json(&json.body));
 }
 
 #[test]
@@ -1603,7 +1611,7 @@ fn free_requests_fit_an_overdrawn_budget_and_denials_list_every_budget() {
         "{whose}"
     );
     assert!(
-        whose.ends_with("up to $0.000001, and $0.00 of $0.00005 is left."),
+        whose.contains("up to $0.000001, and $0.00 of $0.00005 is left."),
         "{whose}"
     );
     let receipt = Ledger::admission_receipt(&path, None, Some(&id)).unwrap();
@@ -1643,4 +1651,224 @@ fn a_pool_grants_its_routes_and_fallbacks_only_through_the_pool() {
     assert_eq!(config.target(&app, "fast").unwrap().fallbacks, ["two"]);
     assert!(config.target(&app, "one").is_none());
     assert!(config.target(&app, "two").is_none());
+}
+
+#[tokio::test]
+async fn requests_wait_for_budget_that_others_hold() {
+    // The server is slow enough that all ask at once, and each hold needs the whole budget.
+    let gateway = Harness::start(
+        json!({"budget_micros":3_000,"requests_per_minute":100}),
+        &[("main", "openai", "brief", json!({}))],
+    )
+    .await;
+    let all = futures_util::future::join_all((0..5).map(|_| gateway.chat("main"))).await;
+    for response in all {
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    assert_eq!(gateway.outcomes(), ["completed"; 5]);
+    // What was really spent doesn't come back, so nobody waits for it.
+    let spend = |db: &mut super::db::Db| {
+        let day = "UPDATE gateway_usage SET cost_micros=2900";
+        db.execute(day, Default::default())
+    };
+    if gateway.ledger.write(spend).is_ok() {
+        let began = std::time::Instant::now();
+        assert_eq!(gateway.chat("main").await.status(), 402);
+        assert!(began.elapsed() < Duration::from_millis(400));
+    }
+}
+
+#[tokio::test]
+async fn clients_can_see_only_the_names_in_the_config() {
+    let gateway = Harness::start_with(
+        json!({"own_model_names":true,"pools":{"chat":{"routes":{"chat-1":1}}}}),
+        json!({"allowed_routes":["*"],"requests_per_minute":9}),
+        &[
+            ("chat-1", "openai", "good", json!({"model":"real-name"})),
+            (
+                "claude",
+                "anthropic",
+                "claude",
+                json!({"model":"claude-real"}),
+            ),
+        ],
+    )
+    .await;
+    let url = format!("{}/v1/models", gateway.url);
+    let list = gateway.client.get(url).bearer_auth("app-key");
+    let list: Value = list.send().await.unwrap().json().await.unwrap();
+    let names = list["data"].as_array().unwrap().iter();
+    let names: Vec<&str> = names.map(|model| model["id"].as_str().unwrap()).collect();
+    assert_eq!(names, ["chat", "claude"]);
+    for name in names {
+        let answer: Value = gateway.chat(name).await.json().await.unwrap();
+        assert_eq!(answer["model"], name);
+    }
+    let body = json!({"model":"claude","stream":true,"messages":[{"role":"user","content":"x"}]});
+    let request = |path: &str, body: &Value| {
+        let url = format!("{}/v1/{path}", gateway.url);
+        gateway
+            .client
+            .post(url)
+            .bearer_auth("app-key")
+            .json(body)
+            .send()
+    };
+    let text = request("chat/completions", &body)
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        text.contains(r#""model":"claude""#) && !text.contains("claude-real"),
+        "{text}"
+    );
+    let mut body = body;
+    body["max_tokens"] = json!(9);
+    let text = request("messages", &body)
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        text.contains(r#""model":"claude""#) && !text.contains("claude-real"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_pool_that_a_key_may_not_use_is_not_replaced_by_a_model_of_that_name() {
+    let config = config(|c| {
+        c["pools"] = json!({"m":{"routes":{"two":1}}});
+    })
+    .unwrap();
+    assert!(config.target(&config.apps["app"], "m").is_none());
+}
+
+#[test]
+fn older_claude_models_think_within_a_budget() {
+    let config = config(|c| {
+        c["routes"]["two"]["model"] = json!("claude-haiku-4-5");
+        c["routes"]["two"]["max_output_tokens"] = json!(8_000);
+    })
+    .unwrap();
+    let route = priced(&config, "two");
+    let prepare = |extra: Value| {
+        let mut body = json!({"messages":[{"role":"user","content":"hi"}],"temperature":0.2});
+        merge(&mut body, extra);
+        provider::prepare(body, &route).unwrap().body
+    };
+    let body = prepare(json!({"reasoning_effort":"medium"}));
+    assert_eq!(
+        body["thinking"],
+        json!({"type":"enabled","budget_tokens":2_048})
+    );
+    assert!(body["output_config"].is_null() && body["temperature"].is_null());
+    // The answer keeps a part of a small limit, and a very small one leaves no room to think.
+    let body = prepare(json!({"reasoning_effort":"high","max_tokens":3_000}));
+    assert_eq!(body["thinking"]["budget_tokens"], 1_976);
+    let body = prepare(json!({"reasoning_effort":"high","max_tokens":500}));
+    assert!(body["thinking"].is_null() && body["temperature"] == 0.2);
+    let own = json!({"type":"enabled","budget_tokens":1_500});
+    assert_eq!(prepare(json!({"thinking":own}))["thinking"], own);
+    let after_a_tool = json!([{"role":"user","content":"hi"},
+        {"role":"assistant","tool_calls":[{"id":"t","type":"function",
+            "function":{"name":"now","arguments":""}}]},
+        {"role":"tool","tool_call_id":"t","content":"noon"}]);
+    let body = prepare(json!({"reasoning_effort":"low","messages":after_a_tool}));
+    assert!(body["thinking"].is_null());
+    // A call without arguments can come as an empty text.
+    assert_eq!(body["messages"][1]["content"][0]["input"], json!({}));
+    assert!(prepare(json!({"reasoning_effort":"none"}))["thinking"].is_null());
+}
+
+#[test]
+fn claude_answers_in_json_and_thinks_in_its_own_place() {
+    let message = json!({"id":"m","model":"c","stop_reason":"end_turn","content":[
+        {"type":"thinking","thinking":"hm"},
+        {"type":"text","text":"Here:\n```json\n{\"a\": \"}\\\"{\", \"b\": [1]}\n```\nDone."}]});
+    let answer = provider::claude_completion(&message, None, true).unwrap();
+    let said = &answer["choices"][0]["message"];
+    assert_eq!(said["content"], "{\"a\": \"}\\\"{\", \"b\": [1]}");
+    assert_eq!(said["reasoning_content"], "hm");
+
+    let read = |parts: &[&str]| {
+        let (wire, now) = (super::config::Wire::Anthropic, std::time::Instant::now());
+        let mut stream = provider::Stream::new(wire, Api::Chat, false, now).only_json(true);
+        let deltas = parts.iter().map(|text| {
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}})
+        });
+        let end = json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},
+            "usage":{"output_tokens":1}});
+        let mut out = String::new();
+        for event in deltas.chain([end]) {
+            let Ok(provider::Step::Data(events)) = stream.read(event.to_string()) else {
+                panic!("unexpected end")
+            };
+            for event in events {
+                let event: Value = serde_json::from_str(&event).unwrap();
+                out += event["choices"][0]["delta"]["content"]
+                    .as_str()
+                    .unwrap_or_default();
+            }
+        }
+        out
+    };
+    assert_eq!(
+        read(&["```js", "on\n{\"a\":", " \"x\\", "\"}\"}", "\n```"]),
+        "{\"a\": \"x\\\"}\"}"
+    );
+    // A refusal isn't swallowed.
+    assert_eq!(read(&["I can't ", "do that."]), "I can't do that.");
+}
+
+#[test]
+fn metadata_goes_along_only_with_answers_that_are_kept() {
+    let config = config(|c| {
+        c["routes"]["one"]
+            .as_object_mut()
+            .unwrap()
+            .remove("base_url");
+    })
+    .unwrap();
+    let prepare = |store: Value| {
+        let body = json!({"messages":[{"role":"user","content":"hi"}],
+            "metadata":{"trace_id":"abc"},"store":store,"max_tokens":5_000});
+        provider::prepare(body, &priced(&config, "one"))
+            .unwrap()
+            .body
+    };
+    assert!(prepare(json!(false))["metadata"].is_null());
+    let kept = prepare(json!(true));
+    assert_eq!(kept["metadata"]["trace_id"], "abc");
+    // More than the route gives ends with a cut-off answer, not with a refusal.
+    assert_eq!(kept["max_completion_tokens"], 1_000);
+}
+
+#[tokio::test]
+async fn a_short_budget_gives_a_shorter_answer_when_nobody_asked_for_a_long_one() {
+    // The most that the route allows would cost ten times the budget.
+    let gateway = Harness::start(
+        json!({"budget_micros":20_000,"requests_per_minute":100}),
+        &[(
+            "main",
+            "openai",
+            "good",
+            json!({"max_output_tokens":100_000}),
+        )],
+    )
+    .await;
+    assert_eq!(gateway.chat("main").await.status(), StatusCode::OK);
+    let body = json!({"model":"main","max_completion_tokens":100_000,
+        "messages":[{"role":"user","content":"hi"}]});
+    let url = format!("{}/v1/chat/completions", gateway.url);
+    let sent = gateway.client.post(url).bearer_auth("app-key").json(&body);
+    assert_eq!(
+        sent.send().await.unwrap().status(),
+        StatusCode::PAYMENT_REQUIRED
+    );
+    let request = || gateway.ledger.report(None, 5).unwrap().pop().unwrap();
+    assert!(request().reserved_micros.unwrap() <= 20_000);
 }

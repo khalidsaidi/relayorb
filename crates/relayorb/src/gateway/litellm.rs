@@ -349,11 +349,6 @@ fn seconds(limit: f64) -> u64 {
     limit.ceil().clamp(1.0, 3_600.0) as u64
 }
 
-/// Whether an address is on this machine.
-fn is_local(address: &str) -> bool {
-    reqwest::Url::parse(address).is_ok_and(|url| config::is_loopback(&url))
-}
-
 fn micros(dollars: f64) -> i64 {
     (dollars * 1e6).round() as i64
 }
@@ -705,11 +700,14 @@ impl<'a> Converter<'a> {
         }
         route["model"] = json!(model);
 
-        for source in [&mut params, info] {
+        for (index, source) in [&mut params, info].into_iter().enumerate() {
             if let Some(tokens) = whole(source, "max_input_tokens") {
                 route["context_tokens"] = json!(tokens);
             }
-            let reply = whole(source, "max_output_tokens").or_else(|| whole(source, "max_tokens"));
+            // Among the parameters `max_tokens` is only what requests get that set none.
+            let is_info = index == 1;
+            let reply = whole(source, "max_output_tokens")
+                .or_else(|| is_info.then(|| whole(source, "max_tokens")).flatten());
             if let Some(tokens) = reply {
                 route["max_output_tokens"] = json!(tokens);
             }
@@ -851,17 +849,21 @@ impl<'a> Converter<'a> {
         }
         let headers = section(&mut params, "extra_headers");
         if !headers.is_empty() {
-            let is_open = route["base_url"]
-                .as_str()
-                .is_some_and(|base| base.starts_with("http://"));
-            if is_open && !is_local(route["base_url"].as_str().unwrap_or_default()) {
+            route["headers"] = Value::Object(self.headers(headers));
+        }
+        if let Some(base) = route["base_url"]
+            .as_str()
+            .filter(|_| !(route["key_env"].is_null() && route["headers"].is_null()))
+        {
+            let url = reqwest::Url::parse(base).ok();
+            if url.is_some_and(|url| url.scheme() == "http" && !config::is_private(&url)) {
+                route["allow_http"] = json!(true);
                 self.notes.add(
-                    "litellm_params.extra_headers",
+                    "servers without https",
                     name,
-                    "were left out, because this server has no https",
+                    "get their key and headers over plain HTTP, as before. Remove `allow_http` from the route \
+                     once the server has https",
                 );
-            } else {
-                route["headers"] = Value::Object(self.headers(headers));
             }
         }
         let mut defaults = Fields::new();
@@ -2109,6 +2111,7 @@ impl<'a> Converter<'a> {
         self.secrets
             .insert("RELAYORB_ADMIN_KEY".to_owned(), super::keys::generate());
         config["admin_key_env"] = json!("RELAYORB_ADMIN_KEY");
+        config["own_model_names"] = json!(true);
         config["routes"] = json!(self.routes);
         if !passed.is_empty() {
             config["pass_through"] = Value::Object(passed);
@@ -2387,6 +2390,8 @@ struct People {
     tags: Vec<(String, Tag, i64)>,
     /// Keys that no longer work in LiteLLM.
     stopped: Vec<[u8; 32]>,
+    /// Teams that don't take part in some guardrails, or in none.
+    left_out: Vec<(String, Option<Vec<String>>)>,
 }
 
 struct ImportedKey {
@@ -2749,6 +2754,9 @@ impl PeopleConverter<'_> {
                     }
                 }
             }
+            people
+                .left_out
+                .push((name.clone(), self.converted.known.left_out(&row)));
             let team = Team {
                 per_model,
                 per_member,
@@ -3338,6 +3346,18 @@ fn leave_out_broken(config: &mut Config, notes: &mut Notes) {
     }
 }
 
+/// Writes down which teams the guardrails for everyone don't check.
+fn leave_alone(config: &mut Config, left_out: &[(String, Option<Vec<String>>)]) {
+    for (name, rail) in &mut config.guardrails {
+        for (team, rails) in left_out {
+            let is_left_out = rails.as_ref().is_none_or(|rails| rails.contains(name));
+            if is_left_out && !rail.optional {
+                rail.except.push(format!("team:{team}"));
+            }
+        }
+    }
+}
+
 pub fn run(import: Import, db: &Path) -> Result<()> {
     let file = read_yaml(&import.file)?;
     let list = List::shipped();
@@ -3372,9 +3392,11 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         }
         None => People::default(),
     };
+    leave_alone(&mut config, &people.left_out);
     let secrets_path = import.out.with_extension("env");
     let counts = (people.keys.len(), people.teams.len(), people.users.len());
     let others = people.customers.len() + people.tags.len();
+    let mut monthly = converted.whole.limits.monthly_budget_micros;
     if !import.dry_run {
         for path in [&import.out, &secrets_path] {
             ensure!(
@@ -3388,6 +3410,8 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         let mut whole = Some(converted.whole.clone());
         let clashes = fit(&ledger, &mut people, &mut whole, import.replace, &mut notes)?;
         refuse_clashes(&clashes)?;
+        // What was set here since the first import stays.
+        monthly = monthly.filter(|_| whole.is_some());
         save(&ledger, people, whole)?;
         let text = serde_json::to_string_pretty(&config)? + "\n";
         write_file(&import.out, &text, import.replace, false)?;
@@ -3445,7 +3469,7 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
     } else if converted.has_database {
         eprintln!("To bring keys, teams, users and spending too, add --database \"$DATABASE_URL\"");
     }
-    if let Some(monthly) = converted.whole.limits.monthly_budget_micros {
+    if let Some(monthly) = monthly {
         eprintln!(
             "Everything together may spend {} a month. Change it with `relayorb gateway limits \
              --monthly-usd 500`",
@@ -3965,7 +3989,7 @@ litellm_settings:
     fn a_model_that_cannot_run_here_is_left_out_and_said() {
         let yaml = "model_list:\n\
             - {model_name: good, litellm_params: {model: openai/gpt-4o-mini, api_key: sk-1}}\n\
-            - {model_name: inside, litellm_params: {model: hosted_vllm/m, api_base: 'http://vllm:8000/v1', api_key: sk-2}}\n\
+            - {model_name: inside, litellm_params: {model: hosted_vllm/m, api_base: 'ftp://vllm:8000/v1', api_key: sk-2}}\n\
             - {model_name: tiers, litellm_params: {model: openai/x, api_base: 'https://h.example/v1', api_key: sk-3}, \
                model_info: {input_cost_per_token: 0.000001, output_cost_per_token: 0.000002, \
                input_cost_per_token_above_200k_tokens: 0.000003, output_cost_per_token_above_200k_tokens: 0.000004, \
@@ -4096,6 +4120,26 @@ litellm_settings:
         assert!(notes
             .open
             .contains_key("keys from an earlier import that aren't in LiteLLM any more"));
+    }
+
+    #[test]
+    fn deployments_keep_their_defaults_and_servers_without_https() {
+        let yaml = "model_list:\n\
+            - {model_name: a, litellm_params: {model: openai/gpt-4o-mini, api_key: sk-1, max_tokens: 200}}\n\
+            - {model_name: near, litellm_params: {model: openai/x, api_base: 'http://gpu:8000/v1', api_key: sk-2, \
+               input_cost_per_token: 0.000001, output_cost_per_token: 0.000002}, model_info: {max_tokens: 900}}\n\
+            - {model_name: far, litellm_params: {model: openai/x, api_base: 'http://gpu.example.com/v1', api_key: sk-3, \
+               input_cost_per_token: 0.000001, output_cost_per_token: 0.000002}}\n";
+        let (_, notes, config) = convert(yaml);
+        let a = &config.routes["a"];
+        assert_eq!(
+            (a.max_output_tokens, &a.defaults["max_tokens"]),
+            (None, &json!(200))
+        );
+        assert_eq!(config.routes["near"].max_output_tokens, Some(900));
+        assert!(!config.routes["near"].allow_http && config.routes["far"].allow_http);
+        assert!(notes.open.contains_key("servers without https"));
+        assert!(config.own_model_names);
     }
 
     fn rows(value: Value) -> Vec<Fields> {

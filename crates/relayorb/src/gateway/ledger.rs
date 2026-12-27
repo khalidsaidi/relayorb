@@ -157,6 +157,9 @@ pub enum Admission {
     RateLimited(String, String),
     /// Says whose budget ran out, and by how much. Then the budget itself, unless there is none.
     OverBudget(String, String, Option<(Scope, &'static str)>),
+    /// There is enough budget, but other requests hold it now. Only for claims that don't record
+    /// a shortfall.
+    Held(String, String),
     /// The key stopped working after the request arrived.
     Revoked,
     /// An admin blocked the customer that the request is for.
@@ -166,6 +169,8 @@ pub enum Admission {
 #[derive(Clone, Default)]
 pub struct Grant {
     pub id: String,
+    /// What the request may cost.
+    pub reserve: i64,
     pub counts_for: Vec<Scope>,
     pub room: Headroom,
 }
@@ -407,6 +412,8 @@ pub struct Claim {
     pub reserve: i64,
     /// Whether to keep a denial for lack of budget. Another route may still fit the request.
     pub record_shortfall: bool,
+    /// Less than `reserve`, if the request can also do with that much. It then holds what is left.
+    pub least: Option<i64>,
 }
 
 impl Totals {
@@ -491,6 +498,8 @@ pub struct RequestFilter {
     pub model: Option<String>,
     pub provider: Option<String>,
     pub outcome: Option<String>,
+    /// Requests in which this guardrail found something. `*` stands for any.
+    pub guardrail: Option<String>,
     pub customer: Option<String>,
     pub tag: Option<String>,
     pub id: Option<String>,
@@ -503,6 +512,8 @@ pub struct RequestFilter {
 pub struct UsageFilter {
     pub days: Option<u32>,
     pub by: Option<By>,
+    /// Splits each of these further, such as each user by model. Not for customers and tags.
+    pub split: Option<By>,
     /// Only the key, team, tag or whatever `by` says that has this name.
     pub name: Option<String>,
     pub format: Option<Format>,
@@ -531,7 +542,11 @@ pub enum By {
 #[derive(Serialize)]
 pub struct UsageRow {
     pub day: i64,
+    pub date: String,
     pub name: String,
+    /// What `split` asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
     pub requests: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -1160,7 +1175,7 @@ impl Ledger {
     ) -> Result<()> {
         self.send(Job::Alone(Box::new(move |db| {
             if let Err(err) = db.transaction(work) {
-                eprintln!("relayorb gateway: {err:#}");
+                super::http::complain(&format!("{err:#}"));
             }
         })))
     }
@@ -1468,7 +1483,6 @@ impl Ledger {
             ("member", filter.user),
             ("model", filter.model),
             ("provider", filter.provider),
-            ("outcome", filter.outcome),
             ("customer", filter.customer),
             ("id", filter.id),
         ] {
@@ -1476,6 +1490,33 @@ impl Ledger {
                 args.push(wanted.into());
                 condition += &format!(" AND {column}=?{}", args.len());
             }
+        }
+        // An answer that was stopped keeps the outcome of the call that was paid for.
+        const STOPPED: &str = "\"action\":\"blocked\"";
+        match filter.outcome.filter(|outcome| !outcome.is_empty()) {
+            Some(outcome) if outcome == "guardrail_blocked" => {
+                condition += &format!(
+                    " AND (outcome='guardrail_blocked' OR (guardrails IS NOT NULL
+                       AND REPLACE(guardrails, '{STOPPED}', '') <> guardrails))"
+                );
+            }
+            Some(outcome) => {
+                args.push(outcome.into());
+                condition += &format!(" AND outcome=?{}", args.len());
+            }
+            None => {}
+        }
+        match filter.guardrail.filter(|name| !name.is_empty()) {
+            Some(name) if name == "*" => condition += " AND guardrails IS NOT NULL",
+            Some(name) => {
+                args.push(format!("\"guardrail\":{}", serde_json::to_string(&name)?).into());
+                condition += &format!(
+                    " AND guardrails IS NOT NULL
+                      AND REPLACE(guardrails, ?{}, '') <> guardrails",
+                    args.len()
+                );
+            }
+            None => {}
         }
         if let Some(tag) = filter.tag.filter(|tag| !tag.is_empty()) {
             // The list is stored as JSON, so the tag is looked for as it's written there.
@@ -1503,7 +1544,7 @@ impl Ledger {
             By::Tag => Some("tag:"),
             _ => None,
         };
-        let group = match by {
+        let column = |by| match by {
             By::Customer | By::Tag => "label",
             By::Key => "app",
             By::Team => "team",
@@ -1511,6 +1552,13 @@ impl Ledger {
             By::Provider => "provider",
             By::Model => "model",
         };
+        let group = column(by);
+        let split = filter.split.map(column).filter(|split| *split != group);
+        ensure!(
+            split.is_none() || group != "label" && split != Some("label"),
+            "customers and tags can't be split further"
+        );
+        let split = split.map_or(String::new(), |split| format!(", {split}"));
         let (table, kind) = match labels {
             Some(start) => (
                 "gateway_label_usage",
@@ -1528,8 +1576,9 @@ impl Ledger {
         };
         let sql = format!(
             "SELECT day, {group}, CAST(SUM(requests) AS BIGINT), CAST(SUM(input_tokens) AS BIGINT),
-                CAST(SUM(output_tokens) AS BIGINT), CAST(SUM(spent_micros) AS BIGINT)
-             FROM {table} WHERE day > ?1{kind}{sight} GROUP BY day, {group} ORDER BY day, {group}"
+                CAST(SUM(output_tokens) AS BIGINT), CAST(SUM(spent_micros) AS BIGINT){split}
+             FROM {table} WHERE day > ?1{kind}{sight} GROUP BY day, {group}{split}
+             ORDER BY day, {group}{split}"
         );
         self.read(move |db| {
             db.query(&sql, args)?
@@ -1537,7 +1586,9 @@ impl Ledger {
                 .map(|row| {
                     Ok(UsageRow {
                         day: row.get(0)?,
+                        date: crate::show::format_utc(row.get::<i64>(0)? * DAY_MS)[..10].to_owned(),
                         name: row.get::<String>(1)?.split_off(skipped),
+                        split: (!split.is_empty()).then(|| row.get(6)).transpose()?,
                         requests: row.get(2)?,
                         input_tokens: row.get(3)?,
                         output_tokens: row.get(4)?,
@@ -1729,7 +1780,7 @@ fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
         }
         if db.as_ref().is_none_or(Db::is_lost) {
             db = Db::open(path)
-                .inspect_err(|err| eprintln!("relayorb gateway: {err:#}"))
+                .inspect_err(|err| super::http::complain(&format!("{err:#}")))
                 .ok();
         }
         // Dropping the work without a connection tells whoever waits for it.
@@ -1822,7 +1873,7 @@ impl Writer {
     fn connection(&mut self) -> Option<&mut Db> {
         if self.db.as_ref().is_none_or(Db::is_lost) {
             self.db = Db::open(&self.path)
-                .inspect_err(|err| eprintln!("relayorb gateway: {err:#}"))
+                .inspect_err(|err| super::http::complain(&format!("{err:#}")))
                 .ok();
         }
         self.db.as_mut()
@@ -1859,7 +1910,7 @@ impl Writer {
                 .transaction(|db| heartbeat(db, &instance))
                 .and_then(|()| db.transaction(sweep));
             if let Err(err) = alive {
-                eprintln!("relayorb gateway: {err:#}");
+                super::http::complain(&format!("{err:#}"));
             }
         }
     }
@@ -1913,7 +1964,7 @@ impl Writer {
                 }
             }
             Err(err) => {
-                eprintln!("relayorb gateway: could not save to the ledger: {err:#}");
+                super::http::complain(&format!("could not save to the ledger: {err:#}"));
                 let hopeless = refuses_the_data(&err);
                 for job in jobs {
                     match job {
@@ -2243,8 +2294,23 @@ fn answer(
             // These only narrow what others may spend.
             _ => false,
         });
-        let exhausted = tightest
+        let mut reserve = claim.reserve;
+        let mut exhausted = tightest
             .filter(|(_, totals, _, budget, spent)| !totals.fits(*budget, *spent, claim.reserve));
+        // Whether it would fit if nobody else held anything.
+        let is_held = |amount: i64| {
+            budgets.iter().all(|(_, _, _, budget, spent)| {
+                i128::from(*budget) - i128::from(*spent) >= i128::from(amount)
+            })
+        };
+        let least = claim.least.filter(|least| *least < claim.reserve);
+        if let (Some((_, totals, _, budget, spent)), Some(least)) = (exhausted, least) {
+            let left = i64::try_from(totals.remaining(*budget, *spent)).unwrap_or(0);
+            // Waiting for the others gives a better answer, unless the wait is over.
+            if left >= least && (claim.record_shortfall || !is_held(claim.reserve)) {
+                (reserve, exhausted) = (left, None);
+            }
+        }
         let (answer, outcome) = if let Some((scope, limit)) = &limited {
             let message = format!("{} has reached its {limit} limit.", scope.owner());
             if scope.is_about_models() && !claim.record_shortfall {
@@ -2261,7 +2327,8 @@ fn answer(
             // What the whole gateway spends isn't every app's business.
             if !scope.is_shared() {
                 message += &format!(
-                    " It could cost up to {}, and {} of {} is left.",
+                    " It could cost up to {}, and {} of {} is left. A lower output limit on the \
+                     request, or max_output_tokens on its route, holds less.",
                     short_usd(claim.reserve),
                     short_usd(
                         i64::try_from(totals.remaining(*budget, *spent).max(0)).unwrap_or(i64::MAX)
@@ -2272,7 +2339,13 @@ fn answer(
             let budget = Some(((*scope).clone(), *period));
             let answer = Admission::OverBudget(id.clone(), message, budget);
             if !claim.record_shortfall {
-                answers.push(Ok(answer));
+                let is_held = is_held(least.unwrap_or(claim.reserve));
+                answers.push(Ok(match answer {
+                    Admission::OverBudget(id, message, _) if is_held => {
+                        Admission::Held(id, message)
+                    }
+                    answer => answer,
+                }));
                 continue;
             }
             (answer, "over_budget")
@@ -2293,6 +2366,7 @@ fn answer(
         } else {
             let grant = Grant {
                 id: id.clone(),
+                reserve,
                 counts_for: mine
                     .iter()
                     .filter(|(_, balance)| balance.limits.tokens_per_minute.is_some())
@@ -2310,7 +2384,7 @@ fn answer(
             labels,
             outcome,
             Some((&claim.alias, Some(&claim.served))),
-            accepted.then_some((claim.reserve, instance)),
+            accepted.then_some((reserve, instance)),
             claim.retry_of.as_deref(),
         ));
         if let Some((scope, totals, period, budget, spent)) =

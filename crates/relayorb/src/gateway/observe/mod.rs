@@ -20,7 +20,7 @@ mod trial;
 mod webhook;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
         Arc, Mutex, MutexGuard, PoisonError, RwLock,
@@ -206,6 +206,8 @@ pub struct Event {
     pub key: String,
     pub team: Option<String>,
     pub user: Option<String>,
+    pub customer: Option<String>,
+    pub tags: Vec<String>,
     /// The route that answered, or the one a refused request asked for.
     pub route: Option<Arc<RouteInfo>>,
     pub api: Api,
@@ -324,6 +326,12 @@ impl Event {
             "fallbacks": fallbacks,
             "attempts": attempts,
         });
+        if let Some(customer) = &self.customer {
+            event["customer"] = json!(customer);
+        }
+        if !self.tags.is_empty() {
+            event["tags"] = json!(self.tags);
+        }
         if let Some(guardrails) = &self.guardrails {
             event["guardrails"] = guardrails.clone();
         }
@@ -352,6 +360,8 @@ impl Event {
             key: "relayorb-test".to_owned(),
             team: None,
             user: None,
+            customer: None,
+            tags: Vec::new(),
             route: Some(route.clone()),
             api: Api::Chat,
             outcome: "completed",
@@ -457,6 +467,8 @@ pub struct Observer {
     /// Who spent or was refused since the last look at budgets, with the budgets that didn't cover
     /// a request.
     spenders: Mutex<HashMap<Spender, HashSet<(Scope, &'static str)>>>,
+    /// The customers and tags of recent requests, which can have budgets too.
+    labels: Mutex<BTreeSet<Scope>>,
     metrics_token: Option<[u8; 32]>,
     client: reqwest::Client,
     /// Whether anyone wants to know about requests.
@@ -508,6 +520,7 @@ impl Observer {
             kept: kept::Keeper::new(settings.keep_content_days),
             exporters: destinations.metrics,
             spenders: Mutex::default(),
+            labels: Mutex::default(),
             metrics_token,
             client,
             active: AtomicBool::new(config.logging.is_some()),
@@ -662,6 +675,9 @@ impl Observer {
                 team: event.team.clone(),
                 user: event.user.clone(),
             };
+            let customer = event.customer.iter().cloned().map(Scope::Customer);
+            let tags = event.tags.iter().cloned().map(Scope::Tag);
+            lock(&self.labels).extend(customer.chain(tags));
             lock(&self.spenders)
                 .entry(spender)
                 .or_default()
@@ -920,6 +936,8 @@ struct Open {
 #[derive(Default)]
 struct State {
     who: Option<Spender>,
+    customer: Option<String>,
+    tags: Vec<String>,
     refusal: Option<Refusal>,
     status: u16,
     streamed: bool,
@@ -973,6 +991,15 @@ impl Watch {
             caller.app.team.clone(),
             caller.app.user.clone(),
         );
+        self.labels(caller);
+    }
+
+    /// Whom a request is for can also be in its body, which is read later.
+    pub fn labels(&self, caller: &Caller) {
+        self.change(|_, state| {
+            state.customer.clone_from(&caller.customer);
+            state.tags = caller.all_tags();
+        });
     }
 
     pub fn payer(&self, key: &str, team: Option<String>, user: Option<String>) {
@@ -1228,6 +1255,8 @@ impl Drop for Open {
             key: who.key,
             team: who.team,
             user: who.user,
+            customer: state.customer,
+            tags: state.tags,
             route,
             api: self.api,
             outcome,

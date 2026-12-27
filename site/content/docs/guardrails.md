@@ -115,7 +115,7 @@ relayorb gateway key update support --guardrail names
 { "model": "fast", "messages": [], "guardrails": ["names"] }
 ```
 
-A request can add guardrails and never remove any. `"with": ["keys"]` lets one name bring others along.
+The other way round, `"except": ["team:legal", "user:ana@example.com"]` leaves some teams and users alone. A request can add guardrails and never remove any. `"with": ["keys"]` lets one name bring others along.
 
 ## Which texts they read {#check}
 
@@ -128,13 +128,13 @@ A request can add guardrails and never remove any. `"with": ["keys"]` lets one n
 
 Personal data, secrets and attacks are looked for in `prompts` and `tool_results`. Words, `bedrock` and `service` read everything. Change it with `"check": ["prompts", "answers"]`.
 
-Streams keep streaming: text goes on as soon as nothing in it could still become a match.
+Streams keep streaming: text goes on as soon as nothing in it could still become a match. With a service that checks answers, it goes on in passages, because each has to be asked about.
 
 **Guardrails can't read** images, sound, uploaded documents, realtime sessions, `pass_through` routes and texts sent as token numbers. The last three are refused while a guardrail that blocks or hides is on. `"if_unreadable": "allow"` lets them pass. Images and documents always pass. Web addresses in fields made for them, such as a picture's `url`, aren't read either.
 
 ## See what they did {#log}
 
-A blocked request gets status 400 with the code `guardrail_blocked`, and costs nothing. **Requests** in the dashboard shows what each guardrail did, never the text it found. Prometheus has `relayorb_guardrail_hits_total`. Logs only get text after guardrails changed it.
+A blocked request gets status 400 with the code `guardrail_blocked`, and costs nothing. An answer that was stopped has its usual cost, because the model wrote it. **Requests** in the dashboard shows what each guardrail did, never the text it found. Its filter **Blocked** has both, and `/admin/api/requests?guardrail=NAME` has those in which one guardrail found something. Prometheus has `relayorb_guardrail_hits_total`. Logs only get text after guardrails changed it.
 
 ## How much they find {#measured}
 

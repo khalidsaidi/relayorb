@@ -189,6 +189,9 @@ enum Action {
         /// Show totals for each day instead, by one of these
         #[arg(long, value_enum)]
         by: Option<ledger::By>,
+        /// Split each of those further, such as --by user --split model
+        #[arg(long, value_enum, requires = "by")]
+        split: Option<ledger::By>,
         /// How many days to show with --by
         #[arg(long, default_value_t = 30, requires = "by")]
         days: u32,
@@ -198,6 +201,9 @@ enum Action {
     },
     /// Explain the latest recorded request and show outstanding holds in the local ledger
     Diagnose {
+        /// Accepted like everywhere else. Only the ledger is read.
+        #[arg(long, hide = true)]
+        config: Option<PathBuf>,
         /// Inspect requests for this app instead of the most recent app
         #[arg(long, visible_alias = "key")]
         app: Option<String>,
@@ -460,20 +466,39 @@ fn explain_outcome(outcome: &str) -> &str {
 }
 
 /// Resolves when the process is asked to stop, by Ctrl-C or by a service manager.
-async fn stop_signal() {
+/// Says whether it was a service manager.
+async fn stop_signal() -> bool {
     let interrupt = tokio::signal::ctrl_c();
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
         if let Ok(mut terminate) = signal(SignalKind::terminate()) {
             tokio::select! {
-                _ = interrupt => {}
-                _ = terminate.recv() => {}
+                _ = interrupt => return false,
+                _ = terminate.recv() => return true,
             }
-            return;
         }
     }
     let _ = interrupt.await;
+    false
+}
+
+/// Goes on serving for a moment after a service manager asked it to stop, so that the load
+/// balancer in front notices and sends nothing more here.
+async fn stopped(server: Arc<http::Gateway>) {
+    let is_managed = stop_signal().await;
+    server
+        .is_stopping
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let usual = if server.ledger.is_shared() { 5 } else { 0 };
+    let seconds = server.file.drain_seconds.unwrap_or(usual);
+    if is_managed && seconds > 0 {
+        eprintln!("Stopping in {seconds} seconds, so that load balancers can look elsewhere");
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs(seconds.into())) => {}
+            _ = stop_signal() => {}
+        }
+    }
 }
 
 /// Runs a gateway. `ready` runs once this process owns the ledger and its address, and may
@@ -552,7 +577,7 @@ async fn serve(
     tokio::spawn(health::run(server.clone()));
     tokio::spawn(secrets::follow(server.clone()));
     axum::serve(listener, http::Gateway::shared_router(server.clone()))
-        .with_graceful_shutdown(stop_signal())
+        .with_graceful_shutdown(stopped(server.clone()))
         .await?;
     let saved = ledger.flush(std::time::Duration::from_secs(20));
     observe::finish(&server).await;
@@ -744,6 +769,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             limit,
             json,
             by,
+            split,
             days,
             csv,
         } => {
@@ -751,19 +777,43 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                 let filter = ledger::UsageFilter {
                     days: Some(days),
                     by,
+                    split,
                     name: None,
                     format: csv.then_some(ledger::Format::Csv),
                 };
                 ensure!(app.is_none(), "--by shows all keys; leave --app out");
                 return manage::usage(filter, json, &db);
             }
-            let config = Config::read(&config)?;
+            // Keys and what they spent are in the ledger.
+            let config = match config.exists() {
+                true => Config::read(&config)?,
+                false => serde_json::from_value(serde_json::json!({"routes":{}}))?,
+            };
             let ledger = Ledger::open(&db)?;
             let mut summaries = admin::summaries(&config, &ledger, &TERMINAL)?;
             if let Some(app) = &app {
                 summaries.retain(|summary| summary.app == *app);
                 ensure!(!summaries.is_empty(), "unknown app {app}");
             }
+            let budgets = observe::alerts::budgets(&config, &ledger, None)?;
+            let shared = |row: &admin::AppSummary| {
+                let team = row.settings.team.clone();
+                let user = row.settings.user.clone();
+                let mut scopes = vec![ledger::Scope::Everything];
+                if let (Some(team), Some(user)) = (&team, &user) {
+                    scopes.push(ledger::Scope::Member(team.clone(), user.clone()));
+                }
+                scopes.extend(team.map(ledger::Scope::Team));
+                scopes.extend(user.map(ledger::Scope::User));
+                let mine = budgets.iter().filter(|one| scopes.contains(&one.scope));
+                let left = mine.min_by_key(|one| one.remaining())?;
+                let (kind, name) = left.kind_and_name();
+                let left = usd(left.remaining().max(0));
+                Some(match kind {
+                    "gateway" => format!("{left} of the whole gateway"),
+                    kind => format!("{left} of {} {name}", kind.replace('_', " ")),
+                })
+            };
             let requests = ledger.report(app.as_deref(), limit)?;
             if json {
                 println!(
@@ -791,7 +841,10 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                         row.app,
                         usd(row.totals.spent_micros),
                         usd(row.reserved_micros),
-                        row.remaining_micros.map_or("-".to_owned(), usd)
+                        match row.remaining_micros {
+                            Some(left) => usd(left),
+                            None => shared(&row).unwrap_or_else(|| "-".to_owned()),
+                        }
                     );
                 }
                 for request in requests {
@@ -803,6 +856,24 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                         request.model.as_deref().unwrap_or("-"),
                         request.outcome
                     );
+                    for note in request
+                        .guardrails
+                        .as_ref()
+                        .and_then(|notes| notes.as_array())
+                        .into_iter()
+                        .flatten()
+                    {
+                        let found = note["found"].as_object().into_iter().flatten();
+                        let found: Vec<String> = found
+                            .map(|(kind, times)| format!("{times} {kind}"))
+                            .collect();
+                        println!(
+                            "  Guardrail  {} {} {}",
+                            note["guardrail"].as_str().unwrap_or_default(),
+                            note["action"].as_str().unwrap_or_default(),
+                            found.join(", ")
+                        );
+                    }
                     if let Some(usage) = request.usage {
                         println!(
                             "  Tokens  {} input  {} cache read  {} cache write  {} output",
@@ -850,7 +921,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             Ledger::open(&db)?.reconcile(&TERMINAL, &request_id, cost_micros)?;
             println!("Reconciled {request_id} at {}", usd(cost_micros));
         }
-        Action::Diagnose { app, json } => {
+        Action::Diagnose { app, json, .. } => {
             let (request, holds) = Ledger::diagnose(&db, app.as_deref())?;
             if !json {
                 show_diagnosis(&db, request, &holds);

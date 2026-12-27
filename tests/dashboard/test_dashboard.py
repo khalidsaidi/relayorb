@@ -321,7 +321,7 @@ class Dashboard(unittest.TestCase):
         expect(page.get_by_role("row", name=re.compile("changed the limits on the whole gateway"))).to_be_visible()
         expect(page.get_by_role("row", name=re.compile("added group mixed"))).to_be_visible()
         self.go(page, "Usage")
-        page.get_by_label("Split by").select_option("key")
+        page.get_by_label("Show by").select_option("key")
         expect(page.get_by_role("cell", name="models")).to_be_visible()
 
     def test_prompts_have_versions(self):

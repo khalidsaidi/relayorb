@@ -49,6 +49,8 @@ Removing a user or a team revokes its keys.
 
 ## Single sign-on {#sso}
 
+If the provider's certificate is from an authority of your own, add that to the machine's trusted ones, or name its file in `SSL_CERT_FILE`. This counts for every address that RelayOrb calls.
+
 Any OpenID Connect provider works, such as Google, Microsoft Entra, Okta, Auth0 or Keycloak. There create a web application with the redirect address `https://ai.example.com/admin/callback`, then add this to `relayorb.json`:
 
 ```json

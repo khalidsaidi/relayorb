@@ -894,9 +894,29 @@ fn new_id(kind: &str) -> String {
     format!("{kind}_{}", uuid::Uuid::new_v4().simple())
 }
 
+/// Whether this is a Claude model from before `effort`.
+fn knows_only_budgets(model: &str) -> bool {
+    let names = [
+        "claude-3",
+        "haiku-4",
+        "sonnet-4-5",
+        "opus-4-1",
+        "opus-4-2025",
+    ];
+    names.iter().any(|name| model.contains(name))
+}
+
+/// Whether a Claude model thinks within a budget of tokens, and knows no `effort`.
+pub fn claude_takes_budgets(route: &Route) -> bool {
+    let model = route.price_as.as_deref().unwrap_or(&route.model);
+    let model = model.to_ascii_lowercase();
+    // Sonnet 3.7 was the first that thinks.
+    knows_only_budgets(&model) && (!model.contains("claude-3") || model.contains("3-7"))
+}
+
 /// The `reasoning_effort` that a model takes, as close as possible to the wanted one. Most
 /// providers refuse a level they don't know, and some the field itself.
-fn effort(route: &Route, wanted: Option<&str>) -> Option<&'static str> {
+pub fn effort(route: &Route, wanted: Option<&str>) -> Option<&'static str> {
     let model = route
         .price_as
         .as_deref()
@@ -910,15 +930,8 @@ fn effort(route: &Route, wanted: Option<&str>) -> Option<&'static str> {
     };
     let is_high = matches!(wanted, Some("xhigh" | "max"));
     if route.wire() == Wire::Anthropic {
-        let has_none = [
-            "claude-3",
-            "haiku-4",
-            "sonnet-4-5",
-            "opus-4-1",
-            "opus-4-2025",
-        ];
         let has_no_xhigh = ["opus-4-5", "opus-4-6", "sonnet-4-6"];
-        return if has_none.iter().any(|name| model.contains(name)) {
+        return if knows_only_budgets(&model) {
             None
         } else if is_high && !has_no_xhigh.iter().any(|name| model.contains(name)) {
             Some(if wanted == Some("max") {

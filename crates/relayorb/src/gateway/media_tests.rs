@@ -872,9 +872,12 @@ async fn guardrails_check_batches_and_their_results() {
         .upload(&[
             chat_line("1", "hi"),
             chat_line("2", "I am jane@example.com"),
+            chat_line("3", "and joe@example.com"),
         ])
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "guardrail_blocked");
+    assert!(body.to_string().contains("line 3"), "{body}");
     let body = body.to_string();
     assert!(
         body.contains("line 2") && body.contains("privacy") && !body.contains("jane"),

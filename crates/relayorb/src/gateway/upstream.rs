@@ -776,6 +776,14 @@ pub async fn attempt(
         charge.observed.status(status.as_u16());
     }
     let failed = failed.or_else(|| {
+        // A key that was revoked, or a model that isn't there, says nothing about the other routes.
+        if matches!(status.as_u16(), 401 | 403 | 404) {
+            return Some(Retry {
+                after: None,
+                same_route: false,
+                cool_down: status == StatusCode::UNAUTHORIZED,
+            });
+        }
         // Another model can have more room, or other rules about what it answers.
         let elsewhere = |reply| prompt_too_long(reply) || against_policy(reply);
         let refused = status.is_client_error() && json.as_ref().is_some_and(elsewhere);
@@ -867,12 +875,21 @@ pub async fn attempt(
         )
         .into();
     }
+    let renames = |mut value: Value| {
+        if let Some(name) = &prepared.shown_as {
+            provider::name_model(&mut value, name);
+        }
+        value
+    };
     if status.is_success() {
         let body = if wire == Wire::Anthropic && upstream_api == Api::Chat || translation.is_some()
         {
             let completion = json
                 .and_then(|value| match wire {
-                    Wire::Anthropic => provider::claude_completion(&value, usage).ok(),
+                    Wire::Anthropic => {
+                        let only = provider::wants_only_json(&prepared.body);
+                        provider::claude_completion(&value, usage, only).ok()
+                    }
                     Wire::Openai => Some(value),
                 })
                 .and_then(|value| match translation {
@@ -888,9 +905,12 @@ pub async fn attempt(
                 )
                 .into();
             };
-            Bytes::from(completion.to_string())
+            Bytes::from(renames(completion).to_string())
         } else {
-            bytes
+            match json.filter(|_| prepared.shown_as.is_some()) {
+                Some(value) => Bytes::from(renames(value).to_string()),
+                None => bytes,
+            }
         };
         let body = match guard {
             Some(guard) => {
@@ -1045,13 +1065,16 @@ fn stream(
     let named = matches!(api, Api::Messages | Api::Responses);
     let include_usage = prepared.include_usage;
     let translation = prepared.translation.clone();
+    let only_json = provider::wants_only_json(&prepared.body);
+    let shown_as = prepared.shown_as.clone();
     let sent = translation
         .as_ref()
         .map_or(api, |translation| translation.sent);
     let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(4);
     tokio::spawn(async move {
         let mut codec =
-            provider::Stream::new(charge.route.wire(), sent, include_usage, charge.started);
+            provider::Stream::new(charge.route.wire(), sent, include_usage, charge.started)
+                .only_json(only_json);
         let mut reply = translation
             .as_ref()
             .map(|translation| translate::Reply::new(translation, include_usage));
@@ -1079,6 +1102,19 @@ fn stream(
             }
             if let Some(reply) = &mut reply {
                 step = step.map(|step| reply.step(step, codec.usage()));
+            }
+            if let (Some(name), Ok(Step::Data(events) | Step::Done(events))) =
+                (&shown_as, &mut step)
+            {
+                for event in events
+                    .iter_mut()
+                    .filter(|event| event.contains("\"model\""))
+                {
+                    if let Ok(mut value) = serde_json::from_str(event) {
+                        provider::name_model(&mut value, name);
+                        *event = value.to_string();
+                    }
+                }
             }
             let mut stopped = None;
             if let (Some(checker), Ok(Step::Data(events) | Step::Done(events))) =

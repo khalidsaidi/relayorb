@@ -197,6 +197,7 @@ fn check(checker: &mut Checker, pieces: Vec<Bytes>) -> Result<(Vec<u8>, String)>
     }
     each_line(&mut rest, b"\n", &mut read)?;
     check_lines(checker, &mut waiting, &mut checked)?;
+    checker.settle()?;
     let endpoint = endpoint.context("the file has no requests")?;
     Ok((checked, endpoint))
 }
@@ -211,10 +212,12 @@ fn check_lines(
         heads.push((number, api, line.custom_id, line.url));
         bodies.push(checker.asks(api, line.body));
     }
-    for ((number, api, id, url), body) in heads.into_iter().zip(checker.guard(bodies)) {
-        let body = body
-            .and_then(|ask| checker.check(api, ask))
-            .with_context(|| format!("line {number}"))?;
+    for ((number, api, id, url), ask) in heads.into_iter().zip(checker.guard(bodies)) {
+        let place = || format!("line {number}");
+        let Some(ask) = checker.passed(ask, place)? else {
+            continue;
+        };
+        let body = checker.check(api, ask).with_context(place)?;
         let line = json!({"custom_id":id,"method":"POST","url":url,"body":body});
         serde_json::to_writer(&mut *checked, &line)?;
         checked.push(b'\n');
@@ -274,11 +277,9 @@ async fn upload(State(state): State<Arc<Gateway>>, request: Request) -> Response
         let checked = check(&mut checker, pieces);
         (checked, checker)
     });
-    let (body, endpoint, checker) = match checked.await {
+    let (body, endpoint, mut checker) = match checked.await {
         Ok((Ok((body, endpoint)), checker)) => (body, endpoint, checker),
-        Ok((Err(err), _)) => {
-            return refuse(&state, api, &caller, Refusal::invalid(format!("{err:#}")))
-        }
+        Ok((Err(err), checker)) => return checker.refuse(api, &caller, err),
         Err(_) => return internal(api),
     };
     let (route, settings, reserve, said) = match checker.finish() {
@@ -295,6 +296,7 @@ async fn upload(State(state): State<Arc<Gateway>>, request: Request) -> Response
         served: (&settings).into(),
         reserve,
         record_shortfall: true,
+        least: None,
     };
     let request_id = match admit(&state.ledger, &caller, claim).await {
         Ok(Admission::Accepted(grant)) => grant.id,
@@ -317,6 +319,9 @@ async fn upload(State(state): State<Arc<Gateway>>, request: Request) -> Response
     });
     if released.is_err() {
         return internal(api);
+    }
+    if let Some(notes) = checker.notes() {
+        state.ledger.note_guardrails(&request_id, &notes);
     }
     let sent = send_file(&state, &settings, &headers, (fields, filename, body));
     let object = match sent.await {

@@ -55,6 +55,7 @@ pub fn prepare(body: Value, route: &Route, translation: Translation) -> Result<R
     )?;
     request.include_usage = chat.include_usage;
     request.translation = Some(translation);
+    request.default_limit = chat.default_limit.map(|_| "max_output_tokens");
     Ok(request)
 }
 

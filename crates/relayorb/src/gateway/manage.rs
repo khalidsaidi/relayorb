@@ -1073,9 +1073,11 @@ pub fn usage(filter: UsageFilter, json: bool, db: &Path) -> Result<()> {
     }
     for row in rows {
         println!(
-            "{}  {}  {} requests  {} in  {} out  {}",
+            "{}  {}{}  {} requests  {} in  {} out  {}",
             &crate::show::format_utc(row.day * 86_400_000)[..10],
             row.name,
+            row.split
+                .map_or(String::new(), |split| format!("  {split}")),
             row.requests,
             row.input_tokens,
             row.output_tokens,

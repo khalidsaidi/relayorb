@@ -101,7 +101,9 @@ A budget is as good as its prices. RelayOrb takes them from the providers' own p
 
 ## A request was refused, but there is money left {#reserved}
 
-The request could have cost more than what is left. Set a lower `max_tokens` in the request, or a lower `max_output_tokens` on the route, and RelayOrb reserves less. For Claude Code, set `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The message names the budget that was too small.
+The request could have cost more than what is left. RelayOrb reserves for the prompt, for 2,048 tokens more that a provider may add to it, and for the whole output limit. When only other running requests hold the money, a request waits up to 20 seconds for it. When it sets no output limit, it gets a shorter one that the budget covers, but not below 4,096 tokens.
+
+If it's still refused, set a lower `max_tokens` in the request, or a lower `max_output_tokens` on the route, and RelayOrb reserves less. For Claude Code, set `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The message names the budget that was too small.
 
 ## Usage {#usage}
 
@@ -109,9 +111,10 @@ The request could have cost more than what is left. Set a lower `max_tokens` in 
 relayorb gateway usage
 relayorb gateway usage --app alice --json
 relayorb gateway usage --by customer --days 30 --csv > customers.csv
+relayorb gateway usage --by user --split model
 ```
 
-`--by` gives totals for each day by key, team, user, customer, tag, provider or model. A request with two tags counts for both. With the admin key, the gateway has the same at `/admin/api/usage?by=tag&days=30&format=csv`.
+`--by` gives totals for each day by key, team, user, customer, tag, provider or model. A request with two tags counts for both. `--split` divides each total by one more of these, except by customer and tag. With the admin key, the gateway has the same at `/admin/api/usage?by=user&split=model&days=30&format=csv`.
 
 ### What a key can see {#own}
 

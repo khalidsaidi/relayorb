@@ -832,6 +832,7 @@ async fn a_moved_key_is_paid_for_by_the_team_that_was_checked() {
         served: route.into(),
         reserve: 700_000,
         record_shortfall: true,
+        least: None,
     };
     let admitted = gateway.ledger.admit(&old, claim(&route)).await.unwrap();
     assert!(matches!(admitted, Admission::Accepted(_)));
@@ -860,6 +861,7 @@ async fn money_held_for_someone_who_left_comes_back() {
             served: (&route).into(),
             reserve: 700_000,
             record_shortfall: true,
+            least: None,
         };
         let mut asking = Box::pin(gateway.ledger.admit(&caller, claim));
         // It's asked once and then dropped, as when a client hangs up.
@@ -965,6 +967,7 @@ async fn postgres_settings_and_backups_do_no_harm() {
             served: (&route).into(),
             reserve: 10,
             record_shortfall: false,
+            least: None,
         };
         gateways[number % 3].admit(&caller, claim)
     });

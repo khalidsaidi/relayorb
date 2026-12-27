@@ -42,7 +42,9 @@ impl<T> Entry<T> {
         let mut regex = String::from("(?i:");
         for (index, part) in word.split_whitespace().enumerate() {
             if index > 0 {
-                regex += r"\s{1,8}";
+                // Names of files and variables write the same words as project-heron, project_heron
+                // or ProjectHeron.
+                regex += r"[\s_-]{0,8}";
             }
             for letter in part.chars() {
                 if r"\.+*?()|[]{}^$#&-~".contains(letter) {
@@ -50,6 +52,10 @@ impl<T> Entry<T> {
                 }
                 regex.push(letter);
             }
+        }
+        let ends_plainly = word.chars().next_back().is_some_and(char::is_alphabetic);
+        if ends_plainly && word.chars().count() > 3 {
+            regex += "(?:['’]?s)?";
         }
         regex.push(')');
         let edge = |letter: Option<char>| letter.is_some_and(char::is_alphanumeric);
@@ -467,6 +473,9 @@ mod tests {
     fn words_match_in_any_case_and_stand_alone() {
         let finder =
             Finder::new(vec![Entry::word("blue bird", ()), Entry::word("C++", ())]).unwrap();
-        assert_eq!(finder.find("a Blue  BIRD, blue birds, c++", 0).len(), 2);
+        assert_eq!(finder.find("a Blue  BIRD, bluebirdy, c++", 0).len(), 2);
+        for same in ["BLUE-BIRD", "BlueBird", "blue_birds", "blue bird's"] {
+            assert_eq!(finder.find(same, 0).len(), 1, "{same}");
+        }
     }
 }

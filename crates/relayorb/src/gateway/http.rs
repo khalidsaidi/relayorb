@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, PoisonError, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{ensure, Result};
@@ -23,7 +23,7 @@ use super::{
     balance::{Asked, Cooldowns, Stored, Traffic},
     batches,
     cache::{self, Cache},
-    config::{self, Api, App, Config, Provider, Route, RouteSettings, Target},
+    config::{self, Api, App, Config, Demand, Provider, Route, RouteSettings, Target},
     extras, files, gemini,
     guard::{Guard, Stop, Who},
     health,
@@ -43,6 +43,8 @@ use super::{
 };
 
 pub struct Gateway {
+    /// Set when it was asked to stop, so that load balancers send nothing more here.
+    pub(super) is_stopping: std::sync::atomic::AtomicBool,
     /// The config file. Routes from the dashboard are only in `live`.
     pub(super) file: Config,
     /// Replaced as a whole when routes or prices change.
@@ -130,6 +132,7 @@ impl Gateway {
         observer.adopt(&live.managed.logs);
         let cache = Cache::new(config.cache.as_ref(), &ledger)?;
         Ok(Self {
+            is_stopping: std::sync::atomic::AtomicBool::new(false),
             live: RwLock::new(Arc::new(live)),
             keys,
             admin_key,
@@ -179,6 +182,7 @@ impl Gateway {
         observer.adopt(&live.managed.logs);
         let cache = Cache::new(config.cache.as_ref(), &ledger).unwrap();
         Self {
+            is_stopping: std::sync::atomic::AtomicBool::new(false),
             live: RwLock::new(Arc::new(live)),
             observer: Some(observer),
             file: config,
@@ -432,6 +436,37 @@ fn sent_token(headers: &HeaderMap) -> Option<&str> {
     Some(token).filter(|token| !token.is_empty())
 }
 
+/// Writes down what is wrong, but not again and again while it lasts.
+pub(super) fn complain(problem: &str) {
+    static SAID: Mutex<BTreeMap<String, (Instant, u32)>> = Mutex::new(BTreeMap::new());
+    let mut said = SAID
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    said.retain(|_, (when, _)| when.elapsed() < Duration::from_secs(60));
+    let (when, times) = said
+        .entry(problem.to_owned())
+        .or_insert((Instant::now(), 0));
+    if *times == 0 {
+        eprintln!("relayorb gateway: {problem}");
+    } else if when.elapsed() >= Duration::from_secs(10) {
+        eprintln!("relayorb gateway: {problem} ({times} more times)");
+        (*when, *times) = (Instant::now(), 0);
+    }
+    *times += 1;
+}
+
+/// The most a request can cost. OpenAI can use the default tier instead of the one that was asked
+/// for, whichever of the two costs more.
+fn most(route: &Route, tiered: Option<&Route>, demand: Demand) -> Option<i64> {
+    let usual = route.prices.reserve(demand).ok()?;
+    match tiered {
+        Some(tiered) => Some(usual.max(tiered.prices.reserve(demand).ok()?)),
+        None => Some(usual),
+    }
+}
+
+/// How long a request waits for budget that others hold and may not use.
+const MAX_BUDGET_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 20_000 });
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
 const MAX_COOLDOWN: Duration = Duration::from_secs(600);
 
@@ -443,10 +478,20 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
     };
     let live = state.live();
     let mut models: BTreeMap<&String, Value> = BTreeMap::new();
+    let own_names = live.config.own_model_names;
     for (alias, routes) in granted_routes(&live, &app) {
+        if own_names
+            && live
+                .config
+                .pools
+                .values()
+                .any(|pool| pool.routes.contains_key(alias))
+        {
+            continue;
+        }
         for (route, priced) in &routes {
-            let ids = [alias, &route.model];
-            for id in ids {
+            let ids = [Some(alias), (!own_names).then_some(&route.model)];
+            for id in ids.into_iter().flatten() {
                 let entry = models.entry(id).or_insert_with(|| {
                     json!({"id":id,"object":"model","created":0,"owned_by":route.provider.name()})
                 });
@@ -620,6 +665,17 @@ pub(super) fn is_form(headers: &HeaderMap) -> bool {
 
 /// Answers and records a body that wasn't accepted.
 pub(super) fn refuse(state: &Gateway, api: Api, caller: &Caller, refusal: Refusal) -> Response {
+    refuse_noted(state, api, caller, refusal, None)
+}
+
+/// The same, with what guardrails found in it.
+pub(super) fn refuse_noted(
+    state: &Gateway,
+    api: Api,
+    caller: &Caller,
+    refusal: Refusal,
+    notes: Option<&Value>,
+) -> Response {
     let Refusal {
         status,
         code,
@@ -627,7 +683,8 @@ pub(super) fn refuse(state: &Gateway, api: Api, caller: &Caller, refusal: Refusa
     } = refusal;
     let watch = Watch::open(state.observer.as_ref(), api, &HeaderMap::new());
     watch.caller(caller);
-    let mut response = reject(
+    watch.guarded(notes);
+    let (mut response, id) = reject_with_id(
         &state.ledger,
         &watch,
         api,
@@ -636,6 +693,9 @@ pub(super) fn refuse(state: &Gateway, api: Api, caller: &Caller, refusal: Refusa
         status,
         (code, &message),
     );
+    if let (Some(id), Some(notes)) = (id, notes) {
+        state.ledger.note_guardrails(&id, notes);
+    }
     watch.answered(status);
     if status == StatusCode::SERVICE_UNAVAILABLE {
         response
@@ -858,6 +918,7 @@ pub(super) async fn run_request(
     }
     let instead = take_fallbacks(api, &mut value);
     labels::read_body(api, &mut value, &mut caller);
+    watch.labels(&caller);
     let wish = labels::read_cache(&headers, &mut value);
     let tags: BTreeSet<String> = caller.tags.iter().cloned().collect();
     // Every attempt uses the routes and prices from when the request arrived.
@@ -931,6 +992,7 @@ pub(super) async fn run_request(
         );
     }
 
+    let asked_for = model.to_owned();
     let (alias, model) = (model.to_owned(), model.chars().take(200).collect());
     let stopped = |stop: Stop, guard: Option<&Guard>| {
         let notes = guard.and_then(Guard::notes);
@@ -1109,16 +1171,9 @@ pub(super) async fn run_request(
             .map_err(|err| ("unsupported_request", err.to_string()))
             .and_then(|prepared| {
                 let tiered = route.at_tier(&prepared.body["service_tier"]);
-                // OpenAI can use the default tier instead, whichever of the two costs more.
-                let prices = tiered
-                    .as_ref()
-                    .map_or(&route.prices, |tiered| &tiered.prices);
-                match (
-                    route.prices.reserve(prepared.demand),
-                    prices.reserve(prepared.demand),
-                ) {
-                    (Ok(one), Ok(other)) => Ok((prepared, tiered, one.max(other))),
-                    _ => Err((
+                match most(route, tiered.as_ref(), prepared.demand) {
+                    Some(cost) => Ok((prepared, tiered, cost)),
+                    None => Err((
                         "unpriced_request",
                         "Cannot reserve a reliable upper cost for this request.".to_owned(),
                     )),
@@ -1132,6 +1187,8 @@ pub(super) async fn run_request(
                 continue;
             }
         };
+        let mut prepared = prepared;
+        prepared.shown_as = config.own_model_names.then(|| asked_for.clone());
         let left_out = (!api.is_media())
             .then(|| translate::left_out(&value, &prepared.body))
             .flatten();
@@ -1140,18 +1197,43 @@ pub(super) async fn run_request(
                 return failed;
             }
             // Every attempt reserves its own funds, so a retry can't exceed the budget.
-            let claim = Claim {
-                retry_of: first_id.clone(),
-                alias: alias.to_owned(),
-                served: route.settings().into(),
-                reserve,
-                record_shortfall: last_chance && failure.is_none(),
+            let is_last = last_chance && failure.is_none();
+            // Nobody asked for an answer as long as the route allows, so what the budget still
+            // covers will do.
+            let least = prepared.shortest().filter(|_| is_last);
+            let least = least.and_then(|demand| most(route, tiered.as_ref(), demand));
+            let began = Instant::now();
+            let mut pause = Duration::from_millis(25);
+            let mut waits = is_last;
+            let admission = loop {
+                waits &= began.elapsed() < MAX_BUDGET_WAIT && !client.is_closed();
+                let claim = Claim {
+                    retry_of: first_id.clone(),
+                    alias: alias.to_owned(),
+                    served: route.settings().into(),
+                    reserve,
+                    record_shortfall: is_last && !waits,
+                    least,
+                };
+                match admit(&state.ledger, &caller, claim).await {
+                    // What others hold comes back when they are done, mostly.
+                    Ok(Admission::Held(..)) if waits => {
+                        tokio::select! {
+                            _ = client.closed() => {}
+                            _ = tokio::time::sleep(pause) => {}
+                        }
+                        pause = (pause * 2).min(Duration::from_millis(400));
+                    }
+                    // The next time it's written down.
+                    Ok(Admission::OverBudget(..)) if waits => waits = false,
+                    other => break other,
+                }
             };
-            let grant = match admit(&state.ledger, &caller, claim).await {
+            let grant = match admission {
                 Ok(Admission::Accepted(grant)) => grant,
                 // A cheaper fallback may still fit, so keep the provider's error and move on.
-                Ok(Admission::OverBudget(..)) if failure.is_some() => break,
-                Ok(Admission::OverBudget(..)) if !last_chance => {
+                Ok(Admission::OverBudget(..) | Admission::Held(..)) if failure.is_some() => break,
+                Ok(Admission::OverBudget(..) | Admission::Held(..)) if !last_chance => {
                     if too_dear.is_none_or(|(name, _)| !target.is_primary(name)) {
                         too_dear = Some((alias, settings));
                     }
@@ -1163,6 +1245,15 @@ pub(super) async fn run_request(
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
             let id = grant.id.clone();
+            let mut reserve = reserve;
+            let mut shorter = None;
+            if grant.reserve < reserve {
+                reserve = grant.reserve;
+                shorter = prepared.within(|demand| {
+                    most(route, tiered.as_ref(), demand).is_some_and(|cost| cost <= reserve)
+                });
+            }
+            let prepared = shorter.as_ref().unwrap_or(&prepared);
             if let Some(notes) = guard.as_ref().and_then(|guard| guard.notes()) {
                 state.ledger.note_guardrails(&id, &notes);
             }
@@ -1186,7 +1277,7 @@ pub(super) async fn run_request(
                 &state,
                 &headers,
                 api,
-                &prepared,
+                prepared,
                 &files,
                 charge,
                 slot,
@@ -1235,7 +1326,14 @@ pub(super) async fn run_request(
                 }
                 return response;
             };
-            failure = Some(response);
+            // When some other route only wanted a pause, that is what the client should know.
+            let says_more = failure.as_ref().is_some_and(|before| {
+                before.status() == StatusCode::TOO_MANY_REQUESTS
+                    && response.status().is_server_error()
+            });
+            if !says_more {
+                failure = Some(response);
+            }
             let wait = retry
                 .after
                 .unwrap_or(Duration::from_millis(500 * (1 << attempt)));
@@ -1392,6 +1490,7 @@ impl Copy {
             served: route.settings().into(),
             reserve,
             record_shortfall: false,
+            least: None,
         };
         let Ok(Admission::Accepted(grant)) = admit(&state.ledger, &self.caller, claim).await else {
             return None;
@@ -1491,7 +1590,7 @@ fn replace_fallbacks<'a>(
 
 pub(super) async fn admit(ledger: &Ledger, caller: &Caller, claim: Claim) -> Result<Admission> {
     ledger.admit(caller, claim).await.inspect_err(|err| {
-        eprintln!("relayorb gateway: {err:#}");
+        complain(&format!("{err:#}"));
     })
 }
 
@@ -1502,6 +1601,7 @@ pub(super) fn denial(watch: &Watch, api: Api, alias: &str, admission: Admission)
             let id = uuid::Uuid::now_v7().to_string();
             watch.refused("invalid_api_key", &id, Some(alias));
         }
+        Admission::Held(id, _) => watch.refused("over_budget", id, Some(alias)),
         Admission::OverBudget(id, _, budget) => {
             watch.refused("over_budget", id, Some(alias));
             watch.over_budget(budget.clone());
@@ -1515,7 +1615,7 @@ pub(super) fn denial(watch: &Watch, api: Api, alias: &str, admission: Admission)
             error(api, StatusCode::FORBIDDEN, "customer_blocked", &message),
             &id,
         ),
-        Admission::OverBudget(id, message, _) => with_request_id(
+        Admission::OverBudget(id, message, _) | Admission::Held(id, message) => with_request_id(
             error(api, StatusCode::PAYMENT_REQUIRED, "over_budget", &message),
             &id,
         ),
@@ -1616,6 +1716,7 @@ async fn serve_cached(
         served: route.into(),
         reserve: 0,
         record_shortfall: true,
+        least: None,
     };
     let (id, room) = match admit(&state.ledger, caller, claim).await {
         Ok(Admission::Accepted(grant)) => (grant.id, grant.room),
@@ -1715,7 +1816,7 @@ pub(super) async fn database<T: Send + 'static>(
 ) -> Result<T> {
     let result = tokio::task::spawn_blocking(operation).await?;
     if let Err(err) = &result {
-        eprintln!("relayorb gateway: ledger operation failed: {err:#}");
+        complain(&format!("ledger operation failed: {err:#}"));
     }
     result
 }
@@ -1736,9 +1837,9 @@ pub(super) fn unauthorized(api: Api) -> Response {
 pub(super) fn internal(api: Api) -> Response {
     error(
         api,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::SERVICE_UNAVAILABLE,
         "ledger_error",
-        "RelayOrb could not complete a local accounting operation.",
+        "RelayOrb can't reach its ledger now, so nothing can be sent. Try again soon.",
     )
 }
 

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::gateway::config::{self, is_loopback};
+use crate::gateway::config::{self, is_loopback, is_private};
 
 /// The start of the names of variables that a server from the dashboard may use.
 pub const VARIABLE_PREFIX: &str = "RELAYORB_MCP_";
@@ -415,27 +415,6 @@ impl Oauth {
             );
         }
         Ok(())
-    }
-}
-
-/// Whether plain HTTP to this address stays on this machine or a private network, such as another
-/// container.
-fn is_private(url: &reqwest::Url) -> bool {
-    if is_loopback(url) {
-        return true;
-    }
-    match url.host_str().map(|host| host.trim_matches(['[', ']'])) {
-        Some(host) => match host.parse::<std::net::IpAddr>() {
-            Ok(std::net::IpAddr::V4(address)) => address.is_private(),
-            Ok(std::net::IpAddr::V6(address)) => address.is_unique_local(),
-            Err(_) => {
-                !host.contains('.')
-                    || [".internal", ".local", ".svc", ".lan"]
-                        .iter()
-                        .any(|end| host.ends_with(end))
-            }
-        },
-        None => false,
     }
 }
 

@@ -252,6 +252,7 @@ async fn guardrails(
                     "type": guardrail.map(|it| it.kind),
                     "description": guardrail.and_then(|it| it.description.as_ref()),
                     "optional": guardrail.is_some_and(|it| it.optional),
+                    "except": guardrail.map_or(&[][..], |it| &it.except),
                     "action": guardrail.map(Guardrail::main_action),
                     "check": guardrail.map(Guardrail::places),
                     "managed": managed,

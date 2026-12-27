@@ -1242,3 +1242,57 @@ async fn a_cached_answer_is_logged_without_what_was_hidden() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
+
+#[tokio::test]
+async fn teams_can_be_left_alone_and_stopped_answers_are_found() {
+    let world = World::with(
+        json!({"names":{"type":"words","words":["project heron"],"optional":true},
+            "all":{"type":"words","words":["classified"],"check":["answers"]}}),
+        json!({}),
+        json!({}),
+    )
+    .await;
+    let chat = |text: &str| json!({"model":"gpt","messages":[{"role":"user","content":text}]});
+    let heard = world
+        .send("chat/completions", chat("say PROJECT-HERON"))
+        .await;
+    assert_eq!((heard.status, heard.text.as_str()), (200, "PROJECT-HERON"));
+    // A request can still ask for it.
+    let mut asked = chat("say PROJECT-HERON");
+    asked["guardrails"] = json!(["names"]);
+    assert_eq!(world.send("chat/completions", asked).await.status, 400);
+    let heard = world.send("chat/completions", chat("say classified")).await;
+    assert_eq!(heard.error["code"], "guardrail_blocked", "{}", heard.raw);
+    let find = |filter: Value| {
+        let filter = serde_json::from_value(filter).unwrap();
+        world
+            .gateway
+            .ledger
+            .requests(&TERMINAL, filter)
+            .unwrap()
+            .len()
+    };
+    world.rows().await;
+    assert_eq!(find(json!({"outcome":"guardrail_blocked"})), 2);
+    assert_eq!(find(json!({"guardrail":"names"})), 1);
+    assert_eq!(find(json!({"guardrail":"*"})), 2);
+    assert_eq!(find(json!({"guardrail":"name"})), 0);
+    let rail: Guardrail =
+        serde_json::from_value(json!({"type":"secrets","except":["team:legal","user:ana"]}))
+            .unwrap();
+    rail.validate("x").unwrap();
+    let who = |team: Option<&str>, user: Option<&str>| Who {
+        team: team.map(str::to_owned),
+        user: user.map(str::to_owned),
+        ..Who::default()
+    };
+    assert!(rail.is_for(&who(None, None)) && rail.is_for(&who(Some("ana"), Some("legal"))));
+    assert!(!rail.is_for(&who(Some("legal"), None)) && !rail.is_for(&who(None, Some("ana"))));
+    for wrong in [
+        json!({"type":"secrets","except":["legal"]}),
+        json!({"type":"secrets","optional":true,"except":["team:legal"]}),
+    ] {
+        let rail: Guardrail = serde_json::from_value(wrong).unwrap();
+        assert!(rail.validate("x").is_err());
+    }
+}

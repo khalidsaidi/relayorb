@@ -189,7 +189,7 @@ async fn every_kind_of_budget_holds_when_requests_come_at_once() {
             let totals = gateway.ledger.all_totals(vec![all]).unwrap()[0];
             most = most.max(totals.spent_micros + totals.held_micros);
         }
-        assert!(good > 0 && good < 60, "{scope:?}: {good}");
+        assert!(good > 0 && good <= 60, "{scope:?}: {good}");
         assert!(most <= BUDGET, "{scope:?}: {most}");
         // One request after the other uses up what is left, and not more.
         while gateway
@@ -774,6 +774,7 @@ fn claim(alias: &str, reserve: i64, retry_of: Option<String>) -> Claim {
         served: (&route).into(),
         reserve,
         record_shortfall: false,
+        least: None,
     }
 }
 

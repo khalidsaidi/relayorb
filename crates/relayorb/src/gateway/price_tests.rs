@@ -385,7 +385,7 @@ async fn a_refresh_replaces_prices_and_reveals_nothing() {
     assert_eq!(input("old"), old);
     let priced = gateway.priced();
     let left = priced.route("old").unwrap();
-    assert!(left.warning.as_ref().unwrap().contains("no longer on"));
+    assert!(left.warning.as_ref().unwrap().contains("No longer on"));
     let listing = left.listing.clone().unwrap();
     assert_eq!(listing.checked, shipped()["providers"]["openai"]["checked"]);
     assert!(!prices::due(&gateway.config(), &ledger).unwrap());
@@ -669,7 +669,8 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = Ledger::open(&test_path(dir.path())).unwrap();
     let server = ListServer::start(priced_at(500_000)).await;
-    const BUDGET: i64 = 1_000_000;
+    // More than the first round needs, and less than all three.
+    const BUDGET: i64 = 3_000_000;
     let config = config(dir.path(), &server.url, |config| {
         config["apps"]["app"]["budget_micros"] = json!(BUDGET);
         config["routes"]["luna"]["max_output_tokens"] = json!(100_000);
@@ -691,7 +692,8 @@ async fn prices_change_under_fifty_requests_without_breaking_the_budget() {
                 let response = client
                     .post(format!("{url}/v1/chat/completions"))
                     .bearer_auth("app-key")
-                    .json(&json!({"model":"luna","messages":[{"role":"user","content":"hi"}]}))
+                    .json(&json!({"model":"luna","max_completion_tokens":100_000,
+                        "messages":[{"role":"user","content":"hi"}]}))
                     .send()
                     .await
                     .unwrap();

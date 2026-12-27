@@ -337,6 +337,7 @@ impl Session {
             served: route.settings().into(),
             reserve: self.reserve,
             record_shortfall: self.first_id.is_none(),
+            least: None,
         };
         Ok(
             match admit(&self.state.ledger, &self.caller, claim).await? {
@@ -354,7 +355,9 @@ impl Session {
     async fn hold_or_end(&mut self) -> bool {
         let reason = match self.hold().await {
             Ok(None) => return true,
-            Ok(Some(Admission::OverBudget(_, message, _))) => ("over_budget", message),
+            Ok(Some(Admission::OverBudget(_, message, _) | Admission::Held(_, message))) => {
+                ("over_budget", message)
+            }
             Ok(Some(Admission::RateLimited(_, message))) => ("rate_limited", message),
             Ok(Some(_)) => ("invalid_api_key", "This key was revoked.".to_owned()),
             Err(_) => (

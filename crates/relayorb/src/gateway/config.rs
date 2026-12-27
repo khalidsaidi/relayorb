@@ -145,6 +145,10 @@ pub struct Config {
     /// Required before the gateway will listen on anything but loopback.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_remote: bool,
+    /// How long it goes on serving once a service manager stops it, while `/health/ready` already
+    /// says no. 5 seconds with PostgreSQL, where other gateways can take over, and otherwise 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain_seconds: Option<u32>,
     /// Turns on the dashboard and its API at /admin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_key_env: Option<String>,
@@ -205,6 +209,10 @@ pub struct Config {
     /// Where browsers and other machines reach this gateway, such as `https://ai.example.com`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_url: Option<String>,
+    /// Shows clients only the names in this file: answers name the model that was asked for, and
+    /// lists leave out providers' names and the routes of pools.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_model_names: bool,
     /// Paths that go to other servers as they are.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pass_through: BTreeMap<String, PassThrough>,
@@ -390,6 +398,9 @@ pub struct RouteSettings {
     /// Another server that speaks this provider's API. OpenAI-style URLs include `/v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Lets the key go to `base_url` over plain HTTP, also outside a private network.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_http: bool,
     /// The Bedrock region, or the Vertex location (`global` by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
@@ -946,13 +957,14 @@ impl RouteSettings {
                 && url.fragment().is_none(),
             "base_url must contain only a scheme, host, port and path"
         );
-        let local = is_loopback(&url);
+        let is_near = is_private(&url) || self.allow_http;
         let sends_credential = self.key_variable().is_some()
             || !self.headers.is_empty()
             || matches!(self.provider, Provider::Bedrock | Provider::Vertex);
         ensure!(
-            url.scheme() == "https" || (url.scheme() == "http" && (local || !sends_credential)),
-            "base_url must use https when it sends a key to another machine"
+            url.scheme() == "https" || (url.scheme() == "http" && (is_near || !sends_credential)),
+            "base_url must use https when it sends a key outside your own network. If you trust the \
+             way there, set allow_http on the route"
         );
         Ok(())
     }
@@ -965,6 +977,25 @@ pub fn is_loopback(url: &reqwest::Url) -> bool {
             .trim_matches(['[', ']'])
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether plain HTTP to this address stays on this machine or a private network, such as another
+/// container.
+pub fn is_private(url: &reqwest::Url) -> bool {
+    if is_loopback(url) {
+        return true;
+    }
+    let host = url.host_str().map(|host| host.trim_matches(['[', ']']));
+    host.is_some_and(|host| match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(address)) => address.is_private(),
+        Ok(std::net::IpAddr::V6(address)) => address.is_unique_local(),
+        Err(_) => {
+            !host.contains('.')
+                || [".internal", ".local", ".localhost", ".svc", ".lan"]
+                    .iter()
+                    .any(|end| host.ends_with(end))
+        }
+    })
 }
 
 /// How a request may write to the provider's prompt cache.
@@ -2305,7 +2336,8 @@ impl Config {
             .map(|(name, _)| name)
             .or(route.map(|(name, _)| name))
             .filter(|_| includes(&app.allowed_routes, name));
-        if by_alias.is_none() && route.is_some() {
+        // A provider's model with the same name isn't what was asked for.
+        if by_alias.is_none() && (route.is_some() || pool.is_some()) {
             return None;
         }
         let serves = |alias: &&String| {

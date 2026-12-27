@@ -4,7 +4,7 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::gateway::config::includes;
+use crate::gateway::config::{includes, is_private};
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -470,24 +470,10 @@ pub fn address(field: &str, text: &str) -> Result<reqwest::Url> {
         "{field} needs a host and no password"
     );
     ensure!(
-        url.scheme() == "https" || url.scheme() == "http" && is_private(host),
+        url.scheme() == "https" || url.scheme() == "http" && is_private(&url),
         "{field} must use https, except on your own network"
     );
     Ok(url)
-}
-
-/// Whether a host name or address can only be on the operator's own network.
-fn is_private(host: &str) -> bool {
-    match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private(),
-        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
-        Err(_) => {
-            !host.contains('.')
-                || [".local", ".internal", ".localhost"]
-                    .iter()
-                    .any(|end| host.ends_with(end))
-        }
-    }
 }
 
 #[cfg(test)]

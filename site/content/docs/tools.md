@@ -22,7 +22,7 @@ Open **MCP servers** in the dashboard and press **Add server**, or write it in t
 }
 ```
 
-`${NAME}` stands for a variable where the gateway runs. Programs, such as `files`, can only be in the config file. Tools get the name of their server in front, such as `github-search_issues`.
+`${NAME}` stands for a variable where the gateway runs. Programs, such as `files`, can only be in the config file. In Docker they need the image `ghcr.io/khalidsaidi/relayorb:tools`, which has Node.js, Python and `uv`. The usual image has only RelayOrb. Tools get the name of their server in front, such as `github-search_issues`.
 
 A key uses the servers in its `allowed_mcp`, which can also name single tools: `["files", "github/get_*"]`. `"everyone": true` on a server opens it to every key.
 

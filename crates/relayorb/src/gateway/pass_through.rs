@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     batches::find_caller,
-    config::{includes, is_loopback, Api},
+    config::{includes, is_private, Api},
     extras,
     http::{
         admit, check_unread, denial, error, internal, reject, with_cost, with_request_id, Gateway,
@@ -79,8 +79,8 @@ impl PassThrough {
         );
         ensure!(
             url.scheme() == "https"
-                || url.scheme() == "http" && (is_loopback(&url) || self.headers.is_empty()),
-            "url must use https when headers go to another machine"
+                || url.scheme() == "http" && (is_private(&url) || self.headers.is_empty()),
+            "url must use https when headers go outside your own network"
         );
         ensure!(
             !self.keys.is_empty(),
@@ -240,6 +240,7 @@ pub async fn send(
         },
         reserve: target.price_micros,
         record_shortfall: true,
+        least: None,
     };
     let grant = match admit(&state.ledger, &caller, claim).await {
         Ok(Admission::Accepted(grant)) => grant,

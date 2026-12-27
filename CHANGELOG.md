@@ -30,10 +30,20 @@
 - Keys from AWS Secrets Manager, HashiCorp Vault, Google Secret Manager (beta), Azure Key Vault (beta) and files, with a refresh. AWS roles work without fixed keys.
 - An API for everything in the dashboard, described at `/openapi.json` and `/admin/api-docs`.
 - A Helm chart, and a Terraform module for Cloud Run.
+- `except` on a guardrail leaves teams and users alone. `/admin/api/requests` filters by `guardrail`.
+- Usage by two things at once, such as each user by model: `--split` and `split=`.
+- Requests wait a moment for budget that others only hold. Those without an output limit get a shorter answer when the budget is short, instead of a refusal.
+- `own_model_names` shows clients only the names in the config.
+- A Docker image with Node.js, Python and `uv` for MCP servers that start as programs, with the tag `tools`.
+- With PostgreSQL, a gateway that is told to stop goes on for `drain_seconds` while `/health/ready` says no.
+- Customers and tags in every log. Certificate authorities of the machine and in `SSL_CERT_FILE` are trusted.
 - The import brings all of these along.
 
 ### Fixed
 
+- Codex works on Groq, and on routes without web search.
+- A provider's 401, 403 or 404 moves on to the fallbacks. A route's lower output limit applies, instead of refusing the request.
+- `json_object`, `reasoning_effort` and `thinking` work for Claude in chat completions.
 - `relayorb gateway diagnose` no longer says that a request exceeded the app's budget when it was the team's or another one.
 
 ## v1.0.2

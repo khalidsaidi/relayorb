@@ -23,7 +23,8 @@ These manage a gateway while it runs. They use `relayorb.json` in this folder, o
 | `relayorb gateway tag set NAME` | Limits for one [tag](/docs/budgets#tags). Also `reset`, `remove` and `list` |
 | `relayorb gateway limits` | Show or change the limits on everything together, on models, on providers and for each customer |
 | `relayorb gateway usage [--app NAME] [--json]` | Spending, what is left, and recent requests |
-| `relayorb gateway usage --by WHAT [--days 30] [--csv]` | Totals for each day by key, team, user, customer, tag, provider or model |
+| `relayorb gateway usage --by WHAT [--split WHAT] [--days 30] [--csv]` | Totals for each day by key, team, user, customer, tag, provider or model |
+| `relayorb gateway guardrail [try TEXT]` | List the [guardrails](/docs/guardrails), or see what they do to a text |
 | `relayorb gateway diagnose` | Explain the last request |
 | `relayorb gateway audit` | Who changed what |
 | `relayorb gateway prices [update [--accept]]` | What each route costs and where the price is from |

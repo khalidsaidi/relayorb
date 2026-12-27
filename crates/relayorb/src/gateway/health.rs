@@ -158,6 +158,10 @@ pub fn router() -> Router<Arc<Gateway>> {
 
 /// Whether requests can be served, which takes a ledger that answers.
 async fn ready(State(state): State<Arc<Gateway>>) -> Response {
+    if state.is_stopping.load(std::sync::atomic::Ordering::Relaxed) {
+        let body = json!({"status":"stopping"});
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
+    }
     // Anyone may ask, so many who do at once share one answer.
     let mut last = state.checks.1.lock().await;
     let works = match *last {
@@ -526,10 +530,11 @@ async fn ask(
         served: route.settings().into(),
         reserve,
         record_shortfall: false,
+        least: None,
     };
     let grant = match http::admit(&state.ledger, &caller, claim).await {
         Ok(Admission::Accepted(grant)) => grant,
-        Ok(Admission::OverBudget(..)) => {
+        Ok(Admission::OverBudget(..) | Admission::Held(..)) => {
             return Answer::skipped(
                 "The budget for checks, or that of the whole gateway, doesn't cover this one.",
             )

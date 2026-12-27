@@ -110,12 +110,14 @@ fn span(event: &Event) -> Value {
     for (name, value) in [
         ("team", &event.team),
         ("user", &event.user),
+        ("customer", &event.customer),
         ("route", &route.map(|route| route.alias.clone())),
     ] {
         if let Some(value) = value {
             tags.push(format!("{name}:{value}"));
         }
     }
+    tags.extend(event.tags.iter().map(|tag| format!("tag:{tag}")));
     let mut meta = json!({
         "kind": kind,
         "metadata": {

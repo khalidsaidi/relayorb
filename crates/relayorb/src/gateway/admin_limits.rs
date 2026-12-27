@@ -216,15 +216,20 @@ pub fn csv(rows: &[UsageRow]) -> Response {
 }
 
 pub fn table(rows: &[UsageRow]) -> String {
-    let mut text = String::from("day,name,requests,input_tokens,output_tokens,spent_usd\r\n");
+    let is_split = rows.iter().any(|row| row.split.is_some());
+    let split = if is_split { ",split" } else { "" };
+    let mut text = format!("day,name{split},requests,input_tokens,output_tokens,spent_usd\r\n");
     for row in rows {
         let day = format_utc(row.day * 86_400_000);
         // Writing to a string can't fail.
         let _ = write!(
             text,
-            "{},{},{},{},{},{}.{:06}\r\n",
+            "{},{}{},{},{},{},{}.{:06}\r\n",
             &day[..10],
             cell(&row.name),
+            row.split
+                .as_ref()
+                .map_or(String::new(), |split| format!(",{}", cell(split))),
             row.requests,
             row.input_tokens,
             row.output_tokens,
@@ -255,6 +260,8 @@ mod tests {
     #[test]
     fn a_table_is_safe_to_open_in_a_spreadsheet() {
         let row = |name: &str, spent_micros| UsageRow {
+            date: "2026-01-02".to_owned(),
+            split: None,
             day: 20_000,
             name: name.to_owned(),
             requests: 2,

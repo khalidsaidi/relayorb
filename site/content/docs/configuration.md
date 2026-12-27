@@ -29,6 +29,7 @@ A route is a model name that clients can use. It needs a `provider` and a `model
 | `provider`, `model` | See the [list of providers](/docs/providers) |
 | `key_env` | The variable with the provider's key |
 | `base_url` | Another server with the same API. For OpenAI-style servers it includes `/v1` |
+| `allow_http` | A key is only sent over HTTPS, or to this machine and private networks. `true` also allows plain HTTP to a public address |
 | `region`, `project` | For Bedrock and Vertex. Bedrock uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the role of the pod, task or instance |
 | `retries` | Extra attempts after a temporary failure. 1 by default |
 | `timeout_seconds` | How long to wait for an answer to begin |
@@ -36,7 +37,7 @@ A route is a model name that clients can use. It needs a `provider` and a `model
 | `cooldown_seconds` | How long a failing route is tried last. 30 by default |
 | `max_output_tokens` | The most output one request may ask for, and what is reserved when it doesn't say. `relayorb start` sets 32,000, or 64,000 for Claude, when the model can write more |
 | `context_tokens` | The model's context window, if the price list doesn't have it |
-| `max_web_searches` | Hosted searches in one request. 3 by default, 0 to turn them off |
+| `max_web_searches` | Hosted searches in one request. 3 by default. With 0, the search is left out of requests that also have other tools |
 | `max_file_searches`, `vector_store_gb` | [Vector stores](/docs/clients#vector-stores) |
 | `cache_prompt` | Asks Claude to cache long prompts |
 | `defaults`, `headers`, `forward_headers`, `extra_fields` | See [what a route adds](#defaults) |
@@ -216,6 +217,8 @@ Clients can reach any HTTP API through RelayOrb, with their RelayOrb key. The AP
 |---|---|
 | `listen` | Address and port. `127.0.0.1:8787` by default |
 | `allow_remote` | Must be `true` for an address that other machines can reach |
+| `own_model_names` | `true` shows clients only the names in this file, in the list of models and in answers, and not which model is behind them |
+| `drain_seconds` | How long to go on after being [told to stop](/docs/scale#updates) |
 | `admin_key_env` | The variable with the dashboard's admin key, at least 32 characters. Without it there is no dashboard |
 | `sso` | [Single sign-on](/docs/teams#sso) |
 | `jwt` | [Tokens of an identity provider as keys](/docs/teams#jwt) |

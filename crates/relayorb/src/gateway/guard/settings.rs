@@ -73,6 +73,10 @@ pub struct Guardrail {
     /// Runs only for the keys, teams, users and requests that name it. Others run for everyone.
     #[serde(default, skip_serializing_if = "is_default")]
     pub optional: bool,
+    /// Teams and users that it leaves alone, such as `team:legal` or `user:ana`. A request can
+    /// still ask for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except: Vec<String>,
     /// Others that run whenever this one does, so that one name can stand for several.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<String>,
@@ -221,6 +225,17 @@ impl Guardrail {
         ensure!(
             crate::gateway::keys::valid_name(name),
             "a name needs 1 to 64 letters, digits, dots, dashes or underscores"
+        );
+        for one in &self.except {
+            let name = one.strip_prefix("team:").or(one.strip_prefix("user:"));
+            ensure!(
+                name.is_some_and(|name| !name.is_empty()),
+                "except lists teams and users, such as team:legal or user:ana"
+            );
+        }
+        ensure!(
+            self.except.is_empty() || !self.optional,
+            "an optional guardrail runs only for those that name it, so except has no meaning"
         );
         let own: [(&str, bool, &[Kind]); 17] = [
             (
@@ -422,6 +437,17 @@ impl Guardrail {
             ensure!((0.0..=1.0).contains(score), "a score is from 0 to 1");
         }
         Ok(())
+    }
+
+    /// Whether it runs without being named.
+    pub fn is_for(&self, who: &super::Who) -> bool {
+        let is_left_out = |kind: &str, name: &Option<String>| {
+            name.as_ref().is_some_and(|name| {
+                let mut all = self.except.iter();
+                all.any(|one| one.strip_prefix(kind) == Some(name))
+            })
+        };
+        !self.optional && !is_left_out("team:", &who.team) && !is_left_out("user:", &who.user)
     }
 
     /// Whoever may add guardrails in the dashboard must not be able to read the machine's secrets.

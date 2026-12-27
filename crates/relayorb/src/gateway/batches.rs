@@ -9,7 +9,8 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use crate::gateway::guard::Stop;
+use anyhow::{bail, ensure, Context, Result};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, Query, State},
@@ -30,8 +31,8 @@ use super::{
     extras,
     files::{self, batch_api, each_line, pass_on_lines, StoredFile},
     http::{
-        admit, database, denial, error, guard_for, internal, refuse, unauthorized, unlimited,
-        with_request_id, Gateway,
+        admit, database, denial, error, guard_for, internal, refuse, refuse_noted, unauthorized,
+        unlimited, with_request_id, Gateway,
     },
     labels,
     ledger::{self, Admission, Caller, Claim, Finish, Ledger},
@@ -91,6 +92,10 @@ pub struct Checker {
     files: BTreeSet<String>,
     /// In millionths of a micro.
     reserve: i128,
+    /// What the guardrails did to its requests.
+    notes: std::sync::Mutex<Vec<Value>>,
+    /// The requests that they objected to.
+    stops: Vec<(String, Stop)>,
 }
 
 /// One request of a batch, and whom it's for.
@@ -111,7 +116,30 @@ impl Checker {
             said: Said::default(),
             files: BTreeSet::new(),
             reserve: 0,
+            notes: std::sync::Mutex::default(),
+            stops: Vec::new(),
         }
+    }
+
+    /// What the guardrails did to all requests together.
+    pub fn notes(&self) -> Option<Value> {
+        let mut all: BTreeMap<(String, String), BTreeMap<String, u64>> = BTreeMap::new();
+        let notes = self.notes.lock();
+        let notes = notes.unwrap_or_else(std::sync::PoisonError::into_inner);
+        for note in notes.iter().flat_map(|notes| notes.as_array()).flatten() {
+            let part = |name: &str| note[name].as_str().unwrap_or_default().to_owned();
+            let found = all.entry((part("guardrail"), part("action"))).or_default();
+            for (kind, times) in note["found"].as_object().into_iter().flatten() {
+                *found.entry(kind.clone()).or_default() += times.as_u64().unwrap_or(0);
+            }
+        }
+        (!all.is_empty()).then(|| {
+            all.iter()
+                .map(|((name, action), found)| {
+                    json!({"guardrail":name,"action":action,"found":found})
+                })
+                .collect()
+        })
     }
 
     /// Runs the guardrails on some requests at once, because the services they ask can be slow.
@@ -129,13 +157,78 @@ impl Checker {
         tokio::runtime::Handle::current().block_on(checks)
     }
 
+    /// Remembers what a guardrail objected to, and goes on to find the rest.
+    pub fn passed(&mut self, ask: Result<Ask>, place: impl Fn() -> String) -> Result<Option<Ask>> {
+        let err = match ask {
+            Ok(ask) => return Ok(Some(ask)),
+            Err(err) => err,
+        };
+        match err.downcast::<Stop>() {
+            Ok(stop) if stop.code == "guardrail_blocked" => {
+                self.stops.push((place(), stop));
+                Ok(None)
+            }
+            Ok(stop) => Err(stop.into()),
+            Err(err) => Err(err.context(place())),
+        }
+    }
+
+    /// Refuses the batch if a guardrail objected to any of it.
+    pub fn settle(&self) -> Result<()> {
+        match self.stops.first() {
+            None => Ok(()),
+            Some((_, stop)) => {
+                const SHOWN: usize = 50;
+                let shown = &self.stops[..self.stops.len().min(SHOWN)];
+                Err(Stop {
+                    code: stop.code,
+                    message: Self::objections(shown, self.stops.len() - shown.len()),
+                }
+                .into())
+            }
+        }
+    }
+
+    /// Answers and records a batch that isn't accepted.
+    pub fn refuse(&self, api: Api, caller: &Caller, err: anyhow::Error) -> Response {
+        let refusal = match err.downcast::<Stop>() {
+            Ok(stop) => Refusal {
+                status: stop.status(),
+                code: stop.code,
+                message: stop.message,
+            },
+            Err(err) => Refusal::invalid(format!("{err:#}")),
+        };
+        refuse_noted(&self.state, api, caller, refusal, self.notes().as_ref())
+    }
+
+    /// Tells the client everything that guardrails objected to, so that one more try is enough.
+    fn objections(stops: &[(String, Stop)], more: usize) -> String {
+        let (first, stop) = &stops[0];
+        let mut message = format!("{first}: {}", stop.message);
+        if stops.len() > 1 {
+            let others: Vec<&str> = stops[1..].iter().map(|(place, _)| place.as_str()).collect();
+            message += &format!(" Guardrails also stopped {}", others.join(", "));
+            message += &match more {
+                0 => ".".to_owned(),
+                more => format!(" and {more} more."),
+            };
+        }
+        format!("{message} Nothing was sent.")
+    }
+
     async fn guarded(&self, live: &Live, mut ask: Ask) -> Result<Ask> {
         let body = &mut ask.body;
         let model = body["model"].as_str().unwrap_or_default().to_owned();
         let guard = guard_for(&self.state, live, &self.caller, &self.headers, model, body);
-        if let Some(guard) = guard.map_err(|stop| anyhow!(stop.message))? {
+        if let Some(guard) = guard? {
             let checked = guard.request(body).await;
-            checked.map_err(|stop| anyhow!(stop.message))?;
+            if let Some(notes) = guard.notes() {
+                let all = self.notes.lock();
+                all.unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(notes);
+            }
+            checked?;
         }
         Ok(ask)
     }
@@ -241,10 +334,11 @@ impl Checker {
 
     /// The route, its settings with the prices of a batch, the most the batch can cost, and whom
     /// it's for.
-    pub fn finish(self) -> Result<(String, RouteSettings, i64, Said)> {
-        let (_, alias, route) = self.chosen.context("the batch has no requests")?;
+    pub fn finish(&mut self) -> Result<(String, RouteSettings, i64, Said)> {
+        let (_, alias, route) = self.chosen.take().context("the batch has no requests")?;
         let reserve = micros(self.reserve)?;
-        Ok((alias, batch_settings(&route), reserve, self.said))
+        let said = std::mem::take(&mut self.said);
+        Ok((alias, batch_settings(&route), reserve, said))
     }
 }
 
@@ -575,6 +669,7 @@ async fn create(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Byt
         reserve,
         input_file: Some(batch.input_file_id),
         body: request.to_string().into(),
+        notes: None,
     };
     submit(state, headers, caller, new, api).await
 }
@@ -612,9 +707,11 @@ fn check_messages(checker: &mut Checker, body: &[u8]) -> Result<Vec<u8>> {
             bodies.push(checker.asks(Api::Messages, params));
         }
         for (request, params) in some.iter().zip(checker.guard(bodies)) {
-            let params = params
-                .and_then(|params| checker.check(Api::Messages, params))
-                .with_context(|| format!("request {}", request.custom_id))?;
+            let place = || format!("request {}", request.custom_id);
+            let Some(params) = checker.passed(params, place)? else {
+                continue;
+            };
+            let params = checker.check(Api::Messages, params).with_context(place)?;
             if checked.last() != Some(&b'[') {
                 checked.push(b',');
             }
@@ -623,6 +720,7 @@ fn check_messages(checker: &mut Checker, body: &[u8]) -> Result<Vec<u8>> {
         }
     }
     checked.extend_from_slice(b"]}");
+    checker.settle()?;
     Ok(checked)
 }
 
@@ -648,12 +746,13 @@ async fn create_messages(
     };
     let mut checker = Checker::new(state.clone(), caller.clone(), headers.clone());
     let checked = tokio::task::spawn_blocking(move || {
-        let body = check_messages(&mut checker, &body)?;
-        anyhow::Ok((body, checker.finish()?))
+        let body = check_messages(&mut checker, &body);
+        let checked = body.and_then(|body| Ok((body, checker.finish()?)));
+        (checked, checker)
     });
-    let (body, (route, settings, reserve, said)) = match checked.await {
-        Ok(Ok(checked)) => checked,
-        Ok(Err(err)) => return refuse(&state, api, &caller, Refusal::invalid(format!("{err:#}"))),
+    let (body, (route, settings, reserve, said), notes) = match checked.await {
+        Ok((Ok((body, finished)), checker)) => (body, finished, checker.notes()),
+        Ok((Err(err), checker)) => return checker.refuse(api, &caller, err),
         Err(_) => return internal(api),
     };
     if let Err(response) = said.apply(&state, api, &mut caller).await {
@@ -666,6 +765,7 @@ async fn create_messages(
         reserve,
         input_file: None,
         body: body.into(),
+        notes,
     };
     submit(state, headers, caller, new, api).await
 }
@@ -678,6 +778,7 @@ struct Submission {
     reserve: i64,
     input_file: Option<String>,
     body: Bytes,
+    notes: Option<Value>,
 }
 
 async fn submit(
@@ -706,6 +807,7 @@ async fn reserve_and_send(
         served: (&new.settings).into(),
         reserve: new.reserve,
         record_shortfall: true,
+        least: None,
     };
     // If the gateway stops before the batch is recorded, this is charged in full.
     let request_id = match admit(&state.ledger, &caller, claim).await {
@@ -719,6 +821,9 @@ async fn reserve_and_send(
         }
         Err(_) => return internal(api),
     };
+    if let Some(notes) = &new.notes {
+        state.ledger.note_guardrails(&request_id, notes);
+    }
     let url = batches_url(&new.settings, &new.endpoint);
     let sent = upstream::call(
         &state,

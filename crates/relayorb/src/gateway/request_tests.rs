@@ -1118,3 +1118,55 @@ async fn a_cached_stream_is_whole_as_a_list() {
     assert_eq!(text(&all[1]), "Hello.");
     assert_eq!(all[0].len(), all[1].len());
 }
+
+#[test]
+fn hosted_search_is_left_out_where_it_is_not_allowed() {
+    let body = json!({"model":"r","input":[{"role":"user","content":"hi"},
+            {"type":"additional_tools","tools":[{"type":"web_search"},{"type":"custom","name":"b"}]}],
+        "client_metadata":{"installation":"x"},
+        "tools":[{"type":"function","name":"shell","parameters":{}},{"type":"web_search"}]});
+    let sent = |route: &Route| {
+        prepare_for(Api::Responses, body.clone(), route)
+            .unwrap()
+            .body
+    };
+    let own = route(json!({"base_url":"http://127.0.0.1:1/v1"}));
+    let there = sent(&own);
+    assert_eq!(there["tools"].as_array().unwrap().len(), 1, "{there}");
+    assert!(!there.to_string().contains("web_search"), "{there}");
+    assert!(there["client_metadata"].is_null());
+    // Who insists on it is told.
+    let mut only = body.clone();
+    only["tools"] = json!([{"type":"web_search"}]);
+    assert!(prepare_for(Api::Responses, only, &own).is_err());
+}
+
+#[test]
+fn a_default_output_limit_can_shrink_and_a_chosen_one_stays() {
+    let route = route(json!({}));
+    for (api, body, field) in [
+        (Api::Chat, chat(json!({})), "max_completion_tokens"),
+        (
+            Api::Responses,
+            json!({"model":"r","input":"hi"}),
+            "max_output_tokens",
+        ),
+    ] {
+        let request = prepare_for(api, body.clone(), &route).unwrap();
+        assert_eq!(request.body[field], 9_000);
+        let least = request.shortest().unwrap();
+        assert_eq!(least.output_tokens, 4_096);
+        let cost = |demand| route.prices.reserve(demand).unwrap();
+        let budget = cost(least) + 2_000;
+        let shorter = request.within(|demand| cost(demand) <= budget).unwrap();
+        assert_eq!(shorter.body[field], shorter.demand.output_tokens);
+        assert!(cost(shorter.demand) <= budget);
+        assert!(shorter.demand.output_tokens > 4_096 && shorter.demand.output_tokens < 9_000);
+        let mut chosen = body;
+        chosen[field] = json!(9_000);
+        assert!(prepare_for(api, chosen, &route)
+            .unwrap()
+            .shortest()
+            .is_none());
+    }
+}

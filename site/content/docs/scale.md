@@ -15,7 +15,7 @@ relayorb gateway serve --config relayorb.json --listen 0.0.0.0:8787 --allow-remo
 
 RelayOrb creates its tables. Put any load balancer in front, and use `/health/ready` to check [each gateway](#health). Redis isn't needed. Gateways can also [share a cache](/docs/cache#store).
 
-All gateways check the same budgets in one place, so together they can't exceed them. If the database can't be reached, requests are refused rather than sent without a check. A change to a key, user, team or limit works everywhere at once. A change to the configuration file needs a restart of each gateway.
+All gateways check the same budgets in one place, so together they can't exceed them. If the database can't be reached, requests are refused with status 503 rather than sent without a check, so give it a standby if you need to go on without it. Let your monitoring watch `/health/ready`, which says no as soon as the database is gone. A change to a key, user, team or limit works everywhere at once, and one to a model or MCP server from the dashboard within 2 seconds. A change to the configuration file needs a restart of each gateway.
 
 The connection is encrypted when the database offers it. Add `?sslmode=require` to the address to refuse anything else. For a certificate authority of your own, name its file in `RELAYORB_DB_CA`.
 
@@ -80,6 +80,8 @@ sqlite3 ~/.relayorb/gateway.db "VACUUM INTO 'gateway-backup.db'"
 ## Updates {#updates}
 
 Run the new version in place of the old one. Configurations and databases from v0.5 and v0.6 work without changes. When a gateway is told to stop, it finishes the requests it has first.
+
+With PostgreSQL, it also goes on taking requests for 5 seconds while `/health/ready` already answers 503, so a load balancer that checks every second or two sends nothing to a gateway that is gone. If yours checks less often, raise `drain_seconds` in the configuration, and give the container at least that much time and 20 seconds more to stop, such as `docker stop --time 40`.
 
 ## Metrics {#metrics}
 

@@ -252,13 +252,13 @@ impl Guards {
     }
 
     /// Adds those that come along with others.
-    fn with_others(&self, named: &BTreeSet<String>) -> BTreeSet<String> {
+    fn with_others(&self, named: &BTreeSet<String>, who: &Who) -> BTreeSet<String> {
         let mut all = named.clone();
         let mut left: Vec<&String> = named.iter().collect();
         left.extend(
             self.rails
                 .iter()
-                .filter(|(_, rail)| !rail.settings.optional)
+                .filter(|(_, rail)| rail.settings.is_for(who))
                 .map(|(name, _)| name),
         );
         while let Some(name) = left.pop() {
@@ -284,7 +284,7 @@ impl Guards {
         secret: [u8; 32],
         who: Who,
     ) -> Result<Option<Arc<Guard>>, Stop> {
-        let named = &self.with_others(named);
+        let named = &self.with_others(named, &who);
         if self.rails.is_empty() && self.broken.is_empty() && named.is_empty() {
             return Ok(None);
         }
@@ -300,7 +300,7 @@ impl Guards {
             }
         }
         let rails = self.rails.values();
-        let rails = rails.filter(|rail| !rail.settings.optional || named.contains(&rail.name));
+        let rails = rails.filter(|rail| rail.settings.is_for(&who) || named.contains(&rail.name));
         self.begin(rails.cloned().collect(), client, secret, who)
     }
 
@@ -391,6 +391,14 @@ pub struct Stop {
     pub message: String,
 }
 
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Stop {}
+
 impl Stop {
     fn blocked(rail: &Rail, why: &str) -> Self {
         Self {
@@ -405,6 +413,17 @@ impl Stop {
             message: format!(
                 "The guardrail {name} can't check this request now, so it was not sent. Ask \
                  whoever runs this gateway to look at it."
+            ),
+        }
+    }
+
+    fn unchecked(name: &str) -> Self {
+        Self {
+            code: "guardrail_unavailable",
+            message: format!(
+                "The guardrail {name} can't check answers now, so this one is held back. The \
+                 model did answer, so the request has its usual cost. Ask whoever runs this \
+                 gateway to look at it."
             ),
         }
     }
@@ -694,7 +713,9 @@ impl Guard {
                 .filter(|index| {
                     let spot = spots[*index];
                     rail.checks(spot.place)
-                        && !matches!(spot.by, By::Program | By::Echo)
+                        && spot.by != By::Echo
+                        // The description of a tool can have a name in it, too.
+                        && (kind == Kind::Presidio || spot.by != By::Program)
                         // The operator's own words aren't up for moderation.
                         && (kind != Kind::Moderation || spot.by != By::System)
                 })
@@ -715,7 +736,11 @@ impl Guard {
                 }
                 Verdict::Blocked(reason) if reason.is_empty() => {
                     self.note(rail, "blocked", "unavailable");
-                    return Err(Stop::unusable(&rail.name));
+                    return Err(if answer {
+                        Stop::unchecked(&rail.name)
+                    } else {
+                        Stop::unusable(&rail.name)
+                    });
                 }
                 Verdict::Blocked(reason) => {
                     let what = if kind == Kind::Moderation {

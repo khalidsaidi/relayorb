@@ -676,7 +676,7 @@ impl List {
         let gone = found.as_ref().filter(|(_, _, model)| model.retired);
         let warning = warning.or(gone.map(|(entry, list, _)| {
             format!(
-                "{entry} is no longer on the price list, so its last known price and limits stay. \
+                "{RETIRED}: {entry}. Its last known price and limits stay. \
                  Its real price may differ. Check {} and set them by hand",
                 list.source
             )
@@ -795,6 +795,8 @@ pub struct Priced {
     basis: (Option<i64>, i64),
 }
 
+const RETIRED: &str = "No longer on the price list";
+
 impl Priced {
     pub fn load(config: &Config, ledger: &Ledger) -> Result<Self> {
         let basis = (ledger.price_state()?.fetched_ms, today());
@@ -857,13 +859,24 @@ impl Priced {
             kept.adjust(config.adjustment(settings.provider));
             *route = Ok(kept);
         }
+        // One pattern can bring many of these.
+        let mut retired = Vec::new();
         for (name, route) in &new.routes {
             let warning = |route: &Result<Route, String>| route.as_ref().ok()?.warning.clone();
             if let Some(text) = warning(route) {
-                if self.routes.get(name).and_then(warning).as_ref() != Some(&text) {
+                if text.contains(RETIRED) {
+                    let is_new = self.routes.get(name).and_then(warning).as_ref() != Some(&text);
+                    retired.extend(is_new.then_some(name.as_str()));
+                } else if self.routes.get(name).and_then(warning).as_ref() != Some(&text) {
                     eprintln!("Route {name}: {text}");
                 }
             }
+        }
+        if !retired.is_empty() {
+            eprintln!(
+                "{RETIRED}, so the last known prices and limits stay: {}",
+                retired.join(", ")
+            );
         }
         Ok(new)
     }

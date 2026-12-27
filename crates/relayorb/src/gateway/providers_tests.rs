@@ -103,6 +103,10 @@ fn a_name_and_its_address_mean_the_same_route() {
             (Api::Chat, chat(json!({"stream":true,"max_tokens":9}))),
             (Api::Responses, json!({"input":"hi"})),
         ] {
+            // Its Responses API can't take what coding agents send, which only the name tells.
+            if name == "groq" && api == Api::Responses {
+                continue;
+            }
             assert_eq!(
                 by_name.endpoint(api, false),
                 by_address.endpoint(api, false)

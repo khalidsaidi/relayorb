@@ -65,11 +65,12 @@ pub async fn question(
         served: route.settings().into(),
         reserve,
         record_shortfall: false,
+        least: None,
     };
     let grant = match admit(&state.ledger, caller, claim).await {
         Ok(Admission::Accepted(grant)) => grant,
         // The request itself may still fit, or gets the answer that says why not.
-        Ok(Admission::OverBudget(..)) | Err(_) => return Question::None,
+        Ok(Admission::OverBudget(..) | Admission::Held(..)) | Err(_) => return Question::None,
         Ok(denied) => return Question::Denied(Box::new(denial(watch, api, alias, denied))),
     };
     let id = grant.id.clone();

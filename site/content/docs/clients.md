@@ -64,6 +64,7 @@ Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and C
 
 - **Claude Code's web search** needs a Claude model. Elsewhere, start it with `--disallowedTools WebSearch`.
 - **PDFs** in user messages, uploaded files, containers and hosted MCP servers of the Messages API are refused on other providers.
+- **Codex's web search** works on OpenAI. Elsewhere it's left out of the request, and everything else works.
 - **Stored conversations** of the Responses API (`previous_response_id`, `conversation`) work on OpenAI and Azure. RelayOrb can't see how long they are, so it reserves a full context window. `background` is refused.
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.

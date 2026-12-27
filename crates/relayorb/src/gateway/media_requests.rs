@@ -122,6 +122,8 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
         include_usage,
         demand,
         translation: None,
+        shown_as: None,
+        default_limit: None,
     })
 }
 

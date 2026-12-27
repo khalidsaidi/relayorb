@@ -147,7 +147,8 @@ pub static NAMED: &[Named] = &[
         title: "Groq",
         base_url: "https://api.groq.com/openai/v1",
         key: Some("GROQ_API_KEY"),
-        responses: true,
+        // It refuses the tools and fields that Codex sends, which chat completions can carry.
+        responses: false,
         embeddings: true,
         docs: "https://console.groq.com/docs/openai",
         ..HOSTED

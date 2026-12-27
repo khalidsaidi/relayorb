@@ -552,6 +552,11 @@ fn genai_attributes<'a>(event: &'a Event, all: &mut Attributes<'a>) {
     all.add("relayorb.request.id", &event.id);
     all.add("relayorb.key", &event.key);
     all.add("relayorb.team", event.team.as_ref());
+    all.add("relayorb.customer", event.customer.as_ref());
+    all.add(
+        "relayorb.tags",
+        (!event.tags.is_empty()).then(|| event.tags.join(",")),
+    );
     all.add("relayorb.route", route.map(|route| &route.alias));
     all.add("relayorb.api", event.api.name());
     all.add("relayorb.outcome", event.outcome);

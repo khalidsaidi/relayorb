@@ -1079,16 +1079,34 @@ impl Names {
         Some(grants.into_iter().collect())
     }
 
+    /// The guardrails for everyone that a team doesn't take part in. None stands for all of them.
+    pub(super) fn left_out(&self, team: &Fields) -> Option<Vec<String>> {
+        let Some(metadata) = team.get("metadata") else {
+            return Some(Vec::new());
+        };
+        if metadata["disable_global_guardrails"] == true {
+            return None;
+        }
+        let named = metadata["opted_out_global_guardrails"].as_array();
+        let named = named.into_iter().flatten().filter_map(Value::as_str);
+        Some(
+            named
+                .filter_map(|name| self.guardrails.get(name).cloned())
+                .collect(),
+        )
+    }
+
     /// The guardrails that a row's metadata names.
     pub(super) fn rails(&self, row: &Fields, place: &str, notes: &mut Notes) -> Vec<String> {
         let Some(metadata) = row.get("metadata") else {
             return Vec::new();
         };
-        if metadata["disable_global_guardrails"] == true {
+        let is_team = place.starts_with("team ");
+        if !is_team && metadata["disable_global_guardrails"] == true {
             notes.add(
                 "disable_global_guardrails",
                 place,
-                "has no equivalent here. Make a guardrail optional and name it where it should run",
+                "has no equivalent for one key or user. A guardrail can have a team in `except`",
             );
         }
         let named = metadata["guardrails"].as_array().into_iter().flatten();

@@ -207,7 +207,7 @@
   "key": "GROQ_API_KEY",
   "docs": "https://console.groq.com/docs/openai",
   "base_url": "https://api.groq.com/openai/v1",
-  "responses": true,
+  "responses": false,
   "embeddings": true,
   "local": false,
   "example": "openai/gpt-oss-120b",

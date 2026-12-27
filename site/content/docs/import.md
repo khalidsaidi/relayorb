@@ -67,6 +67,7 @@ If other machines connect, add `--listen 0.0.0.0:4000 --allow-remote`.
 | `cost_discount_config`, `cost_margin_config` | [Discounts and margins](/docs/configuration#adjust), without fixed amounts for each request |
 | `cache` in memory or Redis, also by meaning | The same, for each key. See [cache](/docs/cache) |
 | `enable_jwt_auth` | [Tokens as keys](/docs/teams#jwt), if `JWT_ISSUER` and `JWT_AUDIENCE` are set |
+| Teams with `opted_out_global_guardrails` or `disable_global_guardrails` | [`except`](/docs/guardrails#who) on those guardrails |
 | `max_budget` of the proxy | A limit on everything together |
 | Prices of your own | Prices on the route |
 | Langfuse, OpenTelemetry, Prometheus, S3, Datadog (beta), Slack (beta), a Langfuse project per team | [Logging](/docs/logging) |
@@ -78,6 +79,7 @@ If other machines connect, add `--listen 0.0.0.0:4000 --allow-remote`.
 
 ## What is different {#different}
 
+- **The admin API.** `/key/generate` is `POST /admin/api/keys`, `/team/new` is `PUT /admin/api/teams/NAME`, `/user/new` is `PUT /admin/api/users/NAME`, `/model/new` is `PUT /admin/api/routes/NAME`, and `/global/spend` is `GET /admin/api/usage`. `/openapi.json` describes [all of it](/docs/api).
 - **Budget periods.** The old periods roll from when a key was made. RelayOrb uses UTC days, weeks from Monday and calendar months. The import picks the nearest one.
 - **Unknown prices.** RelayOrb refuses a model without a known price until you set one. The import tells you which ones.
 - **Reservations.** A request that could cost more than the rest of the budget is refused, also when it would probably cost less. Set `max_tokens` to what you need. See [how budgets hold](/docs/budgets#how).

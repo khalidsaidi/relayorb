@@ -541,8 +541,10 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
         let mut alerts = Vec::new();
         if !settings.budget_percent.is_empty() {
             let spenders = std::mem::take(&mut *lock(&observer.spenders));
+            let labels = std::mem::take(&mut *lock(&observer.labels));
             if everyone || !spenders.is_empty() {
-                let scopes = touched(spenders.keys());
+                let mut scopes = touched(spenders.keys());
+                scopes.extend(labels);
                 let refused: HashSet<_> = spenders.into_values().flatten().collect();
                 let state = gateway.clone();
                 let only = (!everyone).then_some(scopes);
