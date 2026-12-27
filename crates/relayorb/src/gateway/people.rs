@@ -6,10 +6,12 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::{
-    config::{digest, App, Config, Limits},
+    config::{digest, valid_label, App, Config, Limits},
     db::{args, Db, Value},
+    hidden,
     keys::{generate, KeyRecord},
     ledger::{self, Ledger, Scope, Totals},
+    mcp,
 };
 use crate::store::now_ms;
 
@@ -69,6 +71,25 @@ pub struct Team {
     /// Routes and pools that the team's keys may use. Empty means all.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowed_routes: Vec<String>,
+    /// MCP servers and tools that its keys may use. Without a list, what each key's own says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_mcp: Option<Vec<String>>,
+    /// Guardrails that check their requests, besides those that check everyone's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guardrails: Vec<String>,
+    /// Limits on single routes, pools or model groups.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_model: BTreeMap<String, Limits>,
+    /// What each user can use of this team's money, with their keys in it.
+    #[serde(skip_serializing_if = "is_unlimited")]
+    pub per_member: Limits,
+    /// Users whose share differs from `per_member`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub members: BTreeMap<String, Limits>,
+}
+
+fn is_unlimited(limits: &Limits) -> bool {
+    !limits.any()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -79,6 +100,15 @@ pub struct User {
     /// Routes and pools that this user's keys may use. Empty means all.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowed_routes: Vec<String>,
+    /// MCP servers and tools that its keys may use. Without a list, what each key's own says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_mcp: Option<Vec<String>>,
+    /// Guardrails that check their requests, besides those that check everyone's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guardrails: Vec<String>,
+    /// Limits on single routes, pools or model groups.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_model: BTreeMap<String, Limits>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub teams: BTreeMap<String, TeamRole>,
     /// Stops the user's keys and sessions without deleting anything.
@@ -91,6 +121,36 @@ pub struct User {
 #[serde(default, deny_unknown_fields)]
 pub struct Whole {
     pub limits: Limits,
+    /// Limits on single routes, pools or model groups.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_model: BTreeMap<String, Limits>,
+    /// Limits on what goes to each provider.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_provider: BTreeMap<String, Limits>,
+    /// Limits for every customer who has none of their own.
+    #[serde(skip_serializing_if = "is_unlimited")]
+    pub per_customer: Limits,
+}
+
+/// Someone whom an app serves. The app names them in each request.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Customer {
+    /// These replace the usual limits for customers. Without any, the usual ones count.
+    pub limits: Limits,
+    /// Refuses everything that is for this customer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub blocked: bool,
+    /// For people.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// What keys and requests can be marked with.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tag {
+    pub limits: Limits,
 }
 
 /// Something with limits that keys can belong to.
@@ -101,6 +161,10 @@ pub trait Group:
     fn scope(name: &str) -> Scope;
     /// Checks a change. Routes that were there before may have left the config since.
     fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()>;
+    /// Whether it has a list of MCP servers that bounds its keys.
+    fn has_tools(&self) -> bool {
+        false
+    }
 }
 
 pub(super) fn check_routes(routes: &[String], known: &[String], config: &Config) -> Result<()> {
@@ -115,10 +179,12 @@ pub(super) fn check_routes(routes: &[String], known: &[String], config: &Config)
     }
 }
 
-fn check_limits(limits: &Limits) -> Result<()> {
+/// Checks limits that calls of tools don't count for.
+fn check_part(limits: &Limits, whose: &str) -> Result<()> {
+    limits.check(whose)?;
     ensure!(
-        limits.are_valid(),
-        "limits must be above zero; leave one out for no limit"
+        limits.tool_calls_per_minute.is_none(),
+        "{whose} limits can't be about calls of tools"
     );
     Ok(())
 }
@@ -128,14 +194,34 @@ impl Group for Team {
     fn scope(name: &str) -> Scope {
         Scope::Team(name.to_owned())
     }
+    fn has_tools(&self) -> bool {
+        self.allowed_mcp.is_some()
+    }
     fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()> {
         ensure!(
             super::keys::valid_name(name),
             "a team name needs 1 to 64 letters, digits, dots, dashes or underscores"
         );
-        check_limits(&self.limits)?;
+        self.limits.check("the team's")?;
+        self.per_member.check("each member's")?;
+        for (user, limits) in &self.members {
+            ensure!(valid_user(user), "{user} is no name of a user");
+            limits.check(&format!("{user}'s"))?;
+        }
+        config.check_per_model(
+            &self.per_model,
+            before.map_or(&BTreeMap::new(), |before| &before.per_model),
+        )?;
         let known = before.map_or(&[][..], |before| &before.allowed_routes);
-        check_routes(&self.allowed_routes, known, config)
+        check_routes(&self.allowed_routes, known, config)?;
+        config.check_tools(
+            self.allowed_mcp.as_deref(),
+            before.and_then(|before| before.allowed_mcp.as_deref()),
+        )?;
+        config.check_guardrails(
+            &self.guardrails,
+            before.map_or(&[][..], |before| &before.guardrails),
+        )
     }
 }
 
@@ -149,7 +235,11 @@ impl Group for User {
             valid_user(name),
             "a user needs an email address or a name of up to 128 letters, digits and . _ - + @"
         );
-        check_limits(&self.limits)?;
+        self.limits.check("the user's")?;
+        config.check_per_model(
+            &self.per_model,
+            before.map_or(&BTreeMap::new(), |before| &before.per_model),
+        )?;
         // The next sign-in would make them an admin again.
         let demoted = before.is_none_or(|before| before.role == Role::Admin)
             && self.role != Role::Admin
@@ -160,7 +250,15 @@ impl Group for User {
              take them out there first"
         );
         let known = before.map_or(&[][..], |before| &before.allowed_routes);
-        check_routes(&self.allowed_routes, known, config)
+        check_routes(&self.allowed_routes, known, config)?;
+        config.check_tools(
+            self.allowed_mcp.as_deref(),
+            before.and_then(|before| before.allowed_mcp.as_deref()),
+        )?;
+        config.check_guardrails(
+            &self.guardrails,
+            before.map_or(&[][..], |before| &before.guardrails),
+        )
     }
 }
 
@@ -169,8 +267,52 @@ impl Group for Whole {
     fn scope(_: &str) -> Scope {
         Scope::Everything
     }
-    fn check(&self, _: &str, _: Option<&Self>, _: &Config) -> Result<()> {
-        check_limits(&self.limits)
+    fn check(&self, _: &str, before: Option<&Self>, config: &Config) -> Result<()> {
+        self.limits.check("the gateway's")?;
+        self.per_customer.check("each customer's")?;
+        for (provider, limits) in &self.per_provider {
+            ensure!(
+                super::config::is_provider(provider),
+                "{provider} is no provider; use a name such as openai"
+            );
+            check_part(limits, &format!("{provider}'s"))?;
+        }
+        config.check_per_model(
+            &self.per_model,
+            before.map_or(&BTreeMap::new(), |before| &before.per_model),
+        )
+    }
+}
+
+impl Group for Customer {
+    const KIND: &'static str = "customer";
+    fn scope(name: &str) -> Scope {
+        Scope::Customer(name.to_owned())
+    }
+    fn check(&self, name: &str, _: Option<&Self>, _: &Config) -> Result<()> {
+        ensure!(
+            valid_label(name),
+            "a customer needs a name of up to 200 characters"
+        );
+        ensure!(
+            self.note.len() <= 2_000,
+            "the note can have at most 2000 bytes"
+        );
+        self.limits.check("the customer's")
+    }
+}
+
+impl Group for Tag {
+    const KIND: &'static str = "tag";
+    fn scope(name: &str) -> Scope {
+        Scope::Tag(name.to_owned())
+    }
+    fn check(&self, name: &str, _: Option<&Self>, _: &Config) -> Result<()> {
+        ensure!(
+            valid_label(name) && !name.contains(','),
+            "a tag needs up to 200 characters, without commas"
+        );
+        self.limits.check("the tag's")
     }
 }
 
@@ -259,6 +401,10 @@ fn revoke(db: &mut Db, matches: impl Fn(&App) -> bool) -> Result<Vec<String>> {
         "UPDATE gateway_keys SET revoked_ms=?2 WHERE name=?1",
         gone.iter().map(|name| args![name, now]).collect(),
     )?;
+    // Whoever gets the name next must not get the sign-ins with it.
+    for name in &gone {
+        mcp::oauth::forget_owner(db, &format!("key:{name}"))?;
+    }
     Ok(gone)
 }
 
@@ -304,21 +450,98 @@ pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) 
             || before.is_some_and(|before| before.user == app.user && before.team == app.team),
         "only an admin can make keys for another person; leave the user out"
     );
+    if let Some(name) = before.and_then(|before| {
+        let mut names = before.guardrails.iter();
+        names.find(|name| !app.guardrails.contains(name))
+    }) {
+        bail!("only an admin can take the guardrail {name} off this key");
+    }
+    ensure!(
+        before.is_none_or(|before| before.tags.is_empty() || before.tags == app.tags),
+        "only an admin can change the tags of this key"
+    );
+    // Someone who could take these away would have no limits.
+    let nothing = App::default();
+    let was = before.unwrap_or(&nothing);
+    ensure!(
+        app.blocked || !was.blocked,
+        "only an admin can allow this key again"
+    );
+    ensure!(
+        app.temporary_budget == was.temporary_budget,
+        "only an admin can raise a budget for a while"
+    );
+    ensure!(
+        before.is_none() || app.per_model == was.per_model,
+        "only an admin can change this key's limits on single models"
+    );
     let mut budgets = Vec::new();
+    let mut tools_bounded = false;
     if let Some(team) = &app.team {
         ensure!(actor.belongs_to(team), "you aren't a member of team {team}");
         let team: Team = group(db, team)?.unwrap_or_default();
         budgets.extend(team.limits.budgets());
+        tools_bounded |= team.allowed_mcp.is_some();
     }
     if let Some(user) = &app.user {
         let user: User = group(db, user)?.unwrap_or_default();
         budgets.extend(user.limits.budgets());
+        tools_bounded |= user.allowed_mcp.is_some();
     }
+    // Without a list of the team or the user, nothing would stop a key's own list.
+    ensure!(
+        tools_bounded
+            || app.allowed_mcp.as_ref().is_none_or(Vec::is_empty)
+            // A list that an admin gave stays, but not for a team or user that didn't bound it.
+            || before.is_some_and(|before| {
+                before.allowed_mcp == app.allowed_mcp
+                    && before.team == app.team
+                    && before.user == app.user
+            }),
+        "only an admin can give this key MCP servers, because neither its team nor its user has any"
+    );
     ensure!(
         budgets.iter().any(Option::is_some),
         "ask an admin for a budget first, or choose a team that has one"
     );
     Ok(())
+}
+
+/// Takes the lists of MCP servers off the keys of a team or user that no longer has one. Those that
+/// members made themselves relied on it. A list that the key's other owner still bounds stays,
+/// because without it the key could use more than before.
+fn unbind_tools(db: &mut Db, matches: impl Fn(&App) -> bool) -> Result<Vec<String>> {
+    let mut changed = Vec::new();
+    for key in super::keys::list(db)? {
+        let mut app = key.settings;
+        let has = app
+            .allowed_mcp
+            .as_ref()
+            .is_some_and(|list| !list.is_empty());
+        if key.revoked_ms.is_some() || !has || !matches(&app) {
+            continue;
+        }
+        let team: Option<Team> = match &app.team {
+            Some(team) => group(db, team)?,
+            None => None,
+        };
+        let user: Option<User> = match &app.user {
+            Some(user) => group(db, user)?,
+            None => None,
+        };
+        if team.is_some_and(|team| team.allowed_mcp.is_some())
+            || user.is_some_and(|user| user.allowed_mcp.is_some())
+        {
+            continue;
+        }
+        app.allowed_mcp = None;
+        db.execute(
+            "UPDATE gateway_keys SET settings=?2 WHERE name=?1",
+            args![&key.name, serde_json::to_string(&app)?],
+        )?;
+        changed.push(key.name);
+    }
+    Ok(changed)
 }
 
 /// Adds or changes a user, and stops their keys in teams that they left.
@@ -353,13 +576,32 @@ fn change_user(
     if after.disabled {
         end_sessions(db, name)?;
     }
+    let had_tools = before.as_ref().is_some_and(|it| it.allowed_mcp.is_some());
+    let unbound = match had_tools && after.allowed_mcp.is_none() {
+        true => unbind_tools(db, |app| app.user.as_deref() == Some(name))?,
+        false => Vec::new(),
+    };
     record(
         db,
         actor,
         if is_new { "user.add" } else { "user.change" },
         name,
-        &serde_json::json!({"before":before,"after":after,"revoked_keys":revoked}),
+        &serde_json::json!({"before":before,"after":after,"revoked_keys":revoked,
+            "keys_without_mcp_list":unbound}),
     )
+}
+
+/// Refuses to add someone again whom an admin removed.
+fn check_not_removed(db: &mut Db, name: &str) -> Result<()> {
+    let removed = db.query(
+        "SELECT 1 FROM gateway_groups WHERE kind=?1 AND name=?2 AND removed_ms IS NOT NULL",
+        args![User::KIND, name],
+    )?;
+    ensure!(
+        removed.is_empty(),
+        "An admin removed {name}. Ask an admin to add you again."
+    );
+    Ok(())
 }
 
 /// Starts a dashboard session for a user who may have one.
@@ -397,6 +639,10 @@ impl Ledger {
                 return Ok(());
             }
             put(db, &name, &after)?;
+            let unbound = match before.as_ref().is_some_and(G::has_tools) && !after.has_tools() {
+                true => unbind_tools(db, |app| app.team.as_ref() == Some(&name))?,
+                false => Vec::new(),
+            };
             let action = match (G::KIND, is_new) {
                 (Whole::KIND, _) => "limits.change".to_owned(),
                 (kind, true) => format!("{kind}.add"),
@@ -407,7 +653,8 @@ impl Ledger {
                 actor.name(),
                 &action,
                 &name,
-                &serde_json::json!({"before":before,"after":after}),
+                &serde_json::json!({"before":before,"after":after,
+                    "keys_without_mcp_list":unbound}),
             )
         })
     }
@@ -438,19 +685,25 @@ impl Ledger {
         let secret = generate();
         let (digest, name, config) = (digest(&secret), name.to_owned(), config.clone());
         self.write(move |db| {
-            let removed = db.query(
-                "SELECT 1 FROM gateway_groups
-                 WHERE kind=?1 AND name=?2 AND removed_ms IS NOT NULL",
-                args![User::KIND, &name],
-            )?;
-            ensure!(
-                removed.is_empty(),
-                "An admin removed {name}. Ask an admin to add you again."
-            );
+            check_not_removed(db, &name)?;
             change_user(db, HOW, &config, &name, change)?;
             start_session(db, &digest, &name, HOW)
         })?;
         Ok(secret)
+    }
+
+    /// Adds someone whom a token of the identity provider names for the first time.
+    pub fn add_from_token(&self, config: &Config, name: &str, limits: Limits) -> Result<()> {
+        let (name, config) = (name.to_owned(), config.clone());
+        self.write(move |db| {
+            check_not_removed(db, &name)?;
+            change_user(db, "identity provider", &config, &name, |user| {
+                Ok(user.unwrap_or(User {
+                    limits,
+                    ..User::default()
+                }))
+            })
+        })
     }
 
     pub fn has_group<G: Group>(&self, name: &str) -> Result<bool> {
@@ -469,9 +722,9 @@ impl Ledger {
             )?;
             ensure!(changed == 1, "no {} is named {name}", G::KIND);
             let team = G::KIND == Team::KIND;
+            let user = G::KIND == User::KIND;
             let revoked = revoke(db, |app| {
-                let owner = if team { &app.team } else { &app.user };
-                owner.as_ref() == Some(&name)
+                team && app.team.as_ref() == Some(&name) || user && app.user.as_ref() == Some(&name)
             })?;
             if team {
                 for (member, mut user, _) in groups::<User>(db)? {
@@ -479,8 +732,9 @@ impl Ledger {
                         put(db, &member, &user)?;
                     }
                 }
-            } else {
+            } else if user {
                 end_sessions(db, &name)?;
+                mcp::oauth::forget_owner(db, &format!("user:{name}"))?;
             }
             record(
                 db,
@@ -537,7 +791,8 @@ impl Ledger {
                     actor: row.get(2)?,
                     action: row.get(3)?,
                     target: row.get(4)?,
-                    detail: serde_json::from_str(&row.get::<String>(5)?)?,
+                    // Older versions kept what people typed into headers.
+                    detail: hidden::in_audit(serde_json::from_str(&row.get::<String>(5)?)?),
                 })
             })
             .collect()
@@ -645,6 +900,8 @@ pub fn groups<G: Group>(db: &mut Db) -> Result<Vec<(String, G, i64)>> {
 
 /// Who is using the dashboard or its API.
 #[derive(Clone, Debug)]
+// There is one for each request to the dashboard, so the size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Actor {
     /// Whoever holds the admin key, or runs a command. Carries the name for the record.
     Operator(&'static str),
@@ -716,6 +973,14 @@ impl Actor {
         }
     }
 
+    /// The person, unless it's whoever holds the admin key.
+    pub fn user(&self) -> Option<&str> {
+        match self {
+            Self::Operator(_) => None,
+            Self::User(name, _) => Some(name),
+        }
+    }
+
     pub fn is(&self, user: &str) -> bool {
         matches!(self, Self::User(name, _) if name == user)
     }
@@ -744,4 +1009,53 @@ pub fn visible(actor: &Actor, keys: Vec<KeyRecord>) -> Vec<KeyRecord> {
     keys.into_iter()
         .filter(|key| actor.sees_key(&key.settings))
         .collect()
+}
+
+/// Whose limits on single models name this pool or access list.
+pub fn who_limits(db: &mut Db, name: &str) -> Result<Option<String>> {
+    let keys = super::keys::list(db)?;
+    let mut keys = keys.iter().filter(|key| key.revoked_ms.is_none());
+    if let Some(key) = keys.find(|key| key.settings.per_model.contains_key(name)) {
+        return Ok(Some(format!("the key {}", key.name)));
+    }
+    for row in db.query(
+        "SELECT kind, name, settings FROM gateway_groups
+         WHERE kind IN ('team','user',?1) AND removed_ms IS NULL ORDER BY kind, name",
+        args![Whole::KIND],
+    )? {
+        let (kind, owner, settings): (String, String, String) =
+            (row.get(0)?, row.get(1)?, row.get(2)?);
+        let settings: serde_json::Value = serde_json::from_str(&settings)?;
+        if settings["per_model"].get(name).is_some() {
+            return Ok(Some(match kind == Whole::KIND {
+                true => "the whole gateway".to_owned(),
+                false => format!("the {kind} {owner}"),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// A key, team or user whose settings name this guardrail.
+pub fn who_names_guardrail(db: &mut Db, name: &str) -> Result<Option<String>> {
+    let has = |list: &[String]| list.iter().any(|other| other == name);
+    let keys = super::keys::list(db)?;
+    let mut keys = keys.iter().filter(|key| key.revoked_ms.is_none());
+    if let Some(key) = keys.find(|key| has(&key.settings.guardrails)) {
+        return Ok(Some(format!("the key {}", key.name)));
+    }
+    for row in db.query(
+        "SELECT kind, name, settings FROM gateway_groups
+         WHERE kind IN ('team','user') AND removed_ms IS NULL ORDER BY kind, name",
+        args![],
+    )? {
+        let (kind, owner, settings): (String, String, String) =
+            (row.get(0)?, row.get(1)?, row.get(2)?);
+        let settings: serde_json::Value = serde_json::from_str(&settings)?;
+        let mut named = settings["guardrails"].as_array().into_iter().flatten();
+        if named.any(|other| other == name) {
+            return Ok(Some(format!("the {kind} {owner}")));
+        }
+    }
+    Ok(None)
 }

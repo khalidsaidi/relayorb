@@ -69,6 +69,12 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Allow a connection for each test
+        run: |
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -c "ALTER SYSTEM SET max_connections = 800"
+          docker restart "${{ job.services.postgres.id }}"
+          until docker exec "${{ job.services.postgres.id }}" pg_isready -U postgres; do sleep 1; done
+
       - name: Gateway tests with the ledger in PostgreSQL
         run: "cargo test -p relayorb --bin relayorb gateway::"
         env:
@@ -97,6 +103,33 @@ jobs:
           pip install playwright==1.55.0 axe-playwright-python==0.1.10
           playwright install --with-deps chromium
           python3 tests/dashboard/test_dashboard.py
+
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check the Helm chart
+        run: |
+          chart=deploy/helm/relayorb
+          helm lint --strict "$chart"
+          helm template one "$chart" > /dev/null
+          helm template all "$chart" --set replicas=3,database.url=postgres://db,ingress.enabled=true \
+            --set ingress.host=llm.example.com,ingress.tlsSecret=tls,autoscaling.enabled=true > /dev/null
+          if helm template two "$chart" --set replicas=2 2> /dev/null; then
+            echo "Two gateways without PostgreSQL must be refused"; exit 1
+          fi
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Check the Terraform module
+        working-directory: deploy/terraform/cloud-run
+        run: |
+          terraform fmt -check
+          terraform init -backend=false -input=false
+          terraform validate
 
   docker:
     runs-on: ubuntu-latest

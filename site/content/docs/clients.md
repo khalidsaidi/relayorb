@@ -2,31 +2,46 @@
 title: Clients and APIs
 description: Which APIs RelayOrb serves, how Claude Code, Codex and the OpenAI and Anthropic SDKs use any model, and what is refused.
 ---
-RelayOrb serves the OpenAI and the Anthropic APIs on the same address. A client can use any model through the API it already speaks. RelayOrb translates when the provider speaks another one.
+RelayOrb serves the OpenAI, Anthropic and Gemini APIs on the same address. A client can use any model through the API it already speaks. RelayOrb translates when the provider speaks another one.
 
 | Endpoint | For |
 |---|---|
 | `/v1/chat/completions` | OpenAI SDKs and most tools, with every text model |
 | `/v1/responses` | Codex and OpenAI SDKs, with every text model |
 | `/v1/messages`, `/v1/messages/count_tokens` | Claude Code and Anthropic SDKs, with every text model |
+| `/v1/completions` | Older tools that send a text, with every text model |
+| `/v1beta/models/…:generateContent`, `:streamGenerateContent`, `:countTokens` | Gemini CLI and Google's SDKs, with every text model |
+| `/v1/realtime` | [Voice conversations](#realtime) over a WebSocket, with OpenAI and Azure |
 | `/v1/embeddings` | Embedding models |
+| `/v1/moderations` | OpenAI's check of a text, which is free |
+| `/v1/vector_stores` | [Vector stores](#vector-stores) for file search |
 | `/v1/images/generations`, `/v1/images/edits` | Making and changing images |
 | `/v1/audio/speech` | Text to speech |
 | `/v1/audio/transcriptions`, `/v1/audio/translations` | Speech to text |
 | `/v1/rerank`, `/v2/rerank` | Cohere's reranking API |
 | `/v1/files`, `/v1/batches` | OpenAI's batch API |
 | `/v1/messages/batches` | Anthropic's batch API |
-| `/v1/models` | The models the key may use |
+| `/v1/models` | The models the key may use, with their limits and prices. `/v1/model/info` has the same in dollars per token |
 
-Send the key as `Authorization: Bearer` or `x-api-key`. Base URLs are `http://127.0.0.1:8787/v1` for OpenAI SDKs and `http://127.0.0.1:8787` for Anthropic SDKs.
+Send the key as `Authorization: Bearer`, `x-api-key`, `api-key` or `x-goog-api-key`. Base URLs are `http://127.0.0.1:8787/v1` for OpenAI SDKs and `http://127.0.0.1:8787` for Anthropic SDKs.
 
 ## Model names {#models}
 
 After `relayorb start`, OpenAI and Anthropic models have their usual names, such as `gpt-6-luna` and `claude-haiku-5-5`. Models from other providers have the provider in front, such as `groq/openai/gpt-oss-120b`. You can add [names of your own](/docs/configuration).
 
+## Claude Code and Codex with a gateway elsewhere {#elsewhere}
+
+```sh
+export RELAYORB_KEY=YOUR_RELAYORB_KEY
+relayorb claude --gateway https://ai.example.com
+relayorb codex --gateway https://ai.example.com
+```
+
+If the gateway has no Claude or OpenAI models, they use the most capable one that your key allows. `--model NAME` chooses another.
+
 ## Claude Code by hand {#claude-code}
 
-`relayorb claude` does this for you. To set it up yourself, for example on another machine:
+`relayorb claude` does this for you. To set it up yourself:
 
 ```sh
 ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=YOUR_RELAYORB_KEY claude
@@ -34,19 +49,56 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=YOUR_RELAYORB_KEY 
 
 If your Claude Code settings file sets another address or key, that one wins. `relayorb claude` handles this without changing the file.
 
+## Gemini CLI and Google's SDKs {#gemini}
+
+Gemini CLI asks for Google's own sign-in until its `~/.gemini/settings.json` says otherwise:
+
+```json
+{ "security": { "auth": { "selectedType": "gemini-api-key" } } }
+```
+
+```sh
+GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8787 GEMINI_API_KEY=YOUR_RELAYORB_KEY gemini -m claude-haiku-5-5
+```
+
+```python
+client = genai.Client(api_key="YOUR_RELAYORB_KEY",
+                      http_options={"base_url": "http://127.0.0.1:8787"})
+```
+
+Any text model works, with tools, images and streaming. Google Search, code execution and cached contents of the Gemini API are refused.
+
 ## Claude Code and Codex on other models {#any-model}
 
 Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and Codex works on Claude and others. Some things only exist at the original provider:
 
 - **Claude Code's web search** needs a Claude model. Elsewhere, start it with `--disallowedTools WebSearch`.
 - **PDFs** in user messages, uploaded files, containers and hosted MCP servers of the Messages API are refused on other providers.
-- **Stored conversations** of the Responses API (`previous_response_id`, `conversation`, `background`) are refused everywhere, because their cost can't be known.
+- **Codex's web search** works on OpenAI. A search can read a lot, so RelayOrb reserves a full context window for it. When the budget is too short for that, and elsewhere, it's left out of the request, and everything else works.
+- **Stored conversations** of the Responses API (`previous_response_id`, `conversation`) work on OpenAI and Azure. RelayOrb can't see how long they are, so it reserves a full context window. `background` is refused.
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.
 
 ## Settings that a model doesn't take {#left-out}
 
 A field that a provider doesn't have is left out when that is harmless, such as `top_k`, `cache_control`, `seed`, `logit_bias` and the penalties on Claude, or `temperature` and `top_p` on the models that refuse them: Claude 4.7 and later, and OpenAI's reasoning models at some efforts. The answer's `x-relayorb-left-out` header names `temperature` and other settings that were left out. When a model turns out to refuse one, the usage list has two requests: `setting_refused`, which cost nothing, and the one that was answered. Anything that would change the answer or its price is refused with a message that says what to change.
+
+## Settings that change the cost {#cost-settings}
+
+- **`n`** reserves that many answers. Claude makes only one.
+- **`service_tier`** can be `flex` or `priority` where the price is known. Elsewhere OpenAI is asked for its default tier. If OpenAI answers in another tier, that one's price counts.
+- **`prediction`** reserves the model's whole output, because rejected predictions cost as much as answers.
+- **`fallbacks`** in a request, a list of models, replaces those of the route. The key must be allowed to use them.
+
+## What an answer cost {#cost}
+
+The header `x-relayorb-cost-micros` has the cost in millionths of a dollar, over all attempts. A stream can't have it in its headers, so a comment comes before the last event:
+
+```txt
+: x-relayorb-cost-micros: 1520
+```
+
+Google's SDKs can't read comments, so streams of the Gemini API have none. With `stream_options: {"include_usage": true}`, chat streams also have `usage.cost` in dollars. Copies for a [mirror](/docs/configuration#routing) have a row of their own in the usage list.
 
 ## Images, speech and other media {#media}
 
@@ -60,16 +112,34 @@ text = client.audio.transcriptions.create(model="gpt-4o-transcribe", file=open("
 
 Limits: 25 MB of audio, 50 MB of images. A streamed image request makes one image. Links to audio files are refused, because their length can't be known in advance.
 
+## Voice conversations {#realtime}
+
+`/v1/realtime?model=gpt-realtime-2.1` works like OpenAI's own, also from browsers with the `openai-insecure-api-key.` protocol. This part is beta: it is tested against a stand-in for OpenAI, not with a paid account.
+
+RelayOrb always holds the most that the next answer can cost, a full context and a full answer, because the model may speak at any moment. For `gpt-realtime-2.1` that is over $6, so set `context_tokens` and `max_output_tokens` on the route to hold less. Each answer is settled when it ends. When the budget can't cover another, the last one finishes, the client gets an error with the code `over_budget`, and the connection closes.
+
+With `context_tokens` on the route, OpenAI drops the oldest messages beyond three quarters of it. The rest is for instructions and tools. Transcripts of what the user says are refused, because they run another model. Calls over WebRTC and SIP don't go through RelayOrb.
+
+## Vector stores and file search {#vector-stores}
+
+Set `max_file_searches` on an OpenAI or Azure route to turn them on. Then upload files with purpose `assistants`, put them in a store, and give models the `file_search` tool, as with OpenAI. A key sees only its own files and stores.
+
+Each search by a model costs $0.0025 and counts toward the budget. OpenAI also charges $0.10 a day for each GB stored after the first. Budgets don't include that. Instead, all stores of the account that were made through RelayOrb stay within 1 GB, which is free if nothing else is stored there. `vector_store_gb` raises it. A new file counts as eight times its size until its store was read after processing.
+
+This part is beta: it is tested against a stand-in for OpenAI.
+
 ## Batches {#batches}
 
 Upload a file with purpose `batch`, then create the batch, as with OpenAI. RelayOrb reads the file, reserves the most the whole batch could cost, and settles when it is done. Batch prices apply when the provider has them.
+
+A batch counts for the [customer](/docs/budgets#customers) and all the [tags](/docs/budgets#tags) that its requests name, up to 20 tags. Once customers have limits, send a batch for each customer: one for several is refused. Tags [choose the route](/docs/configuration#tags) as for other requests, and all requests of a batch must suit the same one.
 
 A file may have 50,000 lines and 200 MB, all for one model and one endpoint. Anthropic batches may have 100,000 requests and 128 MB. OpenAI, Groq and Anthropic batches are tested live. Azure batches are not.
 
 ## What is refused {#refused}
 
-RelayOrb refuses what it can't price, so nothing runs outside a budget: models without a known price, hosted tools other than web search, stored prompts, fast mode, and server-side compaction. Web search is limited to 3 searches a request, which `max_web_searches` on a route changes.
+RelayOrb refuses what it can't price, so nothing runs outside a budget: models without a known price, hosted tools other than web search and file search, stored prompts, fast mode, and server-side compaction. Web search is limited to 3 searches a request, which `max_web_searches` on a route changes.
 
 ## Cache {#cache}
 
-`relayorb gateway key create reports --cache-ttl 600` answers a repeated identical request from memory for 10 minutes, at no cost. It is off by default, separate for each key, and never written to disk. Such answers carry the header `x-relayorb-cache: hit`.
+RelayOrb can answer a repeated request without calling the model again. See [cache](/docs/cache).

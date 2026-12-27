@@ -20,10 +20,12 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    config::{common, App, Limits, RouteSettings, Usage},
+    config::{common, App, Limits, Names, RouteSettings, Usage, MOST_TAGS},
     db::{args, postgres_url, refuses_the_data, Args, Db, Row},
-    keys,
+    keys, mcp,
+    mcp::settings::Access,
     media::MediaUnits,
+    observe::kept,
     people::{self, Actor, Team, User},
     prices::PriceState,
     short_usd,
@@ -59,6 +61,8 @@ enum Job {
     Admit(Box<Ask>, oneshot::Sender<Result<Admission>>),
     Finish(Box<Finish>),
     Provider(ProviderNote),
+    /// What guardrails did to the request with this ID.
+    Guarded(String, String),
     Reject(Box<Rejection>),
     /// A reservation whose commit was lost. Nobody was told about it, so nothing was sent.
     Forget(String),
@@ -72,19 +76,35 @@ enum Job {
 impl Job {
     fn has_someone_waiting(&self) -> bool {
         match self {
-            Self::Finish(_) | Self::Provider(_) | Self::Reject(_) | Self::Forget(_) => false,
+            Self::Finish(_)
+            | Self::Provider(_)
+            | Self::Guarded(..)
+            | Self::Reject(_)
+            | Self::Forget(_) => false,
             Self::Admit(..) | Self::Alone(_) | Self::Flush(_) | Self::Serve(_) => true,
         }
     }
 }
 
 /// The key that sent a request, with its settings.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Caller {
     pub name: String,
     pub app: App,
     /// Whether the ledger holds the key's settings. Otherwise the config file does.
     pub stored: bool,
+    /// The MCP tools that the key, its team and its user may use.
+    pub tools: Access,
+    /// The guardrails that the key, its team and its user name.
+    pub guardrails: BTreeSet<String>,
+    /// The lists of routes that its team and its user may use, next to its own.
+    pub bounds: Vec<Vec<String>>,
+    /// The customer of the app that this request is for.
+    pub customer: Option<String>,
+    /// The tags of the request itself, next to those of the key.
+    pub tags: Vec<String>,
+    /// What is in the pools and model groups that limits can name.
+    pub names: Arc<Names>,
 }
 
 /// Gives a reservation back when whoever asked for it is gone before the answer, such as a client
@@ -128,7 +148,7 @@ struct Rejection {
     caller: Caller,
     outcome: &'static str,
     /// The route, or just the name that was asked for.
-    selection: Option<(String, Option<RouteSettings>)>,
+    selection: Option<(String, Option<Served>)>,
 }
 
 pub enum Admission {
@@ -137,14 +157,29 @@ pub enum Admission {
     RateLimited(String, String),
     /// Says whose budget ran out, and by how much. Then the budget itself, unless there is none.
     OverBudget(String, String, Option<(Scope, &'static str)>),
+    /// There is enough budget, but other requests hold it now. Only for claims that don't record
+    /// a shortfall.
+    Held(String, String),
     /// The key stopped working after the request arrived.
     Revoked,
+    /// An admin blocked the customer that the request is for.
+    Blocked(String, String),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Grant {
     pub id: String,
+    /// What the request may cost.
+    pub reserve: i64,
     pub counts_for: Vec<Scope>,
+    pub room: Headroom,
+}
+
+/// What the tightest limits per minute are, and what they leave after this request.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Headroom {
+    pub requests: Option<(u64, u64)>,
+    pub tokens: Option<(u64, u64)>,
 }
 
 /// Something with limits of its own. A request must fit all of its scopes.
@@ -154,6 +189,14 @@ pub enum Scope {
     User(String),
     Team(String),
     Everything,
+    /// A user's share of what a team may use: the team, then the user.
+    Member(String, String),
+    /// What someone does with a route, a pool or a model group.
+    Model(Box<Scope>, String),
+    Provider(String),
+    /// A customer of the apps, whichever key asks for them.
+    Customer(String),
+    Tag(String),
 }
 
 impl Scope {
@@ -163,6 +206,78 @@ impl Scope {
             Self::User(name) => format!("user:{name}"),
             Self::Team(name) => format!("team:{name}"),
             Self::Everything => "all".to_owned(),
+            Self::Member(team, user) => format!("member:{team}/{user}"),
+            Self::Model(of, name) => format!("{} model {name}", of.code()),
+            Self::Provider(name) => format!("provider:{name}"),
+            Self::Customer(name) => format!("customer:{name}"),
+            Self::Tag(name) => format!("tag:{name}"),
+        }
+    }
+
+    /// What kind of scope this is, and its name, for people and for other programs.
+    pub fn kind_and_name(&self) -> (&'static str, String) {
+        match self {
+            Self::Key(name) => ("key", name.clone()),
+            Self::User(name) => ("user", name.clone()),
+            Self::Team(name) => ("team", name.clone()),
+            Self::Everything => ("gateway", String::new()),
+            Self::Member(team, user) => ("team_member", format!("{team}/{user}")),
+            Self::Model(of, name) => {
+                let (kind, whose) = match of.kind_and_name() {
+                    ("key", whose) => ("key_model", whose),
+                    ("user", whose) => ("user_model", whose),
+                    ("team", whose) => ("team_model", whose),
+                    (_, _) => return ("gateway_model", name.clone()),
+                };
+                (kind, format!("{whose}/{name}"))
+            }
+            Self::Provider(name) => ("provider", name.clone()),
+            Self::Customer(name) => ("customer", name.clone()),
+            Self::Tag(name) => ("tag", name.clone()),
+        }
+    }
+
+    /// The scope as the subject of a sentence for an admin.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Key(name) => format!("Key {name}"),
+            Self::Everything => "The whole gateway".to_owned(),
+            Self::Model(of, name) => format!("{}, with {name},", of.describe()),
+            Self::Provider(name) => format!("Everything sent to {name}"),
+            other => other.owner(),
+        }
+    }
+
+    /// The scope whose requests can use up this one's budget.
+    pub fn owner_of_limits(&self) -> &Self {
+        match self {
+            Self::Model(of, _) => of,
+            Self::Provider(_) | Self::Customer(_) | Self::Tag(_) | Self::Member(..) => {
+                &Self::Everything
+            }
+            own => own,
+        }
+    }
+
+    /// Who has the limit, which can be on single models.
+    pub fn whose(&self) -> &Self {
+        match self {
+            Self::Model(of, _) => of,
+            own => own,
+        }
+    }
+
+    /// Whether this limits only some models, so that a request can still fit another.
+    fn is_about_models(&self) -> bool {
+        matches!(self, Self::Model(..) | Self::Provider(_))
+    }
+
+    /// Whether what it spent is nobody's business but the admins'.
+    fn is_shared(&self) -> bool {
+        match self {
+            Self::Everything | Self::Provider(_) | Self::Tag(_) => true,
+            Self::Model(of, _) => of.is_shared(),
+            _ => false,
         }
     }
 
@@ -173,6 +288,10 @@ impl Scope {
             Self::User(name) => Some(("user", name)),
             Self::Team(name) => Some(("team", name)),
             Self::Everything => Some(("all", "")),
+            Self::Customer(name) => Some(("customer", name)),
+            Self::Tag(name) => Some(("tag", name)),
+            // Another scope has their limits.
+            Self::Member(..) | Self::Model(..) | Self::Provider(_) => None,
         }
     }
 
@@ -182,6 +301,27 @@ impl Scope {
             Self::User(name) => format!("User {name}"),
             Self::Team(name) => format!("Team {name}"),
             Self::Everything => "This gateway".to_owned(),
+            Self::Member(team, user) => format!("User {user} in team {team}"),
+            Self::Model(of, name) => format!("{}'s use of {name}", of.owner()),
+            Self::Provider(name) => format!("This gateway's use of {name}"),
+            Self::Customer(name) => format!("Customer {name}"),
+            Self::Tag(name) => format!("Tag {name}"),
+        }
+    }
+
+    /// Whose budget it is, in words.
+    fn budget(&self, period: &str) -> String {
+        match self {
+            Self::Model(of, name) => {
+                format!("{}'s remaining {period} budget for {name}", of.owner())
+            }
+            Self::Provider(name) => {
+                format!("This gateway's remaining {period} budget for {name}")
+            }
+            Self::Member(team, user) => {
+                format!("User {user}'s remaining {period} budget in team {team}")
+            }
+            other => format!("{}'s remaining {period} budget", other.owner()),
         }
     }
 }
@@ -237,17 +377,53 @@ pub struct Totals {
     pub open_requests: u32,
 }
 
+/// The name under which the ledger keeps calls of MCP tools, where models have their provider.
+pub const TOOLS: &str = "mcp";
+/// What the ledger calls the provider behind a path that is passed on as it is.
+pub const PASS_THROUGH: &str = "pass_through";
+
+/// Who does the work, as the ledger names them.
+#[derive(Clone)]
+pub struct Served {
+    pub provider: &'static str,
+    pub model: String,
+}
+
+impl Served {
+    fn is_tool(&self) -> bool {
+        self.provider == TOOLS
+    }
+}
+
+impl From<&RouteSettings> for Served {
+    fn from(route: &RouteSettings) -> Self {
+        Self {
+            provider: route.provider.name(),
+            model: route.model.clone(),
+        }
+    }
+}
+
 /// What one provider attempt asks of a budget.
 pub struct Claim {
     pub retry_of: Option<String>,
     pub alias: String,
-    pub route: RouteSettings,
+    pub served: Served,
     pub reserve: i64,
     /// Whether to keep a denial for lack of budget. Another route may still fit the request.
     pub record_shortfall: bool,
+    /// Less than `reserve`, if the request can also do with that much. It then holds what is left.
+    pub least: Option<i64>,
 }
 
 impl Totals {
+    fn set_spent(&mut self, [spent, today, week, month]: [i64; 4]) {
+        self.spent_micros = spent;
+        self.spent_today_micros = today;
+        self.spent_this_week_micros = week;
+        self.spent_this_month_micros = month;
+    }
+
     fn remaining(&self, budget: i64, spent: i64) -> i128 {
         i128::from(budget) - i128::from(spent) - i128::from(self.held_micros)
     }
@@ -259,6 +435,7 @@ impl Totals {
 
     /// Each budget these limits set, with what was spent in its period.
     pub fn budgets(&self, limits: &Limits) -> impl Iterator<Item = (&'static str, i64, i64)> {
+        let raise = limits.raised_by(now_ms());
         [
             ("lifetime", limits.budget_micros, self.spent_micros),
             ("daily", limits.daily_budget_micros, self.spent_today_micros),
@@ -274,7 +451,9 @@ impl Totals {
             ),
         ]
         .into_iter()
-        .filter_map(|(period, budget, spent)| Some((period, budget?, spent)))
+        .filter_map(move |(period, budget, spent)| {
+            Some((period, budget?.saturating_add(raise), spent))
+        })
     }
 }
 
@@ -301,6 +480,13 @@ pub struct RequestRow {
     /// The provider's ID of the batch that this row pays for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
+    /// What guardrails found and did, without the text itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub customer: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -312,9 +498,24 @@ pub struct RequestFilter {
     pub model: Option<String>,
     pub provider: Option<String>,
     pub outcome: Option<String>,
+    /// Requests in which this guardrail found something. `*` stands for any.
+    pub guardrail: Option<String>,
+    pub customer: Option<String>,
+    pub tag: Option<String>,
     pub id: Option<String>,
+    /// Only calls of tools, or only what isn't one.
+    pub kind: Option<Sort>,
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
     pub offset: Option<u32>,
     pub limit: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    Tools,
+    Models,
 }
 
 #[derive(Default, Deserialize)]
@@ -322,14 +523,28 @@ pub struct RequestFilter {
 pub struct UsageFilter {
     pub days: Option<u32>,
     pub by: Option<By>,
+    /// Splits each of these further, such as each user by model. Not for customers and tags.
+    pub split: Option<By>,
+    /// Only the key, team, tag or whatever `by` says that has this name.
+    pub name: Option<String>,
+    pub format: Option<Format>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    Json,
+    Csv,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum By {
     Key,
     Team,
     User,
+    Customer,
+    Tag,
     Provider,
     #[default]
     Model,
@@ -338,7 +553,11 @@ pub enum By {
 #[derive(Serialize)]
 pub struct UsageRow {
     pub day: i64,
+    pub date: String,
     pub name: String,
+    /// What `split` asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
     pub requests: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -395,7 +614,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
     );";
 
 /// Columns introduced after v0.4.0. Existing ledgers gain them on open.
-const ADDED_COLUMNS: [(&str, &str); 15] = [
+const ADDED_COLUMNS: [(&str, &str); 18] = [
     ("cache_write_1h_tokens", "INTEGER"),
     ("web_searches", "INTEGER"),
     ("retry_of", "TEXT"),
@@ -411,6 +630,10 @@ const ADDED_COLUMNS: [(&str, &str); 15] = [
     ("audio_seconds", "INTEGER"),
     ("reranks", "INTEGER"),
     ("batch", "TEXT"),
+    ("guardrails", "TEXT"),
+    ("customer", "TEXT"),
+    // A JSON list.
+    ("tags", "TEXT"),
 ];
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
@@ -466,6 +689,16 @@ const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
         object TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS gateway_files_app ON gateway_files(app, created_ms DESC);
+    CREATE TABLE IF NOT EXISTS gateway_vector_stores (
+        id TEXT PRIMARY KEY,
+        app TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        route TEXT NOT NULL,
+        settings TEXT NOT NULL,
+        account TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        object TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS gateway_batches (
         id TEXT PRIMARY KEY,
         app TEXT NOT NULL,
@@ -483,6 +716,165 @@ const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
     CREATE INDEX IF NOT EXISTS gateway_batches_app ON gateway_batches(app, created_ms DESC);
     CREATE INDEX IF NOT EXISTS gateway_batches_open ON gateway_batches(checked_ms)
         WHERE settled_ms IS NULL;";
+
+/// Spending by route, member, provider, customer and tag, for limits on each of them.
+const SCHEMA_V2: &str = "CREATE TABLE IF NOT EXISTS gateway_scope_spend (
+        scope TEXT NOT NULL,
+        route TEXT NOT NULL,
+        day INTEGER NOT NULL,
+        spent_micros INTEGER NOT NULL,
+        PRIMARY KEY (scope, route, day)
+    );
+    CREATE TABLE IF NOT EXISTS gateway_label_usage (
+        label TEXT NOT NULL,
+        day INTEGER NOT NULL,
+        app TEXT NOT NULL,
+        team TEXT NOT NULL,
+        member TEXT NOT NULL,
+        requests INTEGER NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        spent_micros INTEGER NOT NULL,
+        PRIMARY KEY (label, day, app, team, member)
+    );
+    CREATE INDEX IF NOT EXISTS gateway_label_usage_day ON gateway_label_usage(day);
+    CREATE INDEX IF NOT EXISTS gateway_requests_retries ON gateway_requests(retry_of)
+        WHERE retry_of IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS gateway_file_labels (
+        id TEXT PRIMARY KEY,
+        said TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS gateway_resets (
+        scope TEXT NOT NULL,
+        route TEXT NOT NULL,
+        sums TEXT NOT NULL,
+        PRIMARY KEY (scope, route)
+    );";
+
+/// The scopes in `gateway_scope_spend` that a row counts for. A key's or a team's spending is kept
+/// for each route.
+macro_rules! scope_rows {
+    ($row:literal) => {
+        concat!(
+            "SELECT 'key:' || ",
+            $row,
+            "app AS scope, COALESCE(",
+            $row,
+            "route,'') AS route
+             UNION ALL SELECT 'all', COALESCE(",
+            $row,
+            "route,'')
+             UNION ALL SELECT 'team:' || ",
+            $row,
+            "team, COALESCE(",
+            $row,
+            "route,'')
+             UNION ALL SELECT 'user:' || ",
+            $row,
+            "member, COALESCE(",
+            $row,
+            "route,'')
+             UNION ALL SELECT 'member:' || ",
+            $row,
+            "team || '/' || ",
+            $row,
+            "member, ''
+             UNION ALL SELECT 'provider:' || ",
+            $row,
+            "provider, ''"
+        )
+    };
+}
+
+/// Fills the new sums from the rows that are there when they're first added.
+fn fill_scope_spend(db: &mut Db) -> Result<()> {
+    let sums = [
+        ("'key:' || app", "COALESCE(route,'')"),
+        ("'all'", "COALESCE(route,'')"),
+        ("'team:' || team", "COALESCE(route,'')"),
+        ("'user:' || member", "COALESCE(route,'')"),
+        ("'member:' || team || '/' || member", "''"),
+        ("'provider:' || provider", "''"),
+    ];
+    for (scope, route) in sums {
+        db.batch(&format!(
+            "INSERT INTO gateway_scope_spend
+             SELECT {scope}, {route}, started_ms/86400000, SUM(cost_micros) FROM gateway_requests
+             WHERE cost_micros <> 0 AND {scope} IS NOT NULL GROUP BY 1, 2, 3"
+        ))?;
+    }
+    Ok(())
+}
+
+const SQLITE_SCOPE_TRIGGER: &str = concat!(
+    "CREATE TRIGGER IF NOT EXISTS gateway_scope_spend_update
+        AFTER UPDATE OF cost_micros ON gateway_requests BEGIN
+        INSERT INTO gateway_scope_spend
+            SELECT scope, route, new.started_ms/86400000,
+                COALESCE(new.cost_micros,0) - COALESCE(old.cost_micros,0)
+            FROM (",
+    scope_rows!("new."),
+    ")
+            WHERE scope IS NOT NULL
+                AND COALESCE(new.cost_micros,0) <> COALESCE(old.cost_micros,0)
+        ON CONFLICT (scope, route, day) DO UPDATE
+            SET spent_micros = spent_micros + excluded.spent_micros;
+        INSERT INTO gateway_label_usage
+            SELECT label, new.started_ms/86400000, new.app, COALESCE(new.team,''),
+                COALESCE(new.member,''), old.cost_micros IS NULL,
+                COALESCE(new.input_tokens+new.cache_read_tokens+new.cache_write_tokens
+                    +COALESCE(new.cache_write_1h_tokens,0),0)
+                - COALESCE(old.input_tokens+old.cache_read_tokens+old.cache_write_tokens
+                    +COALESCE(old.cache_write_1h_tokens,0),0),
+                COALESCE(new.output_tokens,0) - COALESCE(old.output_tokens,0),
+                COALESCE(new.cost_micros,0) - COALESCE(old.cost_micros,0)
+            FROM (SELECT 'customer:' || new.customer AS label
+                  UNION SELECT 'tag:' || value FROM json_each(new.tags))
+            WHERE label IS NOT NULL
+        ON CONFLICT (label, day, app, team, member) DO UPDATE SET
+            requests = requests + excluded.requests,
+            input_tokens = input_tokens + excluded.input_tokens,
+            output_tokens = output_tokens + excluded.output_tokens,
+            spent_micros = spent_micros + excluded.spent_micros;
+    END;"
+);
+
+/// Apart from the older trigger, which an older gateway on the same ledger would put back.
+const POSTGRES_SCOPE_TRIGGER: &str = concat!(
+    "CREATE OR REPLACE FUNCTION gateway_scope_spend_update() RETURNS trigger AS $$
+    DECLARE change BIGINT := COALESCE(new.cost_micros,0) - COALESCE(old.cost_micros,0);
+    BEGIN
+        INSERT INTO gateway_scope_spend AS sums
+            SELECT scope, route, new.started_ms/86400000, change
+            FROM (",
+    scope_rows!("new."),
+    ") AS scopes
+            WHERE scope IS NOT NULL AND change <> 0
+        ON CONFLICT (scope, route, day) DO UPDATE
+            SET spent_micros = sums.spent_micros + excluded.spent_micros;
+        INSERT INTO gateway_label_usage AS usage
+            SELECT label, new.started_ms/86400000, new.app, COALESCE(new.team,''),
+                COALESCE(new.member,''), CASE WHEN old.cost_micros IS NULL THEN 1 ELSE 0 END,
+                COALESCE(new.input_tokens+new.cache_read_tokens+new.cache_write_tokens
+                    +COALESCE(new.cache_write_1h_tokens,0),0)
+                - COALESCE(old.input_tokens+old.cache_read_tokens+old.cache_write_tokens
+                    +COALESCE(old.cache_write_1h_tokens,0),0),
+                COALESCE(new.output_tokens,0) - COALESCE(old.output_tokens,0), change
+            FROM (SELECT 'customer:' || new.customer AS label
+                  UNION SELECT 'tag:' || tag
+                    FROM json_array_elements_text(COALESCE(new.tags,'[]')::json) AS tags(tag)
+                 ) AS labels
+            WHERE label IS NOT NULL
+        ON CONFLICT (label, day, app, team, member) DO UPDATE SET
+            requests = usage.requests + excluded.requests,
+            input_tokens = usage.input_tokens + excluded.input_tokens,
+            output_tokens = usage.output_tokens + excluded.output_tokens,
+            spent_micros = usage.spent_micros + excluded.spent_micros;
+        RETURN NULL;
+    END $$ LANGUAGE plpgsql;
+    CREATE OR REPLACE TRIGGER gateway_scope_spend_update AFTER UPDATE OF cost_micros
+        ON gateway_requests FOR EACH ROW EXECUTE FUNCTION gateway_scope_spend_update();"
+);
 
 /// Triggers keep daily sums, so they can't drift from the rows, whatever writes to the ledger.
 const SQLITE_TRIGGERS: &str = "CREATE TRIGGER IF NOT EXISTS gateway_spend_update
@@ -571,7 +963,12 @@ fn schema_mark() -> String {
         SCHEMA,
         SCHEMA_V1,
         people::SCHEMA,
+        mcp::oauth::SCHEMA,
         POSTGRES_TRIGGERS,
+        SCHEMA_V2,
+        kept::SCHEMA,
+        POSTGRES_SCOPE_TRIGGER,
+        super::cache::SCHEMA,
         "granted",
     ];
     let columns = ADDED_COLUMNS.map(|(column, kind)| format!("{column} {kind}"));
@@ -617,11 +1014,23 @@ fn upgrade(db: &mut Db) -> Result<()> {
             }
             db.batch(&postgres(SCHEMA_V1))?;
             db.batch(&postgres(people::SCHEMA))?;
+            db.batch(&postgres(mcp::oauth::SCHEMA))?;
             if !has_column(db, "gateway_keys", "granted")? {
                 db.batch("ALTER TABLE gateway_keys ADD COLUMN granted TEXT")?;
             }
+            if !has_column(db, "gateway_groups", "removed_ms")? {
+                db.batch("ALTER TABLE gateway_groups ADD COLUMN removed_ms BIGINT")?;
+            }
             keys::fill_grants(db)?;
             db.batch(POSTGRES_TRIGGERS)?;
+            db.batch(&postgres(super::cache::SCHEMA))?;
+            db.batch(&postgres(kept::SCHEMA))?;
+            let is_new = !has_column(db, "gateway_scope_spend", "scope")?;
+            db.batch(&postgres(SCHEMA_V2))?;
+            if is_new {
+                fill_scope_spend(db)?;
+            }
+            db.batch(POSTGRES_SCOPE_TRIGGER)?;
             return db.batch(&format!("COMMENT ON TABLE gateway_requests IS '{mark}'"));
         }
         db.batch(SCHEMA)?;
@@ -634,8 +1043,12 @@ fn upgrade(db: &mut Db) -> Result<()> {
         }
         db.batch(SCHEMA_V1)?;
         db.batch(people::SCHEMA)?;
+        db.batch(mcp::oauth::SCHEMA)?;
         if !has_column(db, "gateway_keys", "granted")? {
             db.batch("ALTER TABLE gateway_keys ADD COLUMN granted TEXT")?;
+        }
+        if !has_column(db, "gateway_groups", "removed_ms")? {
+            db.batch("ALTER TABLE gateway_groups ADD COLUMN removed_ms INTEGER")?;
         }
         keys::fill_grants(db)?;
         // Sums start from the rows that are there when their trigger is first added.
@@ -659,7 +1072,14 @@ fn upgrade(db: &mut Db) -> Result<()> {
                  FROM gateway_requests WHERE cost_micros IS NOT NULL GROUP BY 1, 2, 5, 6",
             )?;
         }
-        db.batch(SQLITE_TRIGGERS)
+        db.batch(SQLITE_TRIGGERS)?;
+        db.batch(super::cache::SCHEMA)?;
+        db.batch(kept::SCHEMA)?;
+        db.batch(SCHEMA_V2)?;
+        if !has_trigger(db, "gateway_scope_spend_update")? {
+            fill_scope_spend(db)?;
+        }
+        db.batch(SQLITE_SCOPE_TRIGGER)
     })
 }
 
@@ -759,6 +1179,32 @@ impl Ledger {
         })
     }
 
+    /// Hands over a change that nobody waits for and that is about neither keys nor money.
+    pub(super) fn keep(
+        &self,
+        work: impl FnOnce(&mut Db) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        self.send(Job::Alone(Box::new(move |db| {
+            if let Err(err) = db.transaction(work) {
+                super::http::complain(&format!("{err:#}"));
+            }
+        })))
+    }
+
+    /// Reads without waiting for changes that aren't saved yet.
+    pub(super) async fn peek<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Db) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (send, receive) = oneshot::channel();
+        self.reader
+            .send(Box::new(move |db| {
+                let _ = send.send(db.snapshot(work));
+            }))
+            .map_err(|_| anyhow!("the ledger has stopped"))?;
+        receive.await.context("the ledger isn't available")?
+    }
+
     /// Reads one consistent view that includes every change made so far.
     pub(super) fn read<T: Send + 'static>(
         &self,
@@ -849,17 +1295,17 @@ impl Ledger {
         &self,
         caller: &Caller,
         outcome: &'static str,
-        selection: Option<(&str, Option<&RouteSettings>)>,
+        selection: Option<(&str, Option<Served>)>,
     ) -> Result<String> {
         let id = Uuid::now_v7().to_string();
         self.send(Job::Reject(Box::new(Rejection {
             id: id.clone(),
             caller: caller.clone(),
             outcome,
-            selection: selection.map(|(name, route)| {
+            selection: selection.map(|(name, served)| {
                 // The client chose this name, and PostgreSQL can't keep every character.
                 let name = name.chars().filter(|letter| !letter.is_control());
-                (name.take(200).collect(), route.cloned())
+                (name.take(200).collect(), served)
             }),
         })))?;
         Ok(id)
@@ -890,6 +1336,43 @@ impl Ledger {
             status,
             request_id,
         }))
+    }
+
+    /// How often each guardrail did what, since a time.
+    pub fn guardrail_notes(
+        &self,
+        since_ms: i64,
+    ) -> Result<BTreeMap<String, BTreeMap<String, u64>>> {
+        self.read(move |db| {
+            let mut all: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+            // The same few notes come up again and again.
+            for row in db.query(
+                "SELECT guardrails, COUNT(*) FROM gateway_requests
+                 WHERE started_ms >= ?1 AND guardrails IS NOT NULL GROUP BY guardrails",
+                args![since_ms],
+            )? {
+                let notes: serde_json::Value = serde_json::from_str(&row.get::<String>(0)?)?;
+                let requests = u64::try_from(row.get::<i64>(1)?)?;
+                for note in notes.as_array().into_iter().flatten() {
+                    if let (Some(name), Some(action)) =
+                        (note["guardrail"].as_str(), note["action"].as_str())
+                    {
+                        *all.entry(name.to_owned())
+                            .or_default()
+                            .entry(action.to_owned())
+                            .or_default() += requests;
+                    }
+                }
+            }
+            Ok(all)
+        })
+    }
+
+    /// Records what guardrails did to a request that has a row already.
+    pub fn note_guardrails(&self, id: &str, notes: &serde_json::Value) {
+        // It is told apart from the settlement on purpose: failing to write this down must not
+        // fail the request.
+        let _ = self.send(Job::Guarded(id.to_owned(), notes.to_string()));
     }
 
     /// Replaces a reservation with what the request cost. This returns before it is saved, and
@@ -988,6 +1471,11 @@ impl Ledger {
         Ok(self.all_totals(vec![Scope::Key(app.to_owned())])?.remove(0))
     }
 
+    /// Whether the ledger answers right now, and has taken every change so far.
+    pub fn ping(&self) -> Result<()> {
+        self.read(|db| db.query("SELECT 1", args![]).map(drop))
+    }
+
     pub fn is_postgres(&self) -> bool {
         postgres_url(&self.path).is_some()
     }
@@ -1006,12 +1494,58 @@ impl Ledger {
             ("member", filter.user),
             ("model", filter.model),
             ("provider", filter.provider),
-            ("outcome", filter.outcome),
+            ("customer", filter.customer),
             ("id", filter.id),
         ] {
             if let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) {
                 args.push(wanted.into());
                 condition += &format!(" AND {column}=?{}", args.len());
+            }
+        }
+        // An answer that was stopped keeps the outcome of the call that was paid for.
+        const STOPPED: &str = "\"action\":\"blocked\"";
+        match filter.outcome.filter(|outcome| !outcome.is_empty()) {
+            Some(outcome) if outcome == "guardrail_blocked" => {
+                condition += &format!(
+                    " AND (outcome='guardrail_blocked' OR (guardrails IS NOT NULL
+                       AND REPLACE(guardrails, '{STOPPED}', '') <> guardrails))"
+                );
+            }
+            Some(outcome) => {
+                args.push(outcome.into());
+                condition += &format!(" AND outcome=?{}", args.len());
+            }
+            None => {}
+        }
+        match filter.guardrail.filter(|name| !name.is_empty()) {
+            Some(name) if name == "*" => condition += " AND guardrails IS NOT NULL",
+            Some(name) => {
+                args.push(format!("\"guardrail\":{}", serde_json::to_string(&name)?).into());
+                condition += &format!(
+                    " AND guardrails IS NOT NULL
+                      AND REPLACE(guardrails, ?{}, '') <> guardrails",
+                    args.len()
+                );
+            }
+            None => {}
+        }
+        if let Some(tag) = filter.tag.filter(|tag| !tag.is_empty()) {
+            // The list is stored as JSON, so the tag is looked for as it's written there.
+            args.push(serde_json::to_string(&tag)?.into());
+            condition += &format!(
+                " AND tags IS NOT NULL AND REPLACE(tags, ?{}, '') <> tags",
+                args.len()
+            );
+        }
+        condition += match filter.kind {
+            Some(Sort::Tools) => " AND provider='mcp'",
+            Some(Sort::Models) => " AND (provider IS NULL OR provider<>'mcp')",
+            None => "",
+        };
+        for (sign, moment) in [(">=", filter.since_ms), ("<", filter.until_ms)] {
+            if let Some(moment) = moment {
+                args.push(moment.into());
+                condition += &format!(" AND started_ms{sign}?{}", args.len());
             }
         }
         condition += &actor.sight(&mut args);
@@ -1025,17 +1559,48 @@ impl Ledger {
         let days = i64::from(filter.days.unwrap_or(30).clamp(1, 400));
         let mut args = args![today - days];
         let sight = actor.sight(&mut args);
-        let group = match filter.by.unwrap_or_default() {
+        let by = filter.by.unwrap_or_default();
+        // How the ledger names customers and tags begins with the kind.
+        let labels = match by {
+            By::Customer => Some("customer:"),
+            By::Tag => Some("tag:"),
+            _ => None,
+        };
+        let column = |by| match by {
+            By::Customer | By::Tag => "label",
             By::Key => "app",
             By::Team => "team",
             By::User => "member",
             By::Provider => "provider",
             By::Model => "model",
         };
+        let group = column(by);
+        let split = filter.split.map(column).filter(|split| *split != group);
+        ensure!(
+            split.is_none() || group != "label" && split != Some("label"),
+            "customers and tags can't be split further"
+        );
+        let split = split.map_or(String::new(), |split| format!(", {split}"));
+        let (table, kind) = match labels {
+            Some(start) => (
+                "gateway_label_usage",
+                format!(" AND SUBSTR(label,1,{}) = '{start}'", start.len()),
+            ),
+            None => ("gateway_usage", String::new()),
+        };
+        let skipped = labels.map_or(0, str::len);
+        let sight = match filter.name.filter(|name| !name.is_empty()) {
+            Some(name) => {
+                args.push(format!("{}{name}", labels.unwrap_or_default()).into());
+                format!("{sight} AND {group}=?{}", args.len())
+            }
+            None => sight,
+        };
         let sql = format!(
             "SELECT day, {group}, CAST(SUM(requests) AS BIGINT), CAST(SUM(input_tokens) AS BIGINT),
-                CAST(SUM(output_tokens) AS BIGINT), CAST(SUM(spent_micros) AS BIGINT)
-             FROM gateway_usage WHERE day > ?1{sight} GROUP BY day, {group} ORDER BY day, {group}"
+                CAST(SUM(output_tokens) AS BIGINT), CAST(SUM(spent_micros) AS BIGINT){split}
+             FROM {table} WHERE day > ?1{kind}{sight} GROUP BY day, {group}{split}
+             ORDER BY day, {group}{split}"
         );
         self.read(move |db| {
             db.query(&sql, args)?
@@ -1043,7 +1608,9 @@ impl Ledger {
                 .map(|row| {
                     Ok(UsageRow {
                         day: row.get(0)?,
-                        name: row.get(1)?,
+                        date: crate::show::format_utc(row.get::<i64>(0)? * DAY_MS)[..10].to_owned(),
+                        name: row.get::<String>(1)?.split_off(skipped),
+                        split: (!split.is_empty()).then(|| row.get(6)).transpose()?,
                         requests: row.get(2)?,
                         input_tokens: row.get(3)?,
                         output_tokens: row.get(4)?,
@@ -1068,6 +1635,33 @@ impl Ledger {
         })
     }
 
+    /// What each key of a user may use on MCP servers. Without keys, what one would get.
+    pub fn tools_of(&self, user: &str) -> Result<Vec<Access>> {
+        let name = user.to_owned();
+        self.read(move |db| {
+            let Some(user) = people::group::<User>(db, &name)? else {
+                return Ok(Vec::new());
+            };
+            let mut all = Vec::new();
+            for key in super::keys::list(db)? {
+                if key.revoked_ms.is_some() || key.settings.user.as_ref() != Some(&name) {
+                    continue;
+                }
+                let mut tools = Access::default();
+                tools.add(key.settings.allowed_mcp);
+                if let Some(team) = &key.settings.team {
+                    tools.add(people::group::<Team>(db, team)?.and_then(|team| team.allowed_mcp));
+                }
+                tools.add(user.allowed_mcp.clone());
+                all.push(tools);
+            }
+            if all.is_empty() {
+                all.push(Access(user.allowed_mcp.into_iter().collect()));
+            }
+            Ok(all)
+        })
+    }
+
     /// Finds the active key that a client sent, by its digest. A key that was found is remembered
     /// for a second. Every reservation still checks that the key works and what its limits are.
     pub fn authenticate(&self, digest: &[u8; 32]) -> Result<Option<Caller>> {
@@ -1080,43 +1674,41 @@ impl Ledger {
             )?
             .first()
             .map(|row| {
-                let mut app: App = serde_json::from_str(&row.get::<String>(1)?)?;
-                // The key may use what its team and its user may use as well.
-                let mut narrow = |allowed: Vec<String>| {
-                    if !allowed.is_empty() {
-                        app.allowed_routes = common(&app.allowed_routes, &allowed);
-                    }
-                };
-                if let Some(team) = &app.team {
-                    match people::group::<Team>(db, team)? {
-                        Some(team) => narrow(team.allowed_routes),
-                        None => return Ok(None),
-                    }
-                }
-                if let Some(user) = &app.user {
-                    match people::group::<User>(db, user)?.filter(|user| !user.disabled) {
-                        Some(user) => narrow(user.allowed_routes),
-                        None => return Ok(None),
-                    }
-                }
-                Ok(Some(Caller {
+                let app: App = serde_json::from_str(&row.get::<String>(1)?)?;
+                let caller = Caller {
                     name: row.get(0)?,
                     app,
                     stored: true,
-                }))
+                    ..Caller::default()
+                };
+                bounded(db, caller)
             })
             .transpose()
             .map(Option::flatten)
         })?;
         if let Some(caller) = &found {
-            let mut keys = self
-                .known_keys
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            keys.retain(|_, (found, _)| found.elapsed() < KEY_MEMORY);
-            keys.insert(*digest, (Instant::now(), caller.clone()));
+            self.remember(digest, caller);
         }
         Ok(found)
+    }
+
+    /// Adds what a caller's team and user allow to one that isn't in the ledger, and remembers it
+    /// for a second.
+    pub fn welcome(&self, digest: &[u8; 32], caller: Caller) -> Result<Option<Caller>> {
+        let found = self.read(move |db| bounded(db, caller))?;
+        if let Some(caller) = &found {
+            self.remember(digest, caller);
+        }
+        Ok(found)
+    }
+
+    fn remember(&self, digest: &[u8; 32], caller: &Caller) {
+        let mut keys = self
+            .known_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        keys.retain(|_, (found, _)| found.elapsed() < KEY_MEMORY);
+        keys.insert(*digest, (Instant::now(), caller.clone()));
     }
 
     /// A key that `authenticate` found within the last second.
@@ -1127,6 +1719,60 @@ impl Ledger {
             .get(digest)
             .filter(|(found, _)| found.elapsed() < KEY_MEMORY)
             .map(|(_, caller)| caller.clone())
+    }
+}
+
+/// Adds what a caller's team and user allow. None if the caller, its team or its user may not use
+/// the gateway now.
+fn bounded(db: &mut Db, mut caller: Caller) -> Result<Option<Caller>> {
+    if caller.app.blocked {
+        return Ok(None);
+    }
+    caller.tools = Access::default();
+    caller.tools.add(caller.app.allowed_mcp.clone());
+    caller.guardrails = caller.app.guardrails.iter().cloned().collect();
+    if let Some(team) = &caller.app.team {
+        let Some(team) = people::group::<Team>(db, team)? else {
+            return Ok(None);
+        };
+        caller.bounds.push(team.allowed_routes);
+        caller.tools.add(team.allowed_mcp);
+        caller.guardrails.extend(team.guardrails);
+    }
+    if let Some(user) = &caller.app.user {
+        let user = people::group::<User>(db, user)?.filter(|user| !user.disabled);
+        let Some(user) = user else {
+            return Ok(None);
+        };
+        caller.bounds.push(user.allowed_routes);
+        caller.tools.add(user.allowed_mcp);
+        caller.guardrails.extend(user.guardrails);
+    }
+    caller.bounds.retain(|allowed| !allowed.is_empty());
+    Ok(Some(caller))
+}
+
+impl Caller {
+    /// Narrows the key's routes to what its team and user may use as well. Model groups have to be
+    /// taken apart for that, which needs the config.
+    pub fn narrow(&mut self, config: &super::config::Config) {
+        let mut allowed = config.without_groups(&self.app.allowed_routes);
+        for bound in &self.bounds {
+            allowed = common(&allowed, &config.without_groups(bound));
+        }
+        self.app.allowed_routes = allowed;
+    }
+
+    /// The tags that a request of this caller has.
+    pub fn all_tags(&self) -> Vec<String> {
+        let mut all: Vec<String> = Vec::new();
+        for tag in self.app.tags.iter().chain(&self.tags) {
+            if !all.contains(tag) {
+                all.push(tag.clone());
+            }
+        }
+        all.truncate(2 * MOST_TAGS);
+        all
     }
 }
 
@@ -1156,7 +1802,7 @@ fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
         }
         if db.as_ref().is_none_or(Db::is_lost) {
             db = Db::open(path)
-                .inspect_err(|err| eprintln!("relayorb gateway: {err:#}"))
+                .inspect_err(|err| super::http::complain(&format!("{err:#}")))
                 .ok();
         }
         // Dropping the work without a connection tells whoever waits for it.
@@ -1249,7 +1895,7 @@ impl Writer {
     fn connection(&mut self) -> Option<&mut Db> {
         if self.db.as_ref().is_none_or(Db::is_lost) {
             self.db = Db::open(&self.path)
-                .inspect_err(|err| eprintln!("relayorb gateway: {err:#}"))
+                .inspect_err(|err| super::http::complain(&format!("{err:#}")))
                 .ok();
         }
         self.db.as_mut()
@@ -1286,7 +1932,7 @@ impl Writer {
                 .transaction(|db| heartbeat(db, &instance))
                 .and_then(|()| db.transaction(sweep));
             if let Err(err) = alive {
-                eprintln!("relayorb gateway: {err:#}");
+                super::http::complain(&format!("{err:#}"));
             }
         }
     }
@@ -1340,11 +1986,11 @@ impl Writer {
                 }
             }
             Err(err) => {
-                eprintln!("relayorb gateway: could not save to the ledger: {err:#}");
+                super::http::complain(&format!("could not save to the ledger: {err:#}"));
                 let hopeless = refuses_the_data(&err);
                 for job in jobs {
                     match job {
-                        Job::Reject(_) | Job::Provider(_) if hopeless => {}
+                        Job::Reject(_) | Job::Provider(_) | Job::Guarded(..) if hopeless => {}
                         Job::Admit(ask, answer) => {
                             let _ = answer.send(Err(anyhow!("the ledger isn't available")));
                             // The commit may have gone through before the connection failed.
@@ -1400,6 +2046,13 @@ struct Balance {
     calls: u32,
     tokens: u64,
     new_calls: u32,
+    tool_calls: u32,
+    new_tool_calls: u32,
+}
+
+/// Where the calls of tools are counted, apart from requests to models.
+fn tool_window(scope: &Scope) -> String {
+    format!("tools {}", scope.code())
 }
 
 /// Settles a row that is pending, or that `?10` says is still open.
@@ -1481,6 +2134,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
     // Money that was released by a settlement can be reserved again in the same batch.
     let (mut finished, mut forgotten, mut notes) = (Vec::new(), Vec::new(), Vec::new());
     let (mut asks, mut rejected) = (Vec::new(), Vec::new());
+    let mut guarded = Vec::new();
     let mut unclaimed = BTreeSet::new();
     let mut tokens: BTreeMap<String, u64> = BTreeMap::new();
     for job in jobs {
@@ -1499,6 +2153,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
             Job::Provider(note) => {
                 notes.push(args![&note.id, note.status, note.request_id.clone()]);
             }
+            Job::Guarded(id, notes) => guarded.push(args![id, notes]),
             Job::Admit(ask, _) => asks.push(ask.as_ref()),
             Job::Reject(rejection) => rejected.push(rejection.as_ref()),
             Job::Alone(_) | Job::Flush(_) | Job::Serve(_) => {}
@@ -1521,33 +2176,123 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         tokens.into_iter().map(|(scope, tokens)| (scope, 0, tokens)),
     )?;
 
+    // Keys that others vouch for can share a name and differ in the rest. Each is checked with its
+    // own settings, so they take turns.
+    let turns = turns(&asks);
+    let mut answers: Vec<Option<Result<Admission>>> = asks.iter().map(|_| None).collect();
+    for turn in 0..=turns.iter().copied().max().unwrap_or(0) {
+        let mine = |place: &usize| turns[*place] == turn;
+        let places: Vec<usize> = (0..asks.len()).filter(mine).collect();
+        let asks = places.iter().map(|place| asks[*place]).collect();
+        let answered = answer(db, asks, &unclaimed, instance, now)?;
+        for (place, answer) in places.into_iter().zip(answered) {
+            answers[place] = Some(answer);
+        }
+    }
+    let rows = rejected.into_iter().map(|rejection| {
+        let tags = rejection.caller.all_tags();
+        row(
+            &rejection.id,
+            now,
+            &scopes(&rejection.caller.name, &rejection.caller.app),
+            (rejection.caller.customer.as_deref(), tags.as_slice()),
+            rejection.outcome,
+            rejection
+                .selection
+                .as_ref()
+                .map(|(alias, served)| (alias, served.as_ref())),
+            None,
+            None,
+        )
+    });
+    db.execute_many(INSERT_REQUEST, rows.collect())?;
+    // Last, because a refusal gets its row above.
+    db.execute_many(
+        "UPDATE gateway_requests SET guardrails=?2 WHERE id=?1",
+        guarded,
+    )?;
+    Ok(answers.into_iter().flatten().collect())
+}
+
+const INSERT_REQUEST: &str = "INSERT INTO gateway_requests (id, started_ms, app, team, member,
+        outcome, route, provider, model, reserved_micros, instance, retry_of, customer, tags)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT (id) DO NOTHING";
+
+/// When each request has its turn. Those in one turn don't have callers with the same name and
+/// other settings.
+fn turns(asks: &[&Ask]) -> Vec<usize> {
+    let mut known: HashMap<&str, Vec<&App>> = HashMap::new();
+    asks.iter()
+        .map(|ask| {
+            // The ledger has the settings of the others.
+            if ask.caller.stored {
+                return 0;
+            }
+            let apps = known.entry(&ask.caller.name).or_default();
+            let place = apps.iter().position(|app| **app == ask.caller.app);
+            place.unwrap_or_else(|| {
+                apps.push(&ask.caller.app);
+                apps.len() - 1
+            })
+        })
+        .collect()
+}
+
+/// Decides about requests, and writes down what came of them.
+fn answer(
+    db: &mut Db,
+    asks: Vec<&Ask>,
+    unclaimed: &BTreeSet<&String>,
+    instance: &str,
+    now: i64,
+) -> Result<Vec<Result<Admission>>> {
+    let second = now / 1000;
     let mut callers = current_callers(db, &asks, now)?;
-    let scopes: BTreeSet<Scope> = callers
-        .values()
-        .flatten()
-        .flat_map(|caller| &caller.scopes)
-        .cloned()
-        .collect();
-    let mut balances = balances(db, scopes, &mut callers, now)?;
+    let (mut balances, bounds) = balances(db, &asks, &mut callers, now)?;
+    let known_routes = known_routes(db, &asks, &balances)?;
 
     let (mut answers, mut rows, mut receipts) = (Vec::new(), Vec::new(), Vec::new());
-    for ask in asks {
+    for (ask, bound) in asks.into_iter().zip(&bounds) {
         let Ask { id, caller, claim } = ask;
         let current = callers.get(&caller.name).and_then(Option::as_ref);
         let Some(current) = current.filter(|_| !unclaimed.contains(id)) else {
             answers.push(Ok(Admission::Revoked));
             continue;
         };
-        let scopes = &current.scopes;
+        let scopes = &bound.scopes;
+        let tags = caller.all_tags();
+        let labels = (caller.customer.as_deref(), tags.as_slice());
+        if let Some(customer) = &bound.blocked {
+            let message = format!("Customer {customer} is blocked.");
+            rows.push(row(
+                id,
+                now,
+                scopes,
+                labels,
+                "blocked",
+                Some((&claim.alias, Some(&claim.served))),
+                None,
+                claim.retry_of.as_deref(),
+            ));
+            answers.push(Ok(Admission::Blocked(id.clone(), message)));
+            continue;
+        }
         let mine: Vec<(&Scope, &Balance)> = scopes
             .iter()
             .filter_map(|scope| Some((scope, balances.get(scope)?)))
             .collect();
         let first_attempt = claim.retry_of.is_none();
+        // A fallback is the first request to its own route.
+        let first_on_route = first_attempt || !known_routes.contains(id);
+        let counts = |scope: &Scope| match scope.is_about_models() {
+            true => first_on_route,
+            false => first_attempt,
+        };
+        let is_tool = claim.served.is_tool();
+        // How many run at once matters for every attempt, and the rest only for the first.
         let limited = mine
             .iter()
-            .filter(|_| first_attempt)
-            .find_map(|(scope, balance)| Some((*scope, balance.reached()?)));
+            .find_map(|(scope, balance)| Some((*scope, balance.reached(is_tool, counts(scope))?)));
         // The tightest budget decides, and it's the one a denial reports.
         let budgets: Vec<_> = mine
             .iter()
@@ -1568,22 +2313,44 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
             Scope::Team(_) | Scope::User(_) => true,
             Scope::Everything => current.within_grant,
             Scope::Key(_) => current.within_grant && current.has_grant,
+            // These only narrow what others may spend.
+            _ => false,
         });
-        let exhausted = tightest
+        let mut reserve = claim.reserve;
+        let mut exhausted = tightest
             .filter(|(_, totals, _, budget, spent)| !totals.fits(*budget, *spent, claim.reserve));
+        // Whether it would fit if nobody else held anything.
+        let is_held = |amount: i64| {
+            budgets.iter().all(|(_, _, _, budget, spent)| {
+                i128::from(*budget) - i128::from(*spent) >= i128::from(amount)
+            })
+        };
+        let least = claim.least.filter(|least| *least < claim.reserve);
+        if let (Some((_, totals, _, budget, spent)), Some(least)) = (exhausted, least) {
+            let left = i64::try_from(totals.remaining(*budget, *spent)).unwrap_or(0);
+            // Waiting for the others gives a better answer, unless the wait is over.
+            if left >= least && (claim.record_shortfall || !is_held(claim.reserve)) {
+                (reserve, exhausted) = (left, None);
+            }
+        }
         let (answer, outcome) = if let Some((scope, limit)) = &limited {
             let message = format!("{} has reached its {limit} limit.", scope.owner());
+            if scope.is_about_models() && !claim.record_shortfall {
+                // Another route may still take the request.
+                answers.push(Ok(Admission::OverBudget(id.clone(), message, None)));
+                continue;
+            }
             (Admission::RateLimited(id.clone(), message), "rate_limited")
         } else if let Some((scope, totals, period, budget, spent)) = exhausted {
             let mut message = format!(
-                "{}'s remaining {period} budget cannot cover the request and its outstanding \
-                 reservations.",
-                scope.owner()
+                "{} cannot cover the request and its outstanding reservations.",
+                scope.budget(period)
             );
             // What the whole gateway spends isn't every app's business.
-            if **scope != Scope::Everything {
+            if !scope.is_shared() {
                 message += &format!(
-                    " It could cost up to {}, and {} of {} is left.",
+                    " It could cost up to {}, and {} of {} is left. A lower output limit on the \
+                     request, or max_output_tokens on its route, holds less.",
                     short_usd(claim.reserve),
                     short_usd(
                         i64::try_from(totals.remaining(*budget, *spent).max(0)).unwrap_or(i64::MAX)
@@ -1594,7 +2361,13 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
             let budget = Some(((*scope).clone(), *period));
             let answer = Admission::OverBudget(id.clone(), message, budget);
             if !claim.record_shortfall {
-                answers.push(Ok(answer));
+                let is_held = is_held(least.unwrap_or(claim.reserve));
+                answers.push(Ok(match answer {
+                    Admission::OverBudget(id, message, _) if is_held => {
+                        Admission::Held(id, message)
+                    }
+                    answer => answer,
+                }));
                 continue;
             }
             (answer, "over_budget")
@@ -1615,11 +2388,13 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         } else {
             let grant = Grant {
                 id: id.clone(),
+                reserve,
                 counts_for: mine
                     .iter()
                     .filter(|(_, balance)| balance.limits.tokens_per_minute.is_some())
                     .map(|(scope, _)| (*scope).clone())
                     .collect(),
+                room: room(&mine, first_attempt),
             };
             (Admission::Accepted(grant), "pending")
         };
@@ -1628,9 +2403,10 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
             id,
             now,
             scopes,
+            labels,
             outcome,
-            Some((&claim.alias, Some(&claim.route))),
-            accepted.then_some((claim.reserve, instance)),
+            Some((&claim.alias, Some(&claim.served))),
+            accepted.then_some((reserve, instance)),
             claim.retry_of.as_deref(),
         ));
         if let Some((scope, totals, period, budget, spent)) =
@@ -1677,8 +2453,13 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                 if let Some(balance) = balances.get_mut(scope) {
                     balance.totals.held_micros =
                         balance.totals.held_micros.saturating_add(claim.reserve);
+                    if is_tool {
+                        balance.tool_calls += 1;
+                        balance.new_tool_calls += 1;
+                        continue;
+                    }
                     balance.totals.open_requests += 1;
-                    if first_attempt {
+                    if counts(scope) {
                         balance.calls += 1;
                         balance.new_calls += 1;
                     }
@@ -1687,26 +2468,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         }
         answers.push(Ok(answer));
     }
-    for rejection in rejected {
-        rows.push(row(
-            &rejection.id,
-            now,
-            &self::scopes(&rejection.caller.name, &rejection.caller.app),
-            rejection.outcome,
-            rejection
-                .selection
-                .as_ref()
-                .map(|(alias, route)| (alias, route.as_ref())),
-            None,
-            None,
-        ));
-    }
-    db.execute_many(
-        "INSERT INTO gateway_requests (id, started_ms, app, team, member, outcome, route, provider,
-            model, reserved_micros, instance, retry_of)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT (id) DO NOTHING",
-        rows,
-    )?;
+    db.execute_many(INSERT_REQUEST, rows)?;
     db.execute_many(
         "INSERT INTO gateway_admission_receipts (request_id, receipt) VALUES (?1, ?2)
          ON CONFLICT DO NOTHING",
@@ -1716,7 +2478,11 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
         .iter()
         .filter(|(_, balance)| balance.limits.requests_per_minute.is_some())
         .map(|(scope, balance)| (scope.code(), balance.new_calls, 0));
-    count(db, second, calls)?;
+    let tool_calls = balances
+        .iter()
+        .filter(|(_, balance)| balance.limits.tool_calls_per_minute.is_some())
+        .map(|(scope, balance)| (tool_window(scope), balance.new_tool_calls, 0));
+    count(db, second, calls.chain(tool_calls))?;
     Ok(answers)
 }
 
@@ -1737,16 +2503,20 @@ const REQUESTS_PER_MINUTE: &str = "requests-per-minute";
 
 impl Balance {
     /// The rate limit that leaves no room for another request.
-    fn reached(&self) -> Option<&'static str> {
+    fn reached(&self, is_tool: bool, is_first: bool) -> Option<&'static str> {
+        if is_tool {
+            let most = self.limits.tool_calls_per_minute?;
+            return (self.tool_calls >= most).then_some("tool-calls-per-minute");
+        }
         let Limits {
             requests_per_minute,
             tokens_per_minute,
             parallel_requests,
             ..
         } = self.limits;
-        if requests_per_minute.is_some_and(|most| self.calls >= most) {
+        if is_first && requests_per_minute.is_some_and(|most| self.calls >= most) {
             Some(REQUESTS_PER_MINUTE)
-        } else if tokens_per_minute.is_some_and(|most| self.tokens >= most) {
+        } else if is_first && tokens_per_minute.is_some_and(|most| self.tokens >= most) {
             Some("tokens-per-minute")
         } else if parallel_requests.is_some_and(|most| self.totals.open_requests >= most) {
             Some("parallel requests")
@@ -1756,13 +2526,67 @@ impl Balance {
     }
 }
 
+/// The route that each retry's request went to first. Only limits on models ask for it.
+/// The retries whose request has been at the same route before.
+fn known_routes(
+    db: &mut Db,
+    asks: &[&Ask],
+    balances: &BTreeMap<Scope, Balance>,
+) -> Result<BTreeSet<String>> {
+    let matters = balances.iter().any(|(scope, balance)| {
+        let limits = &balance.limits;
+        scope.is_about_models()
+            && (limits.requests_per_minute.is_some()
+                || limits.tokens_per_minute.is_some()
+                || limits.parallel_requests.is_some())
+    });
+    let retries: Vec<(&&Ask, &String)> = asks
+        .iter()
+        .filter(|_| matters)
+        .filter_map(|ask| Some((ask, ask.claim.retry_of.as_ref()?)))
+        .collect();
+    let found = db.query_many(
+        "SELECT 1 FROM gateway_requests WHERE id=?1 AND route=?2
+         UNION ALL SELECT 1 FROM gateway_requests WHERE retry_of=?1 AND route=?2
+            AND outcome NOT IN ('rate_limited','over_budget','blocked')",
+        retries
+            .iter()
+            .map(|(ask, first)| args![*first, &ask.claim.alias])
+            .collect(),
+    )?;
+    let known = retries.into_iter().zip(found);
+    Ok(known
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|((ask, _), _)| ask.id.clone())
+        .collect())
+}
+
+/// What the tightest limits per minute leave once this request has begun.
+fn room(mine: &[(&Scope, &Balance)], counts: bool) -> Headroom {
+    let tightest =
+        |all: &mut dyn Iterator<Item = (u64, u64)>| all.min_by_key(|(limit, left)| (*left, *limit));
+    Headroom {
+        requests: tightest(&mut mine.iter().filter_map(|(_, balance)| {
+            let limit = balance.limits.requests_per_minute?;
+            let used = balance.calls + u32::from(counts);
+            Some((limit.into(), limit.saturating_sub(used).into()))
+        })),
+        tokens: tightest(&mut mine.iter().filter_map(|(_, balance)| {
+            let limit = balance.limits.tokens_per_minute?;
+            Some((limit, limit.saturating_sub(balance.tokens)))
+        })),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn row(
     id: &str,
     now: i64,
     // The key, and the team and user whose budgets were checked, which are the ones that pay.
     scopes: &[Scope],
+    (customer, tags): (Option<&str>, &[String]),
     outcome: &str,
-    selection: Option<(&String, Option<&RouteSettings>)>,
+    selection: Option<(&String, Option<&Served>)>,
     held: Option<(i64, &str)>,
     retry_of: Option<&str>,
 ) -> Args {
@@ -1772,9 +2596,11 @@ fn row(
             Scope::Key(name) => key = Some(name.clone()),
             Scope::Team(name) => team = Some(name.clone()),
             Scope::User(name) => user = Some(name.clone()),
-            Scope::Everything => {}
+            _ => {}
         }
     }
+    // Only text goes in, so this can't fail.
+    let tags = (!tags.is_empty()).then(|| serde_json::to_string(tags).unwrap_or_default());
     args![
         id,
         now,
@@ -1783,26 +2609,43 @@ fn row(
         user,
         outcome,
         selection.map(|(alias, _)| alias),
-        selection.and_then(|(_, route)| Some(route?.provider.name())),
-        selection.and_then(|(_, route)| Some(&route?.model)),
+        selection.and_then(|(_, served)| Some(served?.provider)),
+        selection.and_then(|(_, served)| Some(&served?.model)),
         held.map(|(reserve, _)| reserve),
         held.map(|(_, instance)| instance),
         retry_of,
+        customer,
+        tags,
     ]
 }
 
-/// The part of a user's, a team's or the gateway's settings that decides about requests.
-#[derive(Deserialize)]
+/// The part of the settings of a user, a team, a customer, a tag or the gateway that decides about
+/// requests.
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct GroupLimits {
-    #[serde(default)]
     limits: Limits,
-    #[serde(default)]
     disabled: bool,
+    blocked: bool,
+    per_model: BTreeMap<String, Limits>,
+    per_provider: BTreeMap<String, Limits>,
+    per_customer: Limits,
+    per_member: Limits,
+    members: BTreeMap<String, Limits>,
+}
+
+/// What a request has to fit.
+#[derive(Default)]
+struct Bound {
+    scopes: Vec<Scope>,
+    /// The customer it's for, if that one is blocked.
+    blocked: Option<String>,
 }
 
 /// A key's settings as they are now.
 struct Current {
     limits: Limits,
+    per_model: BTreeMap<String, Limits>,
     /// Every scope that its requests must fit.
     scopes: Vec<Scope>,
     /// Whether its own budgets are no more than what an admin gave it.
@@ -1825,6 +2668,7 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
             caller.name.clone(),
             Some(Current {
                 limits: caller.app.limits(),
+                per_model: caller.app.per_model.clone(),
                 scopes: scopes(&caller.name, &caller.app),
                 within_grant: true,
                 has_grant: true,
@@ -1842,6 +2686,9 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
     for (name, rows) in stored.into_iter().zip(found) {
         let current = rows.first().and_then(|row| {
             let app: App = serde_json::from_str(&row.get::<String>(0).ok()?).ok()?;
+            if app.blocked {
+                return None;
+            }
             let limits = app.limits();
             let (within_grant, has_grant) = match row.get::<Option<String>>(1).ok()? {
                 Some(granted) => keys::compare(&granted, &limits).ok()?,
@@ -1851,6 +2698,7 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
             Some(Current {
                 scopes: scopes(&name, &app),
                 limits,
+                per_model: app.per_model,
                 within_grant,
                 has_grant,
             })
@@ -1868,26 +2716,35 @@ pub fn scopes(name: &str, app: &App) -> Vec<Scope> {
     scopes
 }
 
+/// The scopes of each request, and the balances of those that have limits.
 fn balances(
     db: &mut Db,
-    scopes: BTreeSet<Scope>,
+    asks: &[&Ask],
     callers: &mut Callers,
     now: i64,
-) -> Result<BTreeMap<Scope, Balance>> {
+) -> Result<(BTreeMap<Scope, Balance>, Vec<Bound>)> {
     let second = now / 1000;
-    let groups: Vec<&Scope> = scopes
-        .iter()
+    let labels = |ask: &&Ask| {
+        let customer = ask.caller.customer.clone().map(Scope::Customer);
+        let tags = ask.caller.all_tags().into_iter().map(Scope::Tag);
+        customer.into_iter().chain(tags)
+    };
+    let groups: BTreeSet<Scope> = callers
+        .values()
+        .flatten()
+        .flat_map(|caller| caller.scopes.iter().cloned())
+        .chain(asks.iter().flat_map(labels))
         .filter(|scope| scope.group().is_some())
         .collect();
     let settings = db.query_many(
         "SELECT settings FROM gateway_groups WHERE kind=?1 AND name=?2 AND removed_ms IS NULL",
         groups
             .iter()
-            .filter_map(|scope| scope.group())
+            .filter_map(Scope::group)
             .map(|(kind, name)| args![kind, name])
             .collect(),
     )?;
-    let mut limits = BTreeMap::new();
+    let mut rules: BTreeMap<Scope, GroupLimits> = BTreeMap::new();
     let mut stopped = BTreeSet::new();
     for (scope, rows) in groups.into_iter().zip(settings) {
         let found: Option<GroupLimits> = rows
@@ -1897,11 +2754,11 @@ fn balances(
             .with_context(|| format!("read the limits of {}", scope.code()))?;
         match found {
             Some(group) if !group.disabled => {
-                limits.insert(scope.clone(), group.limits);
+                rules.insert(scope, group);
             }
-            None if *scope == Scope::Everything => {}
+            None if !matches!(scope, Scope::User(_) | Scope::Team(_)) => {}
             _ => {
-                stopped.insert(scope.clone());
+                stopped.insert(scope);
             }
         }
     }
@@ -1914,17 +2771,23 @@ fn balances(
             *caller = None;
         }
     }
-    for (name, caller) in callers.iter() {
-        if let Some(caller) = caller {
-            limits.insert(Scope::Key(name.clone()), caller.limits.clone());
-        }
-    }
-    // Balances matter only where something limits them.
-    let wanted: Vec<Scope> = scopes
-        .into_iter()
-        .filter(|scope| limits.get(scope).is_some_and(Limits::any))
+    let mut limits: BTreeMap<Scope, Limits> = BTreeMap::new();
+    let bounds: Vec<Bound> = asks
+        .iter()
+        .map(|ask| {
+            let current = callers.get(&ask.caller.name).and_then(Option::as_ref);
+            current.map_or_else(Bound::default, |current| {
+                bound(ask, current, &rules, &mut limits)
+            })
+        })
         .collect();
-    let totals = totals(db, &wanted, now)?;
+    let names = asks.last().map(|ask| ask.caller.names.clone());
+    let names = names.unwrap_or_default();
+    let tools = asks.iter().any(|ask| ask.claim.served.is_tool());
+    // Balances matter only where something limits them.
+    limits.retain(|_, limits| limits.any());
+    let wanted: Vec<Scope> = limits.keys().cloned().collect();
+    let totals = totals_with(db, &wanted, &names, now)?;
     let windows = db.query_many(
         "SELECT CAST(COALESCE(SUM(calls),0) AS BIGINT), CAST(COALESCE(SUM(tokens),0) AS BIGINT)
          FROM gateway_minutes WHERE scope=?1 AND second > ?2",
@@ -1933,7 +2796,22 @@ fn balances(
             .map(|scope| args![scope.code(), second - 60])
             .collect(),
     )?;
-    wanted
+    let mut tool_calls = BTreeMap::new();
+    let limited = |scope: &&Scope| {
+        let limits = limits.get(scope);
+        tools && limits.is_some_and(|limits| limits.tool_calls_per_minute.is_some())
+    };
+    for scope in wanted.iter().filter(limited) {
+        let used: u32 = db
+            .query_one(
+                "SELECT CAST(COALESCE(SUM(calls),0) AS BIGINT) FROM gateway_minutes
+                 WHERE scope=?1 AND second > ?2",
+                args![tool_window(scope), second - 60],
+            )?
+            .get(0)?;
+        tool_calls.insert(scope.clone(), used);
+    }
+    let balances = wanted
         .into_iter()
         .zip(totals)
         .zip(windows)
@@ -1945,10 +2823,82 @@ fn balances(
                 calls: window.get(0)?,
                 tokens: window.get(1)?,
                 new_calls: 0,
+                tool_calls: tool_calls.remove(&scope).unwrap_or(0),
+                new_tool_calls: 0,
             };
             Ok((scope, balance))
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((balances, bounds))
+}
+
+/// Everything that a request has to fit, whose limits go into `limits`.
+fn bound(
+    ask: &Ask,
+    current: &Current,
+    rules: &BTreeMap<Scope, GroupLimits>,
+    limits: &mut BTreeMap<Scope, Limits>,
+) -> Bound {
+    let mut bound = Bound {
+        scopes: current.scopes.clone(),
+        blocked: None,
+    };
+    let mut also = |scope: Scope, its: &Limits| {
+        if its.any() {
+            limits.insert(scope.clone(), its.clone());
+            bound.scopes.push(scope);
+        }
+    };
+    let (alias, served) = (&ask.claim.alias, &ask.claim.served);
+    let (mut team, mut user) = (None, None);
+    let mut own = Vec::new();
+    for scope in &current.scopes {
+        let (its, per_model) = match (scope, rules.get(scope)) {
+            (Scope::Key(_), _) => (&current.limits, &current.per_model),
+            (_, Some(group)) => (&group.limits, &group.per_model),
+            (_, None) => continue,
+        };
+        own.push((scope.clone(), its.clone()));
+        match scope {
+            Scope::Team(name) => team = Some((name, rules.get(scope))),
+            Scope::User(name) => user = Some(name),
+            _ => {}
+        }
+        let covering = per_model
+            .iter()
+            .filter(|(name, _)| !served.is_tool() && ask.caller.names.covers(name, alias));
+        for (name, its) in covering {
+            also(Scope::Model(Box::new(scope.clone()), name.clone()), its);
+        }
+    }
+    if let (Some((team, Some(rules))), Some(user)) = (team, user) {
+        let its = rules.members.get(user).unwrap_or(&rules.per_member);
+        also(Scope::Member(team.clone(), user.clone()), its);
+    }
+    let whole = rules.get(&Scope::Everything);
+    if let Some(its) = whole.and_then(|whole| whole.per_provider.get(served.provider)) {
+        also(Scope::Provider(served.provider.to_owned()), its);
+    }
+    let mut blocked = None;
+    if let Some(name) = &ask.caller.customer {
+        let scope = Scope::Customer(name.clone());
+        // A customer with limits of its own doesn't have the usual ones.
+        let own = rules.get(&scope);
+        blocked = own.filter(|own| own.blocked).map(|_| name.clone());
+        let its = own.map(|own| &own.limits).filter(|own| own.any());
+        if let Some(its) = its.or(whole.map(|whole| &whole.per_customer)) {
+            also(scope, its);
+        }
+    }
+    for tag in ask.caller.all_tags() {
+        let scope = Scope::Tag(tag);
+        if let Some(group) = rules.get(&scope) {
+            also(scope, &group.limits);
+        }
+    }
+    limits.extend(own);
+    bound.blocked = blocked;
+    bound
 }
 
 /// The first day of the month that a day belongs to. Days count from 1970-01-01.
@@ -1969,68 +2919,321 @@ pub fn week_start(day: i64) -> i64 {
 
 /// What each scope has spent and reserved, in the periods that `now` is in.
 pub fn totals(db: &mut Db, scopes: &[Scope], now: i64) -> Result<Vec<Totals>> {
+    totals_with(db, scopes, &Names::default(), now)
+}
+
+/// The sums of one table for the last periods, where `?1` names the scope.
+fn sums(table: &str, column: &str, more: &str) -> String {
+    format!(
+        "SELECT CAST(COALESCE(SUM(spent_micros),0) AS BIGINT),
+            CAST(COALESCE(SUM(CASE WHEN day=?2 THEN spent_micros END),0) AS BIGINT),
+            CAST(COALESCE(SUM(CASE WHEN day>=?3 THEN spent_micros END),0) AS BIGINT),
+            CAST(COALESCE(SUM(CASE WHEN day>=?4 THEN spent_micros END),0) AS BIGINT){more}
+         FROM {table} WHERE {column}=?1"
+    )
+}
+
+fn four(row: &Row) -> Result<[i64; 4]> {
+    Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+}
+
+/// Where the spending of a scope is added up. None for a model, whose routes are added up here.
+fn source(scope: &Scope) -> Option<(&'static str, &'static str, String)> {
+    Some(match scope {
+        Scope::Key(name) => ("gateway_spend", "app", name.clone()),
+        Scope::User(_) | Scope::Team(_) | Scope::Everything => {
+            ("gateway_group_spend", "scope", scope.code())
+        }
+        Scope::Member(..) | Scope::Provider(_) => ("gateway_scope_spend", "scope", scope.code()),
+        Scope::Customer(_) | Scope::Tag(_) => ("gateway_label_usage", "label", scope.code()),
+        Scope::Model(..) => return None,
+    })
+}
+
+/// What a scope had spent when an admin set its spending back: the day, then the sums for its
+/// whole life, that day, that week and that month.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Reset(i64, [i64; 4]);
+
+impl Reset {
+    /// What was spent since. The history itself stays as it is.
+    fn since(self, spent: [i64; 4], today: i64) -> [i64; 4] {
+        let Self(day, before) = self;
+        let applies = [
+            true,
+            day == today,
+            day >= week_start(today),
+            day >= month_start(today),
+        ];
+        std::array::from_fn(|period| {
+            spent[period].saturating_sub(if applies[period] { before[period] } else { 0 })
+        })
+    }
+}
+
+/// An open request, or several that are alike.
+struct Open {
+    app: String,
+    team: Option<String>,
+    member: Option<String>,
+    provider: Option<String>,
+    route: String,
+    customer: Option<String>,
+    tags: Vec<String>,
+    held: i64,
+    running: u32,
+}
+
+impl Open {
+    fn all(db: &mut Db) -> Result<Vec<Self>> {
+        db.query(
+            "SELECT app, team, member, provider, COALESCE(route,''), customer, tags,
+                CAST(COALESCE(SUM(reserved_micros),0) AS BIGINT),
+                COUNT(CASE WHEN outcome='pending' AND provider IS DISTINCT FROM 'mcp' THEN 1 END)
+             FROM gateway_requests WHERE outcome IN ('pending','unresolved')
+             GROUP BY app, team, member, provider, route, customer, tags",
+            args![],
+        )?
+        .iter()
+        .map(|row| {
+            Ok(Self {
+                app: row.get(0)?,
+                team: row.get(1)?,
+                member: row.get(2)?,
+                provider: row.get(3)?,
+                route: row.get(4)?,
+                customer: row.get(5)?,
+                tags: labels(row.get(6)?)?,
+                held: row.get(7)?,
+                running: row.get(8)?,
+            })
+        })
+        .collect()
+    }
+
+    fn is_in(&self, scope: &Scope, names: &Names) -> bool {
+        let same = |found: &Option<String>, name: &String| found.as_ref() == Some(name);
+        match scope {
+            Scope::Key(name) => self.app == *name,
+            Scope::User(name) => same(&self.member, name),
+            Scope::Team(name) => same(&self.team, name),
+            Scope::Everything => true,
+            Scope::Member(team, user) => same(&self.team, team) && same(&self.member, user),
+            Scope::Provider(name) => same(&self.provider, name),
+            Scope::Customer(name) => same(&self.customer, name),
+            Scope::Tag(name) => self.tags.contains(name),
+            Scope::Model(of, name) => {
+                // An MCP server can have the name of a route.
+                self.provider.as_deref() != Some(TOOLS)
+                    && self.is_in(of, names)
+                    && names.covers(name, &self.route)
+            }
+        }
+    }
+}
+
+/// Tags as the ledger holds them.
+fn labels(stored: Option<String>) -> Result<Vec<String>> {
+    Ok(stored.map_or(Ok(Vec::new()), |stored| serde_json::from_str(&stored))?)
+}
+
+/// Like `totals`. `names` says what is in the pools and groups that limits on models name.
+pub fn totals_with(db: &mut Db, scopes: &[Scope], names: &Names, now: i64) -> Result<Vec<Totals>> {
     let today = now / DAY_MS;
     let mut found = vec![Totals::default(); scopes.len()];
-    for (kind, table, column, owner) in [
-        ("key", "gateway_spend", "app", "app=?1 AND"),
-        ("user", "gateway_group_spend", "scope", "member=?1 AND"),
-        ("team", "gateway_group_spend", "scope", "team=?1 AND"),
-        ("all", "gateway_group_spend", "scope", ""),
+    let periods = |name: String| args![name, today, week_start(today), month_start(today)];
+    for (table, column) in [
+        ("gateway_spend", "app"),
+        ("gateway_group_spend", "scope"),
+        ("gateway_scope_spend", "scope"),
+        ("gateway_label_usage", "label"),
     ] {
-        let (mut places, mut spenders, mut holders) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut places, mut spenders) = (Vec::new(), Vec::new());
         for (place, scope) in scopes.iter().enumerate() {
-            let (this, name) = match scope {
-                Scope::Key(name) => ("key", name.as_str()),
-                Scope::User(name) => ("user", name.as_str()),
-                Scope::Team(name) => ("team", name.as_str()),
-                Scope::Everything => ("all", ""),
-            };
-            if this != kind {
-                continue;
+            if let Some((_, _, name)) = source(scope).filter(|(its, ..)| *its == table) {
+                places.push(place);
+                let mut args = periods(name);
+                args.push(scope.code().into());
+                spenders.push(args);
             }
-            let spender = match scope {
-                Scope::Key(name) => name.clone(),
-                scope => scope.code(),
-            };
-            places.push(place);
-            spenders.push(args![spender, today, week_start(today), month_start(today)]);
-            holders.push(if kind == "all" { args![] } else { args![name] });
         }
-        let spent = db.query_many(
-            &format!(
-                "SELECT CAST(COALESCE(SUM(spent_micros),0) AS BIGINT),
-                    CAST(COALESCE(SUM(CASE WHEN day=?2 THEN spent_micros END),0) AS BIGINT),
-                    CAST(COALESCE(SUM(CASE WHEN day>=?3 THEN spent_micros END),0) AS BIGINT),
-                    CAST(COALESCE(SUM(CASE WHEN day>=?4 THEN spent_micros END),0) AS BIGINT)
-                 FROM {table} WHERE {column}=?1"
-            ),
-            spenders,
-        )?;
+        let reset = ", (SELECT sums FROM gateway_resets WHERE scope=?5 AND route='')";
+        let spent = db.query_many(&sums(table, column, reset), spenders)?;
+        for (place, rows) in places.into_iter().zip(&spent) {
+            let row = rows.first().context("the ledger returned no row")?;
+            let mut spent = four(row)?;
+            if let Some(reset) = row.get::<Option<String>>(4)? {
+                spent = serde_json::from_str::<Reset>(&reset)?.since(spent, today);
+            }
+            found[place].set_spent(spent);
+        }
+    }
+    add_models(db, scopes, names, today, &mut found)?;
+    for (kind, owner) in [
+        ("key", "app=?1 AND"),
+        ("user", "member=?1 AND"),
+        ("team", "team=?1 AND"),
+        ("all", ""),
+    ] {
+        let (mut places, mut holders) = (Vec::new(), Vec::new());
+        for (place, scope) in scopes.iter().enumerate() {
+            let (this, args) = match scope {
+                Scope::Key(name) => ("key", args![name]),
+                Scope::User(name) => ("user", args![name]),
+                Scope::Team(name) => ("team", args![name]),
+                Scope::Everything => ("all", args![]),
+                _ => continue,
+            };
+            if this == kind {
+                places.push(place);
+                holders.push(args);
+            }
+        }
         // The condition has to match the partial indexes, or this reads the whole history.
         let held = db.query_many(
             &format!(
                 "SELECT CAST(COALESCE(SUM(reserved_micros),0) AS BIGINT),
-                    COUNT(CASE WHEN outcome='pending' THEN 1 END)
+                    COUNT(CASE WHEN outcome='pending' AND provider IS DISTINCT FROM 'mcp'
+                        THEN 1 END)
                  FROM gateway_requests WHERE {owner} outcome IN ('pending','unresolved')"
             ),
             holders,
         )?;
-        for ((place, spent), held) in places.into_iter().zip(&spent).zip(&held) {
-            let (spent, held) = spent
-                .first()
-                .zip(held.first())
-                .context("the ledger returned no row")?;
-            found[place] = Totals {
-                spent_micros: spent.get(0)?,
-                spent_today_micros: spent.get(1)?,
-                spent_this_week_micros: spent.get(2)?,
-                spent_this_month_micros: spent.get(3)?,
-                held_micros: held.get(0)?,
-                open_requests: held.get(1)?,
-            };
+        for (place, held) in places.into_iter().zip(&held) {
+            let held = held.first().context("the ledger returned no row")?;
+            found[place].held_micros = held.get(0)?;
+            found[place].open_requests = held.get(1)?;
+        }
+    }
+    // The others have no index of their own. Few requests are open at any time.
+    let has_index = |scope: &Scope| {
+        matches!(
+            scope,
+            Scope::Key(_) | Scope::User(_) | Scope::Team(_) | Scope::Everything
+        )
+    };
+    if !scopes.iter().all(has_index) {
+        let open = Open::all(db)?;
+        for (scope, totals) in scopes.iter().zip(&mut found) {
+            for open in open
+                .iter()
+                .filter(|open| !has_index(scope) && open.is_in(scope, names))
+            {
+                totals.held_micros = totals.held_micros.saturating_add(open.held);
+                totals.open_requests += open.running;
+            }
         }
     }
     Ok(found)
+}
+
+/// Adds up what the scopes that are about models spent on the routes that they cover.
+fn add_models(
+    db: &mut Db,
+    scopes: &[Scope],
+    names: &Names,
+    today: i64,
+    found: &mut [Totals],
+) -> Result<()> {
+    let owners: BTreeSet<&Scope> = scopes
+        .iter()
+        .filter_map(|scope| match scope {
+            Scope::Model(of, _) => Some(&**of),
+            _ => None,
+        })
+        .collect();
+    let codes: Vec<String> = owners.iter().map(|owner| owner.code()).collect();
+    let spent = db.query_many(
+        &(sums("gateway_scope_spend", "scope", ", route") + " GROUP BY route"),
+        codes
+            .iter()
+            .map(|code| args![code, today, week_start(today), month_start(today)])
+            .collect(),
+    )?;
+    let resets = db.query_many(
+        "SELECT route, sums FROM gateway_resets WHERE scope=?1",
+        codes.iter().map(|code| args![code]).collect(),
+    )?;
+    let mut by_route: BTreeMap<&Scope, Vec<(String, [i64; 4])>> = BTreeMap::new();
+    for ((owner, spent), resets) in owners.into_iter().zip(&spent).zip(&resets) {
+        let resets: HashMap<String, Reset> = resets
+            .iter()
+            .map(|row| Ok((row.get(0)?, serde_json::from_str(&row.get::<String>(1)?)?)))
+            .collect::<Result<_>>()?;
+        let routes = spent.iter().map(|row| {
+            let route: String = row.get(4)?;
+            let spent = four(row)?;
+            let spent = match resets.get(&route).filter(|_| !route.is_empty()) {
+                Some(reset) => reset.since(spent, today),
+                None => spent,
+            };
+            Ok((route, spent))
+        });
+        by_route.insert(owner, routes.collect::<Result<_>>()?);
+    }
+    for (scope, totals) in scopes.iter().zip(found) {
+        let Scope::Model(of, name) = scope else {
+            continue;
+        };
+        let mut sum = [0_i64; 4];
+        for (route, spent) in by_route.get(&**of).into_iter().flatten() {
+            if names.covers(name, route) {
+                for (sum, spent) in sum.iter_mut().zip(spent) {
+                    *sum = sum.saturating_add(*spent);
+                }
+            }
+        }
+        totals.set_spent(sum);
+    }
+    Ok(())
+}
+
+impl Ledger {
+    /// Starts counting a scope's spending from zero again. The requests and the usage reports stay
+    /// as they are. What runs now counts once it's done.
+    pub fn reset_spending(&self, actor: &Actor, scope: Scope) -> Result<()> {
+        ensure!(actor.is_admin(), "only an admin can set spending back");
+        self.write_as(actor, move |db, actor| {
+            let today = now_ms() / DAY_MS;
+            let (table, column, name) =
+                source(&scope).context("set back the spending of its key, team or user instead")?;
+            let periods = |name: String| args![name, today, week_start(today), month_start(today)];
+            let before = totals(db, std::slice::from_ref(&scope), now_ms())?.swap_remove(0);
+            let whole = four(&db.query_one(&sums(table, column, ""), periods(name))?)?;
+            let mut resets = vec![(String::new(), whole)];
+            // Its limits on single models start again as well.
+            for row in db.query(
+                &(sums("gateway_scope_spend", "scope", ", route")
+                    + " AND route<>'' GROUP BY route"),
+                periods(scope.code()),
+            )? {
+                resets.push((row.get(4)?, four(&row)?));
+            }
+            let rows = resets.into_iter().map(|(route, sums)| {
+                let sums = serde_json::to_string(&Reset(today, sums))?;
+                Ok(args![scope.code(), route, sums])
+            });
+            db.execute_many(
+                "INSERT INTO gateway_resets VALUES (?1,?2,?3)
+                 ON CONFLICT (scope, route) DO UPDATE SET sums=excluded.sums",
+                rows.collect::<Result<_>>()?,
+            )?;
+            let (kind, name) = scope.kind_and_name();
+            // The alerts about its budgets are news again when it gets there once more.
+            let models = match scope {
+                Scope::Everything => "budget:gateway_model:".to_owned(),
+                _ => format!("budget:{kind}_model:{name}/"),
+            };
+            for start in [format!("budget:{kind}:{name}:"), models] {
+                db.execute(
+                    "DELETE FROM gateway_alerts WHERE SUBSTR(id, 1, LENGTH(CAST(?1 AS TEXT)))=?1",
+                    args![start],
+                )?;
+            }
+            let detail = serde_json::json!({"spent_micros":before.spent_micros});
+            people::record(db, actor.name(), &format!("{kind}.reset"), &name, &detail)
+        })
+    }
 }
 
 fn report(db: &mut Db, app: Option<&str>, limit: i64, holds_only: bool) -> Result<Vec<RequestRow>> {
@@ -2096,6 +3299,7 @@ fn request_row(row: &Row) -> Result<RequestRow> {
                 audio_seconds: amount(27)?,
                 reranks: amount(28)?,
                 image_micros: 0,
+                file_searches: 0,
             },
         }),
         None => None,
@@ -2117,6 +3321,11 @@ fn request_row(row: &Row) -> Result<RequestRow> {
         team: row.get(18)?,
         user: row.get(19)?,
         batch: row.get(29)?,
+        guardrails: row
+            .get::<Option<String>>(30)?
+            .and_then(|notes| serde_json::from_str(&notes).ok()),
+        customer: row.get(31)?,
+        tags: labels(row.get(32)?)?,
     })
 }
 

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API – RelayOrb</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%230b5cd6'/%3E%3Cpath d='M9 20h14' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M9 13h8' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/admin/dashboard.css">
+<script type="module" src="/admin/api-docs.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<noscript>This page needs JavaScript. The same description is at /openapi.json.</noscript>
+<div id="app">
+  <header>
+    <button id="menu" aria-expanded="false" aria-controls="nav">Menu</button>
+    <a class="brand" href="/admin">RelayOrb</a>
+    <nav id="nav" aria-label="Groups"></nav>
+    <div class="account"><a href="/admin">Back to the dashboard</a></div>
+  </header>
+  <main id="content" tabindex="-1">
+    <div id="view">
+      <div class="top">
+        <h1>API</h1>
+        <div class="actions">
+          <label class="visually-hidden" for="find">Find an address</label>
+          <input id="find" type="search" placeholder="Find, such as keys or budget" autocomplete="off">
+          <a class="button" href="/openapi.json" download="relayorb-openapi.json">Download OpenAPI</a>
+        </div>
+      </div>
+      <p>Everything the dashboard does, programs can do too. Send the admin key as <code>Authorization: Bearer KEY</code>. Money is in millionths of a dollar, so 1000000 is $1, and times are in milliseconds since 1970.</p>
+      <p id="problem" class="problem" role="alert" hidden></p>
+      <div id="groups"></div>
+      <p id="nothing" class="nothing" hidden>Nothing here has these words.</p>
+    </div>
+  </main>
+</div>
+<div id="said" role="status" aria-live="polite"></div>
+</body>
+</html>

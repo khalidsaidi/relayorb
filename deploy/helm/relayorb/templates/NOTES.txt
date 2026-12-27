@@ -1,0 +1,11 @@
+{{- $name := include "relayorb.name" . }}
+Clients in the cluster use http://{{ $name }}.{{ .Release.Namespace }}:{{ .Values.service.port }}/v1
+
+Open the dashboard:
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ $name }} 8787:{{ .Values.service.port }}
+  http://127.0.0.1:8787/admin
+{{- if and (not .Values.existingSecrets) (not (hasKey .Values.keys "RELAYORB_ADMIN_KEY")) }}
+
+The admin key:
+  kubectl -n {{ .Release.Namespace }} get secret {{ $name }} -o jsonpath='{.data.RELAYORB_ADMIN_KEY}' | base64 -d
+{{- end }}

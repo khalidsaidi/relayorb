@@ -1,0 +1,20 @@
+# The same as Dockerfile, with Node.js, Python and uv for MCP servers that the gateway starts itself.
+FROM ghcr.io/astral-sh/uv:0.9-trixie-slim AS uv
+FROM node:24-trixie-slim
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && install -d -o 65532 -g 65532 /home/relayorb
+COPY --from=uv /usr/local/bin/uv /usr/local/bin/uvx /usr/local/bin/
+COPY linux-${TARGETARCH}/relayorb /usr/local/bin/relayorb
+# A named volume mounted here inherits this ownership.
+COPY --chown=65532:65532 data /data
+# Where npx and uvx keep what they fetch.
+ENV HOME=/home/relayorb RELAYORB_DB=/data/gateway.db
+USER 65532:65532
+WORKDIR /data
+VOLUME /data
+EXPOSE 8787
+ENTRYPOINT ["relayorb"]
+CMD ["gateway", "quickstart", "--listen", "0.0.0.0:8787", "--allow-remote"]

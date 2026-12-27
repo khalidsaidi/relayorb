@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use super::{
     config::{Api, CacheWrites, Route},
     provider,
-    routing_tests::Harness,
+    routing_tests::{without_cost, Harness},
     translate,
 };
 
@@ -486,7 +486,7 @@ async fn cached_answers_keep_the_clients_format() {
         let first = post(&gateway, path, &body).await.text().await.unwrap();
         let again = post(&gateway, path, &body).await;
         assert_eq!(again.headers()["x-relayorb-cache"], "hit");
-        assert_eq!(again.text().await.unwrap(), first);
+        assert_eq!(again.text().await.unwrap(), without_cost(&first));
         read(&first);
     }
     assert_eq!(gateway.servers().len(), 2);
@@ -945,7 +945,7 @@ fn harmless_fields_dont_stop_a_chat_completion() {
         body
     };
     let steering = json!({"seed":4,"frequency_penalty":0.5,"presence_penalty":1,"logit_bias":{"5":1},
-        "metadata":{"a":"b"},"store":false,"verbosity":"low"});
+        "metadata":{"a":"b"},"store":false,"verbosity":"low","logprobs":true,"top_logprobs":2});
     let claude = route("anthropic", "claude-haiku-5-5");
     let sent = provider::prepare(ask(steering.clone()), &claude)
         .unwrap()
@@ -964,6 +964,5 @@ fn harmless_fields_dont_stop_a_chat_completion() {
             .unwrap()
             .to_string()
     };
-    assert!(refused(json!({"logprobs":true}), &claude).contains("logprobs"));
     assert!(refused(json!({"made_up":1}), &claude).contains("made_up"));
 }

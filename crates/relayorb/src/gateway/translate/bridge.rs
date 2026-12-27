@@ -37,9 +37,11 @@ pub fn can_bridge(body: &Value) -> bool {
         "presence_penalty",
         "logit_bias",
         "logprobs",
+        "prediction",
     ]
     .into_iter()
     .all(absent)
+        && (body["n"].is_null() || body["n"] == 1)
         && parts.all(|part| part["type"] == "text" || part["type"] == "image_url")
 }
 
@@ -53,6 +55,7 @@ pub fn prepare(body: Value, route: &Route, translation: Translation) -> Result<R
     )?;
     request.include_usage = chat.include_usage;
     request.translation = Some(translation);
+    request.default_limit = chat.default_limit.map(|_| "max_output_tokens");
     Ok(request)
 }
 
@@ -103,6 +106,7 @@ fn to_response(chat: &Value, keeps_reasoning: bool) -> Value {
         "temperature",
         "top_p",
         "parallel_tool_calls",
+        "service_tier",
         "user",
     ] {
         if !chat[field].is_null() {

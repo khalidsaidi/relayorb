@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { guardrailResults } from "@/lib/guardrail-results";
 import { exampleRoute, providers, type Provider } from "@/lib/providers";
 import { siteUrl } from "@/lib/seo";
 
@@ -12,12 +13,18 @@ const files = [
   "providers",
   "budgets",
   "teams",
+  "cache",
   "configuration",
+  "prompts",
+  "tools",
+  "guardrails",
   "logging",
   "scale",
+  "deploy",
   "troubleshooting",
   "import",
   "commands",
+  "api",
   "mcp",
 ];
 
@@ -35,7 +42,9 @@ function read(file: string): Doc {
     slug: file === "start" ? "" : file,
     title: field("title"),
     description: field("description"),
-    body: body.replace("{{providers}}", `| Provider | Name in a route | Key |\n|---|---|---|\n${list}`),
+    body: body
+      .replace("{{providers}}", `| Provider | Name in a route | Key |\n|---|---|---|\n${list}`)
+      .replace("{{guardrails}}", guardrailResults),
   };
 }
 

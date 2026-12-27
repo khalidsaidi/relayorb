@@ -406,6 +406,13 @@ impl List {
             .flat_map(|listed| listed.models.keys().map(String::as_str))
     }
 
+    /// What a route to this model would have, for a server that the list doesn't know.
+    pub fn for_route(&self, provider: &str, model: &str, day: i64) -> Option<(u32, u32, Prices)> {
+        let listed = self.providers.get(provider)?.models.get(model)?;
+        let prices = listed.prices_on(day).clone();
+        Some((listed.context_tokens, listed.max_output_tokens, prices))
+    }
+
     /// The model's own output limit, if it writes text.
     pub fn longest_reply(&self, provider: &str, model: &str) -> Option<u32> {
         let listed = self.providers.get(provider)?.models.get(model)?;
@@ -676,7 +683,7 @@ impl List {
         let gone = found.as_ref().filter(|(_, _, model)| model.retired);
         let warning = warning.or(gone.map(|(entry, list, _)| {
             format!(
-                "{entry} is no longer on the price list, so its last known price and limits stay. \
+                "{RETIRED}: {entry}. Its last known price and limits stay. \
                  Its real price may differ. Check {} and set them by hand",
                 list.source
             )
@@ -795,6 +802,8 @@ pub struct Priced {
     basis: (Option<i64>, i64),
 }
 
+pub const RETIRED: &str = "No longer on the price list";
+
 impl Priced {
     pub fn load(config: &Config, ledger: &Ledger) -> Result<Self> {
         let basis = (ledger.price_state()?.fetched_ms, today());
@@ -805,6 +814,10 @@ impl Priced {
             .map(|(name, settings)| {
                 let route = list
                     .resolve(settings, basis.1)
+                    .map(|mut route| {
+                        route.adjust(config.adjustment(settings.provider));
+                        route
+                    })
                     .map_err(|err| format!("{err:#}"));
                 (name.clone(), route)
             })
@@ -841,6 +854,7 @@ impl Priced {
             let settings = &config.routes[name];
             if let Ok((entry, provider, model)) = list.find(settings) {
                 if settings.prices.is_none() {
+                    kept.provider_prices = None;
                     kept.prices = model.prices_on(new.basis.1).clone();
                     kept.listing = Some(Listing::new(entry, provider, model, new.basis.1));
                 }
@@ -849,12 +863,15 @@ impl Priced {
                     kept.context_tokens = kept.context_tokens.max(model.context_tokens);
                 }
             }
+            kept.adjust(config.adjustment(settings.provider));
             *route = Ok(kept);
         }
         for (name, route) in &new.routes {
             let warning = |route: &Result<Route, String>| route.as_ref().ok()?.warning.clone();
             if let Some(text) = warning(route) {
-                if self.routes.get(name).and_then(warning).as_ref() != Some(&text) {
+                // One pattern can bring many retired ones. `Live::price_warnings` knows which matter.
+                let is_new = self.routes.get(name).and_then(warning).as_ref() != Some(&text);
+                if is_new && !text.contains(RETIRED) {
                     eprintln!("Route {name}: {text}");
                 }
             }

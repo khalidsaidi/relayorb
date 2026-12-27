@@ -1,0 +1,16 @@
+{{- if not (or (include "relayorb.postgres" .) .Values.database.volume.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "relayorb.name" . }}
+  labels: {{- include "relayorb.labels" . | nindent 4 }}
+  annotations:
+    # The spending so far and all keys are in here, so uninstalling leaves it.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.database.volume.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: { requests: { storage: {{ .Values.database.volume.size }} } }
+{{- end }}

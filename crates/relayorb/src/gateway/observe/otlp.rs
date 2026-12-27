@@ -10,14 +10,14 @@ use std::{
 };
 
 use anyhow::{bail, ensure, Context, Result};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use base64::Engine;
 use serde::{ser::SerializeMap, Serialize, Serializer};
 use serde_json::{json, Value};
 
 use super::{
     content,
-    deliver::{batch, Call, Exporter, Sink, TIMEOUT},
+    deliver::{batch, Call, Exporter, Pace, Sink, TIMEOUT},
     metrics::{Family, Histogram, Kind, Labels, Points, Registry, Snapshot, Unit, BUCKETS},
     now_nanos, secret,
     settings::{address, Langfuse, OpenTelemetry},
@@ -38,7 +38,12 @@ struct Target {
 
 impl Target {
     /// Reads a signal's address from the config or the standard variables. None if it's turned off.
-    fn read(settings: &OpenTelemetry, env: Env, signal: &str) -> Result<Option<Self>> {
+    fn read(
+        settings: &OpenTelemetry,
+        env: Env,
+        signal: &str,
+        shares_headers: bool,
+    ) -> Result<Option<Self>> {
         let upper = signal.to_uppercase();
         let set = |name: &str| env(name).filter(|value| !value.is_empty());
         let exporter = set(&format!("OTEL_{upper}_EXPORTER"));
@@ -71,7 +76,13 @@ impl Target {
             }
         };
         let mut headers = json_headers();
-        for pair in variable("HEADERS").unwrap_or_default().split(',') {
+        let own = settings.headers_env.as_deref();
+        let pairs = match own {
+            Some(name) => Some(env(name).with_context(|| format!("set the {name} variable"))?),
+            None => variable("HEADERS").filter(|_| shares_headers),
+        };
+        let from = own.unwrap_or("OTEL_EXPORTER_OTLP_HEADERS");
+        for pair in pairs.unwrap_or_default().split(',') {
             if pair.trim().is_empty() {
                 continue;
             }
@@ -83,7 +94,7 @@ impl Target {
                     value.set_sensitive(true);
                     Some((HeaderName::try_from(name.trim()).ok()?, value))
                 })
-                .context("OTEL_EXPORTER_OTLP_HEADERS must look like name=value,name2=value2")?;
+                .with_context(|| format!("{from} must look like name=value,name2=value2"))?;
             headers.insert(name, value);
         }
         let timeout = variable("TIMEOUT")
@@ -98,6 +109,7 @@ impl Target {
 
     fn call(&self, body: Vec<u8>) -> Call {
         Call {
+            method: Method::POST,
             url: self.url.clone(),
             headers: self.headers.clone(),
             body: body.into(),
@@ -186,9 +198,21 @@ pub fn span_id(event: &Event) -> String {
     hex::encode(&digest(&event.id)[..8])
 }
 
+/// Whether a destination is the server that the standard variables are about.
+pub fn is_usual_server(settings: &OpenTelemetry, env: Env) -> bool {
+    let Some(own) = &settings.endpoint else {
+        return true;
+    };
+    let origin = |url: &str| Some(reqwest::Url::parse(url).ok()?.origin());
+    let usual = env("OTEL_EXPORTER_OTLP_ENDPOINT").and_then(|usual| origin(&usual));
+    usual.is_some() && usual == origin(own)
+}
+
+/// `shares_headers` says whether the headers in the standard variables are for this one.
 pub fn opentelemetry(
     settings: &OpenTelemetry,
     env: Env,
+    shares_headers: bool,
 ) -> Result<(Option<Sink<Event>>, Option<Exporter>)> {
     let resource = resource(env);
     let sampler = Sampler::read(env)?;
@@ -198,7 +222,7 @@ pub fn opentelemetry(
         400 | 415 => "Check that the server accepts OTLP as JSON",
         _ => "",
     };
-    let traces = Target::read(settings, env, "traces")?.map(|target| {
+    let traces = Target::read(settings, env, "traces", shares_headers)?.map(|target| {
         let resource = resource.clone();
         Sink {
             name: "opentelemetry".to_owned(),
@@ -206,6 +230,7 @@ pub fn opentelemetry(
                 Ok(target.call(spans(&resource, events, genai_attributes)?))
             }),
             wants: Arc::new(move |event: &Event| sampler.wants(event)),
+            pace: Pace::default(),
             advice,
         }
     });
@@ -213,7 +238,7 @@ pub fn opentelemetry(
         .and_then(|value| value.parse().ok())
         .filter(|millis| *millis > 0)
         .unwrap_or(60_000);
-    let metrics = Target::read(settings, env, "metrics")?.map(|target| {
+    let metrics = Target::read(settings, env, "metrics", shares_headers)?.map(|target| {
         let began = now_nanos();
         Exporter {
             name: "opentelemetry",
@@ -260,6 +285,7 @@ pub fn langfuse(settings: &Langfuse, env: Env) -> Result<Sink<Event>> {
             Ok(target.call(spans(&resource, events, langfuse_attributes)?))
         }),
         wants: Arc::new(|_| true),
+        pace: Pace::default(),
         advice: |status| {
             match status.as_u16() {
             401 | 403 => "Check the project and the secret key, and that the address is of the region where the project is",
@@ -472,13 +498,17 @@ fn span<'a>(event: &'a Event, describe: Describe) -> Span<'a> {
 
 fn operation(api: Api) -> &'static str {
     match api {
-        Api::Chat | Api::Responses | Api::Messages => "chat",
+        Api::Chat | Api::Responses | Api::Messages | Api::Gemini | Api::Realtime => "chat",
+        Api::Completions => "text_completion",
+        Api::Moderations => "moderation",
         Api::Embeddings => "embeddings",
         Api::Search => "web_search",
         Api::Images | Api::ImageEdits => "image_generation",
         Api::Speech => "text_to_speech",
         Api::Transcriptions | Api::Translations => "speech_to_text",
         Api::Rerank | Api::RerankV2 => "rerank",
+        Api::Tool => "execute_tool",
+        Api::PassThrough => "pass_through",
     }
 }
 
@@ -522,6 +552,11 @@ fn genai_attributes<'a>(event: &'a Event, all: &mut Attributes<'a>) {
     all.add("relayorb.request.id", &event.id);
     all.add("relayorb.key", &event.key);
     all.add("relayorb.team", event.team.as_ref());
+    all.add("relayorb.customer", event.customer.as_ref());
+    all.add(
+        "relayorb.tags",
+        (!event.tags.is_empty()).then(|| event.tags.join(",")),
+    );
     all.add("relayorb.route", route.map(|route| &route.alias));
     all.add("relayorb.api", event.api.name());
     all.add("relayorb.outcome", event.outcome);
@@ -573,7 +608,7 @@ fn langfuse_attributes<'a>(event: &'a Event, all: &mut Attributes<'a>) {
     let error = event.error();
     let kind = match event.api {
         Api::Embeddings => "embedding",
-        Api::Search => "tool",
+        Api::Search | Api::Moderations | Api::PassThrough | Api::Tool => "tool",
         Api::Rerank | Api::RerankV2 => "retriever",
         _ => "generation",
     };
@@ -746,7 +781,7 @@ fn metrics(resource: &[Value], snapshot: &Snapshot, began: u64) -> Value {
 }
 
 fn is_chat(kind: &Kind) -> bool {
-    [Api::Chat, Api::Responses, Api::Messages]
+    [Api::Chat, Api::Responses, Api::Messages, Api::Gemini]
         .iter()
         .any(|api| api.name() == kind.api)
 }
@@ -774,7 +809,11 @@ fn genai_metrics(written: &Written, snapshot: &Snapshot) -> Vec<Value> {
         let route = &kind.route;
         let server = route.server.as_ref();
         let chat = is_chat(kind);
-        let operation = if chat { "chat" } else { kind.api };
+        let operation = match kind.api {
+            _ if chat => "chat",
+            api if api == Api::Tool.name() => "execute_tool",
+            api => api,
+        };
         let mut labels = vec![
             ("gen_ai.operation.name", json!(operation)),
             ("gen_ai.provider.name", json!(provider_name(route))),
@@ -884,8 +923,8 @@ mod tests {
                     .map(|(_, value)| (*value).to_owned())
             }
         };
-        let none = OpenTelemetry { endpoint: None };
-        let read = |env: Env, signal| Target::read(&none, env, signal);
+        let none = OpenTelemetry::default();
+        let read = |env: Env, signal| Target::read(&none, env, signal, true);
         let target = read(&env(&[]), "traces").unwrap().unwrap();
         assert_eq!(target.url.as_str(), "http://localhost:4318/v1/traces");
 
@@ -914,9 +953,20 @@ mod tests {
         // The config wins over the environment.
         let own = OpenTelemetry {
             endpoint: Some("http://other:4318".to_owned()),
+            ..OpenTelemetry::default()
         };
-        let target = Target::read(&own, &set, "traces").unwrap().unwrap();
+        let target = Target::read(&own, &set, "traces", true).unwrap().unwrap();
         assert_eq!(target.url.as_str(), "http://other:4318/v1/traces");
+        assert_eq!(target.headers["authorization"], "Bearer abc");
+        // With others next to it, the shared headers stay with the shared server.
+        assert!(!is_usual_server(&own, &set));
+        let alone = Target::read(&own, &set, "traces", false).unwrap().unwrap();
+        assert!(alone.headers.get("authorization").is_none());
+        let same = OpenTelemetry {
+            endpoint: Some("http://collector:4318/team".to_owned()),
+            ..OpenTelemetry::default()
+        };
+        assert!(is_usual_server(&same, &set) && is_usual_server(&none, &set));
 
         assert!(read(&env(&[("OTEL_METRICS_EXPORTER", "none")]), "metrics")
             .unwrap()

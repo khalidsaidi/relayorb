@@ -156,9 +156,21 @@ impl Content {
     /// Keeps a prompt. If it's too long, the instructions and the newest messages stay.
     pub fn set_input(&mut self, body: &Value, limit: usize) {
         let mut room = Room::new(limit);
-        let system = [&body["system"], &body["instructions"]];
+        let system = [
+            &body["system"],
+            &body["instructions"],
+            // Google's names, with the text in `parts`.
+            &body["systemInstruction"],
+            &body["system_instruction"],
+        ];
         let system = system.into_iter().filter(|text| !text.is_null());
-        let mut messages = room.each(system, |text, room| message("system", text, room));
+        let mut messages = room.each(system, |text, room| match text["parts"].is_array() {
+            true => Message {
+                role: "system".to_owned(),
+                ..gemini_message(text, room)
+            },
+            false => message("system", text, room),
+        });
         let mut single = |value: &Value| {
             messages.extend(room.each([value], |value, room| message("user", value, room)));
         };
@@ -171,8 +183,14 @@ impl Content {
                 messages.extend(newest);
             }
             (_, input @ (Value::String(_) | Value::Array(_)), _) => single(input),
-            (_, _, Value::Null) => {}
-            (_, _, commands) => single(commands),
+            (_, _, commands) if !commands.is_null() => single(commands),
+            _ if !body["prompt"].is_null() => single(&body["prompt"]),
+            _ => {
+                let contents = body["contents"].as_array().into_iter().flatten();
+                let mut newest = room.each(contents.rev(), gemini_message);
+                newest.reverse();
+                messages.extend(newest);
+            }
         }
         self.truncated |= room.truncated;
         self.input = messages;
@@ -212,6 +230,39 @@ fn item_message(item: &Value, room: &mut Room) -> Message {
     let calls = item["tool_calls"].as_array().into_iter().flatten();
     message.parts.extend(room.each(calls, chat_tool_call));
     message
+}
+
+/// One entry of Google's `contents`, or a candidate's `content`.
+fn gemini_message(item: &Value, room: &mut Room) -> Message {
+    let parts = item["parts"].as_array().into_iter().flatten();
+    let role = match item["role"].as_str() {
+        Some("model") => "assistant",
+        _ => "user",
+    };
+    Message {
+        role: role.to_owned(),
+        parts: room.each(parts, |part, room| {
+            let (call, result) = (&part["functionCall"], &part["functionResponse"]);
+            if call.is_object() {
+                Part::ToolCall {
+                    id: room.value(&call["id"]),
+                    name: room.value(&call["name"]),
+                    arguments: room.value(&call["args"]),
+                }
+            } else if result.is_object() {
+                Part::ToolResult {
+                    id: room.value(&result["id"]),
+                    result: room.value(&result["response"]),
+                }
+            } else if part["thought"] == true {
+                Part::Reasoning(room.value(&part["text"]))
+            } else if part["text"].is_string() {
+                Part::Text(room.value(&part["text"]))
+            } else {
+                Part::Other("file".to_owned())
+            }
+        }),
+    }
 }
 
 fn chat_tool_call(call: &Value, room: &mut Room) -> Part {
@@ -308,10 +359,15 @@ impl Transcript {
         let room = &mut self.room;
         if let Some(choices) = reply["choices"].as_array() {
             self.whole = room.each(choices, |choice, room| {
+                if choice["text"].is_string() {
+                    return message("assistant", &choice["text"], room);
+                }
                 let mut message = item_message(&choice["message"], room);
                 message.role = "assistant".to_owned();
                 message
             });
+        } else if let Some(items) = reply["candidates"].as_array() {
+            self.whole = room.each(items, |item, room| gemini_message(&item["content"], room));
         } else if let Some(items) = reply["output"].as_array() {
             self.whole = room.each(items, item_message);
         } else if reply["content"].is_array() {
@@ -343,6 +399,7 @@ impl Transcript {
                 let index = choice["index"].as_u64().unwrap_or(0);
                 let delta = &choice["delta"];
                 self.append((index, 0), Part::Text(String::new()), &delta["content"]);
+                self.append((index, 0), Part::Text(String::new()), &choice["text"]);
                 for call in delta["tool_calls"].as_array().into_iter().flatten() {
                     let block = 1 + call["index"].as_u64().unwrap_or(0);
                     let start = Part::ToolCall {
@@ -354,6 +411,24 @@ impl Transcript {
                 }
             }
             return;
+        }
+        for part in event["candidates"][0]["content"]["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let call = &part["functionCall"];
+            if call.is_object() {
+                let block = 1 + self.pieces.len() as u64;
+                let start = Part::ToolCall {
+                    id: self.room.value(&call["id"]),
+                    name: self.room.value(&call["name"]),
+                    arguments: String::new(),
+                };
+                self.append((0, block), start, &json!(call["args"].to_string()));
+            } else if part["thought"] != true {
+                self.append((0, 0), Part::Text(String::new()), &part["text"]);
+            }
         }
         let block = (0, event["index"].as_u64().unwrap_or(0));
         match event["type"].as_str() {
@@ -514,6 +589,10 @@ mod tests {
             json!({"instructions":"Be brief","input":[{"role":"user",
                 "content":[{"type":"input_text","text":"Hi"}]}]}),
             json!({"instructions":"Be brief","input":"Hi"}),
+            json!({"systemInstruction":{"parts":[{"text":"Be brief"}]},
+                "contents":[{"role":"user","parts":[{"text":"Hi"}]}]}),
+            json!({"system_instruction":{"parts":[{"text":"Be brief"}]},
+                "contents":[{"role":"user","parts":[{"text":"Hi"}]}]}),
         ] {
             assert_eq!(input(body, 1_000), (wanted.clone(), false));
         }

@@ -98,6 +98,8 @@ jobs:
           install -D -m 755 dl/relayorb-x86_64-unknown-linux-gnu/relayorb docker/linux-amd64/relayorb
           install -D -m 755 dl/relayorb-aarch64-unknown-linux-gnu/relayorb docker/linux-arm64/relayorb
 
+      - uses: docker/setup-qemu-action@v3
+
       - uses: docker/setup-buildx-action@v3
 
       - uses: docker/login-action@v3
@@ -113,16 +115,30 @@ jobs:
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           tags=(--tag "$image:${TAG#v}")
+          tools=(--tag "$image:${TAG#v}-tools")
           # Prereleases and rebuilt older versions must not take over "latest".
           released="$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName | select(contains("-") | not)')"
           if [[ "$TAG" != *-* && "$(printf '%s\n' "$released" "$TAG" | sort -V | tail -n 1)" == "$TAG" ]]; then
             tags+=(--tag "$image:latest")
+            tools+=(--tag "$image:tools")
           fi
-          docker buildx build docker --platform linux/amd64,linux/arm64 --push \
-            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.version=${TAG#v}" \
-            --label "org.opencontainers.image.licenses=Apache-2.0" \
-            "${tags[@]}"
+          labels=(--label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+            --label "org.opencontainers.image.version=${TAG#v}"
+            --label "org.opencontainers.image.licenses=Apache-2.0")
+          docker buildx build docker --platform linux/amd64,linux/arm64 --push "${labels[@]}" "${tags[@]}"
+          [[ -f docker/Dockerfile.tools ]] || exit 0 # Versions before 1.1 have only one image.
+          docker buildx build docker -f docker/Dockerfile.tools --platform linux/amd64,linux/arm64 --push \
+            "${labels[@]}" "${tools[@]}"
+
+      - name: Push the Helm chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ -d deploy/helm ]] || exit 0 # Versions before 1.1 have no chart.
+          helm package deploy/helm/relayorb --version "${TAG#v}" --app-version "${TAG#v}"
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          helm push "relayorb-${TAG#v}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
 
   npm:
     needs: build

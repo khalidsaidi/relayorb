@@ -16,7 +16,7 @@ mod store;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -28,7 +28,7 @@ use clap::{Parser, Subcommand};
 )]
 struct Cli {
     /// Database path [defaults: ~/.relayorb/gateway.db or ~/.relayorb/recordings.db]
-    #[arg(long, global = true, env = "RELAYORB_DB")]
+    #[arg(long, global = true, env = "RELAYORB_DB", hide_env_values = true)]
     db: Option<PathBuf>,
 
     #[command(subcommand)]
@@ -36,12 +36,14 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// Read once from the command line, so the size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Set up a gateway from the provider keys on this machine, and run it
     Start {
         /// Written if it doesn't exist [default: ./relayorb.json if it's there, or
         /// ~/.relayorb/relayorb.json]
-        #[arg(long)]
+        #[arg(long, env = "RELAYORB_CONFIG")]
         config: Option<PathBuf>,
         /// Keep it running in the background
         #[arg(long, short)]
@@ -134,8 +136,12 @@ enum Cmd {
 #[derive(clap::Args)]
 struct Tool {
     /// The gateway's config [default: the one that `relayorb start` uses]
-    #[arg(long)]
+    #[arg(long, env = "RELAYORB_CONFIG")]
     config: Option<PathBuf>,
+    /// Use a gateway that runs elsewhere, such as https://ai.example.com, with your key there in
+    /// RELAYORB_KEY
+    #[arg(long, value_name = "URL", conflicts_with = "daily_usd")]
+    gateway: Option<String>,
     /// Daily budget for the tool's key, in dollars. It stays until you give another [default: 20]
     #[arg(long, value_parser = gateway::parse_usd)]
     daily_usd: Option<i64>,
@@ -170,7 +176,12 @@ fn main() {
     std::process::exit(code);
 }
 
-async fn run(cli: Cli) -> Result<i32> {
+async fn run(mut cli: Cli) -> Result<i32> {
+    // A database address holds a password, so containers get it as a file.
+    if let (None, Some(path)) = (&cli.db, std::env::var_os("RELAYORB_DB_FILE")) {
+        let text = std::fs::read_to_string(path).context("read RELAYORB_DB_FILE")?;
+        cli.db = Some(text.trim().into());
+    }
     let ledger = cli
         .db
         .clone()
@@ -178,6 +189,7 @@ async fn run(cli: Cli) -> Result<i32> {
     let launch = |tool, options: Tool| gateway::launch::Launch {
         tool,
         config: options.config,
+        gateway: options.gateway,
         daily: options.daily_usd,
         args: options.args,
     };

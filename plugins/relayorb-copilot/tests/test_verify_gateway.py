@@ -64,11 +64,11 @@ class VerifyGatewayTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("402 over_budget", result.stdout)
 
-    def test_unsupported_field_and_output_limit_are_reported(self):
+    def test_unsupported_field_is_reported_and_a_high_output_limit_is_lowered(self):
         field = {
             "model": "openai",
             "messages": [{"role": "user", "content": "Say hello."}],
-            "prediction": {},
+            "best_of": 2,
         }
         limit = {
             "model": "openai",
@@ -82,7 +82,7 @@ class VerifyGatewayTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("in chat completions. Leave it out", result.stdout)
-        self.assertIn("the output limit must be from 1 to", result.stdout)
+        self.assertNotIn("output limit must be", result.stdout)
 
     def test_other_apis_budgets_and_servers(self):
         app = self.config["apps"]["my-app"]

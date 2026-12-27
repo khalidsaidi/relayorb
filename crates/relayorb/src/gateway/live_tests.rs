@@ -173,3 +173,32 @@ async fn a_pattern_stands_for_every_model_with_a_price() {
     let one = app(json!(["openai/gpt-4o-mini"]));
     assert!(live.config.target(&one, "openai/gpt-4o").is_none());
 }
+
+#[tokio::test]
+async fn a_model_outlives_the_one_that_gets_its_copies() {
+    let gateway = start(json!({})).await;
+    let copies = json!({"mirror":{"route":"copy","percent":100}});
+    let saved = gateway
+        .admin("PUT", "routes/copy", route(&gateway, json!({})))
+        .await;
+    assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+    let saved = gateway
+        .admin("PUT", "routes/first", route(&gateway, copies))
+        .await;
+    assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+    let removed = gateway.admin("DELETE", "routes/copy", json!({})).await;
+    assert_eq!(reason(&removed), "first uses copy; change that first");
+
+    // It can still go, such as when it was in the config file.
+    gateway
+        .ledger
+        .write(|db| {
+            let gone = "DELETE FROM gateway_groups WHERE kind='route' AND name='copy'";
+            db.execute(gone, Vec::new())
+        })
+        .unwrap();
+    let other = gateway.another();
+    let config = other.config();
+    assert!(!config.routes.contains_key("copy"));
+    assert!(config.routes["first"].mirror.is_none());
+}

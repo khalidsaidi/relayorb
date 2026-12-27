@@ -8,12 +8,12 @@ use std::{
 };
 
 use anyhow::Result;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use serde_json::{json, Value};
 
 use super::{
     content,
-    deliver::{batch, Call, Exporter, Sink, TIMEOUT},
+    deliver::{batch, Call, Exporter, Pace, Sink, TIMEOUT},
     metrics::{Points, Snapshot},
     otlp::{json_headers, provider_name, span_id, trace_id},
     secret,
@@ -50,6 +50,7 @@ pub fn datadog(settings: &Datadog, env: Env) -> Result<(Sink<Event>, Exporter)> 
         url("/api/v2/series")?,
     );
     let call = |url: &reqwest::Url, headers: &HeaderMap, body: Vec<u8>| Call {
+        method: Method::POST,
         url: url.clone(),
         headers: headers.clone(),
         body: body.into(),
@@ -68,6 +69,7 @@ pub fn datadog(settings: &Datadog, env: Env) -> Result<(Sink<Event>, Exporter)> 
             Ok(call(&spans_url, &span_headers, body))
         }),
         wants: Arc::new(|_| true),
+        pace: Pace::default(),
         advice,
     };
     let exporter = Exporter {
@@ -95,7 +97,7 @@ fn span(event: &Event) -> Value {
     let route = event.route.as_deref();
     let kind = match event.api {
         Api::Embeddings => "embedding",
-        Api::Search => "tool",
+        Api::Search | Api::Moderations | Api::PassThrough | Api::Tool => "tool",
         Api::Rerank | Api::RerankV2 => "retrieval",
         _ => "llm",
     };
@@ -108,12 +110,14 @@ fn span(event: &Event) -> Value {
     for (name, value) in [
         ("team", &event.team),
         ("user", &event.user),
+        ("customer", &event.customer),
         ("route", &route.map(|route| route.alias.clone())),
     ] {
         if let Some(value) = value {
             tags.push(format!("{name}:{value}"));
         }
     }
+    tags.extend(event.tags.iter().map(|tag| format!("tag:{tag}")));
     let mut meta = json!({
         "kind": kind,
         "metadata": {

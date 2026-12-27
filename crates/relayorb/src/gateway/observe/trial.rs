@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::Url;
 use serde::Serialize;
 
 use super::{
+    added::Added,
     alerts::Alert,
     deliver::{self, Advice, Call, Reply},
     metrics, secret,
@@ -24,8 +25,8 @@ pub struct Trial {
     pub said: String,
 }
 
-pub async fn run(config: &Config, env: Env<'_>) -> Result<()> {
-    let trials = try_all(config, env).await?;
+pub async fn run(config: &Config, added: &Added, env: Env<'_>) -> Result<()> {
+    let trials = try_all(config, added, env).await?;
     for trial in &trials {
         let result = if trial.passed { "OK" } else { "FAILED" };
         println!("{}  {}: {result}. {}", trial.name, trial.what, trial.said);
@@ -37,13 +38,16 @@ pub async fn run(config: &Config, env: Env<'_>) -> Result<()> {
     Ok(())
 }
 
-pub async fn try_all(config: &Config, env: Env<'_>) -> Result<Vec<Trial>> {
-    let settings = config
-        .logging
-        .as_ref()
-        .context("the config has no logging field, so there is nothing to test")?;
+/// Tries the destinations in the config file and those from the dashboard.
+pub async fn try_all(config: &Config, added: &Added, env: Env<'_>) -> Result<Vec<Trial>> {
+    ensure!(
+        config.logging.is_some() || !added.is_empty(),
+        "the config has no logging field and the dashboard no destination, so there is nothing \
+         to test"
+    );
+    let settings = &config.logging.clone().unwrap_or_default();
     let client = deliver::client()?;
-    let destinations = Destinations::read(settings, env)?;
+    let mut destinations = Destinations::read(settings, env)?;
     let mut trials = Vec::new();
     let mut report = |name: &str, what, result: Result<String, String>| {
         trials.push(Trial {
@@ -53,11 +57,20 @@ pub async fn try_all(config: &Config, env: Env<'_>) -> Result<Vec<Trial>> {
             said: result.unwrap_or_else(|bad| bad),
         });
     };
+    for (name, one) in added {
+        match Destinations::added(name, one, settings, env) {
+            Ok(ready) => {
+                destinations.events.extend(ready.events);
+                destinations.alerts.extend(ready.alerts);
+            }
+            Err(err) => report(name, "settings", Err(format!("{err:#}"))),
+        }
+    }
     if let Some(prometheus) = &settings.prometheus {
         let result = scrape(&client, config, prometheus, env).await;
         report("prometheus", "metrics", result);
     }
-    let sample = Arc::new(Event::sample(settings.content));
+    let sample = Arc::new(Event::sample(true));
     for sink in &destinations.events {
         let call = (sink.render)(std::slice::from_ref(&sample))?;
         report(

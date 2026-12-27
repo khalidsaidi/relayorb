@@ -241,7 +241,7 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
     let rejected = client
         .post(format!("{url}/v1/chat/completions"))
         .bearer_auth("client")
-        .json(&json!({"model":"claude","messages":[{"role":"user","content":"private test prompt"}],"max_tokens":11}))
+        .json(&json!({"model":"claude","messages":[{"role":"user","content":"private test prompt"}],"max_tokens":0}))
         .send()
         .await
         .unwrap();

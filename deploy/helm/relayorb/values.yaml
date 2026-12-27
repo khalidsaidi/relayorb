@@ -1,0 +1,82 @@
+# How many gateways. More than one needs PostgreSQL, see database.
+replicas: 1
+
+image:
+  repository: ghcr.io/khalidsaidi/relayorb
+  # The chart's appVersion if empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# The configuration file, see https://relayorb.com/docs/configuration
+# Keys never go here. The config names variables, which come from keys or existingSecrets.
+config:
+  admin_key_env: RELAYORB_ADMIN_KEY
+  routes: {}
+  #  fast:
+  #    provider: openai
+  #    model: gpt-6-luna
+
+# Variables for a Secret that the chart makes, such as OPENAI_API_KEY.
+# RELAYORB_ADMIN_KEY is made up at the first install if neither this nor existingSecrets has it.
+keys: {}
+# Secrets of your own whose entries become variables. Use this for GitOps.
+existingSecrets: []
+# More variables, as in a container's env.
+env: []
+
+database:
+  # The name of a Secret with an address such as postgres://user:password@host/relayorb
+  existingSecret: ""
+  existingSecretKey: url
+  # Or the address itself, which the chart keeps in its own Secret.
+  url: ""
+  # Without PostgreSQL, the gateway keeps its records in a file on this volume.
+  volume:
+    size: 5Gi
+    storageClass: ""
+    # A volume claim of your own instead.
+    existingClaim: ""
+
+service:
+  type: ClusterIP
+  port: 8787
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""
+  # The Secret with the certificate.
+  tlsSecret: ""
+
+serviceAccount:
+  # For example an AWS role: eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/relayorb
+  annotations: {}
+  # The Kubernetes token goes into the pod only if this is true. HashiCorp Vault's Kubernetes
+  # sign-in needs it.
+  mountToken: false
+
+# Needs PostgreSQL. Replaces replicas.
+autoscaling:
+  enabled: false
+  min: 2
+  max: 6
+  cpuPercent: 70
+
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits: { memory: 512Mi }
+
+# How long a gateway that stops may take to finish its answers.
+stopSeconds: 120
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# More volumes, such as a certificate for the database.
+volumes: []
+volumeMounts: []

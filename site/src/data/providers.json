@@ -207,7 +207,7 @@
   "key": "GROQ_API_KEY",
   "docs": "https://console.groq.com/docs/openai",
   "base_url": "https://api.groq.com/openai/v1",
-  "responses": true,
+  "responses": false,
   "embeddings": true,
   "local": false,
   "example": "openai/gpt-oss-120b",
@@ -254,7 +254,7 @@
   "embeddings": true,
   "local": true,
   "example": "any",
-  "not_live": "no server with a model was running. Automated tests use a stand-in",
+  "live": "2026-12-26",
   "notes": []
  },
  {
@@ -334,7 +334,7 @@
   "embeddings": true,
   "local": true,
   "example": "llama3.3:70b",
-  "not_live": "no server with a model was running. Automated tests use a stand-in",
+  "live": "2026-12-26",
   "notes": [
    "Costs nothing. Models have to be pulled first. A server on another machine needs `base_url`."
   ]
@@ -433,7 +433,7 @@
   "embeddings": true,
   "local": true,
   "example": "Qwen/Qwen3.5-9B",
-  "not_live": "no server with a model was running. Automated tests use a stand-in",
+  "live": "2026-12-26",
   "notes": []
  },
  {

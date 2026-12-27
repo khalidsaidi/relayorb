@@ -1,0 +1,121 @@
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-5.4-mini
+      api_key: os.environ/OPENAI_API_KEY
+
+general_settings:
+  master_key: sk-1234
+
+litellm_settings:
+  callbacks: ["detect_prompt_injection"]
+  mcp_semantic_tool_filter: { enabled: true, embedding_model: text-embedding-3-small, top_k: 12 }
+  mcp_aliases:
+    crm: crm_server
+
+mcp_servers:
+  github:
+    url: https://api.githubcopilot.com/mcp
+    auth_type: bearer_token
+    auth_value: os.environ/GITHUB_TOKEN
+    disallowed_tools: ["delete_repo"]
+    access_groups: ["dev"]
+  docs:
+    url: https://docs.example.com/mcp
+    transport: http
+    allow_all_keys: true
+    mcp_info:
+      mcp_server_cost_info:
+        default_cost_per_query: 0.01
+  files:
+    transport: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/srv/files"]
+    access_groups: ["dev"]
+  crm_server:
+    url: https://crm.example.com/mcp
+    auth_type: api_key
+    auth_value: crm-secret
+  wiki:
+    url: https://wiki.example.com/mcp
+    auth_type: oauth2
+    client_id: wiki-client
+    client_secret: wiki-secret
+    authorization_url: https://wiki.example.com/authorize
+    token_url: https://wiki.example.com/token
+    scopes: ["read"]
+  shop:
+    url: https://shop.example.com/v1
+    spec_path: ./shop.yaml
+  notes:
+    url: https://notes.example.com/mcp
+    auth_type: bearer_token
+    is_byok: true
+  signed:
+    url: https://abc.execute-api.us-east-1.amazonaws.com/mcp
+    auth_type: aws_sigv4
+    aws_region_name: us-east-1
+
+guardrails:
+  - guardrail_name: filter
+    litellm_params:
+      guardrail: litellm_content_filter
+      mode: pre_call
+      patterns:
+        - pattern_type: prebuilt
+          pattern_name: email
+          action: MASK
+        - pattern_type: prebuilt
+          pattern_name: us_ssn
+          action: BLOCK
+        - pattern_type: prebuilt
+          pattern_name: aws_access_key
+          action: MASK
+        - pattern_type: regex
+          pattern: "EMP-[0-9]{5}"
+          name: badge
+          action: BLOCK
+      blocked_words:
+        - keyword: project heron
+          action: BLOCK
+  - guardrail_name: pii
+    litellm_params:
+      guardrail: presidio
+      mode: pre_call
+      default_on: true
+      presidio_analyzer_api_base: http://localhost:5002
+      output_parse_pii: true
+      pii_entities_config:
+        CREDIT_CARD: BLOCK
+        PERSON: MASK
+  - guardrail_name: own
+    litellm_params:
+      guardrail: generic_guardrail_api
+      mode: [pre_call, post_call]
+      api_base: https://guard.example.com
+      api_key: os.environ/GUARD_KEY
+      unreachable_fallback: fail_open
+  - guardrail_name: tools
+    litellm_params:
+      guardrail: tool_permission
+      mode: post_call
+      rules:
+        - id: shell
+          tool_name: Bash
+          decision: allow
+        - id: github
+          tool_name: "^mcp__github_.*$"
+          decision: allow
+      default_action: deny
+      on_disallowed_action: block
+  - guardrail_name: bedrock-guard
+    litellm_params:
+      guardrail: bedrock
+      mode: during_call
+      guardrailIdentifier: abc
+      guardrailVersion: DRAFT
+      aws_region_name: eu-west-1
+  - guardrail_name: lakera-guard
+    litellm_params:
+      guardrail: lakera_v2
+      mode: pre_call

@@ -1,7 +1,59 @@
 # Changelog
 
-## Unreleased
+## v1.1.0
 
+### Added
+
+- An MCP gateway: all MCP servers behind one address, with access for each key, user and team, sign-in for each person, limits, prices and a log.
+- Guardrails: hide personal data and secrets and put them back in answers, block prompt attacks, control tools, and ask Presidio, OpenAI's moderation, Bedrock (beta) or a service of your own. Also while answers stream.
+- The Gemini API, for Gemini CLI and Google's SDKs, with every text model. Also `/v1/completions` and `/v1/moderations`.
+- `/v1/realtime` for OpenAI and Azure (beta), and vector stores with file search (beta).
+- Pools choose by speed, cost or load, keep conversations together, send hard prompts to other models, follow tags, and copy a share of requests to another model.
+- Routes can add default settings and headers, forward headers of clients, and let through fields that only their provider knows.
+- `n`, `service_tier`, `prediction`, `store` and `fallbacks` in requests. A provider's refusal for content moves on to the fallbacks.
+- `pass_through` sends other paths to any HTTP API for a fixed price.
+- `/v1/models` and `/v1/model/info` say what each model takes, writes and costs.
+- Answers say what they cost in `x-relayorb-cost-micros`.
+- Limits by model for keys, users, teams and the gateway, by member of a team, by customer, by tag and by provider.
+- Usage by customer, tag and provider, also as CSV, and `x-ratelimit-*` headers on answers.
+- Keys: choose the key yourself, block it for a while, add notes, tags and metadata, raise its budgets for some hours, set its spending back, and let it see its own limits at `/v1/key`.
+- Lists of models that keys, users and teams can have in their routes.
+- Tokens of an identity provider as keys, and a webhook that vouches for keys from elsewhere.
+- Cache: gateways can share it through PostgreSQL or Redis, requests can control it, and questions that mean the same can share an answer.
+- Discounts and margins on provider prices.
+- Models use the gateway's MCP tools from chat completions, responses and messages, within the budget. REST APIs with an OpenAPI file become tools, people can enter tokens of their own, many tools can be searched, and `/mcp-rest` calls tools without MCP.
+- Prompts with variables and versions that requests use by name.
+- `/health/live`, `/health/ready`, and checks of whether each model works.
+- Logs in S3 and compatible storage, other logging destinations for some teams or keys, and alerts within seconds when a provider keeps failing.
+- Logging destinations can be added in the dashboard, the API and the command line while the gateway runs.
+- `logging.keep_content_days` keeps prompts and answers for some days, to read them in the dashboard. It's off by default.
+- Keys from AWS Secrets Manager, HashiCorp Vault, Google Secret Manager (beta), Azure Key Vault (beta) and files, with a refresh. AWS roles work without fixed keys.
+- An API for everything in the dashboard, described at `/openapi.json` and `/admin/api-docs`.
+- A Helm chart, and a Terraform module for Cloud Run.
+- `except` on a guardrail leaves teams and users alone. `/admin/api/requests` filters by `guardrail`.
+- Usage by two things at once, such as each user by model: `--split` and `split=`.
+- Requests wait a moment for budget that others only hold. Those without an output limit get a shorter answer when the budget is short, instead of a refusal.
+- `own_model_names` shows clients only the names in the config.
+- A Docker image with Node.js, Python and `uv` for MCP servers that start as programs, with the tag `tools`.
+- With PostgreSQL, a gateway that is told to stop goes on for `drain_seconds` while `/health/ready` says no.
+- Customers and tags in every log. Certificate authorities of the machine and in `SSL_CERT_FILE` are trusted.
+- `relayorb claude --gateway URL` and `relayorb codex --gateway URL` use a gateway on another machine.
+- `role_groups` gives roles in the dashboard by groups at the identity provider.
+- **Requests** in the dashboard filters by time, team, and models or tools, and saves the list as CSV.
+- `num_retries`, `timeout`, `stream_timeout` and `caching` in requests, and keys in `api-key`.
+- `RELAYORB_CONFIG` names the config for every command.
+- The import brings all of these along.
+
+### Changed
+
+- Header values typed in the dashboard are encrypted and never shown again, in the dashboard, the API or the audit log.
+- When a budget is too short for Codex's web search, Codex goes on without it instead of stopping.
+
+### Fixed
+
+- Codex works on Groq, and on routes without web search.
+- A provider's 401, 403 or 404 moves on to the fallbacks. A route's lower output limit applies, instead of refusing the request.
+- `json_object`, `reasoning_effort` and `thinking` work for Claude in chat completions.
 - `relayorb gateway diagnose` no longer says that a request exceeded the app's budget when it was the team's or another one.
 
 ## v1.0.2

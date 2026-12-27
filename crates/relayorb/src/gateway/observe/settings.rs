@@ -2,8 +2,11 @@
 
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-#[derive(Clone, Deserialize, Serialize)]
+use crate::gateway::config::{includes, is_private};
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Logging {
     /// Whether prompts and answers go to the destinations that can hold them.
@@ -12,24 +15,51 @@ pub struct Logging {
     /// The most text to keep of one prompt, and of one answer.
     #[serde(default = "default_content_bytes")]
     pub content_bytes: usize,
+    /// Keeps prompts and answers in the gateway's own database for this many days, where the
+    /// dashboard shows them to those who may see the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_content_days: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prometheus: Option<Prometheus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opentelemetry: Option<OpenTelemetry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub langfuse: Option<Langfuse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub datadog: Option<Datadog>,
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub opentelemetry: Vec<OpenTelemetry>,
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub langfuse: Vec<Langfuse>,
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub datadog: Vec<Datadog>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webhooks: Vec<Webhook>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slack: Option<Slack>,
+    /// Amazon S3, and other storage that speaks its API.
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub s3: Vec<S3>,
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub slack: Vec<Slack>,
     #[serde(default)]
     pub alerts: Alerts,
 }
 
 /// Turns on GET /metrics.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prometheus {
     /// Names the variable with a token that can only read metrics. The admin key works too.
@@ -38,15 +68,25 @@ pub struct Prometheus {
 }
 
 /// What is left out comes from the standard OTEL_* variables.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenTelemetry {
     /// The OTLP/HTTP address without `/v1/traces`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// The variable with this destination's own headers, as in OTEL_EXPORTER_OTLP_HEADERS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_env: Option<String>,
+    /// Overrides `logging.content` for this destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Langfuse {
     #[serde(default = "langfuse_cloud")]
@@ -54,9 +94,16 @@ pub struct Langfuse {
     /// The project ID, or the public key.
     pub project: String,
     pub secret_key_env: String,
+    /// Overrides `logging.content` for this destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Datadog {
     #[serde(default = "datadog_site")]
@@ -65,13 +112,20 @@ pub struct Datadog {
     /// The application name that LLM Observability shows.
     #[serde(default = "own_name")]
     pub ml_app: String,
+    /// Overrides `logging.content` for this destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
     /// Stands in for Datadog's address.
     #[cfg(test)]
     #[serde(default)]
     pub base: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Webhook {
     pub url: String,
@@ -80,16 +134,150 @@ pub struct Webhook {
     pub requests: bool,
     #[serde(default = "enabled")]
     pub alerts: bool,
+    /// Overrides `logging.content` for this destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+/// Keeps every event as a line of JSON in files of a bucket.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct S3 {
+    pub bucket: String,
+    #[serde(default = "first_region")]
+    pub region: String,
+    /// The start of each file's name, such as `relayorb/`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    /// The address of other storage that speaks S3's API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Variables with keys for this bucket. Without them, the usual AWS credentials count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key_id_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_access_key_env: Option<String>,
+    /// How long events wait for others to go into the same file.
+    #[serde(default = "ten_seconds")]
+    pub every_seconds: u32,
+    /// Overrides `logging.content` for this destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
+}
+
+/// Teams and keys by name. A name may end in `*`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Whose {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+}
+
+impl Whose {
+    fn has(&self, team: Option<&str>, key: Option<&str>) -> bool {
+        team.is_some_and(|team| includes(&self.teams, team))
+            || key.is_some_and(|key| includes(&self.keys, key))
+    }
+}
+
+/// Whose requests a destination gets, and whether with their text.
+#[derive(Clone, Default)]
+pub struct Audience {
+    pub content: Option<bool>,
+    pub only: Option<Whose>,
+    pub except: Option<Whose>,
+}
+
+impl Audience {
+    pub fn has(&self, team: Option<&str>, key: Option<&str>) -> bool {
+        self.only.as_ref().is_none_or(|only| only.has(team, key))
+            && !self.except.as_ref().is_some_and(|it| it.has(team, key))
+    }
+
+    pub fn is_everyone(&self) -> bool {
+        self.only.is_none() && self.except.is_none()
+    }
+
+    /// Tells several destinations of a kind apart.
+    pub fn name(&self, kind: &str) -> String {
+        match &self.only {
+            Some(only) => {
+                let names: Vec<&str> = only
+                    .teams
+                    .iter()
+                    .chain(&only.keys)
+                    .map(String::as_str)
+                    .collect();
+                format!("{kind} for {}", names.join(", "))
+            }
+            None => kind.to_owned(),
+        }
+    }
+}
+
+macro_rules! audience {
+    ($($kind:ty),*) => {$(
+        impl $kind {
+            pub fn audience(&self) -> Audience {
+                Audience {
+                    content: self.content,
+                    only: self.only.clone(),
+                    except: self.except.clone(),
+                }
+            }
+        }
+    )*};
+}
+audience!(OpenTelemetry, Langfuse, Datadog, Webhook, S3);
+
+impl Slack {
+    pub fn audience(&self) -> Audience {
+        Audience {
+            content: None,
+            only: self.only.clone(),
+            except: self.except.clone(),
+        }
+    }
+}
+
+/// Reads one destination, or a list of them.
+fn one_or_more<'de, D, T>(reader: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let list = match Value::deserialize(reader)? {
+        Value::Array(list) => list,
+        Value::Null => Vec::new(),
+        one => vec![one],
+    };
+    list.into_iter()
+        .map(|one| serde_json::from_value(one).map_err(serde::de::Error::custom))
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slack {
     /// Names the variable with the incoming webhook's address, which is a secret.
     pub webhook_env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Alerts {
     /// The shares of a budget to announce, in percent.
@@ -101,6 +289,24 @@ pub struct Alerts {
     pub prices: bool,
     #[serde(default = "enabled")]
     pub dropped_events: bool,
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Self {
+            content: false,
+            content_bytes: default_content_bytes(),
+            keep_content_days: None,
+            prometheus: None,
+            opentelemetry: Vec::new(),
+            langfuse: Vec::new(),
+            datadog: Vec::new(),
+            webhooks: Vec::new(),
+            s3: Vec::new(),
+            slack: Vec::new(),
+            alerts: Alerts::default(),
+        }
+    }
 }
 
 impl Default for Alerts {
@@ -134,12 +340,47 @@ fn datadog_site() -> String {
     "datadoghq.com".to_owned()
 }
 
+fn first_region() -> String {
+    "us-east-1".to_owned()
+}
+
+fn ten_seconds() -> u32 {
+    10
+}
+
 fn own_name() -> String {
     "relayorb".to_owned()
 }
 
 impl Logging {
+    fn audiences(&self) -> Vec<Audience> {
+        let mut all: Vec<Audience> = Vec::new();
+        all.extend(self.opentelemetry.iter().map(OpenTelemetry::audience));
+        all.extend(self.langfuse.iter().map(Langfuse::audience));
+        all.extend(self.datadog.iter().map(Datadog::audience));
+        all.extend(self.webhooks.iter().map(Webhook::audience));
+        all.extend(self.s3.iter().map(S3::audience));
+        all.extend(self.slack.iter().map(Slack::audience));
+        all
+    }
+
+    /// Whether prompts and answers leave the gateway.
+    pub fn sends_content(&self) -> bool {
+        let audiences = self.audiences();
+        self.content || audiences.iter().any(|it| it.content == Some(true))
+    }
+
+    /// Whether anything needs prompts and answers.
+    pub fn wants_content(&self) -> bool {
+        self.keep_content_days.is_some() || self.sends_content()
+    }
+
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.keep_content_days
+                .is_none_or(|days| (1..=3_650).contains(&days)),
+            "logging.keep_content_days must be between 1 and 3650"
+        );
         ensure!(
             (1..=1024 * 1024).contains(&self.content_bytes),
             "logging.content_bytes must be between 1 and 1048576"
@@ -151,15 +392,15 @@ impl Logging {
                 .all(|percent| (1..=100).contains(percent)),
             "logging.alerts.budget_percent takes numbers from 1 to 100"
         );
-        if let Some(settings) = &self.opentelemetry {
+        for settings in &self.opentelemetry {
             if let Some(endpoint) = &settings.endpoint {
                 address("logging.opentelemetry.endpoint", endpoint)?;
             }
         }
-        if let Some(settings) = &self.langfuse {
+        for settings in &self.langfuse {
             address("logging.langfuse.url", &settings.url)?;
         }
-        if let Some(settings) = &self.datadog {
+        for settings in &self.datadog {
             ensure!(
                 settings
                     .site
@@ -181,6 +422,39 @@ impl Logging {
                 "a webhook needs requests, alerts or both"
             );
         }
+        for settings in &self.s3 {
+            if let Some(endpoint) = &settings.endpoint {
+                address("logging.s3.endpoint", endpoint)?;
+            }
+            let plain = |text: &str, more: &[u8]| {
+                text.bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || more.contains(&byte))
+            };
+            ensure!(
+                (3..=63).contains(&settings.bucket.len()) && plain(&settings.bucket, b"-._"),
+                "logging.s3.bucket is the bucket's name alone"
+            );
+            ensure!(
+                !settings.region.is_empty() && plain(&settings.region, b"-"),
+                "logging.s3.region is a name such as us-east-1"
+            );
+            ensure!(
+                settings.access_key_id_env.is_some() == settings.secret_access_key_env.is_some(),
+                "logging.s3 needs both access_key_id_env and secret_access_key_env, or neither"
+            );
+            ensure!(
+                (1..=3_600).contains(&settings.every_seconds),
+                "logging.s3.every_seconds must be between 1 and 3600"
+            );
+        }
+        for audience in self.audiences() {
+            for whose in [audience.only, audience.except].into_iter().flatten() {
+                ensure!(
+                    !whose.teams.is_empty() || !whose.keys.is_empty(),
+                    "only and except in a logging destination need teams or keys"
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -196,24 +470,10 @@ pub fn address(field: &str, text: &str) -> Result<reqwest::Url> {
         "{field} needs a host and no password"
     );
     ensure!(
-        url.scheme() == "https" || url.scheme() == "http" && is_private(host),
+        url.scheme() == "https" || url.scheme() == "http" && is_private(&url),
         "{field} must use https, except on your own network"
     );
     Ok(url)
-}
-
-/// Whether a host name or address can only be on the operator's own network.
-fn is_private(host: &str) -> bool {
-    match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private(),
-        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
-        Err(_) => {
-            !host.contains('.')
-                || [".local", ".internal", ".localhost"]
-                    .iter()
-                    .any(|end| host.ends_with(end))
-        }
-    }
 }
 
 #[cfg(test)]

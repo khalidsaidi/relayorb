@@ -11,11 +11,17 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use super::{
     batches,
-    config::{self, Config, Pool, Provider, RouteSettings},
+    config::{self, Config, Mirror, Names, Pool, Provider, RouteSettings},
     db::{args, Db},
+    extras,
+    guard::{settings::Guardrail, Guards},
+    hidden,
     ledger::Ledger,
+    mcp::settings::Server,
+    observe::added::Added,
     people::{record, Actor},
     prices::{self, List, Priced},
+    prompts::{History, Prompts},
     providers,
     upstream::Credentials,
 };
@@ -30,8 +36,17 @@ pub const KEY_PREFIX: &str = "RELAYORB_ROUTE_";
 pub struct Managed {
     pub routes: BTreeMap<String, RouteSettings>,
     pub pools: BTreeMap<String, Pool>,
+    pub mcp_servers: BTreeMap<String, Server>,
+    pub prompts: Prompts,
+    pub guardrails: BTreeMap<String, Guardrail>,
+    /// Guardrails that this version can't read. Doing without them could let through what they
+    /// should stop.
+    lost: Vec<String>,
+    pub model_groups: BTreeMap<String, ModelGroup>,
+    /// Where logs go, besides the destinations in the config file.
+    pub logs: Added,
     /// The rows as stored, to see whether anything changed.
-    rows: Vec<(String, String, String)>,
+    pub rows: Vec<(String, String, String)>,
     broken: Vec<String>,
 }
 
@@ -40,22 +55,39 @@ impl Managed {
         let mut all = Self::default();
         let found = db.query(
             "SELECT kind, name, settings FROM gateway_groups
-             WHERE kind IN ('route','pool') AND removed_ms IS NULL ORDER BY kind, name",
+             WHERE kind IN ('route','pool','mcp','guardrail','prompt','models','destination') AND removed_ms IS NULL ORDER BY kind, name",
             args![],
         )?;
         for row in found {
             let (kind, name): (String, String) = (row.get(0)?, row.get(1)?);
             let settings: String = row.get(2)?;
             // A newer version may have stored something that this one doesn't know.
-            let known = if kind == "route" {
-                serde_json::from_str(&settings).map(|route| {
+            let known = match kind.as_str() {
+                "route" => serde_json::from_str(&settings).map(|route| {
                     all.routes.insert(name.clone(), route);
-                })
-            } else {
-                serde_json::from_str(&settings).map(|pool| {
+                }),
+                "pool" => serde_json::from_str(&settings).map(|pool| {
                     all.pools.insert(name.clone(), pool);
-                })
+                }),
+                "prompt" => serde_json::from_str(&settings).map(|prompt| {
+                    all.prompts.insert(name.clone(), prompt);
+                }),
+                "guardrail" => serde_json::from_str(&settings).map(|guardrail| {
+                    all.guardrails.insert(name.clone(), guardrail);
+                }),
+                "models" => serde_json::from_str(&settings).map(|group| {
+                    all.model_groups.insert(name.clone(), group);
+                }),
+                "destination" => serde_json::from_str(&settings).map(|destination| {
+                    all.logs.insert(name.clone(), destination);
+                }),
+                _ => serde_json::from_str(&settings).map(|server| {
+                    all.mcp_servers.insert(name.clone(), server);
+                }),
             };
+            if known.is_err() && kind == Guardrail::KIND {
+                all.lost.push(name.clone());
+            }
             if known.is_err() {
                 all.broken.push(format!(
                     "This version of RelayOrb can't read the {kind} {name} from the dashboard."
@@ -73,10 +105,14 @@ pub struct Live {
     pub config: Arc<Config>,
     pub priced: Arc<Priced>,
     pub credentials: Arc<Credentials>,
+    pub guards: Arc<Guards>,
     pub managed: Managed,
     /// Patterns, with the routes that stand for them.
     pub patterns: BTreeMap<String, Vec<String>>,
+    pub prompts: Prompts,
     pub warnings: Vec<String>,
+    /// What is in the pools and model groups that limits can name.
+    pub names: Arc<Names>,
 }
 
 impl Live {
@@ -124,14 +160,87 @@ impl Live {
         for (name, reason) in without_key {
             priced.routes.insert(name, Err(reason));
         }
+        let mut prompts = managed.prompts.clone();
+        for (name, prompt) in &file.prompts {
+            if prompts
+                .insert(name.clone(), History::of_file(prompt))
+                .is_some()
+            {
+                warnings.push(format!(
+                    "The prompt {name} is in the config file too, so the one from the dashboard \
+                     isn't used."
+                ));
+            }
+        }
+        let same = previous.filter(|live| {
+            live.config.guardrails == config.guardrails && live.managed.lost == managed.lost
+        });
+        let guards = match same {
+            Some(live) => live.guards.clone(),
+            None => {
+                let mut guards = Guards::new(&config.guardrails);
+                let first = guards.broken.iter().next();
+                if let (None, Some((name, (_, reason)))) = (previous, first) {
+                    // One from the dashboard can be repaired there while the gateway runs.
+                    ensure!(
+                        !file.guardrails.contains_key(name),
+                        "the guardrail {name}: {reason}"
+                    );
+                }
+                for (name, (_, reason)) in &guards.broken {
+                    warnings.push(format!(
+                        "The guardrail {name} can't work, so requests that need it are refused: \
+                         {reason}"
+                    ));
+                }
+                for name in &managed.lost {
+                    guards.break_down(name, false, "this version can't read it".to_owned());
+                }
+                Arc::new(guards)
+            }
+        };
         Ok(Self {
+            guards,
+            names: Arc::new(config.names()),
             config: Arc::new(config),
             priced: Arc::new(priced),
             credentials: Arc::new(credentials),
             managed,
             patterns,
+            prompts,
             warnings,
         })
+    }
+
+    pub fn with_credentials(&self, credentials: Credentials) -> Self {
+        // Guardrails that ask someone else have keys, too.
+        let mut guards = Guards::new(&self.config.guardrails);
+        for name in &self.managed.lost {
+            guards.break_down(name, false, "this version can't read it".to_owned());
+        }
+        Self {
+            guards: Arc::new(guards),
+            names: self.names.clone(),
+            config: self.config.clone(),
+            priced: self.priced.clone(),
+            credentials: Arc::new(credentials),
+            managed: self.managed.clone(),
+            patterns: self.patterns.clone(),
+            prompts: self.prompts.clone(),
+            warnings: self.warnings.clone(),
+        }
+    }
+
+    /// What an admin should know about prices. A pattern brings in every model that a provider
+    /// had, so nobody chose the ones that it has retired.
+    pub fn price_warnings(&self) -> Vec<(&String, &String)> {
+        let by_pattern: BTreeSet<&String> = self.patterns.values().flatten().collect();
+        self.priced
+            .routes
+            .iter()
+            .filter_map(|(name, route)| Some((name, route.as_ref().ok()?.warning.as_ref()?)))
+            .filter(|(name, text)| !(by_pattern.contains(name) && text.contains(prices::RETIRED)))
+            .collect()
     }
 
     pub fn is_current(&self, ledger: &Ledger) -> Result<bool> {
@@ -151,6 +260,7 @@ pub fn config(file: &Config, ledger: &Ledger) -> Result<Config> {
 
 /// Joins the two. The file wins, and an addition that no longer fits it is left out.
 fn join(file: &Config, managed: &Managed, warnings: &mut Vec<String>) -> Config {
+    hidden::use_key(file);
     let mut config = file.clone();
     let taken = |name: &String| file.routes.contains_key(name) || file.pools.contains_key(name);
     for (name, route) in managed.routes.iter().filter(|(name, _)| !taken(name)) {
@@ -166,8 +276,60 @@ fn join(file: &Config, managed: &Managed, warnings: &mut Vec<String>) -> Config 
             ));
         }
     }
+    for (name, server) in &managed.mcp_servers {
+        if file.mcp_servers.contains_key(name) {
+            warnings.push(format!(
+                "The MCP server {name} is in the config file too, so the one from the dashboard \
+                 isn't used."
+            ));
+        } else if let Err(err) = server.validate(name) {
+            warnings.push(format!("From the dashboard, this isn't used: {err:#}"));
+        } else {
+            config.mcp_servers.insert(name.clone(), server.clone());
+        }
+    }
+    for (name, guardrail) in &managed.guardrails {
+        if file.guardrails.contains_key(name) {
+            warnings.push(format!(
+                "The guardrail {name} is in the config file too, so the one from the dashboard \
+                 isn't used."
+            ));
+        } else {
+            config.guardrails.insert(name.clone(), guardrail.clone());
+        }
+    }
+    add_groups(file, managed, &mut config, warnings);
     // Leaving one out can break another that uses it.
     loop {
+        // A model does its work without the copies that go to another.
+        let has = |config: &Config, mirror: &Option<Mirror>| {
+            mirror
+                .as_ref()
+                .is_none_or(|mirror| config.has_route(&mirror.route))
+        };
+        let lost: Vec<String> = managed
+            .routes
+            .keys()
+            .chain(managed.pools.keys())
+            .filter(|name| !taken(name))
+            .filter(|name| {
+                let route = config.routes.get(*name).map(|route| &route.mirror);
+                let mirror = route.or(config.pools.get(*name).map(|pool| &pool.mirror));
+                mirror.is_some_and(|mirror| !has(&config, mirror))
+            })
+            .cloned()
+            .collect();
+        for name in lost {
+            warnings.push(format!(
+                "{name} from the dashboard sends no copies, because the model for them is gone."
+            ));
+            if let Some(route) = config.routes.get_mut(&name) {
+                route.mirror = None;
+            }
+            if let Some(pool) = config.pools.get_mut(&name) {
+                pool.mirror = None;
+            }
+        }
         let wrong = managed
             .routes
             .keys()
@@ -180,6 +342,30 @@ fn join(file: &Config, managed: &Managed, warnings: &mut Vec<String>) -> Config 
         warnings.push(format!("{name} from the dashboard isn't used: {err:#}"));
         config.routes.remove(&name);
         config.pools.remove(&name);
+    }
+}
+
+/// Adds the model groups. A group can outlive a route in it, which it then goes without.
+fn add_groups(file: &Config, managed: &Managed, config: &mut Config, warnings: &mut Vec<String>) {
+    for (name, group) in &managed.model_groups {
+        if file.model_groups.contains_key(name) {
+            warnings.push(format!(
+                "The model group {name} is in the config file too, so the one from the dashboard \
+                 isn't used."
+            ));
+            continue;
+        }
+        let is_known = |part: &&String| {
+            part.ends_with('*') || config.has_route(part) || config.pools.contains_key(*part)
+        };
+        let parts: Vec<String> = group.routes.iter().filter(is_known).cloned().collect();
+        config.model_groups.insert(name.clone(), parts);
+        if config.routes.contains_key(name) || config.pools.contains_key(name) {
+            config.model_groups.remove(name);
+            warnings.push(format!(
+                "The model group {name} isn't used, because a route or pool has that name."
+            ));
+        }
     }
 }
 
@@ -228,12 +414,22 @@ pub fn expand(mut config: Config, list: &List) -> (Config, BTreeMap<String, Vec<
 /// Something that the dashboard can add.
 pub trait Addition: Serialize + DeserializeOwned + Send + 'static {
     const KIND: &'static str;
+    /// Kinds that share their names with this one, because clients name either.
+    const RIVAL: Option<&'static str> = None;
+    fn is_in(file: &Config, name: &str) -> bool {
+        file.routes.contains_key(name) || file.pools.contains_key(name)
+    }
     fn put(self, managed: &mut Managed, name: &str);
     fn check(&self, name: &str, file: &Config, list: &List) -> Result<()>;
+    /// Checks it next to all routes and pools, also those from the dashboard.
+    fn check_all(&self, _: &str, _: &mut Config) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl Addition for RouteSettings {
     const KIND: &'static str = "route";
+    const RIVAL: Option<&'static str> = Some("pool");
 
     fn put(self, managed: &mut Managed, name: &str) {
         managed.routes.insert(name.to_owned(), self);
@@ -250,6 +446,7 @@ impl Addition for RouteSettings {
 
 impl Addition for Pool {
     const KIND: &'static str = "pool";
+    const RIVAL: Option<&'static str> = Some("route");
 
     fn put(self, managed: &mut Managed, name: &str) {
         managed.pools.insert(name.to_owned(), self);
@@ -257,6 +454,86 @@ impl Addition for Pool {
 
     fn check(&self, _: &str, _: &Config, _: &List) -> Result<()> {
         Ok(())
+    }
+}
+
+/// Routes and pools under one name, for lists of what a key may use.
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelGroup {
+    pub routes: Vec<String>,
+}
+
+impl Addition for ModelGroup {
+    const KIND: &'static str = "models";
+
+    fn is_in(file: &Config, name: &str) -> bool {
+        file.model_groups.contains_key(name)
+    }
+
+    fn put(self, managed: &mut Managed, name: &str) {
+        managed.model_groups.insert(name.to_owned(), self);
+    }
+
+    fn check(&self, _: &str, _: &Config, _: &List) -> Result<()> {
+        Ok(())
+    }
+
+    fn check_all(&self, name: &str, config: &mut Config) -> Result<()> {
+        config
+            .model_groups
+            .insert(name.to_owned(), self.routes.clone());
+        config.check_group(name)
+    }
+}
+
+impl Addition for Server {
+    const KIND: &'static str = "mcp";
+
+    fn is_in(file: &Config, name: &str) -> bool {
+        file.mcp_servers.contains_key(name)
+    }
+
+    fn put(self, managed: &mut Managed, name: &str) {
+        managed.mcp_servers.insert(name.to_owned(), self);
+    }
+
+    fn check(&self, name: &str, _: &Config, _: &List) -> Result<()> {
+        self.validate(name)?;
+        self.check_from_dashboard()
+    }
+}
+
+impl Addition for Guardrail {
+    const KIND: &'static str = "guardrail";
+
+    fn is_in(file: &Config, name: &str) -> bool {
+        file.guardrails.contains_key(name)
+    }
+
+    fn put(self, managed: &mut Managed, name: &str) {
+        managed.guardrails.insert(name.to_owned(), self);
+    }
+
+    fn check_all(&self, name: &str, config: &mut Config) -> Result<()> {
+        for other in &self.with {
+            ensure!(
+                other == name || config.guardrails.contains_key(other),
+                "there is no guardrail named {other}"
+            );
+        }
+        Ok(())
+    }
+
+    fn check(&self, name: &str, _: &Config, _: &List) -> Result<()> {
+        self.validate(name)?;
+        self.check_from_dashboard()?;
+        // Everyone's requests would be refused if it couldn't work.
+        let guards = Guards::new(&BTreeMap::from([(name.to_owned(), self.clone())]));
+        match guards.broken.get(name) {
+            Some((_, reason)) => bail!("{reason}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -268,6 +545,13 @@ fn check_key(route: &RouteSettings, file: &Config) -> Result<()> {
             route.base_url.is_none(),
             "a {} route with its own address has to be in the config file",
             route.provider.name()
+        );
+    }
+    for name in extras::header_variables(route)? {
+        ensure!(
+            name.starts_with(KEY_PREFIX),
+            "a header can use {name} only in the config file. Here, its name has to start with \
+             {KEY_PREFIX}"
         );
     }
     let Some(variable) = route.key_env.as_deref() else {
@@ -308,40 +592,56 @@ pub fn save<T: Addition>(
         "a name needs 1 to 200 characters, without spaces around it"
     );
     ensure!(
-        !file.routes.contains_key(name) && !file.pools.contains_key(name),
+        !T::is_in(file, name),
         "{name} is in the config file, so change it there"
     );
     settings.check(name, file, &List::current(ledger, Some(file))?)?;
     let (name, file) = (name.to_owned(), file.clone());
     ledger.write_as(actor, move |db, actor| {
         let mut managed = Managed::read(db)?;
-        let other = if T::KIND == "route" { "pool" } else { "route" };
-        ensure!(
-            !managed
-                .rows
-                .iter()
-                .any(|(kind, there, _)| kind == other && *there == name),
-            "a {other} is already named {name}"
-        );
+        if let Some(rival) = T::RIVAL {
+            ensure!(
+                !managed
+                    .rows
+                    .iter()
+                    .any(|(kind, there, _)| kind == rival && *there == name),
+                "a {rival} is already named {name}"
+            );
+        }
+        if T::RIVAL.is_some() {
+            ensure!(
+                !file.model_groups.contains_key(&name) && !managed.model_groups.contains_key(&name),
+                "an access list is already named {name}"
+            );
+        }
         let before = managed
             .rows
             .iter()
             .find(|(kind, there, _)| kind == T::KIND && *there == name)
             .map(|(.., settings)| serde_json::from_str::<serde_json::Value>(settings))
             .transpose()?;
-        let after = serde_json::to_value(&settings)?;
-        settings.put(&mut managed, &name);
+        let mut after = serde_json::to_value(&settings)?;
+        hidden::settle(before.as_ref(), &mut after)?;
+        let settings: T = serde_json::from_value(after.clone())?;
         let mut config = file.clone();
+        config.routes.extend(managed.routes.clone());
+        config.pools.extend(managed.pools.clone());
+        config.guardrails.extend(managed.guardrails.clone());
+        settings.check_all(&name, &mut config)?;
+        settings.put(&mut managed, &name);
         config.routes.extend(managed.routes);
         config.pools.extend(managed.pools);
-        config.check(&name)?;
+        if T::RIVAL.is_some() {
+            config.check(&name)?;
+        }
         db.execute(
             "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,?4)
              ON CONFLICT (kind, name) DO UPDATE SET settings=excluded.settings, removed_ms=NULL",
             args![T::KIND, &name, after.to_string(), now_ms()],
         )?;
         let action = if before.is_none() { "add" } else { "change" };
-        let detail = serde_json::json!({"before":before,"after":after});
+        let detail = serde_json::json!({"before":before.map(hidden::for_log),
+            "after":hidden::for_log(after)});
         record(
             db,
             actor.name(),
@@ -358,18 +658,40 @@ pub fn remove(ledger: &Ledger, actor: &Actor, kind: &'static str, name: &str) ->
     ledger.write_as(actor, move |db, actor| {
         let managed = Managed::read(db)?;
         let mut users = BTreeSet::new();
-        for (other, route) in &managed.routes {
-            if route.fallbacks.contains(&name) {
+        // Only routes and pools name each other.
+        let named = [RouteSettings::KIND, Pool::KIND].contains(&kind);
+        for (other, route) in managed.routes.iter().filter(|_| named) {
+            let mirrors = route.mirror.as_ref();
+            if route.fallbacks.contains(&name) || mirrors.is_some_and(|to| to.route == name) {
                 users.insert(other);
             }
         }
-        for (other, pool) in &managed.pools {
-            if pool.fallbacks.contains(&name) || pool.routes.contains_key(&name) {
+        for (other, pool) in managed.pools.iter().filter(|_| named) {
+            let mirrors = pool.mirror.as_ref();
+            if pool.fallbacks.contains(&name)
+                || pool.routes.contains_key(&name)
+                || mirrors.is_some_and(|to| to.route == name)
+            {
                 users.insert(other);
             }
         }
         if let Some(user) = users.first() {
             bail!("{user} uses {name}; change that first");
+        }
+        // Without the list, a limit on what is in it would end without a word.
+        if [Pool::KIND, ModelGroup::KIND].contains(&kind) {
+            if let Some(owner) = super::people::who_limits(db, &name)? {
+                bail!("{owner} has a limit on {name}; change that first");
+            }
+        }
+        if kind == Guardrail::KIND {
+            let mut others = managed.guardrails.iter();
+            if let Some((user, _)) = others.find(|(_, other)| other.with.contains(&name)) {
+                bail!("{user} uses {name}; change that first");
+            }
+            if let Some(user) = super::people::who_names_guardrail(db, &name)? {
+                bail!("{user} uses {name}; change that first");
+            }
         }
         let settings = managed
             .rows
@@ -382,7 +704,7 @@ pub fn remove(ledger: &Ledger, actor: &Actor, kind: &'static str, name: &str) ->
             "UPDATE gateway_groups SET removed_ms=?3 WHERE kind=?1 AND name=?2",
             args![kind, &name, now_ms()],
         )?;
-        let detail = serde_json::json!({"before":before});
+        let detail = serde_json::json!({"before":hidden::for_log(before)});
         record(db, actor.name(), &format!("{kind}.remove"), &name, &detail)
     })
 }

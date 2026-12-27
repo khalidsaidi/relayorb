@@ -4,7 +4,6 @@
 use std::{
     collections::BTreeMap,
     io::Write,
-    net::SocketAddr,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -60,22 +59,44 @@ impl Tool {
 
     /// Whether the gateway has the models that this tool asks for by itself.
     fn has_own(self, config: &Config) -> bool {
-        config.routes.values().any(|route| match self {
-            Self::Claude => route.wire() == Wire::Anthropic,
-            Self::Codex => translate::is_openai(route),
+        config.routes.iter().any(|(name, route)| {
+            let speaks = match self {
+                Self::Claude => route.wire() == Wire::Anthropic,
+                Self::Codex => translate::is_openai(route),
+            };
+            speaks && (self.would_ask_for(name) || self.would_ask_for(&route.model))
         })
+    }
+
+    /// Whether a name is like those that the tool asks for by itself, such as `claude-opus-5` or
+    /// `gpt-6-luna`. A cloud's or an admin's own names aren't.
+    fn would_ask_for(self, name: &str) -> bool {
+        match self {
+            Self::Claude => name.strip_prefix("claude-").is_some_and(|rest| {
+                let mut families = ["fable", "opus", "sonnet", "haiku"].iter();
+                families.any(|family| rest.starts_with(family)) || rest.starts_with('3')
+            }),
+            Self::Codex => name
+                .strip_prefix("gpt-")
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())),
+        }
     }
 }
 
 pub struct Launch {
     pub tool: Tool,
     pub config: Option<PathBuf>,
+    /// The address of a gateway on another machine.
+    pub gateway: Option<String>,
     pub daily: Option<i64>,
     pub args: Vec<String>,
 }
 
 pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
     let tool = launch.tool;
+    if let Some(gateway) = &launch.gateway {
+        return run_elsewhere(tool, gateway, &launch.args).await;
+    }
     let path = start::config_path(launch.config);
     if !path.exists() {
         eprintln!("Setting up RelayOrb with the keys on this machine:\n");
@@ -116,31 +137,98 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
             }
         }
     }
+    let at = format!("http://{}", start::reachable(address));
+    let status = start_tool(tool, &at, &key, &models, &launch.args).await?;
+    if let Ok(line) = start::left_today(&ledger, tool.key().0) {
+        eprintln!("{line}");
+    }
+    Ok(status)
+}
+
+/// A model as `/v1/models` lists it.
+#[derive(serde::Deserialize)]
+struct Listed {
+    id: String,
+    /// The API that the model speaks by itself.
+    #[serde(default)]
+    native_api: Option<String>,
+    /// The provider. Older gateways say only this.
+    #[serde(default)]
+    owned_by: String,
+    #[serde(default)]
+    context_tokens: Option<u32>,
+    #[serde(default)]
+    max_output_tokens: Option<u32>,
+    #[serde(default)]
+    prices: serde_json::Value,
+}
+
+/// Runs the tool with a gateway on another machine, which knows the user by their key.
+async fn run_elsewhere(tool: Tool, gateway: &str, args: &[String]) -> Result<i32> {
+    #[derive(serde::Deserialize)]
+    struct List {
+        data: Vec<Listed>,
+        /// Whether requests can also name models that aren't in the list.
+        #[serde(default)]
+        has_other_names: bool,
+    }
+    let at = gateway.trim_end_matches('/').trim_end_matches("/v1");
+    let url = reqwest::Url::parse(at).ok();
+    ensure!(
+        url.is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.query().is_none()),
+        "--gateway needs an address, such as https://ai.example.com"
+    );
+    let key = config::variable("RELAYORB_KEY").context(
+        "set RELAYORB_KEY to your key for that gateway. You can make one in its dashboard, under \
+         Keys",
+    )?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+    let answer = client
+        .get(format!("{at}/v1/models"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .with_context(|| format!("no gateway answers at {at}"))?;
+    ensure!(
+        answer.status() != reqwest::StatusCode::UNAUTHORIZED,
+        "the gateway at {at} doesn't know the key in RELAYORB_KEY"
+    );
+    let list: List = answer
+        .error_for_status()?
+        .json()
+        .await
+        .with_context(|| format!("{at} didn't list its models as RelayOrb does"))?;
+    let models = Models::elsewhere(tool, list.data, list.has_other_names, args)?;
+    start_tool(tool, at, &key, &models, args).await
+}
+
+/// Starts the tool and waits until it ends.
+async fn start_tool(
+    tool: Tool,
+    at: &str,
+    key: &str,
+    models: &Models,
+    args: &[String],
+) -> Result<i32> {
     if let Some(line) = models.explain(tool) {
         eprintln!("{line}");
     }
     let settings = match tool {
         Tool::Claude => {
             ensure!(
-                !launch.args.iter().any(|arg| arg.starts_with("--settings")),
+                !args.iter().any(|arg| arg.starts_with("--settings")),
                 "relayorb claude needs --settings for itself, to send everything through the \
                  gateway. Put yours in .claude/settings.local.json"
             );
             let folder = start::usual_config().with_file_name("sessions");
-            let variables = claude_variables(address, &key, &models);
+            let variables = claude_variables(at, key, models);
             Some(Settings::write(&folder, &variables)?)
         }
         Tool::Codex => None,
     };
-    let status = wait(command(
-        tool,
-        settings.as_ref(),
-        address,
-        &key,
-        &models,
-        &launch.args,
-    ))
-    .await;
+    let status = wait(command(tool, settings.as_ref(), at, key, models, args)).await;
     drop(settings);
     let status = match status {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => bail!(
@@ -150,9 +238,6 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
         ),
         status => status.with_context(|| format!("run {}", tool.program()))?,
     };
-    if let Ok(line) = start::left_today(&ledger, tool.key().0) {
-        eprintln!("{line}");
-    }
     Ok(status.code().unwrap_or(1))
 }
 
@@ -331,15 +416,12 @@ impl Drop for Settings {
     }
 }
 
-fn claude_variables(address: SocketAddr, key: &str, models: &Models) -> BTreeMap<String, String> {
+fn claude_variables(at: &str, key: &str, models: &Models) -> BTreeMap<String, String> {
     let mut all = BTreeMap::new();
     let mut set = |name: &str, value: String| {
         all.insert(name.to_owned(), value);
     };
-    set(
-        "ANTHROPIC_BASE_URL",
-        format!("http://{}", start::reachable(address)),
-    );
+    set("ANTHROPIC_BASE_URL", at.to_owned());
     set("ANTHROPIC_AUTH_TOKEN", key.to_owned());
     // Claude Code would ask which of the two keys to use, or go around the gateway.
     for name in OTHER_WAYS.iter().chain(&["ANTHROPIC_API_KEY"]) {
@@ -482,18 +564,7 @@ impl Models {
                 .ok()
                 .filter(|name| config.target(&everything, name).is_some());
         }
-        let main = match (&named, &lineup) {
-            (Some(name), Some(lineup)) if tool == Tool::Claude => match name.as_str() {
-                "fable" => &lineup.fable,
-                "opus" | "best" => &lineup.opus,
-                "sonnet" => &lineup.sonnet,
-                "haiku" => &lineup.haiku,
-                name => name,
-            },
-            (Some(name), _) => name,
-            (None, Some(lineup)) => &lineup.opus,
-            (None, None) => "",
-        };
+        let main = main_model(tool, named.as_ref(), lineup.as_ref());
         let target = config.target(&everything, main);
         let route = target
             .and_then(|target| target.primary.first().map(|(name, _)| (*name).to_owned()))
@@ -506,23 +577,7 @@ impl Models {
         let route = route.filter(|route| {
             !is_known(route) && (!route.is_local() || route.settings().context_tokens.is_some())
         });
-        let is_missing = |name: &&'static str| {
-            let value = start::claude_setting(name).or_else(|| std::env::var(name).ok());
-            value.is_some_and(|model| {
-                // `opus[1m]` asks for a longer context, and `opus` for the newest one.
-                let model = model.split('[').next().unwrap_or_default();
-                let is_alias = [
-                    "best", "default", "fable", "haiku", "opus", "opusplan", "sonnet",
-                ]
-                .contains(&model);
-                !model.is_empty() && !is_alias && config.target(&everything, model).is_none()
-            })
-        };
-        let unknown = if tool == Tool::Claude {
-            MODEL_SETTINGS.into_iter().filter(is_missing).collect()
-        } else {
-            Vec::new()
-        };
+        let unknown = unknown_settings(tool, |name| config.target(&everything, name).is_some());
         Self {
             unknown,
             lineup,
@@ -530,6 +585,77 @@ impl Models {
             context_tokens: route.map(|route| route.context_tokens),
             max_output_tokens: route.map(|route| route.max_output_tokens),
         }
+    }
+
+    /// The same for a gateway on another machine, from its own list.
+    fn elsewhere(
+        tool: Tool,
+        listed: Vec<Listed>,
+        has_other_names: bool,
+        args: &[String],
+    ) -> Result<Self> {
+        let (own_api, maker) = match tool {
+            Tool::Claude => ("messages", "anthropic"),
+            Tool::Codex => ("responses", "openai"),
+        };
+        let is_native = |model: &Listed| match &model.native_api {
+            Some(api) => api == own_api,
+            None => model.owned_by == maker,
+        };
+        let has = |name: &str| has_other_names || listed.iter().any(|model| model.id == name);
+        let mut chosen = named_model(tool, args);
+        if chosen.is_none() && tool == Tool::Claude {
+            chosen = std::env::var("ANTHROPIC_MODEL")
+                .ok()
+                .filter(|name| has(name));
+        }
+        let has_own = listed
+            .iter()
+            .any(|model| is_native(model) && (has_other_names || tool.would_ask_for(&model.id)));
+        let price = |model: &&Listed| model.prices["output_micros_per_million"].as_i64();
+        let fits = |model: &&Listed| {
+            model
+                .context_tokens
+                .is_some_and(|most| most >= SMALLEST_CONTEXT)
+                && model.max_output_tokens.is_some_and(|most| most > 1)
+                && !model.id.contains('*')
+        };
+        // The maker's own models under other names come first.
+        let any_native = listed.iter().filter(fits).any(is_native);
+        let usable = || {
+            let all = listed.iter().filter(fits);
+            all.filter(|model| !any_native || is_native(model))
+        };
+        // The price says how capable a model is.
+        let best = usable().max_by_key(price);
+        let small = usable().filter(|model| price(model).is_some());
+        let small = small.min_by_key(price).or(best);
+        let lineup = match (best, small) {
+            _ if has_own => None,
+            (Some(best), Some(small)) => Some(Lineup {
+                fable: best.id.clone(),
+                opus: best.id.clone(),
+                sonnet: best.id.clone(),
+                haiku: small.id.clone(),
+            }),
+            // An older gateway doesn't say enough about its models to choose one.
+            _ if chosen.is_some() => None,
+            _ => bail!(
+                "name a model with --model, because your key can't use a chat model there that {} can work with",
+                tool.title()
+            ),
+        };
+        let used = main_model(tool, chosen.as_ref(), lineup.as_ref());
+        let used = listed
+            .iter()
+            .find(|model| model.id == used && !is_native(model));
+        Ok(Self {
+            unknown: unknown_settings(tool, has),
+            chosen: chosen.is_some(),
+            context_tokens: used.and_then(|model| model.context_tokens),
+            max_output_tokens: used.and_then(|model| model.max_output_tokens),
+            lineup,
+        })
     }
 
     /// Says which model was picked, unless the user did.
@@ -546,6 +672,42 @@ impl Models {
             lineup.opus
         ))
     }
+}
+
+/// The gateway's name for the model that the tool will use most. Empty if it's the tool's own.
+fn main_model<'a>(tool: Tool, named: Option<&'a String>, lineup: Option<&'a Lineup>) -> &'a str {
+    match (named, lineup) {
+        (Some(name), Some(lineup)) if tool == Tool::Claude => match name.as_str() {
+            "fable" => &lineup.fable,
+            "opus" | "best" => &lineup.opus,
+            "sonnet" => &lineup.sonnet,
+            "haiku" => &lineup.haiku,
+            name => name,
+        },
+        (Some(name), _) => name,
+        (None, Some(lineup)) => &lineup.opus,
+        (None, None) => "",
+    }
+}
+
+/// Claude Code's own settings that name a model which the gateway doesn't have.
+fn unknown_settings(tool: Tool, has: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    if tool != Tool::Claude {
+        return Vec::new();
+    }
+    let is_missing = |name: &&'static str| {
+        let value = start::claude_setting(name).or_else(|| std::env::var(name).ok());
+        value.is_some_and(|model| {
+            // `opus[1m]` asks for a longer context, and `opus` for the newest one.
+            let model = model.split('[').next().unwrap_or_default();
+            let is_alias = [
+                "best", "default", "fable", "haiku", "opus", "opusplan", "sonnet",
+            ]
+            .contains(&model);
+            !model.is_empty() && !is_alias && !has(model)
+        })
+    };
+    MODEL_SETTINGS.into_iter().filter(is_missing).collect()
 }
 
 /// The model that the user asked for in the tool's own arguments.
@@ -573,12 +735,11 @@ fn named_model(tool: Tool, args: &[String]) -> Option<String> {
 fn command(
     tool: Tool,
     settings: Option<&Settings>,
-    address: SocketAddr,
+    at: &str,
     key: &str,
     models: &Models,
     args: &[String],
 ) -> Command {
-    let at = format!("http://{}", start::reachable(address));
     let mut command = Command::new(spawn::program(tool.program()));
     match tool {
         Tool::Claude => {
@@ -622,7 +783,7 @@ mod tests {
 
     #[test]
     fn tools_get_the_gateway_and_their_own_key_without_the_providers() {
-        let address = "0.0.0.0:9000".parse().unwrap();
+        let address = "http://127.0.0.1:9000";
         let args = ["-p".to_owned(), "hi".to_owned()];
         let set = claude_variables(address, "rk-1", &Models::default());
         assert_eq!(set["ANTHROPIC_BASE_URL"], "http://127.0.0.1:9000");
@@ -642,6 +803,44 @@ mod tests {
         let codex = command(Tool::Codex, None, address, "rk-2", &none, &args);
         let text = format!("{:?}", codex.get_args().collect::<Vec<_>>());
         assert!(text.contains("http://127.0.0.1:9000/v1") && !text.contains("rk-2"));
+    }
+
+    #[test]
+    fn a_gateway_elsewhere_says_which_models_it_has() {
+        let list = |own: &str| -> Vec<Listed> {
+            serde_json::from_value(serde_json::json!([
+                {"id":"big","native_api":own,"context_tokens":128_000,"max_output_tokens":16_000,
+                 "prices":{"output_micros_per_million":9}},
+                {"id":"small","native_api":"chat","context_tokens":64_000,"max_output_tokens":8_000,
+                 "prices":{"output_micros_per_million":1}},
+                {"id":"mixed","native_api":"chat","context_tokens":64_000,"max_output_tokens":8_000,
+                 "prices":null},
+                {"id":"embed","native_api":"chat","prices":null}]))
+            .unwrap()
+        };
+        let found = Models::elsewhere(Tool::Claude, list("chat"), false, &[]).unwrap();
+        assert_eq!(found.context_tokens, Some(128_000));
+        let lineup = found.lineup.unwrap();
+        // Claude under a name of its own, as on Bedrock.
+        let mut cloud = list("messages");
+        cloud[0].id = "claude-prod".to_owned();
+        let found = Models::elsewhere(Tool::Claude, cloud, false, &[]).unwrap();
+        assert_eq!(found.lineup.unwrap().haiku, "claude-prod");
+        // An older gateway.
+        let old = serde_json::from_value(
+            serde_json::json!([{"id":"claude-opus-4-8","owned_by":"anthropic"}]),
+        );
+        let old = Models::elsewhere(Tool::Claude, old.unwrap(), false, &[]);
+        assert!(old.unwrap().lineup.is_none());
+        assert_eq!((&*lineup.opus, &*lineup.haiku), ("big", "small"));
+        let args = ["--model".to_owned(), "sonnet".to_owned()];
+        let named = Models::elsewhere(Tool::Claude, list("chat"), false, &args).unwrap();
+        assert_eq!(named.context_tokens, Some(128_000));
+        let mut own = list("messages");
+        own[0].id = "claude-opus-5".to_owned();
+        let own = Models::elsewhere(Tool::Claude, own, false, &[]).unwrap();
+        assert!(own.lineup.is_none() && own.context_tokens.is_none());
+        assert!(Models::elsewhere(Tool::Codex, Vec::new(), false, &[]).is_err());
     }
 
     fn models(tool: Tool, providers: &[&str], args: &[&str]) -> Models {
@@ -665,7 +864,7 @@ mod tests {
         let known = &List::shipped().providers["openai"].quickstart;
         assert!(lineup.opus == known[1] && lineup.haiku == known[3]);
         assert!(on_gpt.explain(Tool::Claude).unwrap().contains(&lineup.opus));
-        let address = "127.0.0.1:9000".parse().unwrap();
+        let address = "http://127.0.0.1:9000";
         let set = claude_variables(address, "rk", &on_gpt);
         assert_eq!(set["ANTHROPIC_MODEL"], lineup.opus);
         assert_eq!(set["ANTHROPIC_DEFAULT_OPUS_MODEL"], lineup.opus);

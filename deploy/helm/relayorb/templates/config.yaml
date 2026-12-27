@@ -1,0 +1,10 @@
+{{- if and (not (include "relayorb.postgres" .)) (or (gt (int .Values.replicas) 1) .Values.autoscaling.enabled) }}
+{{- fail "Several gateways need one PostgreSQL database. Set database.existingSecret or database.url" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "relayorb.name" . }}
+  labels: {{- include "relayorb.labels" . | nindent 4 }}
+data:
+  relayorb.json: {{ .Values.config | toPrettyJson | quote }}

@@ -69,7 +69,12 @@ def not_live():
 
 
 GATEWAY_TESTS = [
-    (named(p for p in PROVIDERS if p.get("live")), "chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage", "pass"),
+    (named(p for p in PROVIDERS if p.get("live") and not p["local"]), "chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage", "pass"),
+    ("llama.cpp, Ollama and vLLM", "a small Qwen3 model on each: chat, streaming, tool calls, responses, messages and streamed messages", "pass"),
+    ("MCP gateway: official SDKs", "both generations of the Python and TypeScript SDKs, on MCP versions 2025-11-25 and 2026-07-28, with servers over stdio, HTTP and SSE: tools, resources, prompts, progress, cancelling, sampling, elicitation, roots and 30 calls at once", "pass"),
+    ("MCP gateway: Claude Code 2.1.358 and Codex 0.179.0", "tools of four servers through one address, with every result right", "pass"),
+    ("MCP gateway: sign-in to servers", "Keycloak and a server built with the official SDK, in a browser: two people kept apart, tokens renewed by two gateways at once, a revoked token, signing out, and removing a person", "pass"),
+    ("Guardrails with Claude Code", "on Claude Haiku 4.5 and GPT-5.4 mini: it read and wrote files with card numbers, addresses and an API key. The files were right, and the gateway replaced these values in every request", "pass"),
     ("Images, speech, transcription, reranking, embeddings and batches", "with OpenAI, Gemini, Groq and Cohere, each where it has the API", "pass"),
     ("Claude Code", "tool calls and streaming on models from Anthropic, OpenAI, Gemini and DeepSeek, and web search on Claude", "pass"),
     ("Codex", "tool calls, streaming and web search on OpenAI models, and tool calls on Claude and Gemini", "pass"),
@@ -107,7 +112,7 @@ FIXED = [
 
 NOT_TESTED = [
     "VS Code. It uses the same stdio protocol as the agents above, but has not been run yet.",
-    "Remote MCP servers over HTTP. RelayOrb does not support them yet.",
+    "Recording MCP servers over HTTP. The recorder only supports stdio.",
     "Alpine Linux (musl). The Linux binaries need glibc.",
     "Sessions much longer than the nightly one-hour soak test, and recordings databases larger than about 800 MB.",
 ]
