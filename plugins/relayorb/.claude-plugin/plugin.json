@@ -1,6 +1,6 @@
 {
   "name": "relayorb",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "displayName": "RelayOrb",
   "description": "Set up the RelayOrb LLM gateway for Claude Code, Codex or your apps, manage keys and budgets, share MCP tools and A2A agents, explain refused requests, and record MCP servers.",
   "author": {
