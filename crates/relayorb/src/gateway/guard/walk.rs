@@ -488,10 +488,22 @@ pub fn is_one_file(part: &Value) -> bool {
 /// What a file that is sent along has in it.
 pub fn bytes_of_file(part: &Value) -> Option<Vec<u8>> {
     // Readers of the protocol take both alphabets, with or without padding.
-    let raw = part["raw"].as_str()?.trim_end_matches('=');
+    // Many skip line breaks as well.
+    let raw = part["raw"].as_str()?;
+    let raw = raw.replace(|letter: char| letter.is_ascii_whitespace(), "");
+    let raw = raw.trim_end_matches('=');
     STANDARD_NO_PAD
         .decode(raw.replace('-', "+").replace('_', "/"))
         .ok()
+}
+
+/// Whether an event has a file that isn't in base64, or not in all of it.
+pub fn has_broken_files(event: &Value) -> bool {
+    let is_broken = |part: &Value| part["raw"].is_string() && bytes_of_file(part).is_none();
+    lists(event).iter().any(|list| {
+        let parts = event.pointer(list).and_then(Value::as_array);
+        parts.is_some_and(|parts| parts.iter().any(is_broken))
+    })
 }
 
 /// The text of a file that is sent along, if it is one.
@@ -511,17 +523,11 @@ fn parts(holder: &mut Value, spot: Spot, visit: Visit) {
         if let Some(Value::String(text)) = part.get_mut("text") {
             visit(spot, text);
         }
-        for name in ["data", "metadata"] {
-            if let Some(value) = part.get_mut(name) {
-                data(value, spot, visit);
-            }
-        }
         let pieces = part.get_mut(PIECES).and_then(Value::as_array_mut);
         for piece in pieces.into_iter().flatten() {
-            if let Some(metadata) = piece.get_mut("metadata") {
-                data(metadata, spot, visit);
-            }
+            about_part(piece, spot, visit);
         }
+        about_part(part, spot, visit);
         if let Some(before) = text_of_file(part) {
             let mut text = before.clone();
             visit(spot, &mut text);
@@ -529,10 +535,19 @@ fn parts(holder: &mut Value, spot: Spot, visit: Visit) {
                 part["raw"] = STANDARD.encode(text).into();
             }
         }
-        for name in ["filename", "url"] {
-            if let Some(Value::String(text)) = part.get_mut(name) {
-                visit(spot, text);
-            }
+    }
+}
+
+/// Visits what a part has besides a text or a file.
+fn about_part(part: &mut Value, spot: Spot, visit: Visit) {
+    for name in ["data", "metadata"] {
+        if let Some(value) = part.get_mut(name) {
+            data(value, spot, visit);
+        }
+    }
+    for name in ["filename", "url"] {
+        if let Some(Value::String(text)) = part.get_mut(name) {
+            visit(spot, text);
         }
     }
 }
@@ -630,6 +645,13 @@ pub fn without_marks(event: &mut Value) {
 
 /// Whether a part can go on with what this one began.
 fn goes_on(first: &Value, part: &Value) -> bool {
+    let is_one_thing = |part: &Value| {
+        let kinds = ["text", "raw", "data", "url"];
+        kinds.iter().filter(|kind| !part[**kind].is_null()).count() == 1
+    };
+    if !is_one_thing(first) || !is_one_thing(part) {
+        return false;
+    }
     (first["text"].is_string() && part["text"].is_string())
         || (first["raw"].is_string() && part["raw"].is_string() && continues(first, part))
 }

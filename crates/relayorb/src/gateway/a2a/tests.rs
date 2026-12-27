@@ -271,6 +271,9 @@ async fn agent(
                 "text" => json!([{"text":"Ask jane.doe@exa"},{"text":"mple.com now"}]),
                 "file" => json!([file("Ask jane.doe@exa"), file("mple.com now")]),
                 "clean" => json!([{"text":"One."},{"text":"Two."}]),
+                "named" => json!([{"raw":"YQ==","filename":"jane.doe@example.com"},
+                    {"raw":"Yg==","filename":"jane.doe@example.com"},
+                    {"text":"a"},{"text":"b","data":{"by":"jane.doe@example.com"}}]),
                 "marked" => json!([{"text":"One.","\0whole":"One.",
                     "\0pieces":[{"text":"jane.doe@example.com"}]}]),
                 _ => {
@@ -283,9 +286,18 @@ async fn agent(
         "pdf" => {
             let id = fresh();
             let pieces: [&[u8]; 3] = [b"%PDF-1.7 a", b"\xff\xfe\x00", b" x@example.com %%EOF"];
-            let events = pieces.iter().enumerate().map(|(at, piece)| {
+            let raw = |text: &[u8]| json!({"raw":STANDARD.encode(text)});
+            let lists: Vec<Value> = match rest {
+                "text" => vec![json!([raw(b"Ask jane.doe@exa"), raw(b"mple.com now")])],
+                "lines" => vec![json!([{"raw":"amFuZS5k\nb2VAZXhhbXBsZS5jb20="}])],
+                "broken" => vec![json!([{"raw":"amFuZ"}])],
+                "notes" => vec![json!([{"text":"alpha ","metadata":{"k":1}},
+                    {"text":"beta","metadata":{"k":2}}])],
+                _ => pieces.iter().map(|piece| json!([raw(piece)])).collect(),
+            };
+            let events = lists.into_iter().enumerate().map(|(at, parts)| {
                 json!({"artifactUpdate":{"taskId":id,"contextId":"c","append":at > 0,
-                    "artifact":{"artifactId":"a","parts":[{"raw":STANDARD.encode(piece)}]}}})
+                    "artifact":{"artifactId":"a","parts":parts}}})
             });
             let begins = json!({"task":task(false, &id, "working")});
             let ends = json!({"statusUpdate":{"taskId":id,"contextId":"c",
@@ -885,6 +897,9 @@ async fn guardrails_read_over_the_ends_of_parts() {
     let expected = json!([{"text":"One."},{"text":"Two."}]);
     assert_eq!(ask("clean").await, expected);
     assert_eq!(ask("marked").await, json!([{"text":"One."}]));
+    let named = ask("named").await;
+    assert_eq!(named.as_array().unwrap().len(), 4);
+    assert!(!named.to_string().contains("jane"), "{named}");
     // A text and a PDF, neither with a name.
     let parts = ask("mixed").await;
     assert!(text(&parts[0]).starts_with("Ask [EMAIL"), "{parts}");
@@ -893,6 +908,12 @@ async fn guardrails_read_over_the_ends_of_parts() {
         b"%PDF-1 \xff\x00"
     );
     assert_eq!(parts.as_array().unwrap().len(), 3);
+
+    // A letter that is cut in two is still a letter.
+    let params = json!({"message":{"messageId":"2","role":"ROLE_USER",
+        "parts":[{"text":"split clean"},{"raw":"R3LD"},{"raw":"vMOfZQ=="}]}});
+    let answer = setup.rpc("app-key", "beta", "SendMessage", params).await;
+    assert!(answer["error"].is_null(), "{answer}");
 
     // What the agent gets is checked in the same way.
     let params = json!({"message":{"messageId":"1","role":"ROLE_USER",
@@ -925,6 +946,39 @@ async fn a_pdf_in_pieces_stays_as_it_is() {
         }
     }
     assert_eq!(file, b"%PDF-1.7 a\xff\xfe\x00 x@example.com %%EOF", "{all}");
+
+    let ask = |what: &str| {
+        let asked = request(&format!("pdf {what}"));
+        let answer = rpc(&setup.gateway.url, "app-key", "beta", method, asked, &[]);
+        async move { answer.await.text().await.unwrap() }
+    };
+    // Pieces in one event, and base64 in lines.
+    for what in ["text", "lines"] {
+        let all = ask(what).await;
+        let file = all
+            .split("\"raw\":\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        let file = String::from_utf8(STANDARD.decode(file).unwrap()).unwrap();
+        assert!(
+            file.contains("[EMAIL") && !all.contains("jane"),
+            "{all} {file}"
+        );
+    }
+    let all = ask("broken").await;
+    assert!(
+        all.contains("isn't in base64") && !all.contains("amFuZ"),
+        "{all}"
+    );
+    let all = ask("notes").await;
+    let (one, two) = (
+        all.find(r#"{"k":1}"#).unwrap(),
+        all.find(r#"{"k":2}"#).unwrap(),
+    );
+    assert!(one < two && all.matches(r#"{"k":"#).count() == 2, "{all}");
 }
 
 #[tokio::test]

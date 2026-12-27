@@ -1295,14 +1295,15 @@ impl Guard {
     /// it.
     pub async fn agent_message(&self, request: &mut Value) -> Result<(), Stop> {
         walk::without_marks(request);
-        let parts = request["message"]["parts"].as_array();
-        let is_unreadable =
-            |part: &Value| part["raw"].is_string() && walk::text_of_file(part).is_none();
-        if parts.into_iter().flatten().any(is_unreadable) && self.reads_texts() {
-            self.unread("files that aren't plain text")?;
-        }
         if let Some(whole) = walk::joined(request) {
             *request = whole;
+        }
+        let parts = request["message"]["parts"].as_array();
+        // Pieces of a file that isn't text are marked by an object.
+        let is_unreadable =
+            |part: &Value| !part["raw"].is_null() && walk::text_of_file(part).is_none();
+        if parts.into_iter().flatten().any(is_unreadable) && self.reads_texts() {
+            self.unread("files that aren't plain text")?;
         }
         self.walk(request, walk::agent_message, true).await?;
         walk::unjoined(request);
@@ -1312,6 +1313,9 @@ impl Guard {
     /// Checks what an agent says, and puts back what was hidden from it.
     pub async fn agent_answer(&self, event: &mut Value) -> Result<(), Stop> {
         walk::without_marks(event);
+        if self.follows_answers() && walk::has_broken_files(event) {
+            self.unread("a file that isn't in base64")?;
+        }
         if !is_unfinished(event) {
             return self.agent_event(event).await;
         }

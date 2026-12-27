@@ -476,15 +476,13 @@ impl Stream {
         let mut passed: Vec<Value> = Vec::new();
         // The event that would have begun the artifact, if it was held.
         let mut starts = None;
-        for (place, mut part) in parts.into_iter().enumerate() {
+        for mut part in parts {
             let bytes = walk::bytes_of_file(&part).filter(|_| self.holds_files());
             if let Some(bytes) = bytes {
-                let more = self.files.iter().position(|file| {
-                    file.key == key
-                        && place == 0
-                        && !is_first
-                        && walk::continues(&file.first, &part)
-                });
+                let more = self
+                    .files
+                    .iter()
+                    .position(|file| file.key == key && walk::continues(&file.first, &part));
                 if let Some(at) = more {
                     let file = &mut self.files[at];
                     if file.is_text && file.takes(&bytes) {
@@ -525,13 +523,32 @@ impl Stream {
                 }
                 let mut template = template.clone();
                 part["text"] = json!("");
-                template["artifactUpdate"]["artifact"]["parts"] = json!([part]);
+                if part.as_object().is_some_and(|fields| fields.len() > 1) {
+                    part = self.checked_parts(vec![part]).await?.remove(0);
+                }
+                // If the last part waits as a whole, it had something of its own to say.
+                let waits = self.channels.iter().find(|(own, _)| *own == key);
+                let waits = waits.map(|(_, channel)| &channel.template);
+                let waits = waits.map(|it| &it["artifactUpdate"]["artifact"]["parts"][0]);
+                if let Some(last) = waits.filter(|last| has_more(last) && **last != part) {
+                    passed.push(last.clone());
+                }
+                template["artifactUpdate"]["artifact"]["parts"] = json!([{"text":""}]);
                 let ready = self
                     .more(&key, &text, || {
                         (Place::Answers, None, template, Field::Artifact)
                     })
                     .await?;
-                if !ready.is_empty() {
+                // What it has besides its text goes on once, with the first of the text.
+                let is_held = ready.is_empty() && !text.is_empty();
+                let mut rest = part.clone();
+                if let Some(fields) = rest.as_object_mut().filter(|_| !is_held) {
+                    fields.retain(|name, _| name == "text" || name == "mediaType");
+                }
+                if let Some((_, channel)) = self.channels.iter_mut().find(|(own, _)| *own == key) {
+                    channel.template["artifactUpdate"]["artifact"]["parts"] = json!([rest]);
+                }
+                if !ready.is_empty() || (!is_held && has_more(&part)) {
                     part["text"] = json!(ready);
                     passed.push(part);
                 }
@@ -570,7 +587,11 @@ impl Stream {
 
     /// A task as it is, whose artifacts may go on in later events.
     async fn agent_task(&mut self, mut event: Value, out: &mut Vec<Out>) -> Result<(), Stop> {
+        let holds = self.holds_files();
         walk::without_marks(&mut event);
+        if holds && walk::has_broken_files(&event) {
+            self.guard.unread("a file that isn't in base64")?;
+        }
         if let Some(whole) = walk::joined(&event) {
             event = whole;
         }
@@ -580,7 +601,6 @@ impl Stream {
             self.files.retain(|file| file.key != key);
             self.channels.retain(|(own, _)| *own != key);
         }
-        let holds = self.holds_files();
         for (id, mut part) in walk::open_files(&mut event, |_| !holds) {
             let key = id.to_string();
             let template = json!({"artifactUpdate":{"taskId":event["task"]["id"],
@@ -664,7 +684,11 @@ impl Stream {
             };
             for part in more {
                 match parts.last_mut() {
-                    Some(last) if last["text"].is_string() && part["text"].is_string() => {
+                    Some(last)
+                        if last["text"].is_string()
+                            && part["text"].is_string()
+                            && !has_more(&part) =>
+                    {
                         let own = last["text"].as_str().unwrap_or_default().to_owned();
                         last["text"] = json!(own + part["text"].as_str().unwrap_or_default());
                     }
@@ -1023,6 +1047,15 @@ impl Stream {
         }
         Ok(())
     }
+}
+
+/// Whether a part of an artifact has more than its text.
+fn has_more(part: &Value) -> bool {
+    let fields = part.as_object().into_iter().flatten();
+    fields
+        .filter(|(name, _)| *name != "text" && *name != "mediaType")
+        .count()
+        > 0
 }
 
 /// A file that arrives in pieces. If it's text, it waits until all of it is checked.
