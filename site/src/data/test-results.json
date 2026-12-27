@@ -1,11 +1,36 @@
 {
   "gateway": {
-    "version": "1.0.0",
+    "version": "1.1.0",
     "date": "2026-12-26",
     "tests": [
       {
         "test": "OpenAI, Anthropic, Azure OpenAI, Google Cloud Vertex AI, Cohere, DeepSeek, Google Gemini API, Groq, xAI",
         "detail": "chat, streaming, tools and caching where the provider has them; the recorded cost compared with the reported usage",
+        "result": "pass"
+      },
+      {
+        "test": "llama.cpp, Ollama and vLLM",
+        "detail": "a small Qwen3 model on each: chat, streaming, tool calls, responses, messages and streamed messages",
+        "result": "pass"
+      },
+      {
+        "test": "MCP gateway: official SDKs",
+        "detail": "both generations of the Python and TypeScript SDKs, on MCP versions 2025-11-25 and 2026-07-28, with servers over stdio, HTTP and SSE: tools, resources, prompts, progress, cancelling, sampling, elicitation, roots and 30 calls at once",
+        "result": "pass"
+      },
+      {
+        "test": "MCP gateway: Claude Code 2.1.358 and Codex 0.179.0",
+        "detail": "tools of four servers through one address, with every result right",
+        "result": "pass"
+      },
+      {
+        "test": "MCP gateway: sign-in to servers",
+        "detail": "Keycloak and a server built with the official SDK, in a browser: two people kept apart, tokens renewed by two gateways at once, a revoked token, signing out, and removing a person",
+        "result": "pass"
+      },
+      {
+        "test": "Guardrails with Claude Code",
+        "detail": "on Claude Haiku 4.5 and GPT-5.4 mini: it read and wrote files with card numbers, addresses and an API key. The files were right, and the gateway replaced these values in every request",
         "result": "pass"
       },
       {
@@ -69,6 +94,16 @@
         "result": "pass"
       },
       {
+        "test": "Budgets on 1.1.0",
+        "detail": "the same 16 tests on the release candidate, with the same result: nothing went over",
+        "result": "pass"
+      },
+      {
+        "test": "First-time users on 1.1.0",
+        "detail": "AI agents with only this website and the program: an existing setup of a company moved with its keys, teams and spending, where 40 of 40 checks with the Python and Node SDKs passed, tools for three teams, and Claude Code and Codex for a team. What they found missing was fixed",
+        "result": "pass"
+      },
+      {
         "test": "Logging",
         "detail": "real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver",
         "result": "pass"
@@ -99,7 +134,7 @@
         "result": "not live tested"
       },
       {
-        "test": "llama.cpp, LM Studio, Ollama, vLLM",
+        "test": "LM Studio",
         "detail": "no server with a model was running. Automated tests use a stand-in",
         "result": "not live tested"
       },
@@ -115,9 +150,9 @@
       }
     ]
   },
-  "version": "1.0.2",
-  "date": "2026-12-26",
-  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/51982808048",
+  "version": "1.1.0",
+  "date": "2026-12-27",
+  "run_url": "https://github.com/khalidsaidi/relayorb/actions/runs/52057854249",
   "platforms": [
     "Linux x64",
     "Linux arm64",
@@ -140,7 +175,7 @@
       "macOS x64 (Rosetta)": "10/10",
       "Windows x64": "9/9 (1 skipped)"
     },
-    "npm package (npx, 1.0.2)": {
+    "npm package (npx, 1.1.0)": {
       "Linux x64": "2/2",
       "Linux arm64": "2/2",
       "macOS arm64": "2/2",
@@ -260,7 +295,7 @@
   "stress": [
     {
       "test": "large_payload",
-      "detail": "5 MB response relayed, recorded, and replayed intact (0.12s through the proxy)",
+      "detail": "5 MB response relayed, recorded, and replayed intact (0.15s through the proxy)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -269,7 +304,7 @@
     },
     {
       "test": "long_session",
-      "detail": "2,000 sequential calls, all recorded (0.21 ms per round trip incl. client)",
+      "detail": "2,000 sequential calls, all recorded (0.38 ms per round trip incl. client)",
       "Linux x64": "pass",
       "Linux arm64": "pass",
       "macOS arm64": "pass",
@@ -394,258 +429,258 @@
     }
   ],
   "soak": {
-    "relayorb": "relayorb 1.0.2",
+    "relayorb": "relayorb 1.1.0",
     "os": "Linux 7.0.0-1024-azure x86_64",
-    "date": "2026-12-26",
+    "date": "2026-12-27",
     "minutes": 60.0,
-    "calls": 173190,
-    "recorded_calls": 173190,
-    "large_responses": 3464,
-    "notifications": 87500,
-    "rss_mb_after_warmup": 15.7,
-    "rss_mb_end": 15.7,
-    "rss_growth_mb": 0.0,
-    "db_mb": 804.1,
+    "calls": 173701,
+    "recorded_calls": 173701,
+    "large_responses": 3475,
+    "notifications": 87750,
+    "rss_mb_after_warmup": 18.5,
+    "rss_mb_end": 18.6,
+    "rss_growth_mb": 0.1,
+    "db_mb": 806.7,
     "rss_samples": [
       [
         0.0,
-        12.1
+        14.6
       ],
       [
         1.0,
-        15.7
+        18.5
       ],
       [
         2.0,
-        15.7
+        18.5
       ],
       [
         3.0,
-        15.7
+        18.5
       ],
       [
         4.0,
-        15.7
+        18.5
       ],
       [
         5.0,
-        15.7
+        18.5
       ],
       [
         6.0,
-        15.7
+        18.5
       ],
       [
         7.0,
-        15.7
+        18.5
       ],
       [
         8.0,
-        15.7
+        18.5
       ],
       [
         9.0,
-        15.7
+        18.5
       ],
       [
         10.0,
-        15.7
+        18.5
       ],
       [
         11.0,
-        15.7
+        18.5
       ],
       [
         12.0,
-        15.7
+        18.5
       ],
       [
         13.0,
-        15.7
+        18.5
       ],
       [
         14.0,
-        15.7
+        18.5
       ],
       [
         15.0,
-        15.7
+        18.5
       ],
       [
         16.0,
-        15.7
+        18.5
       ],
       [
         17.0,
-        15.7
+        18.5
       ],
       [
         18.0,
-        15.7
+        18.5
       ],
       [
         19.0,
-        15.7
+        18.5
       ],
       [
         20.0,
-        15.7
+        18.5
       ],
       [
         21.0,
-        15.7
+        18.5
       ],
       [
         22.0,
-        15.7
+        18.5
       ],
       [
         23.0,
-        15.7
+        18.5
       ],
       [
         24.0,
-        15.7
+        18.5
       ],
       [
         25.0,
-        15.7
+        18.5
       ],
       [
         26.0,
-        15.7
+        18.5
       ],
       [
         27.0,
-        15.7
+        18.5
       ],
       [
         28.0,
-        15.7
+        18.5
       ],
       [
         29.0,
-        15.7
+        18.5
       ],
       [
         30.0,
-        15.7
+        18.5
       ],
       [
         31.0,
-        15.7
+        18.5
       ],
       [
         32.0,
-        15.7
+        18.5
       ],
       [
         33.0,
-        15.7
+        18.5
       ],
       [
         34.0,
-        15.7
+        18.5
       ],
       [
         35.0,
-        15.7
+        18.5
       ],
       [
         36.0,
-        15.7
+        18.5
       ],
       [
         37.0,
-        15.7
+        18.5
       ],
       [
         38.0,
-        15.7
+        18.5
       ],
       [
         39.0,
-        15.7
+        18.5
       ],
       [
         40.0,
-        15.7
+        18.5
       ],
       [
         41.0,
-        15.7
+        18.5
       ],
       [
         42.0,
-        15.7
+        18.5
       ],
       [
         43.0,
-        15.7
+        18.5
       ],
       [
         44.0,
-        15.7
+        18.5
       ],
       [
         45.0,
-        15.7
+        18.5
       ],
       [
         46.0,
-        15.7
+        18.5
       ],
       [
         47.0,
-        15.7
+        18.5
       ],
       [
         48.0,
-        15.7
+        18.5
       ],
       [
         49.0,
-        15.7
+        18.5
       ],
       [
         50.0,
-        15.7
+        18.5
       ],
       [
         51.0,
-        15.7
+        18.5
       ],
       [
         52.0,
-        15.7
+        18.5
       ],
       [
         53.0,
-        15.7
+        18.5
       ],
       [
         54.0,
-        15.7
+        18.5
       ],
       [
         55.0,
-        15.7
+        18.5
       ],
       [
         56.0,
-        15.7
+        18.6
       ],
       [
         57.0,
-        15.7
+        18.6
       ],
       [
         58.0,
-        15.7
+        18.6
       ],
       [
         59.0,
-        15.7
+        18.6
       ]
     ],
     "passed": true
@@ -662,7 +697,7 @@
   ],
   "not_tested": [
     "VS Code. It uses the same stdio protocol as the agents above, but has not been run yet.",
-    "Remote MCP servers over HTTP. RelayOrb does not support them yet.",
+    "Recording MCP servers over HTTP. The recorder only supports stdio.",
     "Alpine Linux (musl). The Linux binaries need glibc.",
     "Sessions much longer than the nightly one-hour soak test, and recordings databases larger than about 800 MB."
   ]

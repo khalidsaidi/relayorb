@@ -131,19 +131,19 @@ The [GitHub Copilot plugin](plugins/relayorb-copilot) works in your own reposito
 <!-- tested:start -->
 ## Tested
 
-The gateway passed live tests with OpenAI, Anthropic, Azure OpenAI, Google Cloud Vertex AI, Cohere, DeepSeek, Google Gemini API, Groq, xAI, where each recorded cost was compared with the usage the provider reported. The other providers are only tested against stand-ins, because no working account was available. The automated tests run on Linux, macOS and Windows for every change.
+The gateway passed live tests with OpenAI, Anthropic, Azure OpenAI, Google Cloud Vertex AI, Cohere, DeepSeek, Google Gemini API, Groq, xAI, where each recorded cost was compared with the usage the provider reported. It also passed them with models that llama.cpp, Ollama and vLLM run locally. The other providers are only tested against stand-ins, because no working account was available. The automated tests run on Linux, macOS and Windows for every change.
 
 ### MCP recorder
 
-RelayOrb 1.0.2 is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, crashes and kills, batches, unicode, and notification floods. They run on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64:
+RelayOrb 1.1.0 is tested against 7 real MCP servers (filesystem, everything, memory, time, git, fetch, and GitHub's official server) and 10 stress tests: 5 MB payloads, 2,000-call sessions, parallel recordings, crashes and kills, batches, unicode, and notification floods. They run on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64:
 
 | | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 1.0.2) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 1.1.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
-Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (173,190 calls) recorded every call with flat memory (15.7 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
+Tested as the MCP layer of real agents: Claude Code, Claude Desktop, Codex CLI, Cursor Agent CLI. A one-hour soak test (173,701 calls) recorded every call with flat memory (18.6 MB). Full results, including the bugs the tests found and what isn't tested yet: [TESTING.md](https://github.com/khalidsaidi/relayorb/blob/main/TESTING.md) · [relayorb.com/testing](https://relayorb.com/testing)
 <!-- tested:end -->
 
 ## Install
