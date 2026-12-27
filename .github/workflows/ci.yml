@@ -69,6 +69,12 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Allow a connection for each test
+        run: |
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -c "ALTER SYSTEM SET max_connections = 800"
+          docker restart "${{ job.services.postgres.id }}"
+          until docker exec "${{ job.services.postgres.id }}" pg_isready -U postgres; do sleep 1; done
+
       - name: Gateway tests with the ledger in PostgreSQL
         run: "cargo test -p relayorb --bin relayorb gateway::"
         env:

@@ -959,7 +959,20 @@ pub(super) async fn run_request(
     let usable = |entry: &cache::Entry| can_use(&entry.route);
     if let Some(slot) = cache_slot.as_ref().filter(|_| wish.read) {
         let kept = state.cache.get(&slot.key, wish.max_age).await;
-        if let Some(entry) = kept.filter(usable) {
+        // The logs get it as they would without the cache, and the guardrails find what to hide.
+        let mut is_known = true;
+        if let Some(guard) = guard
+            .as_ref()
+            .filter(|_| kept.is_some() && watch.reads_content())
+        {
+            let mut seen = value.clone();
+            is_known = guard.request(&mut seen).await.is_ok();
+            if is_known {
+                watch.request(&seen);
+                watch.guarded(guard.notes().as_ref());
+            }
+        }
+        if let Some(entry) = kept.filter(usable).filter(|_| is_known) {
             let hides = guard.as_deref();
             return serve_cached(&state, config, watch, api, &caller, entry, (None, hides)).await;
         }

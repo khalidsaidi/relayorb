@@ -1156,3 +1156,89 @@ async fn guardrails_from_the_dashboard_can_only_bring_along_others_that_exist() 
     live::remove(ledger, &TERMINAL, "guardrail", "more").unwrap();
     live::remove(ledger, &TERMINAL, "guardrail", "keys").unwrap();
 }
+
+#[tokio::test]
+async fn what_a_field_is_called_helps_and_is_not_checked_itself() {
+    let rails = guard(json!({"privacy":{"type":"personal_data"},"keys":{"type":"secrets"}}));
+    let mut body = json!({"input":"hi","prompt":{"id":"p","variables":{"ssn":"536221234",
+        "account_number":536221234,"city":"Paris"}}});
+    rails.request(&mut body).await.unwrap();
+    let variables = &body["prompt"]["variables"];
+    assert!(!body.to_string().contains("536221234"), "{body}");
+    assert!(variables["ssn"].as_str().unwrap().starts_with("[SSN_"));
+    assert_eq!(variables["city"], "Paris");
+    assert_eq!(body["prompt"]["id"], "p");
+    // However long it is.
+    let token = "a1B2c3D4e5".repeat(40);
+    let text = hidden(&rails, &format!("{{\"access_token\":\"{token}\"}}")).await;
+    assert!(!text.contains("a1B2c3"), "{text}");
+
+    let words = json!({"type":"words","words":["account"]});
+    let strict = guard(json!({"w":words}));
+    let mut arguments = json!({"account_id":"42"});
+    strict.mcp_arguments(&mut arguments).await.unwrap();
+    assert!(strict
+        .mcp_arguments(&mut json!({"account_id":"my account"}))
+        .await
+        .is_err());
+    let mut masks = words;
+    masks["action"] = json!("mask");
+    let masks = guard(json!({"w":masks,"keys":{"type":"secrets"}}));
+    let mut arguments = json!({"account_id":"42","account_name":"my account"});
+    masks.mcp_arguments(&mut arguments).await.unwrap();
+    assert_eq!(arguments["account_id"], "42");
+    assert_eq!(arguments["account_name"], "my [REMOVED]");
+}
+
+#[test]
+fn a_conversation_is_remembered_from_its_last_turn() {
+    let mut memory = super::Memory {
+        known: Default::default(),
+        order: Default::default(),
+    };
+    let values = |text: &str| [(text.to_owned(), format!("[{text}]"))].into();
+    memory.keep([1; 32], &values("a"));
+    memory.keep([2; 32], &values("b"));
+    let first = memory.known[&[1; 32]].0;
+    memory.keep([1; 32], &values("c"));
+    assert!(memory.known[&[1; 32]].0 > first);
+    assert_eq!(memory.recall(&[1; 32]).len(), 2);
+    assert_eq!(memory.order, [[2; 32], [1; 32]]);
+}
+
+#[tokio::test]
+async fn a_cached_answer_is_logged_without_what_was_hidden() {
+    let guardrails = json!({"privacy":{"type":"personal_data"}});
+    let app = json!({"cache_ttl_seconds":60});
+    let extra = json!({"logging":{"keep_content_days":7}});
+    let setup = World::with(guardrails, app, extra).await;
+    let path = "chat/completions";
+    for _ in 0..2 {
+        let body = ask(path, "gpt", false, "say jane@example.com");
+        assert!(setup
+            .send(path, body)
+            .await
+            .text
+            .contains("jane@example.com"));
+    }
+    let rows = setup.rows().await;
+    assert!(rows.iter().any(|row| row.outcome == "cached"));
+    let began = std::time::Instant::now();
+    loop {
+        let kept: Vec<String> = setup
+            .gateway
+            .ledger
+            .read(|db| {
+                let rows = db.query("SELECT input || output FROM gateway_contents", vec![])?;
+                rows.iter().map(|row| row.get(0)).collect()
+            })
+            .unwrap();
+        if kept.len() == 2 {
+            assert!(kept.iter().all(|text| !text.contains("jane")), "{kept:?}");
+            assert!(kept.iter().all(|text| text.contains("[EMAIL_")), "{kept:?}");
+            break;
+        }
+        assert!(began.elapsed().as_secs() < 10, "{kept:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}

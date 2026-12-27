@@ -110,7 +110,7 @@ impl PassThrough {
 /// Whether a path has a `..` that a server could see after decoding it, even more than once.
 fn climbs(path: &str) -> bool {
     let mut path = path.as_bytes().to_vec();
-    loop {
+    for _ in 0..4 {
         let mut parts = path.split(|byte| b"/\\".contains(byte));
         // Servers for Java cut off what comes after a semicolon.
         if parts.any(|part| part == b".." || part.starts_with(b"..;")) {
@@ -122,6 +122,8 @@ fn climbs(path: &str) -> bool {
         }
         path = decoded;
     }
+    // Nothing honest is encoded this often.
+    true
 }
 
 fn decoded(path: &[u8]) -> Vec<u8> {

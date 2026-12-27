@@ -994,7 +994,7 @@ pub const SECRETS: &[Pattern] = &[
     valued(
         "password",
         "PASSWORD",
-        r#"(?i:[A-Za-z0-9_.-]{0,30}(?:pass(?:word|wd|phrase|code)?|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?key|private[_-]?key|client[_-]?secret|credentials?)[A-Za-z0-9_]{0,20})["'`]? {0,2}(?:=>|:=|==|=|:) {0,2}(?:"[^\s"]{6,200}|'[^\s']{6,200}|["'`]?[^\s"'`,;<>&]{6,})"#,
+        r#"(?i:[A-Za-z0-9_.-]{0,30}(?:pass(?:word|wd|phrase|code)?|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?key|private[_-]?key|client[_-]?secret|credentials?)[A-Za-z0-9_]{0,20})["'`]? {0,2}(?:=>|:=|==|=|:) {0,2}(?:"[^\s"]{6,}|'[^\s']{6,}|["'`]?[^\s"'`,;<>&]{6,})"#,
         assigned,
         value_of,
     ),

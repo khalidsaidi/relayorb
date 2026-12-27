@@ -200,10 +200,8 @@ impl Near {
 }
 
 fn floats(bytes: &[u8]) -> Vec<f32> {
-    let parts = bytes.chunks_exact(4);
-    parts
-        .map(|part| f32::from_le_bytes([part[0], part[1], part[2], part[3]]))
-        .collect()
+    let (parts, _) = bytes.as_chunks();
+    parts.iter().copied().map(f32::from_le_bytes).collect()
 }
 
 #[derive(Default)]

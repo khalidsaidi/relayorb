@@ -983,3 +983,51 @@ async fn batches_go_where_their_tags_say() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.to_string().contains("different routes"), "{body}");
 }
+
+#[tokio::test]
+async fn a_batch_reads_whom_it_is_for_before_guardrails_hide_it() {
+    let rails = json!({"privacy":{"type":"personal_data"}});
+    let gateway = Harness::guarded(1_000_000, rails).await;
+    let config = Config::read(&gateway.config).unwrap();
+    let blocked: Customer = serde_json::from_value(json!({"blocked":true})).unwrap();
+    let name = "mallory@example.com";
+    gateway
+        .ledger
+        .save_group(&TERMINAL, &config, name, move |_| Ok(blocked))
+        .unwrap();
+    let line = line_for("1", "text", name, "");
+    assert_eq!(gateway.upload(&[line]).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        gateway.upload(&[line_for("1", "text", "ada", "")]).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_batch_cannot_read_the_files_of_another_key() {
+    let gateway = Harness::start(1_000_000).await;
+    let settings = serde_json::to_string(&Config::read(&gateway.config).unwrap().routes["text"]);
+    let settings = settings.unwrap();
+    gateway
+        .ledger
+        .write(move |db| {
+            for (id, app) in [("file-theirs", "someone"), ("file-own", "app")] {
+                db.execute(
+                    "INSERT INTO gateway_files (id, app, created_ms, route, settings, object)
+                     VALUES (?1, ?2, 1, 'text', ?3, '{}')",
+                    crate::gateway::db::args![id, app, settings.clone()],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let ask = |file: &str| {
+        json!({"custom_id":"1","method":"POST","url":"/v1/responses","body":{"model":"text",
+            "input":[{"role":"user","content":[{"type":"input_file","file_id":file}]}]}})
+    };
+    let (status, body) = gateway.upload(&[ask("file-theirs")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("no file"), "{body}");
+    let (status, body) = gateway.upload(&[ask("file-own")]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

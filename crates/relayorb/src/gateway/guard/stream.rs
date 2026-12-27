@@ -816,6 +816,7 @@ fn turned_back(guard: &Guard, channel: &mut Channel, mut part: String) -> String
     let spot = Spot {
         place: channel.place,
         by: By::Assistant,
+        label: None,
     };
     guard.turn_back(spot, &mut part);
     channel.sent += &part;
@@ -827,6 +828,7 @@ async fn served(guard: &Guard, channel: &mut Channel, part: String) -> Result<St
     let spot = Spot {
         place: channel.place,
         by: By::Assistant,
+        label: None,
     };
     let mut texts = [part];
     guard
@@ -849,6 +851,7 @@ async fn complete_call(guard: &Guard, name: &str, mut text: String) -> Result<St
     let spot = Spot {
         place: Place::ToolCalls,
         by: By::Assistant,
+        label: None,
     };
     let (mut spots, mut texts) = (Vec::new(), Vec::new());
     walk::arguments(&mut text, spot, &mut |spot, text| {

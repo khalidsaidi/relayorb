@@ -435,6 +435,8 @@ type Ways = (Option<Arc<Queue<Event>>>, Option<alerts::Channel>);
 #[derive(Clone)]
 struct Outlet {
     settings: Destination,
+    /// The variables that it was made with, and digests of what they held.
+    held: Vec<(String, Option<[u8; 32]>)>,
     /// Or why it can't work.
     works: Result<Ways, String>,
 }
@@ -527,13 +529,12 @@ impl Observer {
         let mut current = self.outlets.write().unwrap_or_else(PoisonError::into_inner);
         let goes_on = |name: &String, settings: &Destination| {
             let before = current.added.get(name)?;
-            (before.settings == *settings && before.works.is_ok()).then(|| before.clone())
+            let same = |(name, held): &(String, _)| self.digest(name) == *held;
+            // A key can have changed in the place that it comes from.
+            let goes_on = before.settings == *settings && before.held.iter().all(same);
+            (goes_on && before.works.is_ok()).then(|| before.clone())
         };
-        if wanted.len() == current.added.len()
-            && wanted.iter().all(|(name, it)| goes_on(name, it).is_some())
-        {
-            return;
-        }
+        let mut is_same = wanted.len() == current.added.len();
         let file = current.from_file;
         let mut next = Outlets {
             queues: current.queues[..file.0].to_vec(),
@@ -545,17 +546,25 @@ impl Observer {
         names.extend(next.alerts.iter().map(|it| it.name.clone()));
         for (name, settings) in wanted {
             let title = unused(name, &mut names);
-            let outlet = goes_on(name, settings).unwrap_or_else(|| Outlet {
-                settings: settings.clone(),
-                works: self
-                    .outlet(&title, settings)
-                    .map_err(|err| format!("{err:#}")),
+            let outlet = goes_on(name, settings).unwrap_or_else(|| {
+                let made = self.outlet(&title, settings);
+                let before = current.added.get(name);
+                // One that fails as before leaves everything as it was.
+                is_same &= before.is_some_and(|before| {
+                    before.settings == *settings
+                        && made.works.is_err()
+                        && before.works.as_ref().err() == made.works.as_ref().err()
+                });
+                made
             });
             if let Ok((queue, channel)) = &outlet.works {
                 next.queues.extend(queue.clone());
                 next.alerts.extend(channel.clone());
             }
             next.added.insert(name.clone(), outlet);
+        }
+        if is_same {
+            return;
         }
         let wants = |it: &Outlet| it.settings.alone(Some(&self.settings)).wants_content();
         self.keeps_content.store(
@@ -577,10 +586,29 @@ impl Observer {
     }
 
     /// Starts one destination from the dashboard.
-    fn outlet(&self, name: &str, settings: &Destination) -> Result<Ways> {
-        let mut ready = Destinations::added(name, settings, &self.settings, &self.env)?;
+    fn outlet(&self, name: &str, settings: &Destination) -> Outlet {
+        let read: Mutex<Vec<String>> = Mutex::default();
+        let env = |variable: &str| {
+            lock(&read).push(variable.to_owned());
+            (self.env)(variable)
+        };
+        let ready = Destinations::added(name, settings, &self.settings, &env);
         let queue = |sink| Arc::new(Queue::start(sink, self.client.clone()));
-        Ok((ready.events.pop().map(queue), ready.alerts.pop()))
+        let works = ready.map(|mut ready| (ready.events.pop().map(queue), ready.alerts.pop()));
+        let names = std::mem::take(&mut *lock(&read));
+        let held = names.into_iter().map(|name| {
+            let digest = self.digest(&name);
+            (name, digest)
+        });
+        Outlet {
+            settings: settings.clone(),
+            held: held.collect(),
+            works: works.map_err(|err| format!("{err:#}")),
+        }
+    }
+
+    fn digest(&self, variable: &str) -> Option<[u8; 32]> {
+        (self.env)(variable).map(|value| config::digest(&value))
     }
 
     /// Sends a sample to every destination.
@@ -726,7 +754,7 @@ impl Destinations {
         for settings in &whole.datadog {
             let audience = settings.audience();
             let (spans, exporter) = datadog::datadog(settings, env)?;
-            metrics.extend(Some(exporter).filter(|_| audience.is_everyone()));
+            metrics.extend(audience.is_everyone().then_some(exporter));
             events.push(for_audience(spans, audience, whole));
         }
         for settings in &whole.s3 {
@@ -813,6 +841,12 @@ fn for_audience(
         pace,
         advice,
     }
+}
+
+/// Only keeps prompts and answers.
+#[cfg(test)]
+pub async fn keep(observer: Arc<Observer>, ledger: super::Ledger) {
+    observer.kept.run(&ledger).await;
 }
 
 /// Sends alerts and metrics for as long as the gateway runs.
@@ -949,6 +983,13 @@ impl Watch {
                 user,
             });
         });
+    }
+
+    /// Whether the text of this request goes anywhere.
+    pub fn reads_content(&self) -> bool {
+        let mut reads = false;
+        self.change(|_, state| reads = state.content.is_some());
+        reads
     }
 
     pub fn request(&self, body: &Value) {

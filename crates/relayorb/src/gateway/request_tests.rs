@@ -965,6 +965,11 @@ fn paths_that_climb_out_are_refused() {
     ] {
         assert!(target.address(wrong, None).is_none(), "{wrong}");
     }
+    let began = std::time::Instant::now();
+    assert!(target
+        .address(&format!("/%{}", "25".repeat(30_000)), None)
+        .is_none());
+    assert!(began.elapsed().as_millis() < 200);
 }
 
 #[test]

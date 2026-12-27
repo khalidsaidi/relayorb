@@ -162,11 +162,10 @@ impl Account {
             How::Token(token) => &token.prefix,
         };
         let mut held = self.tokens.lock().await;
+        let refused = refused.and_then(|header| header.to_str().ok()?.strip_prefix(prefix));
         // Whoever comes second finds that the token has been renewed already.
         let usable = held.as_ref().filter(|(tokens, read)| {
-            let refused = refused.is_some_and(|header| {
-                header.as_bytes().strip_prefix(prefix.as_bytes()) == Some(tokens.access.as_bytes())
-            });
+            let refused = refused == Some(tokens.access.as_str());
             let current = self.owner.is_none() || self.is_trial || read.elapsed() < LOOK_AGAIN;
             tokens.is_fresh() && !refused && current
         });
@@ -174,9 +173,9 @@ impl Account {
             Some((tokens, _)) => tokens.access.clone(),
             None if self.is_trial => return Err(Failure::SignIn(REFUSED_TOKEN.to_owned())),
             None => {
-                let last = held.take().map(|(tokens, _)| tokens.access);
+                *held = None;
                 let tokens = match self.owner {
-                    Some(_) => self.persons(last.filter(|_| refused.is_some())).await?,
+                    Some(_) => self.persons(refused.map(str::to_owned)).await?,
                     None => self
                         .own()
                         .await

@@ -30,7 +30,7 @@ use super::{
         admit, database, denial, error, guard_for, internal, is_form, refuse, unlimited,
         with_request_id, Gateway,
     },
-    ledger::{Admission, Caller, Claim, Finish},
+    ledger::{Admission, Caller, Claim, Finish, Ledger},
     observe::Watch,
     uploads::{self, Refusal, MIB},
     upstream, vector_stores,
@@ -209,11 +209,11 @@ fn check_lines(
     let (mut heads, mut bodies) = (Vec::new(), Vec::new());
     for (number, api, line) in lines.drain(..) {
         heads.push((number, api, line.custom_id, line.url));
-        bodies.push(line.body);
+        bodies.push(checker.asks(api, line.body));
     }
     for ((number, api, id, url), body) in heads.into_iter().zip(checker.guard(bodies)) {
         let body = body
-            .and_then(|body| checker.check(api, body))
+            .and_then(|ask| checker.check(api, ask))
             .with_context(|| format!("line {number}"))?;
         let line = json!({"custom_id":id,"method":"POST","url":url,"body":body});
         serde_json::to_writer(&mut *checked, &line)?;
@@ -369,7 +369,8 @@ async fn guarded(
     bytes: Vec<u8>,
 ) -> Result<Vec<u8>, Stop> {
     let (live, model) = (state.live(), model.to_owned());
-    let Some(guard) = guard_for(state, &live, caller, headers, model, &mut Value::Null)? else {
+    let guard = guard_for(state, &live, caller, headers, model, &mut Value::Null)?;
+    let Some(guard) = guard.filter(|guard| guard.reads_texts()) else {
         return Ok(bytes);
     };
     const MOST: usize = 8 * uploads::MIB;
@@ -392,16 +393,20 @@ async fn guarded(
 
 /// Who uploaded a file through this gateway, and to where. None if nobody did.
 pub async fn owner(state: &Gateway, id: &str) -> Result<Option<(String, RouteSettings)>> {
-    let (ledger, args) = (state.ledger.clone(), args![id]);
-    let read = move |db: &mut Db| {
+    let (ledger, id) = (state.ledger.clone(), id.to_owned());
+    database(move || owned(&ledger, &id)).await
+}
+
+pub fn owned(ledger: &Ledger, id: &str) -> Result<Option<(String, RouteSettings)>> {
+    let args = args![id];
+    ledger.read(move |db: &mut Db| {
         let rows = db.query("SELECT app, settings FROM gateway_files WHERE id=?1", args)?;
         let owner = rows.first().map(|row| {
             let settings = serde_json::from_str(&row.get::<String>(1)?)?;
             Ok((row.get(0)?, settings))
         });
         owner.transpose()
-    };
-    database(move || ledger.read(read)).await
+    })
 }
 
 async fn upload_for_search(

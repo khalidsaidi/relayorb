@@ -525,7 +525,10 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
         if !Arc::ptr_eq(&latest, &outlets) {
             // A new destination may have missed something. The ledger knows what the others heard.
             outlets = latest;
-            told = Told::new(&outlets.alerts);
+            told = Told {
+                current: told.current.clone(),
+                ..Told::new(&outlets.alerts)
+            };
             busy.clear();
             busy.resize_with(outlets.alerts.len(), || None);
             everyone = true;

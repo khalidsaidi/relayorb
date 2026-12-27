@@ -87,8 +87,16 @@ pub struct Checker {
     /// The tags of the request before, which the route suits.
     tags: Vec<String>,
     said: Said,
+    /// The files its requests name, which the key may read.
+    files: BTreeSet<String>,
     /// In millionths of a micro.
     reserve: i128,
+}
+
+/// One request of a batch, and whom it's for.
+pub struct Ask {
+    body: Value,
+    caller: Caller,
 }
 
 impl Checker {
@@ -101,50 +109,51 @@ impl Checker {
             chosen: None,
             tags: Vec::new(),
             said: Said::default(),
+            files: BTreeSet::new(),
             reserve: 0,
         }
     }
 
     /// Runs the guardrails on some requests at once, because the services they ask can be slow.
     /// Needs a thread that may block.
-    pub fn guard(&self, bodies: Vec<Value>) -> Vec<Result<Value>> {
+    pub fn guard(&self, asks: Vec<Ask>) -> Vec<Result<Ask>> {
         const AT_ONCE: usize = 16;
         let live = self.state.live();
         if live.guards.is_empty() {
-            return bodies.into_iter().map(Ok).collect();
+            return asks.into_iter().map(Ok).collect();
         }
-        let checks = futures_util::stream::iter(bodies)
-            .map(|body| self.guarded(&live, body))
+        let checks = futures_util::stream::iter(asks)
+            .map(|ask| self.guarded(&live, ask))
             .buffered(AT_ONCE)
             .collect();
         tokio::runtime::Handle::current().block_on(checks)
     }
 
-    async fn guarded(&self, live: &Live, mut body: Value) -> Result<Value> {
+    async fn guarded(&self, live: &Live, mut ask: Ask) -> Result<Ask> {
+        let body = &mut ask.body;
         let model = body["model"].as_str().unwrap_or_default().to_owned();
-        let guard = guard_for(
-            &self.state,
-            live,
-            &self.caller,
-            &self.headers,
-            model,
-            &mut body,
-        );
+        let guard = guard_for(&self.state, live, &self.caller, &self.headers, model, body);
         if let Some(guard) = guard.map_err(|stop| anyhow!(stop.message))? {
-            let checked = guard.request(&mut body).await;
+            let checked = guard.request(body).await;
             checked.map_err(|stop| anyhow!(stop.message))?;
         }
-        Ok(body)
+        Ok(ask)
     }
 
-    /// Adds the highest cost of one request, and returns its body as the provider will get it.
-    pub fn check(&mut self, api: Api, mut body: Value) -> Result<Value> {
-        let mut asks = Caller {
+    /// Reads whom a request is for, before a guardrail can hide it.
+    pub fn asks(&self, api: Api, mut body: Value) -> Ask {
+        let mut caller = Caller {
             customer: self.caller.customer.clone(),
             tags: self.caller.tags.clone(),
             ..Caller::default()
         };
-        labels::read_body(api, &mut body, &mut asks);
+        labels::read_body(api, &mut body, &mut caller);
+        Ask { body, caller }
+    }
+
+    /// Adds the highest cost of one request, and returns its body as the provider will get it.
+    pub fn check(&mut self, api: Api, ask: Ask) -> Result<Value> {
+        let Ask { body, caller: asks } = ask;
         let model = body["model"].as_str().context("choose a model")?;
         match &self.chosen {
             None => {
@@ -173,6 +182,22 @@ impl Checker {
             super::vector_stores::named(&body).is_empty(),
             "a batch can't search vector stores"
         );
+        for id in super::vector_stores::files_named(&body) {
+            if self.files.contains(&id) {
+                continue;
+            }
+            let owner = files::owned(&self.state.ledger, &id)?;
+            // One that was uploaded without the gateway is between its owner and the provider.
+            if let Some((app, settings)) = owner {
+                ensure!(app == self.caller.name, "this key has no file {id:?}");
+                ensure!(
+                    super::vector_stores::account(&settings)
+                        == super::vector_stores::account(route),
+                    "the file {id:?} is in another account than this model's"
+                );
+            }
+            self.files.insert(id);
+        }
         let mut body = body;
         extras::apply_defaults(api, &mut body, route);
         // A batch has a price of its own instead.
@@ -582,8 +607,9 @@ fn check_messages(checker: &mut Checker, body: &[u8]) -> Result<Vec<u8>> {
     for some in batch.requests.chunks(AT_A_TIME) {
         let mut bodies = Vec::new();
         for request in some {
-            let params = serde_json::from_str(request.params.get());
-            bodies.push(params.with_context(|| format!("request {}", request.custom_id))?);
+            let params = serde_json::from_str(request.params.get())
+                .with_context(|| format!("request {}", request.custom_id))?;
+            bodies.push(checker.asks(Api::Messages, params));
         }
         for (request, params) in some.iter().zip(checker.guard(bodies)) {
             let params = params

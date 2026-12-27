@@ -112,7 +112,7 @@ pub fn named(body: &Value) -> Vec<String> {
 }
 
 /// The uploaded files that a request names, wherever they are in it.
-fn files_named(body: &Value) -> Vec<String> {
+pub fn files_named(body: &Value) -> Vec<String> {
     match body {
         Value::Object(fields) => fields
             .iter()

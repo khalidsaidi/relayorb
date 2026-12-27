@@ -344,6 +344,17 @@ async fn a_store_that_is_gone_can_be_forgotten() {
 
 #[tokio::test]
 async fn files_for_search_go_through_the_guardrails() {
+    // Rules about tools have nothing to look for in files.
+    let tools = json!({"guardrails":{"tools":{"type":"tools","blocked_tools":["rm"]}}});
+    let shop = Shop::open_with(json!({"max_file_searches":3}), tools).await;
+    let part = Part::bytes(vec![0xff, 0xfe, 0]).file_name("a.pdf");
+    let form = Form::new().text("purpose", "assistants").part("file", part);
+    let url = format!("{}/v1/files", shop.gateway.url);
+    let request = shop.gateway.client.post(url).bearer_auth("app-key");
+    assert_eq!(
+        request.multipart(form).send().await.unwrap().status(),
+        StatusCode::OK
+    );
     for (settings, expected) in [
         (json!({"type":"personal_data"}), 200),
         (json!({"type":"personal_data","action":"block"}), 400),

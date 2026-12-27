@@ -259,6 +259,7 @@ impl Harness {
             config["routes"][*alias] = route;
         }
         merge(&mut config, extra);
+        let keeps = config["logging"]["keep_content_days"].is_number();
         let path = dir.path().join("relayorb.json");
         std::fs::write(&path, config.to_string()).unwrap();
         let gateway = Gateway::for_test(
@@ -273,6 +274,9 @@ impl Harness {
         .with_admin_key("admin-key");
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", socket.local_addr().unwrap());
+        if let Some(observer) = gateway.observer.clone().filter(|_| keeps) {
+            tokio::spawn(super::observe::keep(observer, ledger.clone()));
+        }
         tokio::spawn(async move { axum::serve(socket, gateway.router()).await });
         Self {
             url,

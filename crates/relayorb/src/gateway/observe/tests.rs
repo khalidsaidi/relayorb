@@ -1499,3 +1499,30 @@ async fn metrics_count_what_guardrails_did() {
     }
     assert!(!page.contains("4111"));
 }
+
+#[tokio::test]
+async fn a_destination_takes_over_a_new_key_and_keeps_waiting_alerts() {
+    static KEY: Mutex<String> = Mutex::new(String::new());
+    let env = |name: &str| (!name.starts_with("OTEL_")).then(|| lock(&KEY).clone());
+    *lock(&KEY) = "first-secret".to_owned();
+    let config: Config = serde_json::from_value(json!({"apps":{},"routes":{}})).unwrap();
+    let observer = Observer::start(&config, true, env).unwrap();
+    let hook = json!({"type":"webhook","url":"http://127.0.0.1:9/a","secret_env":"RELAYORB_LOG_A"});
+    let wanted: Added = [("a".to_owned(), serde_json::from_value(hook).unwrap())].into();
+    observer.adopt(&wanted);
+    let before = observer.outlets();
+    observer.adopt(&wanted);
+    assert!(Arc::ptr_eq(&before, &observer.outlets()));
+    *lock(&KEY) = "second-secret".to_owned();
+    observer.adopt(&wanted);
+    let after = observer.outlets();
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert!(after.added["a"].works.is_ok());
+    // One that can't work is tried again, and that alone changes nothing for the others.
+    *lock(&KEY) = String::new();
+    observer.adopt(&wanted);
+    let broken = observer.outlets();
+    assert!(broken.added["a"].works.is_err());
+    observer.adopt(&wanted);
+    assert!(Arc::ptr_eq(&broken, &observer.outlets()));
+}

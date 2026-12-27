@@ -50,6 +50,32 @@ pub enum By {
 pub struct Spot {
     pub place: Place,
     pub by: By,
+    /// What the name of its field says about the text.
+    pub label: Option<Label>,
+}
+
+/// The name of a field in words, such as `card number`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Label {
+    bytes: [u8; Label::MOST],
+    len: usize,
+}
+
+impl Label {
+    const MOST: usize = 80;
+
+    fn new(text: &str) -> Option<Self> {
+        let mut bytes = [0; Self::MOST];
+        bytes
+            .get_mut(..text.len())?
+            .copy_from_slice(text.as_bytes());
+        let len = text.len();
+        Some(Self { bytes, len })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
 }
 
 type Visit<'a> = &'a mut dyn FnMut(Spot, &mut String);
@@ -65,7 +91,11 @@ struct At {
 
 pub fn request(value: &mut Value, visit: Visit) {
     let at = |place, by| At {
-        spot: Spot { place, by },
+        spot: Spot {
+            place,
+            by,
+            label: None,
+        },
         answer: false,
         data: false,
     };
@@ -89,10 +119,14 @@ pub fn request(value: &mut Value, visit: Visit) {
             data: name == "documents",
             ..at(Place::Prompts, by)
         };
-        if let Some(variables) = value.get_mut("variables").filter(|_| name == "prompt") {
-            node(variables, "", At { data: true, ..at }, visit);
-        }
+        let variables = value.get_mut("variables").filter(|_| name == "prompt");
+        let Some(mut variables) = variables.map(Value::take) else {
+            node(value, name, at, visit);
+            continue;
+        };
+        node(&mut variables, "", At { data: true, ..at }, visit);
         node(value, name, at, visit);
+        value["variables"] = variables;
     }
 }
 
@@ -110,6 +144,7 @@ pub fn answer(value: &mut Value, visit: Visit) {
         let spot = Spot {
             place: Place::Answers,
             by,
+            label: None,
         };
         let at = At {
             spot,
@@ -256,16 +291,8 @@ fn named(name: &str, text: &mut String, spot: Spot, visit: Visit) {
         });
         last = letter;
     }
-    // In quotes a password can have any sign in it.
-    label += ": \"";
-    let mut whole = format!("{label}{text}\"");
-    visit(spot, &mut whole);
-    let inside = whole.strip_prefix(&label);
-    match inside.and_then(|rest| rest.strip_suffix('"')) {
-        Some(changed) if changed == text => {}
-        Some(changed) => *text = changed.to_owned(),
-        None => *text = whole,
-    }
+    let label = Label::new(&label);
+    visit(Spot { label, ..spot }, text);
 }
 
 fn call(at: At) -> At {
@@ -288,6 +315,7 @@ fn result(at: At) -> At {
         spot: Spot {
             place: Place::ToolResults,
             by: By::Tool,
+            label: None,
         },
         ..at
     }
@@ -442,6 +470,7 @@ fn descriptions(value: &mut Value, visit: Visit) {
                         let spot = Spot {
                             place: Place::Prompts,
                             by: By::Program,
+                            label: None,
                         };
                         visit(spot, text);
                     }
@@ -586,6 +615,7 @@ mod tests {
         let spot = Spot {
             place: Place::ToolResults,
             by: By::Tool,
+            label: None,
         };
         let texts = |mut value: Value| {
             let mut all = Vec::new();
@@ -610,6 +640,7 @@ mod tests {
         let spot = Spot {
             place: Place::ToolCalls,
             by: By::Assistant,
+            label: None,
         };
         let mut text = r#"{ "a" : "x\ny" }"#.to_owned();
         arguments(&mut text, spot, &mut |_, _| {});

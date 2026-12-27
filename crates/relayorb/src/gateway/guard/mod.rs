@@ -22,7 +22,7 @@ use ring::hmac;
 use serde_json::{json, Value};
 
 use super::mcp::settings::glob;
-use find::{Entry, Finder};
+use find::{Entry, Finder, Hit};
 pub use outside::Who;
 use outside::{Outside, Verdict};
 use patterns::{Pattern, PERSONAL, SECRETS};
@@ -366,7 +366,15 @@ impl Guards {
         let to_model = matches!(place, Place::Prompts | Place::ToolResults);
         let mut texts = [text.to_owned()];
         let checked = guard
-            .texts(&[Spot { place, by }], &mut texts, to_model)
+            .texts(
+                &[Spot {
+                    place,
+                    by,
+                    label: None,
+                }],
+                &mut texts,
+                to_model,
+            )
             .await;
         let found = guard.notes().unwrap_or_else(|| json!([]));
         Ok(match checked {
@@ -496,6 +504,12 @@ impl Guard {
         }
     }
 
+    /// Whether any guardrail looks at texts. Rules about tools have nothing to look for in them.
+    pub fn reads_texts(&self) -> bool {
+        let mut rails = self.rails.iter();
+        rails.any(|rail| rail.settings.kind != Kind::Tools)
+    }
+
     /// Which guardrails are at work, for telling cached answers apart.
     pub fn mark(&self) -> String {
         self.rails
@@ -565,11 +579,50 @@ impl Guard {
     }
 
     /// Checks a complete text with the patterns.
-    fn patterns(&self, place: Place, to_model: bool, text: &mut String) -> Result<(), Stop> {
+    fn patterns(&self, spot: Spot, to_model: bool, text: &mut String) -> Result<(), Stop> {
+        let Some(label) = spot.label else {
+            let all = 0..text.len();
+            return self.patterns_in(spot.place, to_model, text, all, |_| true);
+        };
+        // The name of its field helps to recognize what a text is. Someone's own words are only
+        // looked for in the text itself.
+        let is_own = |rail: &Rail| rail.settings.kind == Kind::Words;
+        // In quotes a password can have any sign in it.
+        let start = format!("{}: \"", label.as_str());
+        let mut whole = format!("{start}{text}\"");
+        let inside = start.len()..start.len() + text.len();
+        self.patterns_in(spot.place, to_model, &mut whole, inside, |rail| {
+            !is_own(rail)
+        })?;
+        *text = whole[start.len()..whole.len() - 1].to_owned();
+        let all = 0..text.len();
+        self.patterns_in(spot.place, to_model, text, all, is_own)
+    }
+
+    /// Checks a part of a text with the patterns of some guardrails.
+    fn patterns_in(
+        &self,
+        place: Place,
+        to_model: bool,
+        text: &mut String,
+        inside: std::ops::Range<usize>,
+        counts: impl Fn(&Rail) -> bool,
+    ) -> Result<(), Stop> {
         let set = self.set(place);
+        let part = |hit: &Hit, meaning: &Meaning| {
+            // It may take a quotation mark along.
+            let begins_inside = hit.start + 1 >= inside.start;
+            let (start, end) = (hit.start.max(inside.start), hit.end.min(inside.end));
+            let counts = meaning.rail.as_deref().is_none_or(&counts);
+            (counts && begins_inside && start < end).then_some(start..end)
+        };
         for hit in set.watch.find(text, 0) {
             let meaning = &set.watch.entries[hit.entry].meaning;
-            if let Some(rail) = &meaning.rail {
+            if let Some(rail) = meaning
+                .rail
+                .as_ref()
+                .filter(|_| part(&hit, meaning).is_some())
+            {
                 self.note(rail, "found", &meaning.kind);
             }
         }
@@ -580,9 +633,12 @@ impl Guard {
         let (mut changed, mut at) = (String::with_capacity(text.len()), 0);
         for hit in hits {
             let meaning = &set.act.entries[hit.entry].meaning;
-            changed += &text[at..hit.start];
-            changed += &self.replace(meaning, &text[hit.start..hit.end], place, to_model)?;
-            at = hit.end;
+            let Some(part) = part(&hit, meaning) else {
+                continue;
+            };
+            changed += &text[at..part.start];
+            changed += &self.replace(meaning, &text[part.clone()], place, to_model)?;
+            at = part.end;
         }
         changed += &text[at..];
         *text = changed;
@@ -756,7 +812,7 @@ impl Guard {
         for (spot, text) in spots.iter().zip(texts.iter_mut()) {
             self.attack(*spot, text)?;
             if spot.by != By::Echo {
-                self.patterns(spot.place, to_model, text)?;
+                self.patterns(*spot, to_model, text)?;
             }
         }
         self.services(spots, texts, to_model, "").await?;
@@ -903,12 +959,7 @@ impl Guard {
                 first.is_number() || first.get(0).is_some_and(Value::is_number)
             })
         };
-        // Rules about tools have nothing to look for in them.
-        let reads_texts = self
-            .rails
-            .iter()
-            .any(|rail| rail.settings.kind != Kind::Tools);
-        if reads_texts && (is_tokens(&body["input"]) || is_tokens(&body["prompt"])) {
+        if self.reads_texts() && (is_tokens(&body["input"]) || is_tokens(&body["prompt"])) {
             self.unread("texts that are sent as token numbers")?;
         }
         self.recall(body);
@@ -1163,6 +1214,7 @@ impl Guard {
         let spot = Spot {
             place: Place::Answers,
             by: By::Assistant,
+            label: None,
         };
         let mut texts = [std::mem::take(text)];
         self.texts(&[spot], &mut texts, false).await?;
@@ -1182,6 +1234,7 @@ impl Guard {
         let spot = Spot {
             place: Place::ToolCalls,
             by: By::Assistant,
+            label: None,
         };
         self.walk(
             arguments,
@@ -1197,10 +1250,12 @@ impl Guard {
             true => Spot {
                 place: Place::ToolResults,
                 by: By::Tool,
+                label: None,
             },
             false => Spot {
                 place: Place::ToolCalls,
                 by: By::Assistant,
+                label: None,
             },
         };
         self.walk(
@@ -1216,6 +1271,7 @@ impl Guard {
         let spot = Spot {
             place: Place::ToolResults,
             by: By::Tool,
+            label: None,
         };
         let walk = |value: &mut Value, visit: &mut dyn FnMut(Spot, &mut String)| {
             let mut item = |item: &mut Value| {
@@ -1284,7 +1340,13 @@ impl Memory {
             }
         }
         match self.known.get_mut(&key) {
-            Some((_, known)) => known.extend(values.clone()),
+            Some((at, known)) => {
+                *at = Instant::now();
+                known.extend(values.clone());
+                // The first in order is the one that was used the longest time ago.
+                self.order.retain(|other| *other != key);
+                self.order.push_back(key);
+            }
             None => {
                 self.order.push_back(key);
                 self.known.insert(key, (Instant::now(), values.clone()));
