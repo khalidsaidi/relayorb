@@ -467,7 +467,10 @@ impl Postgres {
             tokio::time::timeout(Duration::from_secs(70), work)
                 .await
                 .inspect_err(|_| self.abandoned.set(true))
-                .context("PostgreSQL didn't answer")?
+                .map_err(|_| Failure {
+                    message: "it didn't answer".to_owned(),
+                    bad_data: false,
+                })?
                 .map_err(|err| {
                     let reason = err.as_db_error();
                     anyhow::Error::new(Failure {

@@ -98,9 +98,9 @@ They work for every model, whichever provider it is from. All three are in beta.
 "google": { "type": "model_armor", "project": "my-project", "region": "us-central1", "guardrail_id": "my-template" }
 ```
 
-- **Lakera** reads its key from `LAKERA_API_KEY`. The policy of the `project` decides what it looks for. With `"action": "mask"` it hides personal data and still blocks the rest. Set `url` for another region, such as `https://eu.api.lakera.ai`.
+- **Lakera** reads its key from `LAKERA_API_KEY`. The policy of the `project` decides what it looks for. With `"action": "mask"` it hides personal data, also in system prompts, and still blocks the rest. Set `url` for another region, such as `https://eu.api.lakera.ai`.
 - **Azure** reads its key from `CONTENT_SAFETY_KEY`. It rates harm as 2 (low), 4 (medium) or 6 (high), and blocks from 4. With `thresholds`, it blocks from the ratings that you name and ignores the kinds that you leave out. `"only": ["harm"]` or `["prompt_attacks"]` makes it look for one of the two. Block lists go in `"settings": { "blocklistNames": ["rivals"] }`.
-- **Model Armor** signs in with Google's usual credentials, as [Vertex AI](/docs/providers/vertex) does. If the template removes sensitive data, the model gets the text without it.
+- **Model Armor** signs in with Google's usual credentials, as [Vertex AI](/docs/providers/vertex) does. If the template removes sensitive data, the model gets the text without it. With `"action": "block"`, such requests are refused.
 
 `key_env` names another variable for a key, and `if_down` works as below.
 

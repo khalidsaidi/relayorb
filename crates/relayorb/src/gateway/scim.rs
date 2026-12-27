@@ -59,15 +59,13 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_scim (
     CREATE INDEX IF NOT EXISTS gateway_scim_groups_of ON gateway_scim_members(user_id);";
 
 /// Who the audit log says made these changes.
-const ACTOR: &str = "user sync";
+pub const ACTOR: &str = "user sync";
 const USER: &str = "user";
 const GROUP: &str = "group";
 /// Someone whom the directory deleted. Their address must not let them in as someone new.
 const REMOVED: &str = "removed";
 /// So that requests get their turn at the database during a large change.
 const AT_ONCE: usize = 25;
-/// The same for changes that are only about who is in a group.
-const MOVED_AT_ONCE: usize = 500;
 const MOST_LISTED: usize = 1_000;
 
 const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
@@ -351,23 +349,34 @@ fn email(user: &Value) -> Option<String> {
 /// The user here for an address or name that a sign-in provider vouched for, and whether a
 /// directory manages them.
 pub fn who(db: &mut Db, address: &str) -> Result<(String, bool)> {
-    // Someone's address comes before another one's user name.
-    for column in ["email", "name"] {
-        let condition = format!("kind<>'group' AND {column}=?1");
-        let found = records(db, &condition, args![address])?;
-        // Whoever is still there comes before someone who was deleted.
-        let found = found.into_iter().max_by_key(|user| user.kind == USER);
-        if let Some(member) = found.and_then(|user| user.member) {
-            return Ok((member, true));
+    // Someone's address comes before another one's user name, and whoever is still there before
+    // those who were deleted.
+    for kind in [USER, REMOVED] {
+        for column in ["email", "name"] {
+            let condition = format!("kind=?1 AND {column}=?2");
+            let found = records(db, &condition, args![kind, address])?;
+            if let Some(member) = found.into_iter().next_back().and_then(|user| user.member) {
+                // An admin may have added them again, and then nobody else manages them.
+                return Ok((member, kind == USER));
+            }
         }
+        // It was someone else's address once, and their keys still go by it.
+        let taken = records(db, "kind=?1 AND member=?2", args![USER, address])?;
+        ensure!(
+            taken.is_empty(),
+            "{address} was the address of someone else before. The directory has to add you with it."
+        );
     }
-    // It was someone else's address once, and their keys still go by it.
-    let taken = records(db, "kind<>'group' AND member=?1", args![address])?;
-    ensure!(
-        taken.is_empty(),
-        "{address} was the address of someone else before. The directory has to add you with it."
-    );
     Ok((address.to_owned(), false))
+}
+
+/// Notes that an admin turned someone on or off, which the directory must not undo.
+pub fn note_admins_choice(db: &mut Db, name: &str) -> Result<()> {
+    db.execute(
+        "UPDATE gateway_scim SET turned_off=0 WHERE kind=?1 AND member=?2",
+        args![USER, name],
+    )?;
+    Ok(())
 }
 
 /// A name here for someone new. Whoever had the address before keeps the name.
@@ -404,8 +413,11 @@ fn save_user(
     was: Option<bool>,
 ) -> Result<()> {
     let is_active = user.is_active();
+    let mut was_blocked = false;
     if user.member.is_none() {
         let address = email(&user.resource).ok_or_else(|| bad("userName is missing"))?;
+        let back = records(db, "kind=?1 AND email=?2", args![REMOVED, &address])?;
+        was_blocked = back.iter().any(|user| user.resource["blocked"] == true);
         user.member = Some(free_name(db, &address)?);
     }
     let name = user.member.clone().unwrap_or_default();
@@ -414,7 +426,10 @@ fn save_user(
         // An admin here can have turned them off or removed them, which stays as it is.
         return user.save(db);
     }
-    let is_blocked = known.as_ref().is_some_and(|user| user.disabled) && !user.turned_off;
+    let is_blocked = match &known {
+        Some(known) => known.disabled && !user.turned_off,
+        None => was_blocked,
+    };
     user.turned_off = !is_active && !is_blocked;
     user.save(db)?;
     let limits = scim.new_user_limits.clone();
@@ -586,8 +601,12 @@ fn settle_one(
     if people::group::<User>(db, &name)?.is_some() {
         people::change_user(db, ACTOR, config, &name, |known| {
             let mut now = known.unwrap_or_default();
-            now.teams
-                .retain(|team, _| teams.contains(team) || !user.teams.contains(team));
+            // Single sign-on gave them some before the directory did.
+            let from_sso = config.sso.iter().flat_map(|sso| sso.team_groups.values());
+            let from_sso: BTreeSet<&String> = from_sso.collect();
+            now.teams.retain(|team, _| {
+                teams.contains(team) || !(user.teams.contains(team) || from_sso.contains(team))
+            });
             for team in &teams {
                 now.teams.entry(team.clone()).or_insert(TeamRole::Member);
             }
@@ -667,7 +686,12 @@ fn check_members(db: &mut Db, ids: &BTreeSet<String>) -> Result<()> {
 }
 
 /// Changes who is in a group, and notes whose teams follow.
-fn move_members(db: &mut Db, group: &str, add: &[String], remove: &[String]) -> Result<()> {
+fn move_members(
+    db: &mut Db,
+    group: &str,
+    add: &BTreeSet<String>,
+    remove: &BTreeSet<String>,
+) -> Result<()> {
     db.execute_many(
         "INSERT INTO gateway_scim_members VALUES (?1,?2) ON CONFLICT DO NOTHING",
         add.iter().map(|id| args![group, id]).collect(),
@@ -1057,7 +1081,9 @@ async fn remove_user(
         desk.ledger.write(move |db| {
             let user = find(db, USER, &id)?;
             let name = user.member.unwrap_or_default();
-            if people::group::<User>(db, &name)?.is_some() {
+            let known: Option<User> = people::group(db, &name)?;
+            let is_blocked = known.as_ref().is_some_and(|user| user.disabled) && !user.turned_off;
+            if known.is_some() {
                 people::remove::<User>(db, ACTOR, &name)?;
             }
             // An older one with the same user name keeps only its address.
@@ -1066,8 +1092,8 @@ async fn remove_user(
                 args![REMOVED, &user.name],
             )?;
             db.execute(
-                "UPDATE gateway_scim SET kind=?2, external_id=NULL, resource='{}' WHERE id=?1",
-                args![&id, REMOVED],
+                "UPDATE gateway_scim SET kind=?2, external_id=NULL, resource=?3 WHERE id=?1",
+                args![&id, REMOVED, json!({"blocked":is_blocked}).to_string()],
             )?;
             db.execute(
                 "DELETE FROM gateway_scim_members WHERE user_id=?1",
@@ -1079,15 +1105,15 @@ async fn remove_user(
     .await
 }
 
-/// Saves a group and who is in it, and then changes the teams of everyone concerned. If it stops
-/// half way, the same request again does the rest.
+/// Saves a group and who is in it, and then changes the teams of everyone concerned. If that stops
+/// half way, the next change or the next start does the rest.
 fn change_group(
     desk: &Desk,
     id: Option<String>,
     edit: impl FnOnce(&mut Value) -> Result<Vec<shape::Part>> + Send + 'static,
 ) -> Result<String> {
     let (config, scim) = (desk.config.clone(), desk.scim.clone());
-    let (id, add, remove) = desk.ledger.write(move |db| {
+    let (id, is_new, concerned) = desk.ledger.write(move |db| {
         let (mut group, is_new) = match id {
             Some(id) => (find(db, GROUP, &id)?, false),
             None => (Record::new(GROUP, json!({})), true),
@@ -1112,27 +1138,23 @@ fn change_group(
             }
         }
         let add: BTreeSet<String> = then.difference(&there).cloned().collect();
-        let remove: Vec<String> = there.difference(&then).cloned().collect();
+        let remove: BTreeSet<String> = there.difference(&then).cloned().collect();
         check_members(db, &add)?;
+        move_members(db, &group.id, &add, &remove)?;
         let detail = json!({"group":group.name,"added":add.len(),"removed":remove.len()});
         let action = if is_new { "group.add" } else { "group.change" };
         let team = team_of(&scim, &group).unwrap_or_default();
         people::record(db, ACTOR, action, &team, &detail)?;
-        Ok((group.id, add.into_iter().collect::<Vec<_>>(), remove))
+        Ok((group.id, is_new, &add | &remove))
     })?;
-    for (list, joins) in [(&add, true), (&remove, false)] {
-        for some in list.chunks(MOVED_AT_ONCE) {
-            let (group, some) = (id.clone(), some.to_vec());
-            desk.ledger.write(move |db| match joins {
-                true => move_members(db, &group, &some, &[]),
-                false => move_members(db, &group, &[], &some),
-            })?;
-        }
+    let settled = settle(&desk.ledger, &desk.config, &desk.scim, |user| {
+        concerned.contains(user)
+    });
+    match settled {
+        // The group is there now, so the directory must not try to add it again.
+        Err(err) if is_new => eprintln!("relayorb gateway: user sync: {err:#}"),
+        settled => settled?,
     }
-    let (add, remove) = (BTreeSet::from_iter(add), BTreeSet::from_iter(remove));
-    settle(&desk.ledger, &desk.config, &desk.scim, |user| {
-        add.contains(user) || remove.contains(user)
-    })?;
     Ok(id)
 }
 

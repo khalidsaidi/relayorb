@@ -643,6 +643,10 @@ pub fn change_user(
     if after.disabled {
         end_sessions(db, name)?;
     }
+    let was_disabled = before.as_ref().is_some_and(|before| before.disabled);
+    if actor != scim::ACTOR && was_disabled != after.disabled {
+        scim::note_admins_choice(db, name)?;
+    }
     let lost = lost(before.as_ref().map(User::lists), after.lists());
     let unbound = unbind(db, lost, |app| app.user.as_deref() == Some(name))?;
     record(

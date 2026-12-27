@@ -717,7 +717,7 @@ impl Guard {
                         // The description of a tool can have a name in it, too.
                         && (kind == Kind::Presidio || spot.by != By::Program)
                         // The operator's own words aren't up for moderation.
-                        && (!kind.is_about_people() || spot.by != By::System)
+                        && (!rail.settings.only_judges() || spot.by != By::System)
                 })
                 .collect();
             let picked: Vec<String> = wanted.iter().map(|index| texts[*index].clone()).collect();

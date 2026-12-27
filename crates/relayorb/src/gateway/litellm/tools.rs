@@ -966,13 +966,17 @@ impl Converter<'_> {
                         .collect(),
                     _ => HARMS.map(str::to_owned).into(),
                 };
-                if !shields && (all.is_some() || !each.is_empty()) {
+                if !shields {
+                    // Without any, everything that isn't harmless counts there.
+                    let usual = (all.is_none() && each.is_empty()).then(|| json!(2));
                     let limit = |name: &String| {
-                        let limit = each.get(name).or(all.as_ref()).and_then(Value::as_f64);
-                        // Without one, anything that isn't harmless counts there.
-                        (name.clone(), json!(limit.unwrap_or(2.0).clamp(1.0, 7.0)))
+                        let limit = each.get(name).or(all.as_ref()).or(usual.as_ref())?;
+                        Some((name.clone(), json!(limit.as_f64()?.clamp(1.0, 7.0))))
                     };
-                    rail.insert("thresholds".into(), named.iter().map(limit).collect());
+                    rail.insert(
+                        "thresholds".into(),
+                        named.iter().filter_map(limit).collect(),
+                    );
                 }
                 let mut settings = Map::new();
                 for field in ["blocklistNames", "haltOnBlocklistHit", "outputType"] {
@@ -1012,14 +1016,21 @@ impl Converter<'_> {
                 if params.shift_remove("fail_on_error") == Some(Value::Bool(false)) {
                     rail.insert("if_down".into(), json!("allow"));
                 }
-                // The template decides whether something is hidden.
-                for unused in [
-                    "mask_request_content",
-                    "mask_response_content",
-                    "sanitize_error_detail",
-                ] {
-                    params.shift_remove(unused);
+                // Without these, sensitive data is refused there and not hidden.
+                let hides = [
+                    ("prompts", is_on(&mut params, "mask_request_content")),
+                    ("answers", is_on(&mut params, "mask_response_content")),
+                ];
+                let checks = rail.get("check").and_then(Value::as_array).cloned();
+                let reads = |place| {
+                    checks
+                        .as_ref()
+                        .is_none_or(|all| all.contains(&json!(place)))
+                };
+                if !only_logs && hides.iter().any(|(place, on)| reads(place) && !on) {
+                    rail.insert("action".into(), json!("block"));
                 }
+                params.shift_remove("sanitize_error_detail");
                 parts.push(("", rail));
             }
             "generic_guardrail_api" => {
@@ -1477,7 +1488,7 @@ guardrails:
         assert_eq!(
             rails["armor"],
             json!({"type":"model_armor","optional":true,"check":["prompts","tool_results"],
-                "guardrail_id":"t1","project":"p1","region":"europe-west4"})
+                "action":"block","guardrail_id":"t1","project":"p1","region":"europe-west4"})
         );
         assert_eq!(
             rails["bedrock-guard"],

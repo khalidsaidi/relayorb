@@ -1572,7 +1572,7 @@ function railForm(rail, kinds) {
   const HARMS = { Hate: "Hate", SelfHarm: "Self-harm", Sexual: "Sexual content", Violence: "Violence" };
   const KEYS = { lakera: "LAKERA_API_KEY", azure_content_safety: "CONTENT_SAFETY_KEY" };
   const redraw = (fresh) => {
-    const kind = $("select", type).value, was = fresh ? {} : now, masks = ["personal_data", "secrets", "words", "presidio", "lakera"].includes(kind), asks = ["service", "presidio", "moderation", "bedrock", "lakera", "azure_content_safety", "model_armor"].includes(kind);
+    const kind = $("select", type).value, was = fresh ? {} : now, masks = ["personal_data", "secrets", "words", "presidio", "lakera", "model_armor"].includes(kind), asks = ["service", "presidio", "moderation", "bedrock", "lakera", "azure_content_safety", "model_armor"].includes(kind);
     const reads = was.check?.length ? was.check : defaults[kind] || Object.keys(PLACES);
     about.textContent = RAILS[kind][1] + ".";
     own.replaceChildren(...[
@@ -1596,7 +1596,7 @@ function railForm(rail, kinds) {
       kind === "tools" && field("Only these tools", "allowed_tools", { value: (was.allowed_tools || []).join(", "), autocomplete: "off", placeholder: "All" }),
       kind === "tools" && field("Arguments", "arguments", { rows: 2, spellcheck: false, value: pairs(was.arguments).flatMap(([tool, rules]) => pairs(rules).map(([argument, regex]) => `${tool} ${argument}: ${regex}`)).join("\n"), placeholder: "send_email to: .*@example\\.com" }, "One rule on each line: the tool, its argument, and a regular expression that must fit"),
       el("div", { className: "fields" },
-        field("When it finds something", "action", { options: [...(masks ? [["mask", "Hide it"]] : []), ["block", "Block the request"], ["log", "Only note it"]], value: was.action || (masks && !["words", "lakera"].includes(kind) ? "mask" : "block") }),
+        field("When it finds something", "action", { options: [...(masks ? [["mask", kind === "model_armor" ? "Do what the template says" : "Hide it"]] : []), ["block", "Block the request"], ["log", "Only note it"]], value: was.action || (masks && !["words", "lakera"].includes(kind) ? "mask" : "block") }),
         kind === "prompt_attacks" && field("Sensitivity", "sensitivity", { options: [["low", "Low: fewest false alarms"], ["normal", "Normal"], ["high", "High: catches more, with more false alarms"]], value: was.sensitivity || "normal" }),
         asks && field("If it can't be reached", "if_down", { options: [["block", "Refuse requests"], ["allow", "Let them through unchecked"]], value: was.if_down || "block" })),
       kinds[kind] && el("details", { open: Boolean(was.only?.length || pairs(was.actions).length) }, text("summary", "Choose what it looks for"),

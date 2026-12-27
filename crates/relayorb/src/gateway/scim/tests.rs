@@ -143,6 +143,15 @@ async fn a_directory_adds_people_and_turns_them_off() {
         gateway.synced("PATCH", &place, on.clone()).await;
     }
 
+    // An admin who lets them in after that has decided, so the next block is theirs too.
+    gateway.synced("PATCH", &place, off.clone()).await;
+    for disabled in [false, true] {
+        let choice = json!({"disabled":disabled});
+        gateway.ok("PUT", "users/ada@example.com", choice).await;
+    }
+    gateway.synced("PATCH", &place, on.clone()).await;
+    assert_eq!(gateway.status_of(&key).await, 401);
+
     // An admin's own block stays, whatever the directory does.
     let blocked = json!({"disabled":true});
     gateway.ok("PUT", "users/ada@example.com", blocked).await;
@@ -301,6 +310,11 @@ async fn an_address_can_change_and_go_to_someone_else() {
         .ledger
         .add_from_token(&config, "sam@a.com", Limits::default());
     assert!(add.unwrap_err().to_string().contains("removed"));
+    // An admin can let them in again, and then no directory manages them.
+    gateway.ok("PUT", "users/sam@a.com", json!({})).await;
+    assert_eq!(who("sam.b@a.com").unwrap(), ("sam@a.com".to_owned(), false));
+    assert_eq!(who("sam@a.com").unwrap().0, "sam+3@a.com");
+    gateway.ok("DELETE", "users/sam@a.com", json!({})).await;
     // Unless the directory adds them again, as who they were.
     gateway.provision("sam.b@a.com").await;
     assert!(gateway.user("sam@a.com").is_some());

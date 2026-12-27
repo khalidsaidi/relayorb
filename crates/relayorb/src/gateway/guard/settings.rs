@@ -184,15 +184,6 @@ impl Kind {
                 | Self::Service
         )
     }
-
-    /// Whether it judges what people and models say, so that the operator's instructions are none
-    /// of its business.
-    pub fn is_about_people(self) -> bool {
-        matches!(
-            self,
-            Self::Moderation | Self::Lakera | Self::AzureContentSafety | Self::ModelArmor
-        )
-    }
 }
 
 impl Guardrail {
@@ -218,9 +209,19 @@ impl Guardrail {
 
     pub fn main_action(&self) -> Action {
         self.action.unwrap_or(match self.kind {
-            Kind::PersonalData | Kind::Secrets | Kind::Presidio => Action::Mask,
+            Kind::PersonalData | Kind::Secrets | Kind::Presidio | Kind::ModelArmor => Action::Mask,
             _ => Action::Block,
         })
+    }
+
+    /// Whether it only judges what people and models say, so that the operator's instructions are
+    /// none of its business. Those that hide data read them, too.
+    pub fn only_judges(&self) -> bool {
+        match self.kind {
+            Kind::Moderation | Kind::AzureContentSafety => true,
+            Kind::Lakera | Kind::ModelArmor => self.main_action() != Action::Mask,
+            _ => false,
+        }
     }
 
     /// What to do about one kind of data.
@@ -409,7 +410,7 @@ impl Guardrail {
         );
         let can_mask = matches!(
             self.kind,
-            PersonalData | Secrets | Words | Presidio | Lakera
+            PersonalData | Secrets | Words | Presidio | Lakera | ModelArmor
         );
         ensure!(
             can_mask || self.action != Some(Action::Mask),

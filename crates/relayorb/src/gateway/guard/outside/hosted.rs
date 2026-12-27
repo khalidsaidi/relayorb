@@ -89,38 +89,68 @@ fn locate(part: &str, start: usize, named: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Puts these in order. Where two overlap, the second begins where the first ends.
+fn apart(mut found: Vec<Found>) -> Vec<Found> {
+    found.sort_by_key(|found| (found.start, std::cmp::Reverse(found.end)));
+    let mut last = 0;
+    found.retain_mut(|found| {
+        found.start = found.start.max(last);
+        last = last.max(found.end);
+        found.start < found.end
+    });
+    found
+}
+
 impl Outside {
-    /// Asks about each text by itself, and stops at the first that isn't allowed.
+    /// Asks about several texts at once, and about long ones in parts. The first that isn't allowed
+    /// decides.
     pub(super) async fn hosted(
         &self,
         client: &reqwest::Client,
         answer: bool,
         texts: &[&String],
     ) -> Result<Verdict> {
-        let mut asked: Vec<BoxFuture<Result<Verdict>>> = Vec::new();
-        for text in texts {
-            asked.push(match self.settings.kind {
-                Kind::Lakera => self.lakera(client, answer, text).boxed(),
-                Kind::ModelArmor => self.armor(client, answer, text).boxed(),
-                _ => self.azure(client, answer, text).boxed(),
-            });
+        let most = match self.settings.kind {
+            Kind::Lakera => LAKERA_PART,
+            Kind::ModelArmor => ARMOR_PART,
+            _ => AZURE_PART,
+        };
+        let (mut places, mut asked) = (Vec::new(), Vec::<BoxFuture<Result<Verdict>>>::new());
+        for (place, text) in texts.iter().enumerate() {
+            for (offset, part) in parts(text, most) {
+                places.push((place, offset, part));
+                asked.push(match self.settings.kind {
+                    Kind::Lakera => self.lakera(client, answer, part).boxed(),
+                    Kind::ModelArmor => self.armor(client, answer, part).boxed(),
+                    _ => self.azure(client, answer, part).boxed(),
+                });
+            }
         }
         let mut asked = stream::iter(asked).buffered(MOST_AT_ONCE);
-        let mut all: Vec<String> = texts.iter().map(|text| (*text).clone()).collect();
-        let mut found: Vec<Vec<Found>> = Vec::new();
-        let (mut is_changed, mut place) = (false, 0);
-        while let Some(verdict) = asked.try_next().await? {
-            found.push(Vec::new());
+        let mut all = vec![String::new(); texts.len()];
+        let mut found: Vec<Vec<Found>> = texts.iter().map(|_| Vec::new()).collect();
+        let mut is_changed = false;
+        let mut places = places.into_iter();
+        while let (Some(verdict), Some((place, offset, part))) =
+            (asked.try_next().await?, places.next())
+        {
             match verdict {
                 Verdict::Blocked(why) => return Ok(Verdict::Blocked(why)),
-                Verdict::Changed(mut changed) => {
-                    all[place] = changed.remove(0);
+                Verdict::Changed(changed) => {
+                    all[place].extend(changed);
                     is_changed = true;
+                    continue;
                 }
-                Verdict::Found(mut here) => found[place] = here.remove(0),
+                Verdict::Found(here) => {
+                    found[place].extend(here.into_iter().flatten().map(|found| Found {
+                        start: offset + found.start,
+                        end: offset + found.end,
+                        kind: found.kind,
+                    }));
+                }
                 Verdict::Fine => {}
             }
-            place += 1;
+            all[place].push_str(part);
         }
         Ok(if is_changed {
             Verdict::Changed(all)
@@ -131,7 +161,7 @@ impl Outside {
         })
     }
 
-    async fn lakera(&self, client: &reqwest::Client, answer: bool, text: &str) -> Result<Verdict> {
+    async fn lakera(&self, client: &reqwest::Client, answer: bool, part: &str) -> Result<Verdict> {
         #[derive(Deserialize)]
         struct Reply {
             flagged: bool,
@@ -156,64 +186,52 @@ impl Outside {
             detector_type: String,
         }
         let hides = self.settings.main_action() == Action::Mask;
+        let role = if answer { "assistant" } else { "user" };
+        let mut body = json!({"messages":[{"role":role,"content":part}],"breakdown":true,
+            "payload":hides});
+        if let Some(project) = &self.settings.project {
+            body["project_id"] = json!(project);
+        }
+        let reply: Reply = self.post(client, &body).await?;
+        if !reply.flagged {
+            return Ok(Verdict::Fine);
+        }
         let (mut wrong, mut found) = (BTreeSet::new(), Vec::new());
-        for (offset, part) in parts(text, LAKERA_PART) {
-            let role = if answer { "assistant" } else { "user" };
-            let mut body = json!({"messages":[{"role":role,"content":part}],"breakdown":true,
-                "payload":hides});
-            if let Some(project) = &self.settings.project {
-                body["project_id"] = json!(project);
-            }
-            let reply: Reply = self.post(client, &body).await?;
-            if !reply.flagged {
+        let mut hidden = BTreeSet::new();
+        // What can't be hidden is refused, also when only a place is missing.
+        for place in reply.payload {
+            if !place.detector_type.starts_with("pii") {
                 continue;
             }
-            let mut detected = reply.breakdown.iter().filter(|one| one.detected).peekable();
-            if detected.peek().is_none() {
-                wrong.insert("something".to_owned());
+            let spots = locate(part, place.start, &place.text);
+            if spots.is_empty() {
+                wrong.insert(plain(&place.detector_type));
             }
-            let mut spots = Vec::new();
-            for place in reply.payload {
-                // Letters are counted from the start of what was sent.
-                for (start, end) in locate(part, place.start, &place.text) {
-                    spots.push((offset + start, offset + end, place.detector_type.clone()));
-                }
+            for (start, end) in spots {
+                found.push(Found {
+                    start,
+                    end,
+                    kind: plain(&place.detector_type).to_uppercase(),
+                });
             }
-            for one in detected {
-                let is_data = one.detector_type.starts_with("pii");
-                let has_place = spots.iter().any(|(.., kind)| *kind == one.detector_type);
-                // What can't be hidden is refused, also when only the place is missing.
-                if !(hides && is_data && has_place) {
-                    wrong.insert(plain(&one.detector_type));
-                }
-            }
-            for (start, end, kind) in spots {
-                if kind.starts_with("pii") {
-                    found.push(Found {
-                        start,
-                        end,
-                        kind: plain(&kind).to_uppercase(),
-                    });
-                }
+            hidden.insert(place.detector_type);
+        }
+        let mut detected = reply.breakdown.iter().filter(|one| one.detected).peekable();
+        if detected.peek().is_none() {
+            wrong.insert("something".to_owned());
+        }
+        for one in detected {
+            if !(hides && hidden.contains(&one.detector_type)) {
+                wrong.insert(plain(&one.detector_type));
             }
         }
         if !wrong.is_empty() {
             return Ok(verdict("Lakera", wrong));
         }
-        found.sort_by_key(|found| (found.start, std::cmp::Reverse(found.end)));
-        let mut last = 0;
-        found.retain(|found| {
-            let is_free = found.start >= last;
-            last = last.max(found.end);
-            is_free
-        });
-        Ok(match hides && !found.is_empty() {
-            true => Verdict::Found(vec![found]),
-            false => Verdict::Fine,
-        })
+        Ok(Verdict::Found(vec![apart(found)]))
     }
 
-    async fn azure(&self, client: &reqwest::Client, answer: bool, text: &str) -> Result<Verdict> {
+    async fn azure(&self, client: &reqwest::Client, answer: bool, part: &str) -> Result<Verdict> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Rated {
@@ -247,89 +265,80 @@ impl Outside {
             settings.only.is_empty() || settings.only.iter().any(|only| only == check)
         };
         let mut wrong = BTreeSet::new();
-        for (_, part) in parts(text, AZURE_PART) {
-            // An answer can't attack the model.
-            let shield = async {
-                if answer || !wants(AZURE_CHECKS[1]) {
-                    return Ok(false);
-                }
-                let body = json!({"userPrompt":part,"documents":[]});
-                let place = format!("{}/text:shieldPrompt?api-version={VERSION}", self.url);
-                let reply: Shielded = self.post_to(client, &place, &body).await?;
-                anyhow::Ok(reply.user_prompt_analysis.attack_detected)
-            };
-            let rate = async {
-                if !wants(AZURE_CHECKS[0]) {
-                    return Ok(Vec::new());
-                }
-                let mut body = Value::Object(settings.settings.clone());
-                body["text"] = json!(part);
-                let place = format!("{}/text:analyze?api-version={VERSION}", self.url);
-                let reply: Rated = self.post_to(client, &place, &body).await?;
-                let mut wrong = Vec::new();
-                for harm in reply.categories_analysis {
-                    let limit = match settings.thresholds.is_empty() {
-                        true => Some(MEDIUM),
-                        false => settings.thresholds.get(&harm.category).copied(),
-                    };
-                    if limit.is_some_and(|limit| harm.severity >= limit) {
-                        wrong.push(harm.category);
-                    }
-                }
-                let lists = reply.blocklists_match.into_iter();
-                wrong.extend(lists.map(|list| format!("a word on {}", list.blocklist_name)));
-                anyhow::Ok(wrong)
-            };
-            let (attacks, harms) = futures_util::try_join!(shield, rate)?;
-            wrong.extend(harms);
-            if attacks {
-                wrong.insert("a prompt attack".to_owned());
+        // An answer can't attack the model.
+        let shield = async {
+            if answer || !wants(AZURE_CHECKS[1]) {
+                return Ok(false);
             }
+            let body = json!({"userPrompt":part,"documents":[]});
+            let place = format!("{}/text:shieldPrompt?api-version={VERSION}", self.url);
+            let reply: Shielded = self.post_to(client, &place, &body).await?;
+            anyhow::Ok(reply.user_prompt_analysis.attack_detected)
+        };
+        let rate = async {
+            if !wants(AZURE_CHECKS[0]) {
+                return Ok(Vec::new());
+            }
+            let mut body = Value::Object(settings.settings.clone());
+            body["text"] = json!(part);
+            let place = format!("{}/text:analyze?api-version={VERSION}", self.url);
+            let reply: Rated = self.post_to(client, &place, &body).await?;
+            let mut wrong = Vec::new();
+            for harm in reply.categories_analysis {
+                let limit = match settings.thresholds.is_empty() {
+                    true => Some(MEDIUM),
+                    false => settings.thresholds.get(&harm.category).copied(),
+                };
+                if limit.is_some_and(|limit| harm.severity >= limit) {
+                    wrong.push(harm.category);
+                }
+            }
+            let lists = reply.blocklists_match.into_iter();
+            wrong.extend(lists.map(|list| format!("a word on {}", list.blocklist_name)));
+            anyhow::Ok(wrong)
+        };
+        let (attacks, harms) = futures_util::try_join!(shield, rate)?;
+        wrong.extend(harms);
+        if attacks {
+            wrong.insert("a prompt attack".to_owned());
         }
         Ok(verdict("Azure Content Safety", wrong))
     }
 
-    async fn armor(&self, client: &reqwest::Client, answer: bool, text: &str) -> Result<Verdict> {
+    async fn armor(&self, client: &reqwest::Client, answer: bool, part: &str) -> Result<Verdict> {
         let (call, field) = match answer {
             true => ("sanitizeModelResponse", "modelResponseData"),
             false => ("sanitizeUserPrompt", "userPromptData"),
         };
-        let (mut all, mut is_changed) = (String::new(), false);
-        for (_, part) in parts(text, ARMOR_PART) {
-            let mut body = json!({});
-            body[field] = json!({"text":part});
-            let place = format!("{}:{call}", self.url);
-            let reply: Value = self.post_to(client, &place, &body).await?;
-            let result = &reply["sanitizationResult"];
-            let state = result["filterMatchState"].as_str();
-            let state = state.context("its answer isn't what was expected")?;
-            if state != "MATCH_FOUND" {
-                // A filter that didn't run found nothing either.
-                ensure!(
-                    result["invocationResult"] == "SUCCESS",
-                    "some of its filters didn't run"
-                );
-                all.push_str(part);
-                continue;
-            }
-            let (mut wrong, mut hidden) = (BTreeSet::new(), None);
+        let mut body = json!({});
+        body[field] = json!({"text":part});
+        let place = format!("{}:{call}", self.url);
+        let reply: Value = self.post_to(client, &place, &body).await?;
+        let result = &reply["sanitizationResult"];
+        let state = result["filterMatchState"].as_str();
+        let state = state.context("its answer isn't what was expected")?;
+        let (mut wrong, mut hidden) = (BTreeSet::new(), None);
+        if state == "MATCH_FOUND" {
             matches(&result["filterResults"], "", &mut wrong, &mut hidden);
-            match hidden {
-                Some(text) if wrong.is_empty() => {
-                    all.push_str(&text);
-                    is_changed = true;
-                }
-                _ => {
-                    if wrong.is_empty() {
-                        wrong.insert("something".to_owned());
-                    }
-                    return Ok(verdict("Model Armor", wrong));
-                }
+            let hides = self.settings.main_action() == Action::Mask;
+            if !hides && hidden.is_some() {
+                wrong.insert("sensitive data".to_owned());
+            }
+            if wrong.is_empty() && hidden.is_none() {
+                wrong.insert("something".to_owned());
             }
         }
-        Ok(match is_changed {
-            true => Verdict::Changed(vec![all]),
-            false => Verdict::Fine,
+        if !wrong.is_empty() {
+            return Ok(verdict("Model Armor", wrong));
+        }
+        // A filter that didn't run found nothing either.
+        ensure!(
+            result["invocationResult"] == "SUCCESS",
+            "some of its filters didn't run"
+        );
+        Ok(match hidden {
+            Some(text) => Verdict::Changed(vec![text]),
+            None => Verdict::Fine,
         })
     }
 }
@@ -376,6 +385,18 @@ mod tests {
         // Something else is there, so every one of them counts.
         assert_eq!(locate(text, 0, "a@b.c"), [(8, 13), (17, 22)]);
         assert!(locate(text, 0, "").is_empty());
+    }
+
+    #[test]
+    fn overlapping_data_is_hidden_completely() {
+        let found = |start, end| Found {
+            start,
+            end,
+            kind: "NAME".to_owned(),
+        };
+        let all = apart(vec![found(20, 30), found(5, 25), found(0, 10), found(1, 3)]);
+        let all: Vec<_> = all.iter().map(|one| (one.start, one.end)).collect();
+        assert_eq!(all, [(0, 10), (10, 25), (25, 30)]);
     }
 
     #[test]
