@@ -1527,6 +1527,11 @@ impl<'a> Converter<'a> {
             );
             return None;
         };
+        if let Err(err) = super::observe::settings::address("its address", &url) {
+            self.notes
+                .add(name, "", format!("was left out, because {err:#}"));
+            return None;
+        }
         let taken = |name: &String| self.secrets.contains_key(name);
         let secret = (1..)
             .map(|number| match number {
@@ -3499,13 +3504,10 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         let text = serde_json::to_string_pretty(&config)? + "\n";
         // The dashboard keeps its key, and webhooks their signatures.
         if let Ok(before) = fs::read_to_string(&secrets_path) {
-            for line in before.lines() {
-                let Some((name, value)) = line.split_once('=') else {
-                    continue;
-                };
+            for (name, value) in super::config::parse_variables(&before)? {
                 if name == super::start::ADMIN_KEY || name.starts_with("RELAYORB_WEBHOOK_SECRET") {
-                    if let Some(new) = converted.secrets.get_mut(name) {
-                        value.clone_into(new);
+                    if let Some(new) = converted.secrets.get_mut(&name) {
+                        *new = value;
                     }
                 }
             }
@@ -3997,6 +3999,25 @@ router_settings:
         variables(&place, &mut names);
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         assert_eq!(names, ["A_KEY", "B", "C", "CRM_TOKEN"]);
+    }
+
+    #[test]
+    fn a_callback_to_an_address_becomes_a_webhook_if_it_can() {
+        let file = |url: &str| {
+            format!(
+                "model_list:\n  - model_name: luna\n    litellm_params: {{ model: gpt-6-luna, \
+                 api_key: sk-1 }}\nlitellm_settings:\n  callbacks: [\"mine\"]\ncallback_settings:\n  \
+                 mine: {{ callback_type: generic_api, endpoint: \"{url}\" }}\n"
+            )
+        };
+        let (converted, ..) = convert(&file("https://logs.example.com/in"));
+        let webhook = &converted.config["logging"]["webhooks"][0];
+        assert_eq!(webhook["url"], "https://logs.example.com/in");
+        let secret = webhook["secret_env"].as_str().unwrap();
+        assert!(converted.secrets[secret].len() > 20);
+        // This one can't work, and the rest of the import does.
+        let (converted, ..) = convert(&file("http://logs.example.com/in"));
+        assert!(converted.config["logging"]["webhooks"].is_null());
     }
 
     #[test]

@@ -132,7 +132,9 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
 #[derive(serde::Deserialize)]
 struct Listed {
     id: String,
-    owned_by: String,
+    /// The API that the model speaks by itself.
+    #[serde(default)]
+    native_api: String,
     #[serde(default)]
     context_tokens: Option<u32>,
     #[serde(default)]
@@ -539,18 +541,7 @@ impl Models {
                 .ok()
                 .filter(|name| config.target(&everything, name).is_some());
         }
-        let main = match (&named, &lineup) {
-            (Some(name), Some(lineup)) if tool == Tool::Claude => match name.as_str() {
-                "fable" => &lineup.fable,
-                "opus" | "best" => &lineup.opus,
-                "sonnet" => &lineup.sonnet,
-                "haiku" => &lineup.haiku,
-                name => name,
-            },
-            (Some(name), _) => name,
-            (None, Some(lineup)) => &lineup.opus,
-            (None, None) => "",
-        };
+        let main = main_model(tool, named.as_ref(), lineup.as_ref());
         let target = config.target(&everything, main);
         let route = target
             .and_then(|target| target.primary.first().map(|(name, _)| (*name).to_owned()))
@@ -563,23 +554,7 @@ impl Models {
         let route = route.filter(|route| {
             !is_known(route) && (!route.is_local() || route.settings().context_tokens.is_some())
         });
-        let is_missing = |name: &&'static str| {
-            let value = start::claude_setting(name).or_else(|| std::env::var(name).ok());
-            value.is_some_and(|model| {
-                // `opus[1m]` asks for a longer context, and `opus` for the newest one.
-                let model = model.split('[').next().unwrap_or_default();
-                let is_alias = [
-                    "best", "default", "fable", "haiku", "opus", "opusplan", "sonnet",
-                ]
-                .contains(&model);
-                !model.is_empty() && !is_alias && config.target(&everything, model).is_none()
-            })
-        };
-        let unknown = if tool == Tool::Claude {
-            MODEL_SETTINGS.into_iter().filter(is_missing).collect()
-        } else {
-            Vec::new()
-        };
+        let unknown = unknown_settings(tool, |name| config.target(&everything, name).is_some());
         Self {
             unknown,
             lineup,
@@ -591,12 +566,17 @@ impl Models {
 
     /// The same for a gateway on another machine, from its own list.
     fn elsewhere(tool: Tool, listed: Vec<Listed>, args: &[String]) -> Result<Self> {
-        let maker = match tool {
-            Tool::Claude => "anthropic",
-            Tool::Codex => "openai",
+        let own_api = match tool {
+            Tool::Claude => "messages",
+            Tool::Codex => "responses",
         };
-        let chosen = named_model(tool, args);
-        let has_own = listed.iter().any(|model| model.owned_by == maker);
+        let has = |name: &str| listed.iter().any(|model| model.id == name);
+        let mut chosen = named_model(tool, args);
+        if chosen.is_none() && tool == Tool::Claude {
+            chosen = std::env::var("ANTHROPIC_MODEL")
+                .ok()
+                .filter(|name| has(name));
+        }
         let price = |model: &&Listed| model.prices["output_micros_per_million"].as_i64();
         let fits = |model: &&Listed| {
             model
@@ -605,9 +585,14 @@ impl Models {
                 && model.max_output_tokens.is_some_and(|most| most > 1)
                 && !model.id.contains('*')
         };
+        let has_own = listed
+            .iter()
+            .filter(fits)
+            .any(|model| model.native_api == own_api);
         // The price says how capable a model is.
         let best = listed.iter().filter(fits).max_by_key(price);
-        let small = listed.iter().filter(fits).min_by_key(price);
+        let priced = listed.iter().filter(fits).filter(|it| price(it).is_some());
+        let small = priced.min_by_key(price).or(best);
         let lineup = match (best, small) {
             _ if has_own => None,
             (Some(best), Some(small)) => Some(Lineup {
@@ -621,14 +606,12 @@ impl Models {
                 tool.title()
             ),
         };
-        let used = chosen
-            .as_ref()
-            .or(lineup.as_ref().map(|lineup| &lineup.opus));
+        let used = main_model(tool, chosen.as_ref(), lineup.as_ref());
         let used = listed
             .iter()
-            .find(|model| Some(&model.id) == used && model.owned_by != maker);
+            .find(|model| model.id == used && model.native_api != own_api);
         Ok(Self {
-            unknown: Vec::new(),
+            unknown: unknown_settings(tool, has),
             chosen: chosen.is_some(),
             context_tokens: used.and_then(|model| model.context_tokens),
             max_output_tokens: used.and_then(|model| model.max_output_tokens),
@@ -650,6 +633,42 @@ impl Models {
             lineup.opus
         ))
     }
+}
+
+/// The gateway's name for the model that the tool will use most. Empty if it's the tool's own.
+fn main_model<'a>(tool: Tool, named: Option<&'a String>, lineup: Option<&'a Lineup>) -> &'a str {
+    match (named, lineup) {
+        (Some(name), Some(lineup)) if tool == Tool::Claude => match name.as_str() {
+            "fable" => &lineup.fable,
+            "opus" | "best" => &lineup.opus,
+            "sonnet" => &lineup.sonnet,
+            "haiku" => &lineup.haiku,
+            name => name,
+        },
+        (Some(name), _) => name,
+        (None, Some(lineup)) => &lineup.opus,
+        (None, None) => "",
+    }
+}
+
+/// Claude Code's own settings that name a model which the gateway doesn't have.
+fn unknown_settings(tool: Tool, has: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    if tool != Tool::Claude {
+        return Vec::new();
+    }
+    let is_missing = |name: &&'static str| {
+        let value = start::claude_setting(name).or_else(|| std::env::var(name).ok());
+        value.is_some_and(|model| {
+            // `opus[1m]` asks for a longer context, and `opus` for the newest one.
+            let model = model.split('[').next().unwrap_or_default();
+            let is_alias = [
+                "best", "default", "fable", "haiku", "opus", "opusplan", "sonnet",
+            ]
+            .contains(&model);
+            !model.is_empty() && !is_alias && !has(model)
+        })
+    };
+    MODEL_SETTINGS.into_iter().filter(is_missing).collect()
 }
 
 /// The model that the user asked for in the tool's own arguments.
@@ -751,18 +770,23 @@ mod tests {
     fn a_gateway_elsewhere_says_which_models_it_has() {
         let list = |own: &str| -> Vec<Listed> {
             serde_json::from_value(serde_json::json!([
-                {"id":"big","owned_by":own,"context_tokens":128_000,"max_output_tokens":16_000,
+                {"id":"big","native_api":own,"context_tokens":128_000,"max_output_tokens":16_000,
                  "prices":{"output_micros_per_million":9}},
-                {"id":"small","owned_by":"groq","context_tokens":64_000,"max_output_tokens":8_000,
+                {"id":"small","native_api":"chat","context_tokens":64_000,"max_output_tokens":8_000,
                  "prices":{"output_micros_per_million":1}},
-                {"id":"embed","owned_by":"groq","prices":null}]))
+                {"id":"mixed","native_api":"chat","context_tokens":64_000,"max_output_tokens":8_000,
+                 "prices":null},
+                {"id":"embed","native_api":"chat","prices":null}]))
             .unwrap()
         };
-        let found = Models::elsewhere(Tool::Claude, list("groq"), &[]).unwrap();
+        let found = Models::elsewhere(Tool::Claude, list("chat"), &[]).unwrap();
         assert_eq!(found.context_tokens, Some(128_000));
         let lineup = found.lineup.unwrap();
         assert_eq!((&*lineup.opus, &*lineup.haiku), ("big", "small"));
-        let own = Models::elsewhere(Tool::Claude, list("anthropic"), &[]).unwrap();
+        let args = ["--model".to_owned(), "sonnet".to_owned()];
+        let named = Models::elsewhere(Tool::Claude, list("chat"), &args).unwrap();
+        assert_eq!(named.context_tokens, Some(128_000));
+        let own = Models::elsewhere(Tool::Claude, list("messages"), &[]).unwrap();
         assert!(own.lineup.is_none() && own.context_tokens.is_none());
         assert!(Models::elsewhere(Tool::Codex, Vec::new(), &[]).is_err());
     }

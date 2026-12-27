@@ -133,6 +133,7 @@ pub fn read_patience(body: &mut Value) -> Patience {
     let Some(fields) = body.as_object_mut() else {
         return Patience::default();
     };
+    let streams = fields.get("stream") == Some(&Value::Bool(true));
     let mut number = |name: &str| {
         let value = fields.shift_remove(name)?;
         value.as_f64().filter(|value| *value >= 0.0)
@@ -140,8 +141,11 @@ pub fn read_patience(body: &mut Value) -> Patience {
     fn whole(value: f64, most: f64) -> u32 {
         value.ceil().min(most) as u32
     }
-    // The first of these is only about streams, and the shorter one counts.
-    let limits = [number("stream_timeout"), number("timeout")];
+    // The first of these is only about streams.
+    let limits = [
+        number("stream_timeout").filter(|_| streams),
+        number("timeout"),
+    ];
     Patience {
         retries: number("num_retries").map(|value| whole(value, 5.0)),
         seconds: limits

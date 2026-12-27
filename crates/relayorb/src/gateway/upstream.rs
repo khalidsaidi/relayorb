@@ -648,11 +648,12 @@ pub async fn attempt(
     // What the provider speaks, when that isn't the client's format.
     let translation = prepared.translation.as_ref();
     let upstream_api = translation.map_or(api, |translation| translation.sent);
+    let is_hurried = charge.route.is_hurried;
     let retry = |same_route| {
         Some(Retry {
             after: None,
             same_route,
-            cool_down: true,
+            cool_down: same_route || !is_hurried,
         })
     };
     let url = endpoint(state, &charge.route, upstream_api, prepared.stream);

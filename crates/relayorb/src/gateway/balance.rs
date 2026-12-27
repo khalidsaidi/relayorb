@@ -156,7 +156,10 @@ struct Route {
 
 /// What each route is doing on this gateway.
 #[derive(Clone, Default)]
-pub struct Traffic(Arc<Mutex<BTreeMap<String, Route>>>);
+pub struct Traffic(Arc<Mutex<BTreeMap<String, Route>>>, Arc<Mutex<()>>);
+
+/// Routes in the order to try them, with a hold on the first.
+pub type Chosen<'a> = (Vec<&'a str>, Option<Arc<Running>>);
 
 /// Counts an attempt for as long as it runs.
 pub struct Running {
@@ -182,6 +185,15 @@ impl Traffic {
             traffic: self.clone(),
             route: route.to_owned(),
         })
+    }
+
+    /// Chooses a route and counts it at once. Requests that arrive together would all see the same
+    /// route as free otherwise.
+    pub fn choose<'a>(&self, order: impl FnOnce() -> Vec<&'a str>) -> Chosen<'a> {
+        let _turn = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        let names = order();
+        let first = names.first().map(|name| self.start(name));
+        (names, first)
     }
 
     pub fn answered(&self, route: &str, streams: bool, after: Duration) {

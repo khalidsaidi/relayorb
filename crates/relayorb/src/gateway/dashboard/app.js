@@ -340,20 +340,21 @@ function toolFields(allowed, servers, inherit) {
 // The tools that a server has now, to tick instead of typing their names.
 function toolPicker(server, input, box) {
   const wanted = () => input.value.split(/[\s,]+/).filter(Boolean);
-  const fits = (name) => !input.value.trim() || wanted().some((one) => new RegExp(`^${one.split("*").map((part) => part.replace(/[^\w]/g, "\\$&")).join(".*")}$`).test(name));
+  const fits = (name) => box.checked && (!input.value.trim() || wanted().some((one) => new RegExp(`^${one.split("*").map((part) => part.replace(/[^\w]/g, "\\$&")).join(".*")}$`).test(name)));
   const place = el("div", {}, text("p", "Asking the server…", "hint"));
   const show = (tools) => {
-    const boxes = tools.map((tool) => el("input", { type: "checkbox", checked: fits(tool.name), onchange: write }));
-    function write() {
+    const boxes = tools.map((tool) => el("input", { type: "checkbox", checked: fits(tool.name), onchange: () => write() }));
+    // Without names, the server's later tools are included too.
+    function write(whole = false) {
       const chosen = tools.filter((_, index) => boxes[index].checked).map((tool) => tool.name);
       box.checked = chosen.length > 0;
       input.disabled = !box.checked;
-      input.value = chosen.length === tools.length ? "" : chosen.join(", ");
+      input.value = whole ? "" : chosen.join(", ");
     }
-    const tick = (which) => () => { boxes.forEach((one, index) => { one.checked = which(tools[index]); }); write(); };
+    const tick = (which, whole) => () => { boxes.forEach((one, index) => { one.checked = which(tools[index]); }); write(whole); };
     const reads = (tool) => Boolean(tool.annotations?.readOnlyHint);
     place.replaceChildren(el("div", { className: "checks" }, tools.map((tool, index) => el("label", { title: tool.description || "" }, boxes[index], tool.name, reads(tool) ? text("span", "only reads", "hint") : null))),
-      el("div", { className: "actions" }, button("Tick all", tick(() => true)), tools.some(reads) ? button("Tick only those that read", tick(reads)) : null),
+      el("div", { className: "actions" }, button("Tick all", tick(() => true, true)), tools.some(reads) ? button("Tick only those that read", tick(reads)) : null),
       tools.some(reads) ? text("p", "Each server says itself which tools only read.", "hint") : null);
   };
   let asked = false;

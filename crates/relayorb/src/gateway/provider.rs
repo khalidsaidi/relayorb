@@ -1127,7 +1127,11 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         );
     }
     if let Some(value) = top_k {
-        ensure!(value.as_u64().is_some(), "invalid top_k");
+        // Other servers have values of their own, such as -1 for none.
+        ensure!(
+            value.as_u64().is_some() || route.wire() != Wire::Anthropic,
+            "invalid top_k"
+        );
         data.insert("top_k".into(), value);
     }
     ensure!(

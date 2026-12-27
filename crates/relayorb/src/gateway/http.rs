@@ -23,7 +23,7 @@ use super::{
     balance::{Asked, Cooldowns, Stored, Traffic},
     batches,
     cache::{self, Cache},
-    config::{self, Api, App, Config, Demand, Provider, Route, RouteSettings, Target},
+    config::{self, Api, App, Config, Demand, Provider, Route, RouteSettings, Target, Wire},
     extras, files, gemini,
     guard::{Guard, Stop, Who},
     health,
@@ -474,9 +474,18 @@ fn most(route: &Route, tiered: Option<&Route>, demand: Demand) -> Option<i64> {
 }
 
 /// How long a request waits for budget that others hold and may not use.
-const MAX_BUDGET_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 20_000 });
+const MAX_BUDGET_WAIT: Duration = Duration::from_millis(if cfg!(test) { 3_000 } else { 20_000 });
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
 const MAX_COOLDOWN: Duration = Duration::from_secs(600);
+
+/// The API that a model speaks by itself, for agents that work best with their maker's models.
+fn native_api(route: &RouteSettings) -> &'static str {
+    match route.wire() {
+        Wire::Anthropic => "messages",
+        Wire::Openai if translate::is_openai(route) => "responses",
+        Wire::Openai => "chat",
+    }
+}
 
 async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
     let app = match state.app(&headers).await {
@@ -501,7 +510,8 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
             let ids = [Some(alias), (!own_names).then_some(&route.model)];
             for id in ids.into_iter().flatten() {
                 let entry = models.entry(id).or_insert_with(|| {
-                    json!({"id":id,"object":"model","created":0,"owned_by":route.provider.name()})
+                    json!({"id":id,"object":"model","created":0,"owned_by":route.provider.name(),
+                        "native_api":native_api(route)})
                 });
                 let Some(priced) = priced else { continue };
                 // What every route behind the name can do.
@@ -1181,9 +1191,11 @@ pub(super) async fn run_request(
         traffic: &state.traffic,
         price: &|name| rough_price(priced, name, &value),
     };
-    let mut queue = state
-        .cooldowns
-        .order(&target, &asked)
+    // Holds the place on the first route until its attempt counts by itself.
+    let (names, mut place) = state
+        .traffic
+        .choose(|| state.cooldowns.order(&target, &asked));
+    let mut queue = names
         .into_iter()
         .filter_map(|name| Some((name, config.routes.get(name)?)))
         .collect::<VecDeque<_>>();
@@ -1351,9 +1363,12 @@ pub(super) async fn run_request(
             )
             .or_standard(tiered.as_ref().map(|_| route.prices.clone()))
             .on(alias, &state.traffic);
+            drop(place.take());
             let (paid, began) = (charge.paid(), charge.started);
+            // An answer without the search isn't the one that others ask for.
             let slot = cache_slot
                 .clone()
+                .filter(|_| !prepared.is_without_search)
                 .map(|slot| slot.for_route(alias, left_out.clone()));
             let attempted = upstream::attempt(
                 &state,

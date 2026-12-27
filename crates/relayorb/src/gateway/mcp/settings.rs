@@ -441,10 +441,8 @@ pub fn variables(text: &str) -> Result<Vec<String>> {
 
 /// Puts variables in their places. `${NAME:-text}` has a text for when there is none.
 pub fn fill(text: &str) -> Result<String> {
-    if let Some(value) = hidden::open(text)? {
-        return Ok(value);
-    }
-    replace(text, |name, default| {
+    let opened = hidden::open(text)?;
+    replace(opened.as_deref().unwrap_or(text), |name, default| {
         match (config::variable(name), default) {
             (Some(value), _) => Ok(value),
             (None, Some(default)) => Ok(default.to_owned()),

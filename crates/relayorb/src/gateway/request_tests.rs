@@ -1268,3 +1268,48 @@ async fn claudes_clients_get_their_own_list_of_models() {
     assert_eq!(list["data"][0]["type"], "model", "{list}");
     assert_eq!(list["data"][0]["display_name"], list["first_id"]);
 }
+
+#[tokio::test]
+async fn requests_that_arrive_together_spread_over_the_least_busy_routes() {
+    let routes = ["one", "two"].map(|name| (name, "openai", "brief", json!({})));
+    let settings = json!({"routes":{"one":1,"two":1},"strategy":"least_busy"});
+    let gateway = pools(settings, json!({}), &routes).await;
+    for _ in 0..4 {
+        let all = (0..4).map(|_| used(&gateway, &[], json!({})));
+        let used = futures_util::future::join_all(all).await;
+        let on_one = used.iter().filter(|name| *name == "one").count();
+        assert_eq!(on_one, 2, "{used:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_in_a_hurry_says_nothing_about_the_route() {
+    let gateway = Harness::start(
+        json!({OPEN:20}),
+        &[
+            ("main", "openai", "stuck", json!({"fallbacks":["backup"]})),
+            ("backup", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    // A route that cools down would go last the second time.
+    for _ in 0..2 {
+        let hurried = json!({"model":"main","timeout":0.5});
+        let reply = post(&gateway, "/v1/chat/completions", &chat(hurried)).await;
+        assert_eq!(reply.status(), StatusCode::OK);
+    }
+    assert_eq!(gateway.servers(), ["stuck", "good", "stuck", "good"]);
+
+    use super::labels::read_patience;
+    let mut body = json!({"stream":false,"timeout":300,"stream_timeout":9});
+    assert_eq!(read_patience(&mut body).seconds, Some(300));
+    let mut body = json!({"stream":true,"timeout":300,"stream_timeout":9});
+    assert_eq!(read_patience(&mut body).seconds, Some(9));
+}
+
+#[test]
+fn a_server_of_its_own_can_have_values_of_its_own() {
+    let own = route(json!({"base_url":"http://127.0.0.1:1/v1","extra_fields":["*"]}));
+    let sent = prepare_for(Api::Chat, chat(json!({"top_k":-1})), &own).unwrap();
+    assert_eq!(sent.body["top_k"], -1);
+}

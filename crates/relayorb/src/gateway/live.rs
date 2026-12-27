@@ -46,7 +46,7 @@ pub struct Managed {
     /// Where logs go, besides the destinations in the config file.
     pub logs: Added,
     /// The rows as stored, to see whether anything changed.
-    rows: Vec<(String, String, String)>,
+    pub rows: Vec<(String, String, String)>,
     broken: Vec<String>,
 }
 
@@ -704,7 +704,7 @@ pub fn remove(ledger: &Ledger, actor: &Actor, kind: &'static str, name: &str) ->
             "UPDATE gateway_groups SET removed_ms=?3 WHERE kind=?1 AND name=?2",
             args![kind, &name, now_ms()],
         )?;
-        let detail = serde_json::json!({"before":before});
+        let detail = serde_json::json!({"before":hidden::for_log(before)});
         record(db, actor.name(), &format!("{kind}.remove"), &name, &detail)
     })
 }

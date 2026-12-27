@@ -326,6 +326,20 @@ async fn try_guardrails(
                 return failure(StatusCode::BAD_REQUEST, &format!("{err:#}"));
             }
             let name = trial.name.unwrap_or_else(|| "new".to_owned());
+            // The form doesn't have the headers that were saved.
+            let saved = live.managed.rows.iter().find(|(kind, there, _)| {
+                kind == <Guardrail as live::Addition>::KIND && *there == name
+            });
+            let filled = (|| -> Result<Guardrail> {
+                let saved = saved.map(|(.., text)| serde_json::from_str(text));
+                let mut settings = serde_json::to_value(&settings)?;
+                hidden::settle(saved.transpose()?.as_ref(), &mut settings)?;
+                Ok(serde_json::from_value(settings)?)
+            })();
+            let settings = match filled {
+                Ok(settings) => settings,
+                Err(err) => return failure(StatusCode::BAD_REQUEST, &format!("{err:#}")),
+            };
             let one = BTreeMap::from([(name.clone(), settings)]);
             (Arc::new(Guards::new(&one)), Some(name))
         }

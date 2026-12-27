@@ -43,7 +43,7 @@ enum Cmd {
     Start {
         /// Written if it doesn't exist [default: ./relayorb.json if it's there, or
         /// ~/.relayorb/relayorb.json]
-        #[arg(long)]
+        #[arg(long, env = "RELAYORB_CONFIG")]
         config: Option<PathBuf>,
         /// Keep it running in the background
         #[arg(long, short)]

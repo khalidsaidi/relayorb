@@ -489,6 +489,9 @@ pub struct Route {
     pub warning: Option<String>,
     /// What the provider asks, when `prices` has a discount or a margin.
     pub provider_prices: Option<Box<Prices>>,
+    /// Whether a client waits less than the route would. Running out of time says nothing about
+    /// the provider then.
+    pub is_hurried: bool,
 }
 
 impl std::ops::Deref for Route {
@@ -515,6 +518,7 @@ impl Route {
             listing,
             warning: None,
             provider_prices: None,
+            is_hurried: false,
         }
     }
 
@@ -534,13 +538,14 @@ impl Route {
         self.provider_prices = Some(Box::new(std::mem::replace(&mut self.prices, adjusted)));
     }
 
-    /// What the config says, without anything from the price list.
     /// Shortens the wait for an answer to begin, for one request.
     pub fn give_up_after(&mut self, seconds: Option<u32>) {
         let own = self.settings.timeout_seconds;
         self.settings.timeout_seconds = own.into_iter().chain(seconds).min();
+        self.is_hurried = self.settings.timeout_seconds != own;
     }
 
+    /// What the config says, without anything from the price list.
     pub fn settings(&self) -> &RouteSettings {
         &self.settings
     }

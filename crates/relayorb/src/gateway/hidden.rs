@@ -64,9 +64,21 @@ pub fn open(value: &str) -> Result<Option<String>> {
     bail!("the admin key has changed since a header was saved. Enter the header again")
 }
 
-/// Whether the value itself is what is sent, so that it can be a secret.
+/// Whether a value may have a secret in it, and not only the names of variables. Next to those,
+/// short words such as `Bearer` are fine.
 fn is_literal(value: &str) -> bool {
-    variables(value).is_ok_and(|names| names.is_empty())
+    const LONGEST_WORD: usize = 7;
+    let Ok(names) = variables(value) else {
+        return true;
+    };
+    let mut rest = value.to_owned();
+    for name in &names {
+        rest = rest.replacen(&format!("${{{name}"), " ", 1);
+    }
+    names.is_empty()
+        || rest
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.len() > LONGEST_WORD)
 }
 
 fn headers(settings: &mut Value) -> Option<&mut Map<String, Value>> {
@@ -168,6 +180,10 @@ mod tests {
             !logged.contains("key=k") && !logged.contains("sealed"),
             "{logged}"
         );
+
+        assert!(is_literal("${RELAYORB_MCP_TOKEN:-sk-live-abcdefgh}"));
+        assert!(is_literal("session=0123456789; team=${TEAM}"));
+        assert!(!is_literal("Bearer ${RELAYORB_MCP_A_LONG_NAME}"));
 
         // Saving the form again changes nothing, and another address doesn't get the token.
         let mut again = shown.clone();
