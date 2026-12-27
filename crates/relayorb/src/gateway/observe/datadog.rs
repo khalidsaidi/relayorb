@@ -98,6 +98,7 @@ fn span(event: &Event) -> Value {
     let kind = match event.api {
         Api::Embeddings => "embedding",
         Api::Search | Api::Moderations | Api::PassThrough | Api::Tool => "tool",
+        Api::Agent => "agent",
         Api::Rerank | Api::RerankV2 => "retrieval",
         _ => "llm",
     };

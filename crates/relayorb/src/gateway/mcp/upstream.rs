@@ -140,7 +140,7 @@ fn unreachable(err: impl std::fmt::Display) -> Failure {
     Failure::Unreachable(err.to_string())
 }
 
-fn send_failure(err: reqwest::Error) -> Failure {
+pub fn send_failure(err: reqwest::Error) -> Failure {
     let mut text = if err.is_connect() {
         "could not connect to it".to_owned()
     } else if err.is_timeout() {
@@ -545,7 +545,7 @@ fn modern_headers(
 }
 
 /// The headers that the config sets for a server.
-fn set_headers(server: &Server) -> Result<HeaderMap, Failure> {
+pub fn set_headers(server: &Server) -> Result<HeaderMap, Failure> {
     let mut headers = HeaderMap::new();
     for (name, value) in &server.headers {
         let value = settings::fill(value).map_err(|err| Failure::SignIn(format!("{err:#}")))?;

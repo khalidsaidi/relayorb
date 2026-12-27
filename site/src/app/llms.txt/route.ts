@@ -10,7 +10,7 @@ export const dynamic = "force-static";
 const pages = docs.map(({ slug, title, description }) => `- [${title}](${siteUrl}${slug ? `/docs/md/${slug}.md` : "/docs.md"}): ${description}`);
 const text = `# RelayOrb
 
-> RelayOrb is a free, open-source, self-hosted LLM gateway. It gives each person, app and team a key with a budget that can't be exceeded, and serves Claude Code, Codex, and the OpenAI and Anthropic SDKs from ${providers.length} providers. It is one program with SQLite, or several sharing PostgreSQL. It puts MCP servers behind the same address and keys, and its guardrails hide personal data and secrets and block prompt attacks. It also records and replays MCP tool calls.
+> RelayOrb is a free, open-source, self-hosted LLM gateway. It gives each person, app and team a key with a budget that can't be exceeded, and serves Claude Code, Codex, and the OpenAI and Anthropic SDKs from ${providers.length} providers. It is one program with SQLite, or several sharing PostgreSQL. It puts MCP servers and A2A agents behind the same address and keys, counts everything that a chain of agents does toward the budget of whoever started it, and its guardrails hide personal data and secrets and block prompt attacks. It also records and replays MCP tool calls.
 
 ## Start
 

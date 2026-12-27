@@ -3,6 +3,10 @@
 //! Everything that isn't known to be structure counts as text, so that a kind of content that is
 //! new here is checked too.
 
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+    Engine,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -447,6 +451,226 @@ pub fn message(value: &mut Value, spot: Spot, visit: Visit) {
             _ => message(value, spot, visit),
         }
     }
+}
+
+/// Whether these bytes can be the beginning of a text.
+pub fn may_be_text(bytes: &[u8]) -> bool {
+    let is_whole = match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        // A piece can end within a letter.
+        Err(err) => err.error_len().is_none(),
+    };
+    is_whole && !bytes.contains(&0)
+}
+
+/// Whether a part can be more of the same file.
+pub fn continues(file: &Value, part: &Value) -> bool {
+    let is_same = |name: &str| part[name].is_null() || part[name] == file[name];
+    is_same("filename") && is_same("mediaType")
+}
+
+pub fn put_file(part: &mut Value, bytes: &[u8]) {
+    part["raw"] = STANDARD.encode(bytes).into();
+}
+
+/// What a file that is sent along has in it.
+pub fn bytes_of_file(part: &Value) -> Option<Vec<u8>> {
+    // Readers of the protocol take both alphabets, with or without padding.
+    let raw = part["raw"].as_str()?.trim_end_matches('=');
+    STANDARD_NO_PAD
+        .decode(raw.replace('-', "+").replace('_', "/"))
+        .ok()
+}
+
+/// The text of a file that is sent along, if it is one.
+pub fn text_of_file(part: &Value) -> Option<String> {
+    String::from_utf8(bytes_of_file(part)?)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+}
+
+/// Visits the texts in the parts of a message to or from an agent, or of what an agent made.
+fn parts(holder: &mut Value, spot: Spot, visit: Visit) {
+    if let Some(metadata) = holder.get_mut("metadata") {
+        data(metadata, spot, visit);
+    }
+    let parts = holder.get_mut("parts").and_then(Value::as_array_mut);
+    for part in parts.into_iter().flatten() {
+        if let Some(Value::String(text)) = part.get_mut("text") {
+            visit(spot, text);
+        }
+        for name in ["data", "metadata"] {
+            if let Some(value) = part.get_mut(name) {
+                data(value, spot, visit);
+            }
+        }
+        if let Some(before) = text_of_file(part) {
+            let mut text = before.clone();
+            visit(spot, &mut text);
+            if text != before {
+                part["raw"] = STANDARD.encode(text).into();
+            }
+        }
+        for name in ["filename", "url"] {
+            if let Some(Value::String(text)) = part.get_mut(name) {
+                visit(spot, text);
+            }
+        }
+    }
+}
+
+/// Visits the texts of a message to an agent, and of what goes with it.
+pub fn agent_message(request: &mut Value, visit: Visit) {
+    let spot = Spot {
+        place: Place::Prompts,
+        by: By::User,
+        label: None,
+    };
+    if let Some(message) = request.get_mut("message") {
+        parts(message, spot, visit);
+    }
+    if let Some(metadata) = request.get_mut("metadata") {
+        data(metadata, spot, visit);
+    }
+}
+
+/// Visits the texts of an agent's answer or event.
+pub fn agent_answer(event: &mut Value, visit: Visit) {
+    let spot = |by| Spot {
+        place: Place::Answers,
+        by,
+        label: None,
+    };
+    let own = spot(By::Assistant);
+    if let Some(message) = event.get_mut("message") {
+        parts(message, own, visit);
+    }
+    if let Some(artifact) = event.pointer_mut("/artifactUpdate/artifact") {
+        artifact_texts(artifact, own, visit);
+    }
+    if let Some(metadata) = event.pointer_mut("/artifactUpdate/metadata") {
+        data(metadata, own, visit);
+    }
+    for place in ["/task", "/statusUpdate"] {
+        let Some(holder) = event.pointer_mut(place) else {
+            continue;
+        };
+        if let Some(message) = holder.pointer_mut("/status/message") {
+            parts(message, own, visit);
+        }
+        if let Some(metadata) = holder.get_mut("metadata") {
+            data(metadata, own, visit);
+        }
+        let artifacts = holder.get_mut("artifacts").and_then(Value::as_array_mut);
+        for artifact in artifacts.into_iter().flatten() {
+            artifact_texts(artifact, own, visit);
+        }
+        let history = holder.get_mut("history").and_then(Value::as_array_mut);
+        for message in history.into_iter().flatten() {
+            // It repeats what the caller said.
+            let by = match message["role"] == "ROLE_USER" {
+                true => By::Echo,
+                false => By::Assistant,
+            };
+            parts(message, spot(by), visit);
+        }
+    }
+}
+
+/// The answer with texts of an artifact that follow each other as one, and pieces of a file too.
+/// None if there are none.
+pub fn joined(event: &Value) -> Option<Value> {
+    let is_more = |two: &[Value]| {
+        two.iter().all(|part| part["text"].is_string())
+            || (two.iter().all(|part| part["raw"].is_string()) && continues(&two[0], &two[1]))
+    };
+    let artifacts = event["task"]["artifacts"].as_array()?;
+    let has_pieces = |artifact: &Value| {
+        let parts = artifact["parts"].as_array();
+        parts.is_some_and(|parts| parts.windows(2).any(is_more))
+    };
+    if !artifacts.iter().any(has_pieces) {
+        return None;
+    }
+    let mut event = event.clone();
+    let artifacts = event["task"]["artifacts"].as_array_mut()?;
+    for parts in artifacts
+        .iter_mut()
+        .filter_map(|it| it.get_mut("parts")?.as_array_mut())
+    {
+        let mut all: Vec<Value> = Vec::new();
+        for part in parts.drain(..) {
+            match (all.last_mut(), part["text"].as_str()) {
+                (Some(last), Some(text)) if last["text"].is_string() => {
+                    let own = last["text"].as_str().unwrap_or_default();
+                    last["text"] = (own.to_owned() + text).into();
+                }
+                (Some(last), None) if part["raw"].is_string() && continues(last, &part) => {
+                    let both = bytes_of_file(last).zip(bytes_of_file(&part));
+                    let both = both.map(|(own, more)| [own, more].concat());
+                    match both.filter(|bytes| may_be_text(bytes)) {
+                        Some(bytes) => put_file(last, &bytes),
+                        None => all.push(part),
+                    }
+                }
+                _ => all.push(part),
+            }
+        }
+        *parts = all;
+    }
+    Some(event)
+}
+
+/// The last text of each artifact of a task, if nothing comes after it, with the artifact's ID.
+pub fn ends(event: &mut Value) -> Vec<(Value, &mut String)> {
+    let artifacts = event
+        .pointer_mut("/task/artifacts")
+        .and_then(Value::as_array_mut);
+    let ends = artifacts.into_iter().flatten().filter_map(|artifact| {
+        let id = artifact["artifactId"].clone();
+        match artifact
+            .get_mut("parts")?
+            .as_array_mut()?
+            .last_mut()?
+            .get_mut("text")?
+        {
+            Value::String(text) => Some((id, text)),
+            _ => None,
+        }
+    });
+    ends.collect()
+}
+
+/// Takes the files at the ends of an unfinished task's artifacts that may have more to come, with
+/// the artifact's ID. Only what `is_settled` stays.
+pub fn open_files(event: &mut Value, is_settled: impl Fn(&str) -> bool) -> Vec<(Value, Value)> {
+    let artifacts = event
+        .pointer_mut("/task/artifacts")
+        .and_then(Value::as_array_mut);
+    let mut open = Vec::new();
+    for artifact in artifacts.into_iter().flatten() {
+        let id = artifact["artifactId"].clone();
+        let Some(parts) = artifact.get_mut("parts").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let bytes = parts.last().and_then(bytes_of_file);
+        let is_open = bytes.is_some_and(|bytes| {
+            may_be_text(&bytes) && !std::str::from_utf8(&bytes).is_ok_and(&is_settled)
+        });
+        if is_open {
+            open.extend(parts.pop().map(|part| (id, part)));
+        }
+    }
+    open
+}
+
+fn artifact_texts(artifact: &mut Value, spot: Spot, visit: Visit) {
+    for name in ["name", "description"] {
+        if let Some(Value::String(text)) = artifact.get_mut(name) {
+            visit(spot, text);
+        }
+    }
+    parts(artifact, spot, visit);
 }
 
 /// Whether this is a content block rather than the fields of a form.

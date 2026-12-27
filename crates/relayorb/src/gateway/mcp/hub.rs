@@ -243,7 +243,7 @@ impl Hub {
             .clone()
     }
 
-    fn account(
+    pub fn account(
         &self,
         ledger: &Ledger,
         name: &str,
@@ -602,13 +602,17 @@ impl Hub {
         ) else {
             return false;
         };
+        let account = account.trying(token);
+        if name.starts_with(super::AGENT) {
+            return self.agent_refuses(server, &account).await;
+        }
         let target = Target {
             name,
             server,
             http: &self.http,
             library: &self.library,
             forwarded: &HeaderMap::new(),
-            account: Some(Arc::new(account.trying(token))),
+            account: Some(Arc::new(account)),
             changed: Arc::new(watch::Sender::new(0)),
         };
         let asked = async {
@@ -619,6 +623,22 @@ impl Hub {
         };
         let answer = tokio::time::timeout(LOOK, asked).await;
         matches!(answer, Ok(Err(Failure::SignIn(_))))
+    }
+
+    /// Asks an agent for a task that it doesn't have, which changes nothing there.
+    async fn agent_refuses(&self, agent: &Server, account: &Account) -> bool {
+        let (Ok(mut headers), Ok(secret)) = (super::set_headers(agent), account.secret(None).await)
+        else {
+            return false;
+        };
+        headers.insert(account.header(), secret);
+        headers.insert("a2a-version", "1.0".parse().unwrap());
+        let question = json!({"jsonrpc":"2.0","id":1,"method":"GetTask",
+            "params":{"id":"00000000-0000-0000-0000-000000000000"}});
+        let url = agent.url.clone().unwrap_or_default();
+        let asked = self.http.post(url).headers(headers).json(&question);
+        let answer = tokio::time::timeout(LOOK, asked.send()).await;
+        matches!(answer, Ok(Ok(answer)) if answer.status().as_u16() == 401)
     }
 
     /// Lets go of what nobody has used for a while.

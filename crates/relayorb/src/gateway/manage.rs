@@ -46,6 +46,8 @@ pub enum KeyAction {
         #[command(flatten)]
         mcp: McpArg,
         #[command(flatten)]
+        agents: AgentArg,
+        #[command(flatten)]
         rails: GuardrailArg,
         #[command(flatten)]
         cache: CacheArg,
@@ -67,6 +69,8 @@ pub enum KeyAction {
         about: AboutArgs,
         #[command(flatten)]
         mcp: McpArg,
+        #[command(flatten)]
+        agents: AgentArg,
         #[command(flatten)]
         rails: GuardrailArg,
         #[command(flatten)]
@@ -109,6 +113,23 @@ impl McpArg {
 }
 
 #[derive(Args)]
+pub struct AgentArg {
+    /// Agent that may be used (repeatable). A * stands for any text; `none` stands for no agent
+    #[arg(long = "agent", value_name = "AGENT")]
+    agents: Vec<String>,
+}
+
+impl AgentArg {
+    fn apply(self, allowed: &mut Option<Vec<String>>) {
+        if self.agents == ["none"] {
+            *allowed = Some(Vec::new());
+        } else if !self.agents.is_empty() {
+            *allowed = Some(self.agents);
+        }
+    }
+}
+
+#[derive(Args)]
 pub struct GuardrailArg {
     /// Guardrail that checks its requests, besides those that check everyone's (repeatable);
     /// `none` takes them all away
@@ -124,6 +145,163 @@ impl GuardrailArg {
             *names = self.guardrails;
         }
     }
+}
+
+#[derive(Subcommand)]
+// Read once from the command line, so the size doesn't matter.
+#[allow(clippy::large_enum_variant)]
+pub enum AgentAction {
+    /// Ask every agent for its card, and show what they may use
+    Check {
+        /// Only this one
+        name: Option<String>,
+    },
+    /// Add an agent, or change some of its settings
+    Set {
+        name: String,
+        /// Where the agent is
+        #[arg(long)]
+        url: Option<String>,
+        /// Where its card is, if not under the URL at .well-known/agent-card.json
+        #[arg(long)]
+        card_url: Option<String>,
+        /// Header sent with every request (repeatable). ${RELAYORB_AGENT_…} stands for a variable. An
+        /// empty value removes it
+        #[arg(long = "header", value_name = "NAME=VALUE", value_parser = parse_pair)]
+        headers: Vec<(String, String)>,
+        /// Model that it may use on its caller's budget (repeatable); `none` for none
+        #[arg(long = "model", value_name = "ROUTE")]
+        models: Vec<String>,
+        /// MCP server or tool that it may use on its caller's budget (repeatable); `none` for none
+        #[arg(long = "mcp", value_name = "SERVER[/TOOL]")]
+        mcp: Vec<String>,
+        /// Agent that it may call on its caller's budget (repeatable); `none` for none
+        #[arg(long = "agent", value_name = "AGENT")]
+        agents: Vec<String>,
+        /// Let it use only what its caller may use too
+        #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+        callers_access: Option<bool>,
+        #[command(flatten)]
+        rails: GuardrailArg,
+        /// Dollars that each message costs
+        #[arg(long, value_name = "USD", value_parser = super::parse_usd)]
+        price: Option<i64>,
+        /// The most dollars that one message may cost, with all that it leads to
+        #[arg(long, value_name = "USD", value_parser = super::parse_usd)]
+        max_cost: Option<i64>,
+        /// The most calls that one message may lead to
+        #[arg(long)]
+        max_calls: Option<u32>,
+        /// Let every key use it
+        #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+        everyone: Option<bool>,
+        /// Show its card to anyone who can reach the gateway
+        #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+        public_card: Option<bool>,
+        #[command(flatten)]
+        limits: LimitArgs,
+    },
+    /// Refuse every message to an agent, also one from the config file
+    Block { name: String },
+    /// Accept messages to an agent that was blocked
+    Allow { name: String },
+    /// Remove an agent that was added here or in the dashboard
+    Remove { name: String },
+}
+
+fn replace(list: Vec<String>, now: &mut Vec<String>) {
+    if list == ["none"] {
+        now.clear();
+    } else if !list.is_empty() {
+        *now = list;
+    }
+}
+
+pub async fn agents(
+    action: Option<AgentAction>,
+    config: &Path,
+    db: &Path,
+    json: bool,
+) -> Result<()> {
+    let ledger = Ledger::open(db)?;
+    let file = Config::read(config)?;
+    let known = |name: &str| -> Result<()> {
+        let live = live::config(&file, &ledger)?;
+        ensure!(live.agents.contains_key(name), "no agent is named {name}");
+        Ok(())
+    };
+    match action.unwrap_or(AgentAction::Check { name: None }) {
+        AgentAction::Check { name } => {
+            super::secrets::load(file.secrets.as_ref()).await?;
+            super::a2a::admin::check(&file, &ledger, name, json).await?;
+        }
+        AgentAction::Set {
+            name,
+            url,
+            card_url,
+            headers,
+            models,
+            mcp,
+            agents,
+            callers_access,
+            rails,
+            price,
+            max_cost,
+            max_calls,
+            everyone,
+            public_card,
+            limits,
+        } => {
+            let managed = ledger.read(live::Managed::read)?;
+            let mut agent = managed.agents.get(&name).cloned().unwrap_or_default();
+            if let Some(url) = url {
+                agent.url = url;
+            }
+            ensure!(!agent.url.is_empty(), "a new agent needs --url");
+            super::hidden::use_key(&file);
+            super::hidden::hide_saved(&mut agent.headers);
+            agent.card_url = card_url.or(agent.card_url);
+            for (header, value) in headers {
+                (agent.headers).retain(|other, _| !other.eq_ignore_ascii_case(&header));
+                if !value.is_empty() {
+                    agent.headers.insert(header, value);
+                }
+            }
+            replace(models, &mut agent.models);
+            replace(mcp, &mut agent.mcp);
+            replace(agents, &mut agent.agents);
+            rails.apply(&mut agent.guardrails);
+            agent.call_price_micros = price.or(agent.call_price_micros);
+            agent.max_cost_micros = max_cost.or(agent.max_cost_micros);
+            agent.max_calls = max_calls.or(agent.max_calls);
+            agent.callers_access = callers_access.unwrap_or(agent.callers_access);
+            agent.everyone = everyone.unwrap_or(agent.everyone);
+            agent.public_card = public_card.unwrap_or(agent.public_card);
+            limits.apply(&mut agent.limits);
+            live::save(&ledger, &TERMINAL, &file, &name, agent)?;
+            println!("Saved agent {name}");
+        }
+        AgentAction::Block { name } => {
+            known(&name)?;
+            live::save(&ledger, &TERMINAL, &file, &name, live::Stop {})?;
+            println!("Blocked {name}");
+        }
+        AgentAction::Allow { name } => {
+            known(&name)?;
+            live::remove(
+                &ledger,
+                &TERMINAL,
+                <live::Stop as live::Addition>::KIND,
+                &name,
+            )?;
+            println!("{name} works again");
+        }
+        AgentAction::Remove { name } => {
+            live::remove(&ledger, &TERMINAL, "agent", &name)?;
+            println!("Removed agent {name}");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -201,6 +379,10 @@ pub struct AboutArgs {
     /// Something for other programs (repeatable). An empty value removes it
     #[arg(long, value_name = "NAME=VALUE", value_parser = parse_pair)]
     metadata: Vec<(String, String)>,
+    /// Accept requests only from an agent with the pass that the gateway gave it, so that they count
+    /// for whoever called the agent
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+    needs_pass: Option<bool>,
 }
 
 fn parse_pair(text: &str) -> Result<(String, String)> {
@@ -217,6 +399,9 @@ impl AboutArgs {
         }
         if let Some(note) = self.note {
             app.note = note;
+        }
+        if let Some(needs_pass) = self.needs_pass {
+            app.needs_pass = needs_pass;
         }
         for (name, value) in self.metadata {
             if value.is_empty() {
@@ -304,6 +489,8 @@ pub enum TeamAction {
         #[command(flatten)]
         mcp: McpArg,
         #[command(flatten)]
+        agents: AgentArg,
+        #[command(flatten)]
         rails: GuardrailArg,
     },
     /// Count a team's spending from zero again. Its requests stay in the reports
@@ -343,6 +530,8 @@ pub enum UserAction {
         models: ModelArgs,
         #[command(flatten)]
         mcp: McpArg,
+        #[command(flatten)]
+        agents: AgentArg,
         #[command(flatten)]
         rails: GuardrailArg,
     },
@@ -523,6 +712,14 @@ fn show_tools(allowed: Option<&Vec<String>>) {
     }
 }
 
+fn show_agents(allowed: Option<&Vec<String>>) {
+    match allowed {
+        Some(list) if list.is_empty() => println!("  no agents"),
+        Some(list) => println!("  agents {}", list.join(",")),
+        None => {}
+    }
+}
+
 fn show_guardrails(names: &[String]) {
     if !names.is_empty() {
         println!("  guardrails {}", names.join(","));
@@ -623,6 +820,7 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
             about,
             chosen,
             mcp,
+            agents,
             rails,
             cache,
             expires_days,
@@ -645,6 +843,7 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
             about.apply(&mut app);
             cache.apply(&mut app);
             mcp.apply(&mut app.allowed_mcp);
+            agents.apply(&mut app.allowed_agents);
             rails.apply(&mut app.guardrails);
             let expires = expires_days.map(|days| now_ms() + i64::from(days) * 86_400_000);
             let key = admin::create_key(&config, &ledger, &TERMINAL, &name, &app, expires, chosen)?;
@@ -662,6 +861,7 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
             models,
             about,
             mcp,
+            agents,
             rails,
             cache,
         } => {
@@ -682,6 +882,7 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
                     about.apply(&mut app);
                     cache.apply(&mut app);
                     mcp.apply(&mut app.allowed_mcp);
+                    agents.apply(&mut app.allowed_agents);
                     rails.apply(&mut app.guardrails);
                     Ok(app)
                 },
@@ -748,6 +949,7 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
                 show_limits(&key.settings.limits(), &totals);
                 show_named("model", &key.settings.per_model);
                 show_tools(key.settings.allowed_mcp.as_ref());
+                show_agents(key.settings.allowed_agents.as_ref());
                 show_guardrails(&key.settings.guardrails);
                 if !key.settings.tags.is_empty() {
                     println!("  tags {}", key.settings.tags.join(", "));
@@ -766,6 +968,7 @@ pub fn keys(action: KeyAction, config: &Path, db: &Path) -> Result<()> {
                 show_limits(&app.limits(), &totals);
                 show_named("model", &app.per_model);
                 show_tools(app.allowed_mcp.as_ref());
+                show_agents(app.allowed_agents.as_ref());
                 show_guardrails(&app.guardrails);
             }
         }
@@ -792,6 +995,7 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
             limits,
             models,
             mcp,
+            agents,
             rails,
         } => {
             let config = live::config(&Config::read(config)?, &ledger)?;
@@ -805,6 +1009,7 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
                     team.per_member = limits.unwrap_or_default();
                 }
                 mcp.apply(&mut team.allowed_mcp);
+                agents.apply(&mut team.allowed_agents);
                 rails.apply(&mut team.guardrails);
                 if !routes.is_empty() {
                     team.allowed_routes = routes;
@@ -829,6 +1034,7 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
                 }
                 show_named("member", &team.settings.members);
                 show_tools(team.settings.allowed_mcp.as_ref());
+                show_agents(team.settings.allowed_agents.as_ref());
                 show_guardrails(&team.settings.guardrails);
                 if !team.settings.allowed_routes.is_empty() {
                     println!("  routes {}", team.settings.allowed_routes.join(","));
@@ -859,6 +1065,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
             limits,
             models,
             mcp,
+            agents,
             rails,
         } => {
             let config = live::config(&Config::read(config)?, &ledger)?;
@@ -885,6 +1092,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
                 limits.apply(&mut user.limits);
                 set_named(models.models, &mut user.per_model);
                 mcp.apply(&mut user.allowed_mcp);
+                agents.apply(&mut user.allowed_agents);
                 rails.apply(&mut user.guardrails);
                 Ok(user)
             })?;
@@ -920,6 +1128,7 @@ pub fn users(action: UserAction, config: &Path, db: &Path) -> Result<()> {
                 show_limits(&user.settings.limits, &user.totals);
                 show_named("model", &user.settings.per_model);
                 show_tools(user.settings.allowed_mcp.as_ref());
+                show_agents(user.settings.allowed_agents.as_ref());
                 show_guardrails(&user.settings.guardrails);
                 for (team, role) in &user.settings.teams {
                     let lead = if *role == TeamRole::Lead {

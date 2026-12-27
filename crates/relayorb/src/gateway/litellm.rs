@@ -1,6 +1,7 @@
 //! Converts a LiteLLM Proxy setup: its `config.yaml`, and the keys, teams, users and spending in
 //! its database. Whatever has no equivalent here is listed instead of being dropped quietly.
 
+mod agents;
 mod tools;
 
 use std::{
@@ -305,6 +306,7 @@ struct Converted {
     /// Access groups that couldn't keep their name, because a model has it.
     access: BTreeMap<String, Vec<String>>,
     names: BTreeSet<String>,
+    agents: BTreeSet<String>,
     has_database: bool,
     /// How long keys keep answers, if LiteLLM's response cache was on.
     cache_seconds: u32,
@@ -1974,7 +1976,12 @@ impl<'a> Converter<'a> {
         Some(sso)
     }
 
-    fn convert(mut self, mut file: Fields, monthly: i64) -> Result<(Converted, Notes)> {
+    fn convert(
+        mut self,
+        mut file: Fields,
+        monthly: i64,
+        rows: agents::Rows,
+    ) -> Result<(Converted, Notes)> {
         for (name, value) in section(&mut file, "environment_variables") {
             let value = match value {
                 Value::String(value) => value,
@@ -1997,6 +2004,7 @@ impl<'a> Converter<'a> {
         let mut general = section(&mut file, "general_settings");
         let servers = self.mcp(&mut file, &mut settings);
         let guardrails = self.guardrails(&mut file, &mut settings);
+        let agents = self.agents(&mut file, &mut settings, &mut general, rows);
         self.all_set()?;
         ensure!(!self.routes.is_empty(), "no model could be converted");
 
@@ -2104,6 +2112,10 @@ impl<'a> Converter<'a> {
         if has_servers {
             config["mcp_servers"] = Value::Object(servers);
         }
+        let agent_names: BTreeSet<String> = agents.keys().cloned().collect();
+        if !agents.is_empty() {
+            config["agents"] = Value::Object(agents);
+        }
         if let Some(search) = self.tool_search(&mut settings) {
             config["mcp"] = search;
         }
@@ -2192,6 +2204,7 @@ impl<'a> Converter<'a> {
                 allowed_routes: vec!["*".to_owned()],
                 cache_ttl_seconds: cache_seconds,
                 allowed_mcp: has_servers.then(|| vec!["*".to_owned()]),
+                allowed_agents: (!agent_names.is_empty()).then(|| vec!["*".to_owned()]),
                 cache_similarity,
                 ..App::default()
             };
@@ -2254,6 +2267,7 @@ impl<'a> Converter<'a> {
                 },
                 access,
                 names: self.groups.into_keys().chain(groups.into_keys()).collect(),
+                agents: agent_names,
                 has_database,
                 cache_seconds,
                 known: self.known,
@@ -2407,6 +2421,7 @@ struct Tables {
     /// What keys, teams and users may use besides models, by ID.
     permissions: BTreeMap<String, Fields>,
     mcp_servers: Vec<Fields>,
+    agents: agents::Rows,
     guardrails: Vec<Fields>,
     /// What people may use of their teams' money.
     members: Vec<Fields>,
@@ -2446,10 +2461,15 @@ fn read_tables(url: String) -> Result<Tables> {
                 .collect();
             let mcp_servers = maybe("LiteLLM_MCPServerTable")?;
             let guardrails = maybe("LiteLLM_GuardrailsTable")?;
+            let agents = agents::Rows {
+                agents: maybe("LiteLLM_AgentsTable")?,
+                groups: maybe("LiteLLM_AccessGroupTable")?,
+            };
             let tags = maybe("LiteLLM_TagTable")?;
             Ok(Tables {
                 permissions,
                 mcp_servers,
+                agents,
                 guardrails,
                 keys: rows("LiteLLM_VerificationToken", "ORDER BY created_at")?,
                 teams: rows("LiteLLM_TeamTable", "ORDER BY created_at")?,
@@ -2827,6 +2847,18 @@ impl PeopleConverter<'_> {
         self.converted.known.grants(permission, place, self.notes)
     }
 
+    fn agents(
+        &mut self,
+        row: &Fields,
+        permissions: &BTreeMap<String, Fields>,
+        place: &str,
+    ) -> Option<Vec<String>> {
+        let id = row.get("object_permission_id").and_then(Value::as_str);
+        let permission = id.and_then(|id| permissions.get(id));
+        let (known, agents) = (&self.converted.known.agents, &self.converted.agents);
+        known.grants(row, permission, agents, place, self.notes)
+    }
+
     fn rails(&mut self, row: &Fields, place: &str) -> Vec<String> {
         self.converted.known.rails(row, place, self.notes)
     }
@@ -2889,6 +2921,7 @@ impl PeopleConverter<'_> {
                 limits: self.limits(&mut row, &format!("team {name}")),
                 allowed_routes: self.routes(&mut row, &format!("team {name}")),
                 allowed_mcp: self.grants(&row, &tables.permissions, &format!("team {name}")),
+                allowed_agents: self.agents(&row, &tables.permissions, &place),
                 guardrails: self.rails(&row, &format!("team {name}")),
                 ..Team::default()
             };
@@ -2956,6 +2989,7 @@ impl PeopleConverter<'_> {
                     .map(|(_, team, role)| (team.clone(), *role))
                     .collect(),
                 disabled,
+                ..User::default()
             };
             let spent = micros(number(&mut row, "spend").unwrap_or_default());
             users.insert(id, name.clone());
@@ -3070,6 +3104,7 @@ impl PeopleConverter<'_> {
                 user: text(&mut row, "user_id").and_then(|user| users.get(&user).cloned()),
                 cache_ttl_seconds: self.converted.cache_seconds,
                 allowed_mcp: self.grants(&row, &tables.permissions, &place),
+                allowed_agents: self.agents(&row, &tables.permissions, &place),
                 guardrails: self.rails(&row, &place),
                 cache_similarity: self.converted.cache_similarity,
                 ..App::default()
@@ -3078,6 +3113,28 @@ impl PeopleConverter<'_> {
                 app.allowed_routes.push("*".to_owned());
             }
             app.set_limits(&limits);
+            let of_team = app.team.as_ref().and_then(|team| {
+                let (_, team, _) = people.teams.iter().find(|(name, ..)| name == team)?;
+                team.allowed_agents.as_ref()
+            });
+            let open = !self.converted.agents.is_empty() && !self.converted.known.agents.denies;
+            if app.allowed_agents.is_none() && of_team.is_none() && open {
+                // LiteLLM lets a key use every agent unless someone says otherwise.
+                app.allowed_agents = Some(vec!["*".to_owned()]);
+                self.notes.add(
+                    "keys that may use every agent",
+                    &name,
+                    "keep that. `relayorb gateway key update NAME --agent AGENT` narrows it",
+                );
+            }
+            if let Some(agent) = row.get("agent_id").and_then(Value::as_str) {
+                self.notes.add(
+                    "keys that belong to an agent",
+                    agent,
+                    "still pay for what the agent does. To count it for whoever calls the agent, \
+                     list `models` at the agent and let it send its x-relayorb-pass header along",
+                );
+            }
             // A key can only be in a team that its user is in.
             if let (Some(team), Some(user)) = (&app.team, &app.user) {
                 if let Some((_, user, _)) = people.users.iter_mut().find(|(name, ..)| name == user)
@@ -3496,8 +3553,12 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    let (mut converted, mut notes) =
-        converter.convert(file, import.monthly_usd.unwrap_or(USUAL_LIMIT))?;
+    let mut tables = import.database.map(read_tables).transpose()?;
+    let rows = tables
+        .as_mut()
+        .map(|tables| std::mem::take(&mut tables.agents));
+    let monthly = import.monthly_usd.unwrap_or(USUAL_LIMIT);
+    let (mut converted, mut notes) = converter.convert(file, monthly, rows.unwrap_or_default())?;
     let mut config: Config = serde_json::from_value(converted.config.clone())?;
     leave_out_broken(&mut config, &mut notes);
     config.validate()?;
@@ -3509,9 +3570,8 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
             notes.add(&format!("{name} isn't used yet"), "", reason);
         }
     }
-    let mut people = match import.database {
-        Some(url) => {
-            let tables = read_tables(url)?;
+    let mut people = match tables {
+        Some(tables) => {
             let budgets = tables.budgets.clone();
             let mut converter = PeopleConverter {
                 converted: &converted,
@@ -3659,7 +3719,11 @@ mod tests {
         fs::write(&path, yaml).unwrap();
         let list = List::shipped();
         let (converted, notes) = Converter::new(&list)
-            .convert(read_yaml(&path).unwrap(), 100_000_000)
+            .convert(
+                read_yaml(&path).unwrap(),
+                100_000_000,
+                agents::Rows::default(),
+            )
             .unwrap();
         let config: Config = serde_json::from_value(converted.config.clone()).unwrap();
         config.validate().unwrap();
@@ -4103,7 +4167,8 @@ litellm_settings:
         let path = dir.path().join("config.yaml");
         fs::write(&path, yaml).unwrap();
         let list = List::shipped();
-        let refused = Converter::new(&list).convert(read_yaml(&path).unwrap(), 1);
+        let refused =
+            Converter::new(&list).convert(read_yaml(&path).unwrap(), 1, agents::Rows::default());
         let refused = refused.err().unwrap().to_string();
         assert!(refused.contains("RELAYORB_TEST_NOT_SET"), "{refused}");
     }
@@ -4128,6 +4193,7 @@ litellm_settings:
             models: Vec::new(),
             permissions: BTreeMap::new(),
             mcp_servers: Vec::new(),
+            agents: agents::Rows::default(),
             guardrails: Vec::new(),
             members: rows(json!([{"user_id":"u1","team_id":"t2","budget_id":"none"}])),
             customers: rows(json!([{"user_id":"carl","budget_id":"none"}])),
@@ -4195,7 +4261,11 @@ litellm_settings:
         fs::write(&path, yaml).unwrap();
         let list = List::shipped();
         let (converted, mut notes) = Converter::new(&list)
-            .convert(read_yaml(&path).unwrap(), 100_000_000)
+            .convert(
+                read_yaml(&path).unwrap(),
+                100_000_000,
+                agents::Rows::default(),
+            )
             .unwrap();
         let mut config: Config = serde_json::from_value(converted.config).unwrap();
         let prompt = json!({"model":"inside","messages":[{"role":"user","content":"Hi"}]});
@@ -4206,7 +4276,8 @@ litellm_settings:
         assert_eq!(config.prompts["greet"].model, None);
         let lost = "model_list: [{model_name: lost, litellm_params: {model: lm_studio/qwen3}}]";
         fs::write(&path, lost).unwrap();
-        let refused = Converter::new(&list).convert(read_yaml(&path).unwrap(), 1);
+        let refused =
+            Converter::new(&list).convert(read_yaml(&path).unwrap(), 1, agents::Rows::default());
         let refused = refused.err().unwrap().to_string();
         assert!(refused.contains("LM_STUDIO_API_BASE"), "{refused}");
         let names: Vec<_> = config.routes.keys().map(String::as_str).collect();
@@ -4231,6 +4302,89 @@ litellm_settings:
     }
 
     #[test]
+    fn agents_come_along_with_who_may_use_them() {
+        let yaml = r#"
+model_list:
+  - {model_name: good, litellm_params: {model: openai/gpt-4o-mini, api_key: sk-1}}
+general_settings: { master_key: sk-1234, agent_access_default_deny: true }
+litellm_settings: { public_agent_groups: ["id-1"] }
+agents:
+  - agent_name: Billing Agent
+    agent_card_params: { url: "https://billing.example.com", protocolVersion: "0.3.0", name: Billing Agent }
+    litellm_params: { cost_per_query: 0.02, max_budget_per_session: 1.5, max_iterations: 9, api_key: agent-secret }
+  - agent_name: inside
+    agent_card_params: { url: "https://old.example.com" }
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, yaml).unwrap();
+        let rows = agents::Rows {
+            agents: rows(json!([
+                {"agent_name":"inside","agent_id":"id-1","rpm_limit":7,"enabled":false,
+                    "agent_card_params":{"url":"https://new.example.com"},
+                    "static_headers":{"x-team":"red"},"extra_headers":["x-lang"]},
+                {"agent_name":"graph","agent_id":"id-2","agent_card_params":{"url":"https://g.example.com"},
+                    "litellm_params":{"custom_llm_provider":"azure_ai"}},
+                {"agent_name":"flow","agent_card_params":{"url":"http://127.0.0.1:2024"},
+                    "litellm_params":{"custom_llm_provider":"langgraph","model":"langgraph/agent"}}])),
+            groups: rows(json!([{"access_group_id":"g","access_group_name":"finance",
+                "access_agent_ids":["id-1","id-2"]}])),
+        };
+        let list = List::shipped();
+        let (converted, mut notes) = Converter::new(&list)
+            .convert(read_yaml(&path).unwrap(), 100_000_000, rows)
+            .unwrap();
+        let config: Config = serde_json::from_value(converted.config.clone()).unwrap();
+        config.validate().unwrap();
+        let names: Vec<_> = config.agents.keys().map(String::as_str).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        // The ID that LangGraph's server gives to a graph named agent.
+        let id = "fe096781-5601-53d2-b2f6-0d3403f7e9ca";
+        let flow = &config.agents["flow"];
+        assert_eq!(flow.url, format!("http://127.0.0.1:2024/a2a/{id}"));
+        let inside = &config.agents["inside"];
+        assert_eq!(inside.url, "https://new.example.com");
+        assert!(inside.blocked && inside.public_card);
+        assert_eq!(inside.limits.requests_per_minute, Some(7));
+        assert_eq!(inside.forward_headers, ["x-lang"]);
+        let (billing, agent) = config
+            .agents
+            .iter()
+            .find(|(name, _)| name.starts_with("Billing"))
+            .unwrap();
+        assert_eq!(agent.call_price_micros, Some(20_000));
+        assert!(agent.aliases.contains(&"Billing Agent".to_owned()));
+        assert_eq!(inside.aliases, ["id-1"]);
+        assert_eq!(agent.max_cost_micros, Some(1_500_000));
+        assert_eq!(agent.max_calls, Some(9));
+        assert!(!converted.config.to_string().contains("agent-secret"));
+        assert!(converted
+            .secrets
+            .values()
+            .any(|value| value == "agent-secret"));
+        assert!(notes.open.contains_key("agents that don't speak A2A"));
+
+        let grants = |permission: Value, notes: &mut Notes| {
+            let permission: Fields = serde_json::from_value(permission).unwrap();
+            let known = config.agents.keys().cloned().collect();
+            converted
+                .known
+                .agents
+                .grants(&Fields::new(), Some(&permission), &known, "k", notes)
+        };
+        let all = json!({"agents":["Billing Agent"],"agent_access_groups":["finance"]});
+        let both = grants(all, &mut notes).unwrap();
+        assert_eq!(both.len(), 2);
+        assert!(both.contains(billing) && both.contains(&"inside".to_owned()));
+        // Only an agent that isn't here: no agent at all, rather than no limit.
+        assert_eq!(
+            grants(json!({"agents":["id-2"]}), &mut notes),
+            Some(Vec::new())
+        );
+        assert_eq!(grants(json!({}), &mut notes), None);
+    }
+
+    #[test]
     fn an_import_changes_nothing_that_is_there_unless_asked() {
         let (converted, _, _) = convert(include_str!("../../tests/litellm/small.yaml"));
         let token = |key: &str| hex::encode(super::super::config::digest(key));
@@ -4247,6 +4401,7 @@ litellm_settings:
                 models: Vec::new(),
                 permissions: BTreeMap::new(),
                 mcp_servers: Vec::new(),
+                agents: agents::Rows::default(),
                 guardrails: Vec::new(),
                 members: Vec::new(),
                 customers: Vec::new(),
@@ -4378,6 +4533,7 @@ litellm_settings:
                 models: rows(json!([{"model_name":"from-the-ui"}])),
                 permissions: BTreeMap::new(),
                 mcp_servers: Vec::new(),
+                agents: agents::Rows::default(),
                 guardrails: Vec::new(),
                 members: rows(
                     json!([{"user_id":"u1","team_id":"t1","budget_id":"b2","spend":0.2}]),

@@ -20,6 +20,10 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
+    a2a::{
+        self,
+        chain::{Fence, Link},
+    },
     config::{common, App, Limits, Names, RouteSettings, Usage, MOST_TAGS},
     db::{args, postgres_url, refuses_the_data, Args, Db, Row},
     keys, mcp,
@@ -105,6 +109,12 @@ pub struct Caller {
     pub tags: Vec<String>,
     /// What is in the pools and model groups that limits can name.
     pub names: Arc<Names>,
+    /// The agents that the key, its team and its user may use.
+    pub agents: Access,
+    /// The chain of calls that the request belongs to.
+    pub link: Option<Arc<Link>>,
+    /// Limits of an agent for everyone together.
+    pub shared_limits: Option<(String, Limits)>,
 }
 
 /// Gives a reservation back when whoever asked for it is gone before the answer, such as a client
@@ -164,6 +174,8 @@ pub enum Admission {
     Revoked,
     /// An admin blocked the customer that the request is for.
     Blocked(String, String),
+    /// The chain of calls that the request belongs to has made as many as it may.
+    Stopped(String, String),
 }
 
 #[derive(Clone, Default)]
@@ -197,6 +209,8 @@ pub enum Scope {
     /// A customer of the apps, whichever key asks for them.
     Customer(String),
     Tag(String),
+    /// A chain of calls, or the part of one that a call of an agent led to.
+    Chain(Fence),
 }
 
 impl Scope {
@@ -211,6 +225,7 @@ impl Scope {
             Self::Provider(name) => format!("provider:{name}"),
             Self::Customer(name) => format!("customer:{name}"),
             Self::Tag(name) => format!("tag:{name}"),
+            Self::Chain(fence) => format!("chain:{}/{}", fence.chain, fence.path),
         }
     }
 
@@ -234,6 +249,7 @@ impl Scope {
             Self::Provider(name) => ("provider", name.clone()),
             Self::Customer(name) => ("customer", name.clone()),
             Self::Tag(name) => ("tag", name.clone()),
+            Self::Chain(fence) => ("chain", fence.chain.clone()),
         }
     }
 
@@ -252,9 +268,11 @@ impl Scope {
     pub fn owner_of_limits(&self) -> &Self {
         match self {
             Self::Model(of, _) => of,
-            Self::Provider(_) | Self::Customer(_) | Self::Tag(_) | Self::Member(..) => {
-                &Self::Everything
-            }
+            Self::Provider(_)
+            | Self::Customer(_)
+            | Self::Tag(_)
+            | Self::Member(..)
+            | Self::Chain(_) => &Self::Everything,
             own => own,
         }
     }
@@ -291,7 +309,7 @@ impl Scope {
             Self::Customer(name) => Some(("customer", name)),
             Self::Tag(name) => Some(("tag", name)),
             // Another scope has their limits.
-            Self::Member(..) | Self::Model(..) | Self::Provider(_) => None,
+            Self::Member(..) | Self::Model(..) | Self::Provider(_) | Self::Chain(_) => None,
         }
     }
 
@@ -306,6 +324,7 @@ impl Scope {
             Self::Provider(name) => format!("This gateway's use of {name}"),
             Self::Customer(name) => format!("Customer {name}"),
             Self::Tag(name) => format!("Tag {name}"),
+            Self::Chain(fence) => fence.owner(),
         }
     }
 
@@ -321,6 +340,7 @@ impl Scope {
             Self::Member(team, user) => {
                 format!("User {user}'s remaining {period} budget in team {team}")
             }
+            Self::Chain(fence) => format!("What is left for {}", fence.owner()),
             other => format!("{}'s remaining {period} budget", other.owner()),
         }
     }
@@ -382,6 +402,11 @@ pub const TOOLS: &str = "mcp";
 /// What the ledger calls the provider behind a path that is passed on as it is.
 pub const PASS_THROUGH: &str = "pass_through";
 
+/// The name under which the ledger keeps calls of agents.
+pub const AGENTS: &str = "a2a";
+/// How a limit names an agent, where others name a route.
+pub const AGENT_PREFIX: &str = "a2a/";
+
 /// Who does the work, as the ledger names them.
 #[derive(Clone)]
 pub struct Served {
@@ -392,6 +417,10 @@ pub struct Served {
 impl Served {
     fn is_tool(&self) -> bool {
         self.provider == TOOLS
+    }
+
+    fn is_agent(&self) -> bool {
+        self.provider == AGENTS
     }
 }
 
@@ -461,6 +490,8 @@ impl Totals {
 pub struct RequestRow {
     pub id: String,
     pub started_ms: i64,
+    /// How long it took. None while it runs, and for requests from before version 1.2.
+    pub took_ms: Option<i64>,
     pub app: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
@@ -487,11 +518,18 @@ pub struct RequestRow {
     pub customer: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// The chain of calls that it belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<String>,
+    /// The call of an agent that made this request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct RequestFilter {
+    pub chain: Option<String>,
     pub app: Option<String>,
     pub team: Option<String>,
     pub user: Option<String>,
@@ -515,6 +553,7 @@ pub struct RequestFilter {
 #[serde(rename_all = "snake_case")]
 pub enum Sort {
     Tools,
+    Agents,
     Models,
 }
 
@@ -614,7 +653,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
     );";
 
 /// Columns introduced after v0.4.0. Existing ledgers gain them on open.
-const ADDED_COLUMNS: [(&str, &str); 18] = [
+const ADDED_COLUMNS: [(&str, &str); 23] = [
     ("cache_write_1h_tokens", "INTEGER"),
     ("web_searches", "INTEGER"),
     ("retry_of", "TEXT"),
@@ -634,6 +673,14 @@ const ADDED_COLUMNS: [(&str, &str); 18] = [
     ("customer", "TEXT"),
     // A JSON list.
     ("tags", "TEXT"),
+    // The chain of calls that a request belongs to, the call of an agent that made it, and all
+    // such calls on the way there.
+    ("chain", "TEXT"),
+    ("parent", "TEXT"),
+    ("path", "TEXT"),
+    // The trace that whoever began the chain put it in.
+    ("trace", "TEXT"),
+    ("ended_ms", "INTEGER"),
 ];
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
@@ -939,7 +986,7 @@ const POSTGRES_TRIGGERS: &str =
     CREATE OR REPLACE TRIGGER gateway_spend_update AFTER UPDATE OF cost_micros ON gateway_requests
         FOR EACH ROW EXECUTE FUNCTION gateway_spend_update();";
 
-fn has_column(db: &mut Db, table: &str, column: &str) -> Result<bool> {
+pub(super) fn has_column(db: &mut Db, table: &str, column: &str) -> Result<bool> {
     let sql = if db.is_postgres() {
         "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
          AND table_name=?1 AND column_name=?2)"
@@ -969,7 +1016,8 @@ fn schema_mark() -> String {
         kept::SCHEMA,
         POSTGRES_SCOPE_TRIGGER,
         super::cache::SCHEMA,
-        "granted",
+        a2a::store::SCHEMA,
+        "granted, account of a task",
     ];
     let columns = ADDED_COLUMNS.map(|(column, kind)| format!("{column} {kind}"));
     let all = format!("{}{}", parts.concat(), columns.concat());
@@ -1025,6 +1073,8 @@ fn upgrade(db: &mut Db) -> Result<()> {
             db.batch(POSTGRES_TRIGGERS)?;
             db.batch(&postgres(super::cache::SCHEMA))?;
             db.batch(&postgres(kept::SCHEMA))?;
+            db.batch(&postgres(a2a::store::SCHEMA))?;
+            a2a::store::upgrade(db)?;
             let is_new = !has_column(db, "gateway_scope_spend", "scope")?;
             db.batch(&postgres(SCHEMA_V2))?;
             if is_new {
@@ -1075,6 +1125,8 @@ fn upgrade(db: &mut Db) -> Result<()> {
         db.batch(SQLITE_TRIGGERS)?;
         db.batch(super::cache::SCHEMA)?;
         db.batch(kept::SCHEMA)?;
+        db.batch(a2a::store::SCHEMA)?;
+        a2a::store::upgrade(db)?;
         db.batch(SCHEMA_V2)?;
         if !has_trigger(db, "gateway_scope_spend_update")? {
             fill_scope_spend(db)?;
@@ -1177,6 +1229,18 @@ impl Ledger {
             actor.check_unchanged(db)?;
             work(db, &actor)
         })
+    }
+
+    /// Makes a change that is about neither keys nor money, and waits until it's saved.
+    pub(super) async fn store<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Db) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (send, receive) = oneshot::channel();
+        self.send(Job::Alone(Box::new(move |db| {
+            let _ = send.send(db.transaction(work));
+        })))?;
+        receive.await.context("the ledger isn't available")?
     }
 
     /// Hands over a change that nobody waits for and that is about neither keys nor money.
@@ -1315,10 +1379,16 @@ impl Ledger {
     /// client's request counts toward the rate limit once, so attempts that name an earlier one
     /// in `retry_of` skip that check.
     pub async fn admit(&self, caller: &Caller, claim: Claim) -> Result<Admission> {
+        // Starts with the time, which keeps the index quick to extend.
+        let id = Uuid::now_v7().to_string();
+        self.admit_as(id, caller, claim).await
+    }
+
+    /// Like `admit`, for a request whose ID is known already.
+    pub async fn admit_as(&self, id: String, caller: &Caller, claim: Claim) -> Result<Admission> {
         let (send, receive) = oneshot::channel();
         let ask = Ask {
-            // Starts with the time, which keeps the index quick to extend.
-            id: Uuid::now_v7().to_string(),
+            id,
             caller: caller.clone(),
             claim,
         };
@@ -1496,6 +1566,7 @@ impl Ledger {
             ("provider", filter.provider),
             ("customer", filter.customer),
             ("id", filter.id),
+            ("chain", filter.chain),
         ] {
             if let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) {
                 args.push(wanted.into());
@@ -1539,7 +1610,8 @@ impl Ledger {
         }
         condition += match filter.kind {
             Some(Sort::Tools) => " AND provider='mcp'",
-            Some(Sort::Models) => " AND (provider IS NULL OR provider<>'mcp')",
+            Some(Sort::Agents) => " AND provider='a2a'",
+            Some(Sort::Models) => " AND (provider IS NULL OR provider NOT IN ('mcp','a2a'))",
             None => "",
         };
         for (sign, moment) in [(">=", filter.since_ms), ("<", filter.until_ms)] {
@@ -1635,8 +1707,9 @@ impl Ledger {
         })
     }
 
-    /// What each key of a user may use on MCP servers. Without keys, what one would get.
-    pub fn tools_of(&self, user: &str) -> Result<Vec<Access>> {
+    /// Which MCP servers and which agents each key of a user may use. Without keys, what one would
+    /// get.
+    pub fn access_of(&self, user: &str) -> Result<Vec<(Access, Access)>> {
         let name = user.to_owned();
         self.read(move |db| {
             let Some(user) = people::group::<User>(db, &name)? else {
@@ -1647,16 +1720,21 @@ impl Ledger {
                 if key.revoked_ms.is_some() || key.settings.user.as_ref() != Some(&name) {
                     continue;
                 }
-                let mut tools = Access::default();
+                let (mut tools, mut agents) = (Access::default(), Access::default());
                 tools.add(key.settings.allowed_mcp);
+                agents.add(key.settings.allowed_agents);
                 if let Some(team) = &key.settings.team {
-                    tools.add(people::group::<Team>(db, team)?.and_then(|team| team.allowed_mcp));
+                    let team = people::group::<Team>(db, team)?.unwrap_or_default();
+                    tools.add(team.allowed_mcp);
+                    agents.add(team.allowed_agents);
                 }
                 tools.add(user.allowed_mcp.clone());
-                all.push(tools);
+                agents.add(user.allowed_agents.clone());
+                all.push((tools, agents));
             }
             if all.is_empty() {
-                all.push(Access(user.allowed_mcp.into_iter().collect()));
+                let one = |list: Option<Vec<String>>| Access(list.into_iter().collect());
+                all.push((one(user.allowed_mcp), one(user.allowed_agents)));
             }
             Ok(all)
         })
@@ -1702,7 +1780,7 @@ impl Ledger {
         Ok(found)
     }
 
-    fn remember(&self, digest: &[u8; 32], caller: &Caller) {
+    pub(super) fn remember(&self, digest: &[u8; 32], caller: &Caller) {
         let mut keys = self
             .known_keys
             .lock()
@@ -1724,12 +1802,14 @@ impl Ledger {
 
 /// Adds what a caller's team and user allow. None if the caller, its team or its user may not use
 /// the gateway now.
-fn bounded(db: &mut Db, mut caller: Caller) -> Result<Option<Caller>> {
+pub(super) fn bounded(db: &mut Db, mut caller: Caller) -> Result<Option<Caller>> {
     if caller.app.blocked {
         return Ok(None);
     }
     caller.tools = Access::default();
     caller.tools.add(caller.app.allowed_mcp.clone());
+    caller.agents = Access::default();
+    caller.agents.add(caller.app.allowed_agents.clone());
     caller.guardrails = caller.app.guardrails.iter().cloned().collect();
     if let Some(team) = &caller.app.team {
         let Some(team) = people::group::<Team>(db, team)? else {
@@ -1737,6 +1817,7 @@ fn bounded(db: &mut Db, mut caller: Caller) -> Result<Option<Caller>> {
         };
         caller.bounds.push(team.allowed_routes);
         caller.tools.add(team.allowed_mcp);
+        caller.agents.add(team.allowed_agents);
         caller.guardrails.extend(team.guardrails);
     }
     if let Some(user) = &caller.app.user {
@@ -1746,6 +1827,7 @@ fn bounded(db: &mut Db, mut caller: Caller) -> Result<Option<Caller>> {
         };
         caller.bounds.push(user.allowed_routes);
         caller.tools.add(user.allowed_mcp);
+        caller.agents.add(user.allowed_agents);
         caller.guardrails.extend(user.guardrails);
     }
     caller.bounds.retain(|allowed| !allowed.is_empty());
@@ -1753,6 +1835,34 @@ fn bounded(db: &mut Db, mut caller: Caller) -> Result<Option<Caller>> {
 }
 
 impl Caller {
+    /// Gives it the access of the last of these agents, which work for each other. False if that one
+    /// may do nothing now.
+    pub fn act_as(&mut self, agents: &[String], config: &super::config::Config) -> bool {
+        let Some(last) = agents.last() else {
+            return true;
+        };
+        if (config.agents.get(last)).is_none_or(|agent| agent.blocked) {
+            return false;
+        }
+        let every = config.a2a.as_ref().is_some_and(|all| all.callers_access);
+        for name in agents {
+            // One that is gone allows nothing, unless the next one has its own access.
+            let gone = super::a2a::settings::Agent::default();
+            let agent = config.agents.get(name).unwrap_or(&gone);
+            if every || agent.callers_access {
+                self.bounds.push(agent.models.clone());
+                self.tools.within(&agent.mcp);
+                self.agents.within(&agent.agents);
+            } else {
+                self.bounds.clear();
+                self.app.allowed_routes.clone_from(&agent.models);
+                self.tools = Access(vec![agent.mcp.clone()]);
+                self.agents = Access(vec![agent.agents.clone()]);
+            }
+        }
+        true
+    }
+
     /// Narrows the key's routes to what its team and user may use as well. Model groups have to be
     /// taken apart for that, which needs the config.
     pub fn narrow(&mut self, config: &super::config::Config) {
@@ -2048,6 +2158,8 @@ struct Balance {
     new_calls: u32,
     tool_calls: u32,
     new_tool_calls: u32,
+    /// How many calls a chain has made.
+    steps: u32,
 }
 
 /// Where the calls of tools are counted, apart from requests to models.
@@ -2060,7 +2172,7 @@ const FINISH: &str = "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, in
         cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7, cache_write_1h_tokens=?8,
         web_searches=?9, instance=NULL, image_input_tokens=?11, image_output_tokens=?12,
         audio_input_tokens=?13, audio_output_tokens=?14, images=?15, characters=?16,
-        audio_seconds=?17, reranks=?18
+        audio_seconds=?17, reranks=?18, ended_ms=?19
     WHERE id=?1 AND (outcome='pending' OR instance=?10)";
 
 fn finish_args(finish: &Finish, open_as: &str) -> Args {
@@ -2088,6 +2200,7 @@ fn finish_args(finish: &Finish, open_as: &str) -> Args {
         media.map(|media| media.characters),
         media.map(|media| media.audio_seconds),
         media.map(|media| media.reranks),
+        now_ms(),
     ]
 }
 
@@ -2203,6 +2316,7 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
                 .map(|(alias, served)| (alias, served.as_ref())),
             None,
             None,
+            rejection.caller.link.as_deref(),
         )
     });
     db.execute_many(INSERT_REQUEST, rows.collect())?;
@@ -2215,8 +2329,10 @@ fn decide(db: &mut Db, jobs: &[Job], instance: &str, now: i64) -> Result<Vec<Res
 }
 
 const INSERT_REQUEST: &str = "INSERT INTO gateway_requests (id, started_ms, app, team, member,
-        outcome, route, provider, model, reserved_micros, instance, retry_of, customer, tags)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT (id) DO NOTHING";
+        outcome, route, provider, model, reserved_micros, instance, retry_of, customer, tags,
+        chain, parent, path, trace)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+     ON CONFLICT (id) DO NOTHING";
 
 /// When each request has its turn. Those in one turn don't have callers with the same name and
 /// other settings.
@@ -2273,8 +2389,38 @@ fn answer(
                 Some((&claim.alias, Some(&claim.served))),
                 None,
                 claim.retry_of.as_deref(),
+                caller.link.as_deref(),
             ));
             answers.push(Ok(Admission::Blocked(id.clone(), message)));
+            continue;
+        }
+        let ended = scopes.iter().find_map(|scope| match scope {
+            Scope::Chain(fence) if claim.retry_of.is_none() => {
+                // The call of the agent itself is there too, but isn't one that it made.
+                let own = i64::from(fence.agent.is_some());
+                let steps = (i64::from(balances.get(scope)?.steps) - own).max(0);
+                let most = fence.most_calls.filter(|most| steps >= i64::from(*most))?;
+                Some(format!(
+                    "{} has made {steps} calls, and {most} is its limit. This stops agents that \
+                     call each other without end.",
+                    fence.subject()
+                ))
+            }
+            _ => None,
+        });
+        if let Some(message) = ended {
+            rows.push(row(
+                id,
+                now,
+                scopes,
+                labels,
+                "chain_limit",
+                Some((&claim.alias, Some(&claim.served))),
+                None,
+                None,
+                caller.link.as_deref(),
+            ));
+            answers.push(Ok(Admission::Stopped(id.clone(), message)));
             continue;
         }
         let mine: Vec<(&Scope, &Balance)> = scopes
@@ -2289,10 +2435,13 @@ fn answer(
             false => first_attempt,
         };
         let is_tool = claim.served.is_tool();
+        let is_agent = claim.served.is_agent();
         // How many run at once matters for every attempt, and the rest only for the first.
-        let limited = mine
-            .iter()
-            .find_map(|(scope, balance)| Some((*scope, balance.reached(is_tool, counts(scope))?)));
+        let limited = mine.iter().find_map(|(scope, balance)| {
+            // An agent works through other requests, which mustn't wait for its own to end.
+            let runs = !is_agent || scope.is_about_models();
+            Some((*scope, balance.reached(is_tool, counts(scope), runs)?))
+        });
         // The tightest budget decides, and it's the one a denial reports.
         let budgets: Vec<_> = mine
             .iter()
@@ -2349,19 +2498,31 @@ fn answer(
             // What the whole gateway spends isn't every app's business.
             if !scope.is_shared() {
                 message += &format!(
-                    " It could cost up to {}, and {} of {} is left. A lower output limit on the \
-                     request, or max_output_tokens on its route, holds less.",
+                    " It could cost up to {}, and {} of {} is left.",
                     short_usd(claim.reserve),
                     short_usd(
                         i64::try_from(totals.remaining(*budget, *spent).max(0)).unwrap_or(i64::MAX)
                     ),
                     short_usd(*budget)
                 );
+                if ![TOOLS, AGENTS].contains(&claim.served.provider) {
+                    message += " A lower output limit on the request, or max_output_tokens on its \
+                                route, holds less.";
+                }
             }
             let budget = Some(((*scope).clone(), *period));
             let answer = Admission::OverBudget(id.clone(), message, budget);
             if !claim.record_shortfall {
-                let is_held = is_held(least.unwrap_or(claim.reserve));
+                // What agents hold comes back when they are done, and they may be waiting for this.
+                let agents = match caller
+                    .link
+                    .as_ref()
+                    .is_some_and(|link| link.parent.is_some())
+                {
+                    true => held_by_agents(db, &caller.name)?,
+                    false => 0,
+                };
+                let is_held = is_held(least.unwrap_or(claim.reserve).saturating_add(agents));
                 answers.push(Ok(match answer {
                     Admission::OverBudget(id, message, _) if is_held => {
                         Admission::Held(id, message)
@@ -2408,6 +2569,7 @@ fn answer(
             Some((&claim.alias, Some(&claim.served))),
             accepted.then_some((reserve, instance)),
             claim.retry_of.as_deref(),
+            caller.link.as_deref(),
         ));
         if let Some((scope, totals, period, budget, spent)) =
             tightest.filter(|_| !accepted && (covered || limited.is_some()))
@@ -2450,6 +2612,9 @@ fn answer(
         }
         if accepted {
             for scope in scopes {
+                if matches!(scope, Scope::Chain(_)) {
+                    continue;
+                }
                 if let Some(balance) = balances.get_mut(scope) {
                     balance.totals.held_micros =
                         balance.totals.held_micros.saturating_add(claim.reserve);
@@ -2458,10 +2623,23 @@ fn answer(
                         balance.new_tool_calls += 1;
                         continue;
                     }
-                    balance.totals.open_requests += 1;
+                    if !is_agent || scope.is_about_models() {
+                        balance.totals.open_requests += 1;
+                    }
                     if counts(scope) {
                         balance.calls += 1;
                         balance.new_calls += 1;
+                    }
+                }
+            }
+            if let Some(link) = &caller.link {
+                // Also the parts of the chain that only others in this batch asked about.
+                for (scope, balance) in &mut balances {
+                    let Scope::Chain(fence) = scope else { continue };
+                    if fence.holds(link) {
+                        let held = &mut balance.totals.held_micros;
+                        *held = held.saturating_add(claim.reserve);
+                        balance.steps += u32::from(first_attempt);
                     }
                 }
             }
@@ -2503,7 +2681,7 @@ const REQUESTS_PER_MINUTE: &str = "requests-per-minute";
 
 impl Balance {
     /// The rate limit that leaves no room for another request.
-    fn reached(&self, is_tool: bool, is_first: bool) -> Option<&'static str> {
+    fn reached(&self, is_tool: bool, is_first: bool, runs: bool) -> Option<&'static str> {
         if is_tool {
             let most = self.limits.tool_calls_per_minute?;
             return (self.tool_calls >= most).then_some("tool-calls-per-minute");
@@ -2518,7 +2696,7 @@ impl Balance {
             Some(REQUESTS_PER_MINUTE)
         } else if is_first && tokens_per_minute.is_some_and(|most| self.tokens >= most) {
             Some("tokens-per-minute")
-        } else if parallel_requests.is_some_and(|most| self.totals.open_requests >= most) {
+        } else if runs && parallel_requests.is_some_and(|most| self.totals.open_requests >= most) {
             Some("parallel requests")
         } else {
             None
@@ -2589,6 +2767,7 @@ fn row(
     selection: Option<(&String, Option<&Served>)>,
     held: Option<(i64, &str)>,
     retry_of: Option<&str>,
+    link: Option<&Link>,
 ) -> Args {
     let (mut key, mut team, mut user) = (None, None, None);
     for scope in scopes {
@@ -2616,6 +2795,11 @@ fn row(
         retry_of,
         customer,
         tags,
+        link.map(|link| &link.chain),
+        link.and_then(|link| link.parent.clone()),
+        link.map(|link| &link.path),
+        link.filter(|link| link.trace != a2a::chain::trace_of(&link.chain))
+            .map(|link| &link.trace),
     ]
 }
 
@@ -2811,7 +2995,7 @@ fn balances(
             .get(0)?;
         tool_calls.insert(scope.clone(), used);
     }
-    let balances = wanted
+    let mut balances: BTreeMap<Scope, Balance> = wanted
         .into_iter()
         .zip(totals)
         .zip(windows)
@@ -2825,11 +3009,49 @@ fn balances(
                 new_calls: 0,
                 tool_calls: tool_calls.remove(&scope).unwrap_or(0),
                 new_tool_calls: 0,
+                steps: 0,
             };
             Ok((scope, balance))
         })
         .collect::<Result<_>>()?;
+    let chains: BTreeSet<&Scope> = bounds
+        .iter()
+        .flat_map(|bound| &bound.scopes)
+        .filter(|scope| matches!(scope, Scope::Chain(_)))
+        .collect();
+    for scope in chains {
+        let Scope::Chain(fence) = scope else { continue };
+        let (spent, held, steps) = a2a::store::so_far(db, fence)?;
+        let balance = Balance {
+            limits: Limits {
+                budget_micros: fence.most_micros,
+                ..Limits::default()
+            },
+            totals: Totals {
+                spent_micros: spent,
+                held_micros: held,
+                ..Totals::default()
+            },
+            calls: 0,
+            tokens: 0,
+            new_calls: 0,
+            tool_calls: 0,
+            new_tool_calls: 0,
+            steps,
+        };
+        balances.insert(scope.clone(), balance);
+    }
     Ok((balances, bounds))
+}
+
+/// What the calls of agents hold that are under way for a key.
+fn held_by_agents(db: &mut Db, key: &str) -> Result<i64> {
+    db.query_one(
+        "SELECT CAST(COALESCE(SUM(reserved_micros),0) AS BIGINT) FROM gateway_requests
+         WHERE app=?1 AND outcome IN ('pending','unresolved') AND provider='a2a'",
+        args![key],
+    )?
+    .get(0)
 }
 
 /// Everything that a request has to fit, whose limits go into `limits`.
@@ -2896,7 +3118,20 @@ fn bound(
             also(scope, &group.limits);
         }
     }
+    if let Some((name, its)) = &ask.caller.shared_limits {
+        let scope = Scope::Model(Box::new(Scope::Everything), name.clone());
+        let its = match limits.get(&scope) {
+            Some(other) => its.tighter(other),
+            None => its.clone(),
+        };
+        if its.any() && !bound.scopes.contains(&scope) {
+            bound.scopes.push(scope.clone());
+        }
+        limits.insert(scope, its);
+    }
     limits.extend(own);
+    let fences = ask.caller.link.iter().flat_map(|link| &link.fences);
+    bound.scopes.extend(fences.cloned().map(Scope::Chain));
     bound.blocked = blocked;
     bound
 }
@@ -2946,7 +3181,7 @@ fn source(scope: &Scope) -> Option<(&'static str, &'static str, String)> {
         }
         Scope::Member(..) | Scope::Provider(_) => ("gateway_scope_spend", "scope", scope.code()),
         Scope::Customer(_) | Scope::Tag(_) => ("gateway_label_usage", "label", scope.code()),
-        Scope::Model(..) => return None,
+        Scope::Model(..) | Scope::Chain(_) => return None,
     })
 }
 
@@ -2982,6 +3217,8 @@ struct Open {
     tags: Vec<String>,
     held: i64,
     running: u32,
+    /// Calls of agents, which only limits on those agents count.
+    agents: u32,
 }
 
 impl Open {
@@ -2989,7 +3226,9 @@ impl Open {
         db.query(
             "SELECT app, team, member, provider, COALESCE(route,''), customer, tags,
                 CAST(COALESCE(SUM(reserved_micros),0) AS BIGINT),
-                COUNT(CASE WHEN outcome='pending' AND provider IS DISTINCT FROM 'mcp' THEN 1 END)
+                COUNT(CASE WHEN outcome='pending' AND COALESCE(provider,'') NOT IN ('mcp','a2a')
+                    THEN 1 END),
+                COUNT(CASE WHEN outcome='pending' AND provider='a2a' THEN 1 END)
              FROM gateway_requests WHERE outcome IN ('pending','unresolved')
              GROUP BY app, team, member, provider, route, customer, tags",
             args![],
@@ -3006,6 +3245,7 @@ impl Open {
                 tags: labels(row.get(6)?)?,
                 held: row.get(7)?,
                 running: row.get(8)?,
+                agents: row.get(9)?,
             })
         })
         .collect()
@@ -3022,6 +3262,8 @@ impl Open {
             Scope::Provider(name) => same(&self.provider, name),
             Scope::Customer(name) => same(&self.customer, name),
             Scope::Tag(name) => self.tags.contains(name),
+            // Only a reservation asks about chains, and it adds them up itself.
+            Scope::Chain(_) => false,
             Scope::Model(of, name) => {
                 // An MCP server can have the name of a route.
                 self.provider.as_deref() != Some(TOOLS)
@@ -3093,8 +3335,8 @@ pub fn totals_with(db: &mut Db, scopes: &[Scope], names: &Names, now: i64) -> Re
         let held = db.query_many(
             &format!(
                 "SELECT CAST(COALESCE(SUM(reserved_micros),0) AS BIGINT),
-                    COUNT(CASE WHEN outcome='pending' AND provider IS DISTINCT FROM 'mcp'
-                        THEN 1 END)
+                    COUNT(CASE WHEN outcome='pending'
+                        AND COALESCE(provider,'') NOT IN ('mcp','a2a') THEN 1 END)
                  FROM gateway_requests WHERE {owner} outcome IN ('pending','unresolved')"
             ),
             holders,
@@ -3121,6 +3363,9 @@ pub fn totals_with(db: &mut Db, scopes: &[Scope], names: &Names, now: i64) -> Re
             {
                 totals.held_micros = totals.held_micros.saturating_add(open.held);
                 totals.open_requests += open.running;
+                if scope.is_about_models() {
+                    totals.open_requests += open.agents;
+                }
             }
         }
     }
@@ -3249,7 +3494,7 @@ fn report(db: &mut Db, app: Option<&str>, limit: i64, holds_only: bool) -> Resul
     rows(db, &condition, args, limit, 0)
 }
 
-fn rows(
+pub fn rows(
     db: &mut Db,
     condition: &str,
     mut args: Args,
@@ -3304,9 +3549,10 @@ fn request_row(row: &Row) -> Result<RequestRow> {
         }),
         None => None,
     };
+    let started_ms: i64 = row.get(1)?;
     Ok(RequestRow {
         id: row.get(0)?,
-        started_ms: row.get(1)?,
+        started_ms,
         app: row.get(2)?,
         route: row.get(3)?,
         provider: row.get(4)?,
@@ -3326,6 +3572,11 @@ fn request_row(row: &Row) -> Result<RequestRow> {
             .and_then(|notes| serde_json::from_str(&notes).ok()),
         customer: row.get(31)?,
         tags: labels(row.get(32)?)?,
+        chain: row.get(33)?,
+        parent: row.get(34)?,
+        took_ms: row
+            .get::<Option<i64>>(37)?
+            .map(|ended| (ended - started_ms).max(0)),
     })
 }
 

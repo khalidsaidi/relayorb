@@ -228,3 +228,4 @@ dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .talk h4 { margin: 0; font-size: 13px; font-weight: 550; color: var(--muted); }
 .talk p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow-y: auto; }
 .talk pre { margin: 0; padding: 10px 12px; background: var(--page); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.step { padding-left: calc(var(--depth, 0) * 1.25rem); }

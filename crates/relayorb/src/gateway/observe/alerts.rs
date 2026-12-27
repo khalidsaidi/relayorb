@@ -24,7 +24,9 @@ use crate::{
         config::{digest, Config, Limits},
         db::args,
         http::{database, Gateway},
-        ledger::{month_start, scopes, totals_with, week_start, Ledger, Scope},
+        ledger::{
+            month_start, scopes, totals_with, week_start, Ledger, Scope, AGENTS, AGENT_PREFIX,
+        },
         live::Live,
         people::{self, Customer, Tag, Team, User, Whole},
         prices::today,
@@ -261,6 +263,10 @@ pub fn budgets(
     for (name, app) in &config.apps {
         limited.extend(models(Scope::Key(name.clone()), app.per_model.clone()));
     }
+    for (name, agent) in &config.agents {
+        let agents = Scope::Model(Box::new(Scope::Everything), format!("{AGENT_PREFIX}{name}"));
+        limited.push((agents, agent.limits.clone()));
+    }
     for key in active {
         let limits = key.settings.limits();
         limited.push((Scope::Key(key.name.clone()), limits));
@@ -383,15 +389,25 @@ fn provider_alerts(health: &HashMap<Arc<RouteInfo>, Health>, now: i64) -> Vec<Al
                 "429" => "Its rate limit or quota is reached.",
                 _ => "The provider may have an outage.",
             };
-            let mut alert = Alert::new(
-                provider_id(route),
-                "provider_failing",
-                format!("Route {} keeps failing", route.alias),
-                format!(
-                    "{} attempts in a row at {} ({}) failed, most recently with {}. {what}",
-                    health.failures, route.provider, route.model, health.error
-                ),
-            );
+            let (title, text) = if route.provider == AGENTS {
+                (
+                    format!("Agent {} keeps failing", route.model),
+                    format!(
+                        "{} messages in a row failed, most recently with {}. It may be down, or \
+                         its address or token may be wrong.",
+                        health.failures, health.error
+                    ),
+                )
+            } else {
+                (
+                    format!("Route {} keeps failing", route.alias),
+                    format!(
+                        "{} attempts in a row at {} ({}) failed, most recently with {}. {what}",
+                        health.failures, route.provider, route.model, health.error
+                    ),
+                )
+            };
+            let mut alert = Alert::new(provider_id(route), "provider_failing", title, text);
             alert.details = json!({
                 "route": route.alias,
                 "provider": route.provider,

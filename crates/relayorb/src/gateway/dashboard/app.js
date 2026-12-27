@@ -541,10 +541,18 @@ const OUTCOMES = {
   unknown_guardrail: ["Unknown guardrail", "warn", "The request named a guardrail that doesn't exist. It cost nothing."],
   tool_refused: ["Refused by the server", "bad", "The MCP server didn't take the call. It cost nothing."],
   tool_denied: ["Refused, tool not allowed", "bad", "The key can't use this tool, or there is no such tool. Nothing was sent."],
-  input_required: ["Waiting for an answer", "", "The server asked the user something first. This part cost nothing."],
-  sign_in_required: ["Not signed in", "warn", "Nobody has signed in to this MCP server for the key yet. The client got a link."],
-  unreachable: ["Server unreachable", "bad", "No connection to the MCP server. It cost nothing."],
-  completed: ["Completed", "good", "The provider answered, and the cost is what it reported."],
+  input_required: ["Waiting for an answer", "", "The server or agent asked the user something first. The next message goes on from there."],
+  sign_in_required: ["Not signed in", "warn", "Nobody has signed in to this MCP server or agent for the key yet. The client got a link."],
+  unreachable: ["Server unreachable", "bad", "No connection to the MCP server or agent. It cost nothing."],
+  task_failed: ["Agent's task failed", "warn", "The agent said that it couldn't finish. Its answer says why."],
+  task_canceled: ["Agent's task canceled", "", "Someone canceled the agent's task."],
+  task_rejected: ["Agent said no", "warn", "The agent didn't take the task."],
+  task_open: ["Agent still at work", "", "The agent goes on with its task. The most it can cost is held until it says that it's done."],
+  agent_refused: ["Refused by the agent", "bad", "The agent didn't take the message. It cost nothing."],
+  agent_blocked: ["Refused, agent blocked", "bad", "An admin blocked this agent. Nothing was sent."],
+  no_answer: ["No answer", "bad", "The agent ended the connection without an answer. It cost nothing."],
+  chain_limit: ["Refused, chain too long", "bad", "The chain of calls was as deep or had as many calls as it may. This stops loops. Nothing was sent."],
+  completed: ["Completed", "good", "The answer is complete, and this is its real cost."],
   cached: ["From cache", "good", "Answered from memory at no cost."],
   pending: ["Running", "", "The most it can cost is held until the provider reports the real cost."],
   interrupted: ["Cut off", "warn", "The answer ended early. The cost is what the provider reported."],
@@ -667,7 +675,7 @@ async function usagePage() {
   ];
 }
 
-const requestView = { offset: 0, outcome: "", app: "", team: "", kind: "", days: "", customer: "", tag: "" };
+const requestView = { offset: 0, outcome: "", app: "", team: "", kind: "", days: "", customer: "", tag: "", model: "", user: "" };
 const allRequests = () => Object.fromEntries(Object.keys(requestView).map((name) => [name, name === "offset" ? 0 : ""]));
 async function requestsPage() {
   const size = 50;
@@ -680,7 +688,7 @@ async function requestsPage() {
   const teams = [...new Set([...Object.keys(data.teams || {}), ...data.apps.map((key) => key.team)])].filter(Boolean).sort();
   const pick = (label, name, options) => field(label, name, { options, value: requestView[name], onchange: change(name) });
   const download = async () => {
-    const columns = { time: (row) => new Date(row.started_ms).toISOString(), key: (row) => row.app, team: (row) => row.team, user: (row) => row.user, customer: (row) => row.customer, provider: (row) => row.provider, model_or_tool: (row) => row.model,
+    const columns = { time: (row) => new Date(row.started_ms).toISOString(), took_ms: (row) => row.took_ms, key: (row) => row.app, team: (row) => row.team, user: (row) => row.user, customer: (row) => row.customer, provider: (row) => row.provider, model_or_tool: (row) => row.model,
       result: (row) => row.outcome, input_tokens: (row) => row.usage?.input, cache_read_tokens: (row) => row.usage?.cache_read, cache_write_tokens: (row) => row.usage && row.usage.cache_write + row.usage.cache_write_1h, output_tokens: (row) => row.usage?.output, cost_usd: (row) => row.cost_micros === null ? "" : row.cost_micros / 1e6, id: (row) => row.id };
     const all = [];
     const most = 10000;
@@ -696,21 +704,21 @@ async function requestsPage() {
   };
   const change = (name) => (event) => { requestView[name] = event.target.value; requestView.offset = 0; show(); };
   const go = (by) => () => { requestView.offset = Math.max(0, requestView.offset + by); show(); };
-  const only = ["customer", "tag"].filter((name) => requestView[name]);
+  const only = ["model", "user", "customer", "tag"].filter((name) => requestView[name]);
   return [
     top("Requests",
-      only.map((name) => button(`Only ${name} ${requestView[name]} ×`, () => { requestView[name] = ""; requestView.offset = 0; show(); })),
+      only.map((name) => button(`Only ${name === "model" && requestView.kind === "agents" ? "agent" : name} ${requestView[name]} ×`, () => { requestView[name] = ""; requestView.offset = 0; show(); })),
       pick("When", "days", [["", "Any time"], ["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"]]),
-      pick("What", "kind", [["", "Models and tools"], ["models", "Models"], ["tools", "Tools"]]),
+      pick("What", "kind", [["", "Everything"], ["models", "Models"], ["tools", "Tools"], ["agents", "Agents"]]),
       teams.length ? pick("Team", "team", [["", "All teams"], ...teams.map((name) => [name, name])]) : null,
       pick("Key", "app", [["", "All keys"], ...data.apps.map((key) => [key.app, key.app])]),
       pick("Result", "outcome", [["", "All results"], ...Object.entries(OUTCOMES).map(([name, [label]]) => [name, label])]),
       rows.length ? button("Download CSV", () => download().catch((error) => say(error.message))) : null),
     el("section", { className: "panel" },
-      table([["Time"], ["Key"], ["Model or tool"], ["Result"], ["Tokens in", "num"], ["Tokens out", "num"], ["Cost", "num"], [""]], rows.slice(0, size).map((row) => {
+      table([["Time"], ["Key"], ["Model, tool or agent"], ["Result"], ["Tokens in", "num"], ["Tokens out", "num"], ["Cost", "num"], [""]], rows.slice(0, size).map((row) => {
         const usage = row.usage;
         const input = usage ? usage.input + usage.cache_read + usage.cache_write + usage.cache_write_1h : null;
-        return [when(row.started_ms), [row.app, row.team || row.user ? small([row.team && `Team ${row.team}`, row.user].filter(Boolean).join(", ")) : null], row.provider === "mcp" ? row.model : [row.route || "–", row.model && row.model !== row.route ? small(row.model) : null], [outcome(isStopped(row) ? "guardrail_blocked" : row.outcome), row.guardrails && !row.outcome.startsWith("guardrail") ? small(railShort(row.guardrails)) : null],
+        return [when(row.started_ms), [row.app, row.team || row.user ? small([row.team && `Team ${row.team}`, row.user].filter(Boolean).join(", ")) : null], row.provider === "mcp" ? row.model : row.provider === "a2a" ? [row.model, small("Agent")] : [row.route || "–", row.model && row.model !== row.route ? small(row.model) : null], [outcome(isStopped(row) ? "guardrail_blocked" : row.outcome), row.guardrails && !row.outcome.startsWith("guardrail") ? small(railShort(row.guardrails)) : null],
           [input === null ? "–" : count(input), usage?.cache_read ? small(`${count(usage.cache_read)} cached`) : null], usage ? count(usage.output) : "–",
           row.cost_micros !== null ? usd(row.cost_micros) : row.reserved_micros !== null ? `${usd(row.reserved_micros)} held` : "–",
           button("Details", () => requestDetails(row), "plain")];
@@ -719,6 +727,8 @@ async function requestsPage() {
         requestView.offset ? button("Newer", go(-size)) : null, rows.length > size ? button("Older", go(size)) : null)),
   ];
 }
+const showRequests = (only) => { Object.assign(requestView, allRequests(), only); location.hash === "#/requests" ? show() : (location.hash = "#/requests"); };
+const took = (row) => (row.took_ms === null ? "–" : row.took_ms < 1000 ? `${row.took_ms} ms` : row.took_ms < 120000 ? `${(row.took_ms / 1000).toFixed(1)} s` : `${Math.round(row.took_ms / 60000)} min`);
 const isStopped = (row) => row.guardrails?.some((note) => note.action === "blocked") && !row.outcome.startsWith("guardrail");
 const railNote = (note) => `${note.guardrail} ${note.action} ${Object.entries(note.found).map(([kind, times]) => `${count(times)} ${kindName(kind)}`).join(", ")}`;
 const railShort = (notes) => {
@@ -745,8 +755,8 @@ async function readText(row, place) {
 }
 function requestDetails(row) {
   const facts = [
-    ["Result", isStopped(row) ? "A guardrail stopped the answer. The provider had written it, so it costs as usual." : OUTCOMES[row.outcome]?.[2] || row.outcome], ["Time", new Date(row.started_ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })], ["Key", row.app], ["Team", row.team], ["User", row.user], ["Customer", row.customer], ["Tags", row.tags?.join(", ")],
-    ...(row.provider === "mcp" ? [["Tool", row.model]] : [["Model", [row.provider, row.model].filter(Boolean).join(", ")], ["Route", row.route]]),
+    ["Result", isStopped(row) ? "A guardrail stopped the answer. The provider had written it, so it costs as usual." : OUTCOMES[row.outcome]?.[2] || row.outcome], ["Time", new Date(row.started_ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })], ["Took", row.took_ms === null ? null : took(row)], ["Key", row.app], ["Team", row.team], ["User", row.user], ["Customer", row.customer], ["Tags", row.tags?.join(", ")],
+    ...(row.provider === "mcp" ? [["Tool", row.model]] : row.provider === "a2a" ? [["Agent", row.model]] : [["Model", [row.provider, row.model].filter(Boolean).join(", ")], ["Route", row.route]]),
     ["Held at first", row.reserved_micros === null ? null : usd(row.reserved_micros)], ["Cost", row.cost_micros === null ? null : usd(row.cost_micros)],
     ["Tokens", row.usage && `${count(row.usage.input)} in, ${count(row.usage.cache_read)} from cache, ${count(row.usage.cache_write + row.usage.cache_write_1h)} to cache, ${count(row.usage.output)} out`],
     ["Guardrails", row.guardrails?.map(railNote).join("; ")],
@@ -763,7 +773,7 @@ function requestDetails(row) {
   const said = el("div", { className: "stack" });
   readText(row, said);
   const box = dialog("Request", el("dl", {}, facts.map(([name, value]) => [text("dt", name), text("dd", String(value))])), said,
-    el("div", { className: "end" }, correct || null, button("Close", () => box.close(), "primary")));
+    el("div", { className: "end" }, correct || null, row.provider === "a2a" ? button("Its other requests", () => { box.close(); showRequests({ kind: "agents", model: row.model }); }) : null, row.chain ? button("Show its chain", () => { box.close(); chainDetails(row.chain); }) : null, button("Close", () => box.close(), "primary")));
 }
 
 let keySearch = "";
@@ -799,7 +809,7 @@ async function block(key, blocked) {
   } catch (error) { problem(error.message); }
 }
 async function keyForm(key) {
-  const [teams, users, servers, rails] = await Promise.all([api("teams"), api("users"), mcpServers(), allRails()]);
+  const [teams, users, servers, rails, agents] = await Promise.all([api("teams"), api("users"), mcpServers(), allRails(), agentList()]);
   const none = [["", "None"]];
   const teamNames = teams.map(({ team }) => team.name);
   const userNames = admin() ? users.map((user) => user.name) : [me.name];
@@ -812,6 +822,7 @@ async function keyForm(key) {
     limitFields(key || (admin() ? { daily_budget_micros: 5e6, requests_per_minute: 60 } : {}), "The key stops before it passes any of these. Leave all empty to use only the limits of its team or user."),
     modelFields(key?.allowed_routes, "All models, also new ones"),
     toolFields(key?.allowed_mcp, servers, "What its team and user may use"),
+    agentFields(key?.allowed_agents, agents, "What its team and user may use"),
     railFields(key?.guardrails, rails, "Besides those that check every request"),
     !key || admin() ? modelRows(key?.per_model) : null,
     el("details", {}, text("summary", "More settings"), el("div", { className: "fields" },
@@ -820,11 +831,13 @@ async function keyForm(key) {
       key ? null : field("Stop working after, days", "days", { type: "number", min: 1, placeholder: "Never" }),
       field("Tags", "tags", { value: (key?.tags || []).join(", "), autocomplete: "off" }, "Separate them with commas. Usage is added up for each tag, and groups whose models have tags use only those that match")),
       el("div", { className: "fields one" }, field("Note", "note", { rows: 2, value: key?.note || "" })),
+      admin() && (agents.length || key?.needs_pass) ? check("Only with the pass of a call to an agent, so that everything counts for whoever called it", "needs_pass", key?.needs_pass) : null,
       admin() ? [key ? raiseFields(key.temporary_budget) : el("div", { className: "fields one" }, field("The key itself", "chosen", { autocomplete: "off", minLength: 32, placeholder: "Random", spellcheck: false }, "Only to keep a key that clients already have")),
         key ? resetFor("key", key.app) : null] : null),
   ], key ? "Save changes" : "Make key", async (fields) => {
-    const settings = { ...readLimits(fields), allowed_routes: readModels(fields, ["*"]), allowed_mcp: readTools(fields, key?.allowed_mcp), guardrails: readRails(), cache_ttl_seconds: Number(fields.cache.value) || 0,
+    const settings = { ...readLimits(fields), allowed_routes: readModels(fields, ["*"]), allowed_mcp: readTools(fields, key?.allowed_mcp), allowed_agents: readAgents(fields, key?.allowed_agents), guardrails: readRails(), cache_ttl_seconds: Number(fields.cache.value) || 0,
       cache_similarity: Number(fields.similar.value) || null, tags: commas(fields.tags), note: fields.note.value.trim(),
+      ...(fields.needs_pass ? { needs_pass: fields.needs_pass.checked } : {}),
       ...(!key || admin() ? { per_model: readRows("per_model") } : {}), ...(key && admin() ? { temporary_budget: readRaise(fields, key.temporary_budget) } : {}) };
     if (key) {
       await api(`keys/${path(key.app)}`, "PATCH", settings);
@@ -873,11 +886,11 @@ async function teamsPage() {
   ];
 }
 async function teamForm(team) {
-  const [servers, rails, people] = await Promise.all([mcpServers(), allRails(), api("users")]);
+  const [servers, rails, people, agents] = await Promise.all([mcpServers(), allRails(), api("users"), agentList()]);
   form(team ? `Edit ${team.name}` : "New team", [
     team ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
     limitFields(team?.limits || {}, "All keys of the team together stay within these."), modelFields(team?.allowed_routes, "All models"),
-    toolFields(team?.allowed_mcp, servers, "What each key may use"),
+    toolFields(team?.allowed_mcp, servers, "What each key may use"), agentFields(team?.allowed_agents, agents, "What each key may use"),
     railFields(team?.guardrails, rails, "For all keys of the team, besides those that check every request"),
     modelRows(team?.per_model),
     el("details", { open: Boolean(says(team?.per_member)) }, text("summary", "Limits for each member"), text("p", "What one person can use of the team's money, with all their keys in it.", "hint"),
@@ -887,7 +900,7 @@ async function teamForm(team) {
   ], team ? "Save changes" : "Add team", async (fields) => {
     const name = team?.name || fields.name.value;
     await api(`teams/${path(name)}`, "PUT", { limits: { ...readLimits(fields), temporary_budget: team ? readRaise(fields, team.limits?.temporary_budget) : null },
-      per_model: readRows("per_model"), per_member: $("dialog #per-member > fieldset").read(), members: readRows("members"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, team?.allowed_mcp), guardrails: readRails() });
+      per_model: readRows("per_model"), per_member: $("dialog #per-member > fieldset").read(), members: readRows("members"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, team?.allowed_mcp), allowed_agents: readAgents(fields, team?.allowed_agents), guardrails: readRails() });
     say(`Saved ${name}`);
   });
 }
@@ -927,23 +940,23 @@ async function usersPage() {
   ];
 }
 async function userForm(user) {
-  const [servers, rails] = await Promise.all([mcpServers(), allRails()]);
+  const [servers, rails, agents] = await Promise.all([mcpServers(), allRails(), agentList()]);
   form(user ? `Edit ${user.name}` : "Add user", [
     el("div", { className: "fields" },
       user ? null : field("Email address", "name", { required: true, autocomplete: "off", maxLength: 128 }),
       field("Role", "role", { options: Object.entries(ROLES), value: user?.role || "member" }, "Members see and manage their own keys. Viewers see everything. Admins change everything."),
       user ? field("Access", "access", { options: [["on", "On"], ["off", "Off"]], value: user.disabled ? "off" : "on" }, "Off stops their keys and signs them out") : null),
     limitFields(user?.limits || {}, "All keys of this person together stay within these."), modelFields(user?.allowed_routes, "All models"),
-    toolFields(user?.allowed_mcp, servers, "What each key may use"),
+    toolFields(user?.allowed_mcp, servers, "What each key may use"), agentFields(user?.allowed_agents, agents, "What each key may use"),
     railFields(user?.guardrails, rails, "For all keys of this person, besides those that check every request"),
      modelRows(user?.per_model),
     user ? el("details", {}, text("summary", "More settings"), raiseFields(user.limits?.temporary_budget), resetFor("user", user.name)) : null,
   ], user ? "Save changes" : "Add user", async (fields) => {
     const name = user?.name || fields.name.value.trim().toLowerCase();
     await api(`users/${path(name)}`, "PUT", { role: fields.role.value, limits: { ...readLimits(fields), temporary_budget: user ? readRaise(fields, user.limits?.temporary_budget) : null },
-      per_model: readRows("per_model"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, user?.allowed_mcp), guardrails: readRails(),
+      per_model: readRows("per_model"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, user?.allowed_mcp), allowed_agents: readAgents(fields, user?.allowed_agents), guardrails: readRails(),
       teams: user?.teams || {}, disabled: fields.access?.value === "off",
-      ...(user && { was: { role: user.role, limits: user.limits || {}, per_model: user.per_model || {}, allowed_routes: user.allowed_routes || [], allowed_mcp: user.allowed_mcp ?? null, guardrails: user.guardrails || [], teams: user.teams || {}, disabled: !!user.disabled } }) });
+      ...(user && { was: { role: user.role, limits: user.limits || {}, per_model: user.per_model || {}, allowed_routes: user.allowed_routes || [], allowed_mcp: user.allowed_mcp ?? null, allowed_agents: user.allowed_agents ?? null, guardrails: user.guardrails || [], teams: user.teams || {}, disabled: !!user.disabled } }) });
     say(`Saved ${name}`);
     return user ? null : () => linkFor(name);
   });
@@ -1050,7 +1063,7 @@ async function customersPage() {
     const put = (change) => api(`${kind}s/${path(one.name)}`, "PUT", { ...settings, ...change });
     return [[text("span", one.name, "name"), one.note ? small(one.note) : null, one.blocked ? el("small", { textContent: "Blocked", className: "bad" }) : null],
       budgets(one).length ? gauges(one) : "–", rates(one).map((line) => text("div", line)), usd(usage.get(one.name) || 0),
-      [button("Requests", () => { Object.assign(requestView, allRequests(), { [kind]: one.name }); location.hash = "#/requests"; }, "plain"),
+      [button("Requests", () => { showRequests({ [kind]: one.name }); }, "plain"),
         admin() ? [button("Limits", () => labelForm(kind, one), "plain"),
           kind === "customer" ? button(one.blocked ? "Allow again" : "Block", async () => { try { await put({ blocked: !one.blocked }); say(one.blocked ? `${one.name} is served again` : `Blocked ${one.name}`); show(); } catch (error) { problem(error.message); } }, "plain") : null,
           one.own ? button("Remove", () => confirm(`Remove the settings of ${one.name}?`, kind === "customer" ? "The usual limits for customers count again. Its spending stays in the records." : "Its limits end. Its spending stays in the records.", "Remove settings",
@@ -1184,7 +1197,7 @@ async function toolsPage() {
   const { servers, address, can_sign_in: canSignIn } = await api("mcp");
   const base = address || location.origin;
   const actions = (server) => [
-    (server.sign_in === "user" || server.takes_token) && canSignIn && !server.signed_in ? button(server.takes_token ? "Enter token" : "Sign in", () => toolSignIn(server.name), "plain") : null,
+    (server.sign_in === "user" || server.takes_token) && canSignIn && !server.signed_in ? button(server.takes_token ? "Enter token" : "Sign in", () => signInTo("mcp", server.name), "plain") : null,
     button("Tools", () => toolList(server), "plain"),
     server.signed_in && server.takes_token ? button("Forget token", () => confirm(`Forget your token for ${server.name}?`, "Your keys can't use it until you enter one again.", "Forget token",
       async () => { await api(`mcp/${path(server.name)}/sign-in`, "DELETE"); toolStates.delete(server.name); say(`Forgot your token for ${server.name}`); }), "plain") : server.signed_in ? button("Sign out", () => confirm(`Sign out of ${server.name}?`, "Your keys can't use it until you sign in again.", "Sign out",
@@ -1226,11 +1239,11 @@ async function toolList(server) {
     state.tools.length || state.reason ? null : text("p", "It offers no tools.", "nothing"),
     el("div", { className: "end" }, button("Close", () => box.close(), "primary")));
 }
-async function toolSignIn(name) {
+async function signInTo(what, name) {
   // Opened at once, because browsers block windows that open later.
   const page = open_page();
   try {
-    const { url } = await api(`mcp/${path(name)}/sign-in`, "POST");
+    const { url } = await api(`${what}/${path(name)}/sign-in`, "POST");
     if (page) page.location = url; else location = url;
   } catch (error) { page?.close(); problem(error.message); }
 }
@@ -1282,6 +1295,190 @@ function toolServerForm(server) {
     toolStates.delete(name);
     say(`Saved ${name}`);
   });
+}
+
+// ---------------------------------------------------------------- agents
+
+const agentList = async () => (await api("agents")).agents;
+// Which agents a key, team or user may use. `null` leaves it to the others.
+function agentFields(allowed, agents, inherit) {
+  if (!agents.length && !allowed) return null;
+  const now = !allowed ? "inherit" : !allowed.length ? "none" : allowed.includes("*") ? "all" : "some";
+  const names = [...new Set([...agents.map((agent) => agent.name), ...(now === "some" ? allowed : [])])];
+  const list = el("div", { className: "checks", hidden: now !== "some" }, names.map((name) =>
+    el("label", {}, el("input", { type: "checkbox", name: "agent", value: name, checked: now === "some" && allowed.includes(name) }), name)));
+  const choice = (value, label) => el("label", {},
+    el("input", { type: "radio", name: "agents", value, checked: now === value, onchange: () => { list.hidden = value !== "some"; } }), label);
+  return el("fieldset", {}, text("legend", "Agents"), el("div", { className: "checks" },
+    choice("inherit", inherit), choice("all", "All agents, also new ones"), choice("some", "Only these"), choice("none", "None at all")), list);
+}
+function readAgents(fields, before) {
+  if (!fields.agents) return before ?? null;
+  if (fields.agents.value === "inherit") return null;
+  if (fields.agents.value === "none") return [];
+  if (fields.agents.value === "all") return ["*"];
+  const chosen = [...document.querySelectorAll("dialog [name=agent]:checked")].map((box) => box.value);
+  if (!chosen.length) throw new Error("Choose at least one agent, or none at all.");
+  return chosen;
+}
+const agentStates = new Map(); // What each agent last said, so that a redraw doesn't start empty.
+function agentState(agent) {
+  const node = el("div");
+  const draw = (state) => {
+    if (!state) return node.replaceChildren(text("span", "Asking…", "muted"));
+    if (state.state === "ready") return node.replaceChildren(text("span", "Ready", "good"), small(`A2A ${state.protocol}${state.skills?.length ? `, ${plural(state.skills.length, "skill")}` : ""}`));
+    const waiting = state.state === "sign_in";
+    return node.replaceChildren(text("span", waiting ? "Not signed in" : "Can't be used", waiting ? "warn" : "bad"), waiting ? "" : small(state.reason));
+  };
+  draw(agentStates.get(agent.name));
+  api(`agents/${path(agent.name)}`).then((state) => { agentStates.set(agent.name, state); draw(state); })
+    .catch((error) => draw({ state: "failed", reason: error.message }));
+  return node;
+}
+const agentPrice = (agent) => [agent.call_price_micros ? `${usd(agent.call_price_micros)} a message` : null,
+  agent.token_prices ? `${usd(agent.token_prices.input_micros_per_million)} in and ${usd(agent.token_prices.output_micros_per_million)} out for a million tokens` : null,
+  agent.max_cost_micros ? `At most ${usd(agent.max_cost_micros)} with all it leads to` : null].filter(Boolean);
+const chainView = { offset: 0 };
+async function agentsPage() {
+  const [{ agents, address, can_sign_in: canSignIn, handling }, { chains }] = await Promise.all([api("agents"), api(`chains?limit=11&offset=${chainView.offset}`)]);
+  const base = address || location.origin;
+  const forget = (agent, title, why, label, done) => confirm(title, why, label, async () => { await api(`agents/${path(agent.name)}/sign-in`, "DELETE"); agentStates.delete(agent.name); say(done); });
+  const actions = (agent) => [
+    (agent.sign_in === "user" || agent.takes_token) && canSignIn && !agent.signed_in ? button(agent.takes_token ? "Enter token" : "Sign in", () => signInTo("agents", agent.name), "plain") : null,
+    button("Requests", () => showRequests({ kind: "agents", model: agent.name }), "plain"),
+    button("Card", () => agentCard(agent, base), "plain"),
+    button("Connect", () => agentConnect(agent, base), "plain"),
+    agent.signed_in && agent.takes_token ? button("Forget token", () => forget(agent, `Forget your token for ${agent.name}?`, "Your keys can't use it until you enter one again.", "Forget token", `Forgot your token for ${agent.name}`), "plain")
+      : agent.signed_in ? button("Sign out", () => forget(agent, `Sign out of ${agent.name}?`, "Your keys can't use it until you sign in again.", "Sign out", `Signed out of ${agent.name}`), "plain") : null,
+    admin() && agent.sign_in === "user" ? button("Register again", () => confirm(`Register again for ${agent.name}?`, "For when its sign-in page says that it doesn't know RelayOrb. The next person who signs in registers it.", "Register again",
+      async () => { await api(`agents/${path(agent.name)}/registration`, "DELETE"); say(`The next sign-in to ${agent.name} registers RelayOrb again`); }), "plain") : null,
+    admin() && !agent.blocked ? button("Block", () => confirm(`Block ${agent.name}?`, "Every message to it is refused at once, whoever sends it. What it's working on now can still finish, but it can't use models or tools for that any more.", "Block agent",
+      async () => { await api(`agents/${path(agent.name)}/block`, "PUT"); say(`Blocked ${agent.name}`); }), "plain") : null,
+    admin() && agent.blocked_here ? button("Allow again", async () => {
+      try { await api(`agents/${path(agent.name)}/block`, "DELETE"); say(`${agent.name} works again`); show(); } catch (error) { problem(error.message); }
+    }, "plain") : null,
+    admin() && agent.managed ? [button("Edit", () => agentForm(agent), "plain"),
+      button("Remove", () => confirm(`Remove ${agent.name}?`, "Messages to it are refused from now on. What it cost stays in the records.", "Remove agent",
+        async () => { await api(`agents/${path(agent.name)}`, "DELETE"); agentStates.delete(agent.name); say(`Removed ${agent.name}`); }), "plain danger")] : null,
+  ];
+  const uses = (agent) => [["Models", agent.models], ["MCP", agent.mcp], ["Agents", agent.agents]].filter(([, list]) => list.length).map(([what, list]) => text("div", `${what}: ${list.join(", ")}`));
+  return [
+    top("Agents", admin() ? button("Add agent", () => agentForm(null), "primary") : null),
+    el("section", { className: "panel" }, table([["Name"], ["State"], ["Can use for its caller"], ["Price"], ["Who can use it"], [""]], agents.map((agent) => [
+      [text("span", agent.name, "name"), agent.url ? small(agent.url) : null],
+      agent.blocked ? text("span", "Blocked", "bad") : agentState(agent),
+      uses(agent).length ? uses(agent) : "Nothing",
+      agentPrice(agent).length ? agentPrice(agent).map((line) => text("div", line)) : "–",
+      agent.everyone ? "Every key" : "Keys that name it",
+      [actions(agent), admin() && !agent.managed ? text("div", "In the config file", "hint") : null],
+    ]), admin() ? "No agents yet. Add one that speaks A2A, and everyone reaches it through RelayOrb, with your keys, budgets and log."
+      : "None of your keys can use an agent. Ask an admin for access."),
+    agents.length ? text("p", `Each agent is at ${base}/a2a/NAME. What it does for a caller counts toward that caller's budget. A chain of calls can be ${plural(handling.max_depth, "agent")} deep and make ${count(handling.max_calls)} calls.`, "hint") : null),
+    chains.length || chainView.offset ? el("section", { className: "panel" }, text("h2", "Latest chains"), text("p", "What each first call led to, with all the models, tools and agents behind it.", "hint"),
+      table([["Time"], ["Key"], ["First agent"], ["Requests", "num"], ["Cost", "num"], [""]], chains.slice(0, 10).map((it) => [when(it.started_ms), it.app, it.agent || "–",
+        count(it.requests), [usd(it.cost_micros), it.held_micros ? small(`${usd(it.held_micros)} held`) : null], button("Show", () => chainDetails(it.chain), "plain")]), "No more chains."),
+      el("div", { className: "actions" }, chainView.offset ? button("Newer", () => { chainView.offset -= 10; show(); }) : null,
+        chains.length > 10 ? button("Older", () => { chainView.offset += 10; show(); }) : null)) : null,
+  ];
+}
+async function agentCard(agent, base) {
+  const state = await api(`agents/${path(agent.name)}`).catch((error) => ({ skills: [], reason: error.message }));
+  const facts = [["Says it is", state.title], ["Version", state.version], ["By", state.provider], ["Speaks", state.protocol && `A2A ${state.protocol} over ${state.binding}`], ["Clients use", `${base}/a2a/${agent.name}`]].filter(([, value]) => value);
+  const box = dialog(agent.name, state.reason ? text("p", state.reason, "problem") : null, state.description ? text("p", state.description) : null,
+    el("dl", {}, facts.map(([name, value]) => [text("dt", name), text("dd", String(value))])),
+    state.skills?.length ? el("ul", { className: "offered" }, state.skills.map((skill) => el("li", {}, text("strong", skill.name || skill.id), skill.description ? text("p", skill.description) : null))) : null,
+    el("div", { className: "end" }, button("Close", () => box.close(), "primary")));
+}
+function agentConnect(agent, base) {
+  const url = `${base}/a2a/${agent.name}`;
+  const box = dialog(`Connect to ${agent.name}`, text("p", "Any A2A client works with this address. Put one of your RelayOrb keys where it says KEY."),
+    copyable("Address", url),
+    copyable("curl", `curl ${url} -H "Authorization: Bearer KEY" -H "A2A-Version: 1.0" -H "Content-Type: application/json" \\\n  -d '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"1","role":"ROLE_USER","parts":[{"text":"Hello"}]}}}'`),
+    copyable("OpenAI SDKs and chat apps", `Base URL: ${base}/v1\nModel:    a2a/${agent.name}`),
+    el("div", { className: "end" }, button("Done", () => box.close(), "primary")));
+}
+async function agentForm(agent) {
+  const [servers, agents, rails] = await Promise.all([mcpServers(), agentList(), allRails()]);
+  const now = agent?.settings || {}, oauth = now.oauth || {}, token = now.user_token || {}, prices = now.token_prices || {}, limits = now.limits || {};
+  const pasted = el("div", { className: "fields", hidden: !now.user_token },
+    field("Header", "token_header", { value: token.header || "Authorization", autocomplete: "off" }),
+    field("In front of the token", "token_prefix", { value: token.prefix ?? "Bearer ", autocomplete: "off" }, "Often “Bearer ” with a space, or nothing"),
+    field("Where people get one", "token_help", { value: token.help || "", autocomplete: "off" }, "Shown where they enter it"));
+  const own = el("div", { className: "fields", hidden: !now.oauth },
+    field("Client ID", "client_id", { value: oauth.client_id || "", autocomplete: "off" }, "Leave empty if clients can register themselves"),
+    field("Variable with the client secret", "client_secret_env", { value: oauth.client_secret_env || "", autocomplete: "off", placeholder: "RELAYORB_AGENT_…" }),
+    field("Scopes", "scopes", { value: (oauth.scopes || []).join(" "), autocomplete: "off" }));
+  const money = { type: "number", min: 0, step: "any", inputMode: "decimal" };
+  const suggest = (label, name, value, names, hint) => {
+    const known = el("datalist", { id: `${name}-names` }, ["*", ...names].map((value) => el("option", { value })));
+    const entry = field(label, name, { value: (value || []).join(", "), autocomplete: "off", placeholder: "None" }, hint);
+    $("input", entry).setAttribute("list", known.id);
+    return [entry, known];
+  };
+  form(agent ? `Edit ${agent.name}` : "Add agent", [
+    el("div", { className: "fields" },
+      agent ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9][A-Za-z0-9_\\-]{0,39}", autocomplete: "off", title: "Letters, digits, dashes and underscores" }, "Clients find it at /a2a/NAME"),
+      field("Address", "url", { type: "url", required: true, value: now.url || "", placeholder: "https://agent.example.com" }, "RelayOrb reads its agent card there")),
+    el("fieldset", {}, text("legend", "What it can use for its caller"), text("p", "The agent gets a pass with each message. What it does with that counts toward the budget of whoever sent the message, and the agent needs no key of its own. Separate names with commas; a * stands for any text.", "hint"),
+      el("div", { className: "fields" }, suggest("Models", "may_models", now.models, limitable()), suggest("MCP servers", "may_mcp", now.mcp, servers.map((server) => server.name), "Or single tools, as SERVER/TOOL"),
+        suggest("Other agents", "may_agents", now.agents, agents.map((other) => other.name).filter((name) => name !== agent?.name)))),
+    el("fieldset", {}, text("legend", "What a message costs"), el("div", { className: "fields" },
+      field("Dollars a message", "price", { ...money, placeholder: "Nothing", value: dollars(now.call_price_micros) }, "Counts toward budgets"),
+      field("At most in all", "most", { ...money, placeholder: "The caller's budget", value: dollars(now.max_cost_micros) }, "Models, tools and other agents included"),
+      field("Calls it can lead to", "most_calls", { type: "number", min: 1, max: 100000, placeholder: "As in the config", value: now.max_calls ?? "" }, "Stops loops"))),
+    field("Sign-in", "sign_in", { value: now.user_token ? "token" : oauth.sign_in || "", options: [["", "None, or a key in a header"], ...Object.entries(SIGN_INS)],
+      onchange: (event) => { own.hidden = !["user", "gateway"].includes(event.target.value); pasted.hidden = event.target.value !== "token"; } }), own, pasted,
+    el("div", { className: "fields one" }, field("Headers", "headers", { rows: 2, value: headerLines(now.headers), placeholder: "Authorization: Bearer TOKEN", spellcheck: false },
+      "For a key that everyone shares. One on each line. Nobody can read a value here again after you save it. ${RELAYORB_AGENT_NAME} takes it from a variable instead.")),
+    check("It can use only what its caller may use too", "callers_access", now.callers_access),
+    check("Every key can use it", "everyone", now.everyone), check("Anyone can read its card, without a key", "public_card", now.public_card),
+    railFields(now.guardrails, rails, "For its messages, besides those that check every request"),
+    el("details", {}, text("summary", "More settings"), el("div", { className: "fields" },
+      field("Dollars each day", "daily", { ...money, placeholder: "No limit", value: dollars(limits.daily_budget_micros) }, "For all keys together"),
+      field("Dollars each month", "monthly", { ...money, placeholder: "No limit", value: dollars(limits.monthly_budget_micros) }),
+      field("Messages a minute", "rpm", { type: "number", min: 1, placeholder: "No limit", value: limits.requests_per_minute ?? "" }),
+      field("Messages at once", "parallel", { type: "number", min: 1, placeholder: "No limit", value: limits.parallel_requests ?? "" }),
+      field("Dollars for a million tokens in", "price_in", { ...money, placeholder: "Nothing", value: dollars(prices.input_micros_per_million) }, "Agents don't report tokens, so RelayOrb counts four characters as one"),
+      field("Dollars for a million tokens out", "price_out", { ...money, placeholder: "Nothing", value: dollars(prices.output_micros_per_million) }),
+      field("Tokens an answer is charged for, at most", "tokens_out", { type: "number", min: 1, value: prices.max_output_tokens ?? 8192 }),
+      field("Silence before it's given up, seconds", "timeout", { type: "number", min: 1, max: 3600, placeholder: "600", value: now.timeout_seconds ?? "" }),
+      field("Address of its card", "card_url", { type: "url", placeholder: "At the usual place", value: now.card_url || "" }),
+      field("Headers that clients can set", "forward_headers", { value: (now.forward_headers || []).join(", "), autocomplete: "off", placeholder: "None" }, `They can also send them as x-a2a-${agent?.name || "NAME"}-HEADER`),
+      field("Other names", "aliases", { value: (now.aliases || []).join(", "), autocomplete: "off", placeholder: "None" }, "Clients find it under these too"))),
+  ], agent ? "Save changes" : "Add agent", async (fields) => {
+    const name = agent?.name || fields.name.value.trim();
+    const price_in = micros(fields.price_in) || 0, price_out = micros(fields.price_out) || 0;
+    const settings = { ...now, url: fields.url.value.trim(), headers: readHeaders(fields.headers), everyone: fields.everyone.checked, public_card: fields.public_card.checked, callers_access: fields.callers_access.checked,
+      models: commas(fields.may_models), mcp: commas(fields.may_mcp), agents: commas(fields.may_agents), guardrails: readRails(),
+      call_price_micros: micros(fields.price), max_cost_micros: micros(fields.most), max_calls: whole(fields.most_calls),
+      limits: { ...limits, daily_budget_micros: micros(fields.daily), monthly_budget_micros: micros(fields.monthly), requests_per_minute: whole(fields.rpm), parallel_requests: whole(fields.parallel) },
+      token_prices: price_in || price_out ? { input_micros_per_million: price_in, output_micros_per_million: price_out, max_output_tokens: whole(fields.tokens_out) } : null,
+      timeout_seconds: whole(fields.timeout), card_url: fields.card_url.value.trim() || null, forward_headers: words(fields.forward_headers), aliases: commas(fields.aliases),
+      user_token: fields.sign_in.value === "token" ? { header: fields.token_header.value.trim(), prefix: fields.token_prefix.value, help: fields.token_help.value.trim() || null } : null,
+      oauth: ["user", "gateway"].includes(fields.sign_in.value) ? { ...oauth, sign_in: fields.sign_in.value, client_id: fields.client_id.value.trim() || null,
+        client_secret_env: fields.client_secret_env.value.trim() || null, scopes: words(fields.scopes) } : null };
+    await api(`agents/${path(name)}`, "PUT", settings);
+    agentStates.delete(name);
+    say(`Saved ${name}`);
+  });
+}
+// Everything that a first call led to, each step below the one that made it.
+async function chainDetails(id) {
+  try {
+    const chain = await api(`chains/${path(id)}`);
+    const name = (step) => (step.provider === "a2a" ? step.model : step.provider === "mcp" ? step.model : step.route || step.model || "–");
+    const kind = (step) => (step.provider === "a2a" ? "Agent" : step.provider === "mcp" ? "Tool" : "Model");
+    const facts = [["Key", chain.app], ["Began", when(chain.started_ms)], ["Cost", usd(chain.cost_micros)], ["Held", chain.held_micros ? usd(chain.held_micros) : null], ["Requests", count(chain.requests)], ["Trace ID", chain.trace_id]].filter(([, value]) => value);
+    const box = dialog("Chain of calls", el("dl", {}, facts.map(([name, value]) => [text("dt", name), text("dd", String(value))])),
+      table([["Step"], ["Result"], ["Time", "num"], ["Cost", "num"], ["With all below", "num"], [""]], chain.steps.map((step) => {
+        const label = el("div", { className: "step" }, text("span", name(step), "name"), small(kind(step)));
+        label.style.setProperty("--depth", Math.min(step.depth, 8));
+        return [label, outcome(isStopped(step) ? "guardrail_blocked" : step.outcome), took(step), step.cost_micros !== null ? usd(step.cost_micros) : step.reserved_micros !== null ? `${usd(step.reserved_micros)} held` : "–",
+          chain.steps.some((other) => other.parent === step.id) ? usd(step.total_micros) : "", button("Details", () => { box.close(); requestDetails(step); }, "plain")];
+      })),
+      chain.more ? text("p", `These are the first ${count(chain.steps.length)} steps.`, "hint") : null,
+      el("div", { className: "end" }, button("Close", () => box.close(), "primary")));
+  } catch (error) { problem(error.message); }
 }
 
 // ---------------------------------------------------------------- guardrails
@@ -1678,7 +1875,7 @@ async function auditPage() {
     if (kind === "session") return ACTIONS[action];
     if (kind === "limits") return "changed the limits on the whole gateway";
     if (kind === "import") return `imported ${row.target}`;
-    const what = { route: "model", pool: "group", mcp: "MCP server", guardrail: "guardrail", models: "access list", gateway: "the whole gateway", team_member: "member" }[kind] || kind;
+    const what = { route: "model", pool: "group", mcp: "MCP server", agent: "agent", agent_stop: "the block on agent", guardrail: "guardrail", models: "access list", gateway: "the whole gateway", team_member: "member" }[kind] || kind;
     return `${ACTIONS[action] || action} ${what} ${row.target}`;
   };
   return [
@@ -1695,7 +1892,7 @@ async function auditPage() {
 
 const PAGES = {
   overview: ["Overview", overviewPage], usage: ["Usage", usagePage], requests: ["Requests", requestsPage], keys: ["Keys", keysPage],
-  teams: ["Teams", teamsPage], users: ["Users", usersPage, seesAll], customers: ["Customers", customersPage, seesAll], models: ["Models", modelsPage], prompts: ["Prompts", promptsPage], mcp: ["MCP servers", toolsPage], guardrails: ["Guardrails", railsPage],
+  teams: ["Teams", teamsPage], users: ["Users", usersPage, seesAll], customers: ["Customers", customersPage, seesAll], models: ["Models", modelsPage], prompts: ["Prompts", promptsPage], mcp: ["MCP servers", toolsPage], agents: ["Agents", agentsPage], guardrails: ["Guardrails", railsPage],
   settings: ["Settings", settingsPage, seesAll], audit: ["Audit log", auditPage, seesAll],
 };
 const current = () => {

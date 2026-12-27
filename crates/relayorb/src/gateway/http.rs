@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 use super::{
+    a2a::{self, chain::PASS_PREFIX},
     admin, api_docs,
     balance::{Asked, Cooldowns, Stored, Traffic},
     batches,
@@ -66,6 +67,7 @@ pub struct Gateway {
     pub(super) observer: Option<Arc<Observer>>,
     pub(super) uploads: Room,
     pub(super) mcp: Arc<mcp::Hub>,
+    pub(super) a2a: a2a::Hub,
     pub(super) freshness: secrets::Freshness,
     /// The models and efforts whose chat completions with tools go through the Responses API.
     bridged: Mutex<BTreeSet<String>>,
@@ -148,6 +150,7 @@ impl Gateway {
             observer: Some(observer),
             uploads: Room::default(),
             mcp,
+            a2a: a2a::Hub::default(),
             freshness: secrets::Freshness::default(),
             bridged: Mutex::default(),
             unsampled: Mutex::default(),
@@ -199,6 +202,7 @@ impl Gateway {
             outside: Outside::default(),
             uploads: Room::default(),
             mcp: Arc::new(mcp::Hub::new(Some("a secret for tests")).unwrap()),
+            a2a: a2a::Hub::default(),
             freshness: secrets::Freshness::default(),
             bridged: Mutex::default(),
             unsampled: Mutex::default(),
@@ -271,8 +275,19 @@ impl Gateway {
         }
     }
 
+    /// Takes over what other gateways and the command line change.
+    pub async fn keep_settings_current(self: Arc<Self>) {
+        loop {
+            let state = self.clone();
+            // A busy ledger only delays this until the next pass.
+            let _ = database(move || state.reload()).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     /// Keeps prices current for as long as the gateway runs.
     pub async fn keep_prices_current(self: Arc<Self>) {
+        let mut tidied = None;
         loop {
             let state = self.clone();
             let due = database(move || prices::due(&state.config(), &state.ledger)).await;
@@ -284,10 +299,11 @@ impl Gateway {
                     Err(err) => eprintln!("Kept the last good prices: {err:#}"),
                 }
             }
-            let state = self.clone();
-            // A busy ledger only delays this until the next pass.
-            let _ = database(move || state.reload()).await;
             self.mcp.tidy().await;
+            if tidied.is_none_or(|tidied: Instant| tidied.elapsed() > Duration::from_secs(3_600)) {
+                tidied = Some(Instant::now());
+                let _ = self.ledger.store(a2a::store::tidy).await;
+            }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
@@ -326,6 +342,7 @@ impl Gateway {
             .merge(api_docs::router())
             .merge(api.clone())
             .merge(mcp::router())
+            .merge(a2a::router())
             .merge(own_key::router_for_litellm())
             .nest("/v1", api)
             .merge(gemini::router())
@@ -346,6 +363,7 @@ impl Gateway {
             router
         };
         router
+            .layer(axum::middleware::from_fn(limit_passes))
             .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
             .with_state(state)
     }
@@ -356,9 +374,26 @@ impl Gateway {
             return Ok(None);
         };
         let live = self.live();
+        let agents = caller.link.as_ref().map(|link| link.agents.clone());
+        if let Some(agents) = agents.filter(|agents| !agents.is_empty()) {
+            // It has a pass, and what that is good for can change while it works.
+            if !caller.act_as(&agents, &live.config) {
+                return Ok(None);
+            }
+        } else if caller.app.needs_pass {
+            return Ok(None);
+        }
         caller.narrow(&live.config);
         caller.names = live.names.clone();
+        let customer = caller.customer.clone();
         labels::read_headers(headers, &mut caller);
+        // An agent can't say that it works for somebody else.
+        if caller.link.is_some() {
+            caller.customer = customer;
+        }
+        if caller.link.is_none() {
+            caller.link = labels::chain(headers, &caller.name).map(Arc::new);
+        }
         Ok(Some(caller))
     }
 
@@ -375,6 +410,18 @@ impl Gateway {
             return Ok(None);
         };
         let actual = config::digest(key);
+        if key.starts_with(PASS_PREFIX) {
+            if let Some(caller) = self.ledger.known_key(&actual) {
+                return Ok(Some(caller));
+            }
+            let file = self.file.clone();
+            let find = move |db: &mut _| a2a::store::holder(db, &actual, &file);
+            let found = self.ledger.peek(find).await?;
+            if let Some(caller) = &found {
+                self.ledger.remember(&actual, caller);
+            }
+            return Ok(found);
+        }
         if let Some((name, _)) = self
             .keys
             .iter()
@@ -390,6 +437,13 @@ impl Gateway {
                 tools: Access(
                     self.file.apps[name]
                         .allowed_mcp
+                        .clone()
+                        .into_iter()
+                        .collect(),
+                ),
+                agents: Access(
+                    self.file.apps[name]
+                        .allowed_agents
                         .clone()
                         .into_iter()
                         .collect(),
@@ -423,6 +477,16 @@ pub(super) fn sent_key(headers: &HeaderMap) -> Option<[u8; 32]> {
 
 /// The key a client sent. Anthropic clients may use x-api-key.
 fn sent_token(headers: &HeaderMap) -> Option<&str> {
+    // An agent can have a key too, but it works on the budget of whoever gave it the pass.
+    if let Some(pass) = headers.get(a2a::PASS_HEADER) {
+        let pass = pass.to_str().unwrap_or_default().trim();
+        // One that is broken must not be mistaken for none.
+        return Some(if pass.starts_with(PASS_PREFIX) {
+            pass
+        } else {
+            PASS_PREFIX
+        });
+    }
     // Clients of LiteLLM use this when `Authorization` holds something else.
     let own = headers.get("x-litellm-api-key");
     if let Some(key) = own.and_then(|key| key.to_str().ok()) {
@@ -442,6 +506,58 @@ fn sent_token(headers: &HeaderMap) -> Option<&str> {
         key?.to_str().ok()?
     };
     Some(token).filter(|token| !token.is_empty())
+}
+
+/// The pass of an agent is for calls of models, tools and other agents, and for nothing else.
+async fn limit_passes(request: Request, next: axum::middleware::Next) -> Response {
+    let has_pass = sent_token(request.headers()).is_some_and(|key| key.starts_with(PASS_PREFIX))
+        || (request.headers())
+            .get("x-relayorb-key")
+            .is_some_and(|key| key.as_bytes().starts_with(PASS_PREFIX.as_bytes()));
+    if has_pass && !takes_passes(request.uri().path()) {
+        return error(
+            Api::Chat,
+            StatusCode::FORBIDDEN,
+            "not_for_agents",
+            "The pass of an agent works for models, MCP tools and other agents only.",
+        );
+    }
+    next.run(request).await
+}
+
+fn takes_passes(path: &str) -> bool {
+    const MODELS: [&str; 17] = [
+        "/models",
+        "/chat/completions",
+        "/completions",
+        "/moderations",
+        "/responses",
+        "/embeddings",
+        "/alpha/search",
+        "/messages",
+        "/messages/count_tokens",
+        "/images/generations",
+        "/images/edits",
+        "/audio/speech",
+        "/audio/transcriptions",
+        "/audio/translations",
+        "/rerank",
+        "/realtime",
+        "/agents",
+    ];
+    let bare = path.strip_prefix("/v1").unwrap_or(path);
+    let under = |start: &str| {
+        let rest = path.strip_prefix(start);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    MODELS.contains(&bare)
+        || path == "/v2/rerank"
+        || under("/v1beta/models")
+        || under("/a2a")
+        || under("/mcp")
+        || under("/mcp-rest")
+        // `/<server>/mcp` is another address for an MCP server.
+        || (path.ends_with("/mcp") && path.matches('/').count() == 2)
 }
 
 /// Writes down what is wrong, but not again and again while it lasts.
@@ -627,6 +743,9 @@ pub(super) async fn elsewhere(
 }
 
 async fn complete(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Some((agent, value)) = a2a::bridge::named(&body) {
+        return a2a::bridge::complete(state, headers, agent, value).await;
+    }
     serve(state, headers, body, Api::Chat).await
 }
 
@@ -1724,11 +1843,17 @@ pub(super) fn denial(watch: &Watch, api: Api, alias: &str, admission: Admission)
         }
         Admission::RateLimited(id, _) => watch.refused("rate_limited", id, Some(alias)),
         Admission::Blocked(id, _) => watch.refused("blocked", id, Some(alias)),
+        Admission::Stopped(id, _) => watch.refused("chain_limit", id, Some(alias)),
     }
     match admission {
         Admission::Revoked | Admission::Accepted(_) => unauthorized(api),
         Admission::Blocked(id, message) => with_request_id(
             error(api, StatusCode::FORBIDDEN, "customer_blocked", &message),
+            &id,
+        ),
+        // Clients try a 429 again, and here that would never help.
+        Admission::Stopped(id, message) => with_request_id(
+            error(api, StatusCode::FORBIDDEN, "chain_limit", &message),
             &id,
         ),
         Admission::OverBudget(id, message, _) | Admission::Held(id, message) => with_request_id(
@@ -1950,7 +2075,9 @@ pub(super) fn unauthorized(api: Api) -> Response {
         api,
         StatusCode::UNAUTHORIZED,
         "invalid_api_key",
-        "Supply a valid RelayOrb app key in the Authorization or x-api-key header.",
+        "Supply a valid RelayOrb app key in the Authorization or x-api-key header. This one is \
+         missing, unknown or blocked, it's the pass of an agent whose call is over, or it only \
+         works along with such a pass.",
     );
     response
         .headers_mut()

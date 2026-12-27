@@ -7,8 +7,13 @@ use axum::http::{header, HeaderMap};
 use serde_json::{Map, Value};
 
 use super::{
+    a2a::{
+        chain::{self, Link},
+        MAX_COST_HEADER,
+    },
     config::{Api, MOST_TAGS},
     ledger::Caller,
+    observe::TraceParent,
 };
 
 const CUSTOMER_HEADERS: [&str; 3] = [
@@ -17,6 +22,8 @@ const CUSTOMER_HEADERS: [&str; 3] = [
     "x-litellm-customer-id",
 ];
 const TAGS_HEADERS: [&str; 2] = ["x-relayorb-tags", "x-litellm-tags"];
+/// Puts requests that belong together in one chain, whose cost can be limited and looked at.
+const CHAIN_HEADER: &str = "x-relayorb-chain";
 const TTL_HEADER: &str = "x-relayorb-cache-ttl";
 
 /// How long an answer is kept if a request asks for the cache, and neither it nor its key say.
@@ -58,6 +65,18 @@ pub fn read_headers(headers: &HeaderMap, caller: &mut Caller) {
     if let Some(tags) = first(headers, &TAGS_HEADERS) {
         add_tags(caller, tags.split(','));
     }
+}
+
+/// The chain of calls that a client says a request belongs to, and what it may cost at most.
+pub fn chain(headers: &HeaderMap, key: &str) -> Option<Link> {
+    let name = label(headers.get(CHAIN_HEADER)?.to_str().ok()?)?;
+    let most = headers.get(MAX_COST_HEADER).map(|most| {
+        // A limit that can't be read must not become no limit.
+        let most = most.to_str().ok().map(chain::dollars);
+        most.and_then(Result::ok).unwrap_or(0)
+    });
+    let trace = TraceParent::read(headers).map(|parent| parent.trace);
+    Some(Link::named(key, &name, trace, most))
 }
 
 /// The person in Claude Code's `metadata.user_id`, which also names the session. With the session
@@ -108,7 +127,9 @@ pub fn read_body(api: Api, body: &mut Value, caller: &mut Caller) {
         let text = fields.get(name).and_then(Value::as_str);
         said = said.or(text.map(str::to_owned));
     }
-    if caller.customer.is_none() {
+    // An agent works for whoever its caller named, or for nobody.
+    let is_agent = (caller.link.as_ref()).is_some_and(|link| !link.agents.is_empty());
+    if caller.customer.is_none() && !is_agent {
         caller.customer = said.as_deref().and_then(label);
     }
 }

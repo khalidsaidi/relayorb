@@ -45,6 +45,14 @@ const tools: [title: string, text: string, href: string][] = [
   ["Any model can use them", "RelayOrb runs the tools itself for clients without MCP.", "/docs/tools#models"],
 ];
 
+/** A chain as the dashboard shows it. */
+const chain: [depth: number, name: string, kind: string, cost: string, total: string][] = [
+  [0, "research", "agent", "$0.02", "$0.071"],
+  [1, "claude-haiku-5-5", "model", "$0.011", ""],
+  [1, "writer", "agent", "$0.01", "$0.04"],
+  [2, "gpt-6-luna", "model", "$0.03", ""],
+];
+
 const link = "text-cyan-200 underline underline-offset-4";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -74,7 +82,7 @@ export default function HomePage() {
       <JsonLd data={website} />
       <section>
         <h1 className="max-w-4xl text-4xl leading-[1.08] font-semibold tracking-tight text-balance text-white sm:text-6xl">
-          One gateway for your AI models and tools, with budgets that hold
+          One gateway for your AI models, tools and agents, with budgets that hold
         </h1>
         <p className="mt-6 max-w-2xl text-lg leading-relaxed text-slate-300">
           Give each person, app and team a key with a spending limit. It works with Claude Code, Codex and the OpenAI and
@@ -134,6 +142,37 @@ export default function HomePage() {
               </div>
             ))}
           </dl>
+        </div>
+      </Section>
+
+      <Section id="agents" title="One budget for a whole chain of agents">
+        <p className="mt-4 max-w-2xl text-slate-300">
+          Put your A2A agents behind the same address too. When one agent calls others, models or tools for you, it all counts
+          toward your budget. Loops are stopped, and one view shows what each step cost.{" "}
+          <Link className={link} href="/docs/agents">Set up agents</Link>.
+        </p>
+        <div className="mt-8 max-w-3xl overflow-x-auto">
+          <table className="w-full min-w-[30rem] border-y border-slate-800 text-left">
+            <caption className="sr-only">A chain of calls with the cost of each step</caption>
+            <thead className="text-sm text-slate-400">
+              <tr>
+                <th className="py-3 font-normal">Step</th>
+                <th className="py-3 text-right font-normal">Cost</th>
+                <th className="py-3 text-right font-normal">With all below</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800 border-t border-slate-800">
+              {chain.map(([depth, name, kind, cost, total], i) => (
+                <tr key={i}>
+                  <td className="py-3 text-slate-100" style={{ paddingLeft: `${depth * 1.5}rem` }}>
+                    {name} <span className="text-sm text-slate-400">{kind}</span>
+                  </td>
+                  <td className="py-3 text-right text-slate-200 tabular-nums">{cost}</td>
+                  <td className="py-3 text-right text-slate-200 tabular-nums">{total}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </Section>
 

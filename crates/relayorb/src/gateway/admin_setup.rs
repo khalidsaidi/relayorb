@@ -155,7 +155,7 @@ async fn providers(
 
 /// Adds or changes a route or pool, which works from the next request on.
 /// Settings from the dashboard, for the form that changes them.
-fn shown(settings: &impl serde::Serialize) -> Value {
+pub fn shown(settings: &impl serde::Serialize) -> Value {
     hidden::hide(json!(settings))
 }
 
@@ -356,13 +356,13 @@ async fn try_guardrails(
 fn visible(state: &Gateway, actor: &Actor) -> Result<BTreeMap<String, Server>> {
     let config = state.config();
     let access = match actor.user().filter(|_| !actor.sees_everything()) {
-        Some(user) => Some(state.ledger.tools_of(user)?),
+        Some(user) => Some(state.ledger.access_of(user)?),
         None => None,
     };
     let sees = |name: &str, server: &Server| {
         access
             .as_ref()
-            .is_none_or(|all| all.iter().any(|access| access.sees(name, server)))
+            .is_none_or(|all| all.iter().any(|(tools, _)| tools.sees(name, server)))
     };
     Ok(config
         .mcp_servers
@@ -373,7 +373,7 @@ fn visible(state: &Gateway, actor: &Actor) -> Result<BTreeMap<String, Server>> {
 }
 
 /// Whose accounts the dashboard shows and changes: those of whoever is signed in.
-fn owner(actor: &Actor) -> String {
+pub fn owner(actor: &Actor) -> String {
     match actor.user() {
         Some(user) => format!("user:{user}"),
         None => String::new(),

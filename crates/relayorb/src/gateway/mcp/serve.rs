@@ -1,6 +1,6 @@
 //! The side that clients see.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::{
     body::Bytes,
@@ -70,17 +70,39 @@ pub fn router() -> Router<Arc<Gateway>> {
         .route(super::oauth::DOCUMENT, get(pages::document))
 }
 
-/// A client's key. `Authorization` comes last, because it may be meant for something else.
-fn sent_key(headers: &HeaderMap) -> Option<HeaderMap> {
-    for name in ["x-relayorb-key", "x-litellm-api-key"] {
-        if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
-            let key = value.strip_prefix("Bearer ").unwrap_or(value).trim();
-            let mut only = HeaderMap::new();
-            only.insert("x-api-key", HeaderValue::from_str(key).ok()?);
-            return Some(only);
+/// The headers with a client's key where the rest of the gateway looks first. `Authorization` may
+/// be meant for something else.
+pub fn with_own_key(headers: &HeaderMap) -> Cow<'_, HeaderMap> {
+    match headers.get("x-relayorb-key") {
+        None => Cow::Borrowed(headers),
+        Some(key) => {
+            let mut headers = headers.clone();
+            headers.insert("x-litellm-api-key", key.clone());
+            Cow::Owned(headers)
         }
     }
-    None
+}
+
+/// Whether a page on another site sent this through its visitor's browser.
+pub fn is_from_elsewhere(state: &Gateway, headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return false;
+    };
+    let origin = origin
+        .to_str()
+        .ok()
+        .and_then(|it| reqwest::Url::parse(it).ok());
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    let same = origin.is_some_and(|origin| {
+        let named =
+            |url: &str| reqwest::Url::parse(url).is_ok_and(|url| url.origin() == origin.origin());
+        host.is_some_and(|host| {
+            named(&format!("http://{host}")) || named(&format!("https://{host}"))
+        }) || state.config().address().is_some_and(|url| named(&url))
+    });
+    !same
 }
 
 fn failed(status: StatusCode, id: &Value, code: i64, message: &str) -> Response {
@@ -89,34 +111,15 @@ fn failed(status: StatusCode, id: &Value, code: i64, message: &str) -> Response 
 }
 
 async fn caller(state: &Gateway, headers: &HeaderMap) -> Result<Caller, Response> {
-    // A page on another site must not reach a gateway through its visitor's browser.
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        let origin = origin
-            .to_str()
-            .ok()
-            .and_then(|it| reqwest::Url::parse(it).ok());
-        let host = headers
-            .get(header::HOST)
-            .and_then(|host| host.to_str().ok());
-        let same = origin.is_some_and(|origin| {
-            let named = |url: &str| {
-                reqwest::Url::parse(url).is_ok_and(|url| url.origin() == origin.origin())
-            };
-            host.is_some_and(|host| {
-                named(&format!("http://{host}")) || named(&format!("https://{host}"))
-            }) || state.config().address().is_some_and(|url| named(&url))
-        });
-        if !same {
-            return Err(failed(
-                StatusCode::FORBIDDEN,
-                &Value::Null,
-                wire::INVALID_REQUEST,
-                "Requests from web pages of other sites aren't accepted.",
-            ));
-        }
+    if is_from_elsewhere(state, headers) {
+        return Err(failed(
+            StatusCode::FORBIDDEN,
+            &Value::Null,
+            wire::INVALID_REQUEST,
+            "Requests from web pages of other sites aren't accepted.",
+        ));
     }
-    let own = sent_key(headers);
-    match state.app(own.as_ref().unwrap_or(headers)).await {
+    match state.app(&with_own_key(headers)).await {
         Ok(Some(caller)) => Ok(caller),
         Ok(None) => {
             let mut response = failed(

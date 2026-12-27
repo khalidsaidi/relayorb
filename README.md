@@ -1,6 +1,6 @@
 # RelayOrb
 
-**One gateway for your AI models and tools, with budgets that hold.** Give each person, app and team a key with a spending limit. It works with Claude Code, Codex and the OpenAI and Anthropic SDKs, on models from 34 providers. Free, open source, and one file to run.
+**One gateway for your AI models, tools and agents, with budgets that hold.** Give each person, app and team a key with a spending limit. It works with Claude Code, Codex and the OpenAI and Anthropic SDKs, on models from 34 providers. Free, open source, and one file to run.
 
 ```bash
 npx @khalidsaidi/relayorb start
@@ -46,6 +46,20 @@ claude mcp add --transport http tools http://127.0.0.1:8787/mcp --header "Author
 ```
 
 Models can use the same tools through the usual APIs, without an MCP client. [MCP gateway](https://relayorb.com/docs/tools)
+
+## Agents
+
+Put agents that speak the A2A protocol behind the same address and keys. When an agent calls other agents, models or tools for someone, it all counts toward that person's budget, a loop gets stopped, and one view shows the whole chain with the cost of each step.
+
+```console
+$ relayorb gateway chain 01a2b616-2ae0-75f4-b691-e40a189828f3
+agent research  completed  $0.001  (with all below it $0.0212)
+  agent writer  completed  $0.00  (with all below it $0.0202)
+    fast  completed  $0.0101
+    fast  completed  $0.0101
+```
+
+[Agents](https://relayorb.com/docs/agents)
 
 ## Guardrails
 

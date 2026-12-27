@@ -230,5 +230,6 @@ Clients can reach any HTTP API through RelayOrb, with their RelayOrb key. The AP
 | `secrets` | [Keys from a secret manager](/docs/deploy#secrets) |
 | `prompts` | [Prompts that requests use by name](/docs/prompts) |
 | `mcp_servers`, `mcp` | [MCP servers and their tools](/docs/tools) |
+| `agents`, `a2a` | [Agents that speak A2A](/docs/agents) |
 | `health_checks` | [Checking whether each model works](/docs/scale#health) |
 | `pass_through` | [Other APIs](#pass-through) |

@@ -28,9 +28,10 @@ use super::{
     ledger::Ledger,
     live,
 };
-pub use hub::Hub;
-pub use pages::{invite, register_again};
-pub use serve::router;
+pub use hub::{lock, Hub};
+pub use pages::{invite, register_again, AGENT};
+pub use serve::{is_from_elsewhere, router, with_own_key};
+pub use upstream::{send_failure, set_headers, Failure};
 
 /// A server's address without anything that could be a secret.
 pub fn address(url: &str) -> String {

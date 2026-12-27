@@ -17,6 +17,7 @@ const files = [
   "configuration",
   "prompts",
   "tools",
+  "agents",
   "guardrails",
   "logging",
   "scale",

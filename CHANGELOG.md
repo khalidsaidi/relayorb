@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.2.0
+
+### Added
+
+- Agents that speak the A2A protocol, behind one address: `/a2a/NAME` for each agent, `/a2a` for the list. Versions 1.0 and 0.3, streaming, long tasks, cancelling, following a task again, and news by webhook. Clients and agents of different versions understand each other.
+- What an agent does for a caller, with models, tools and other agents, counts toward that caller's budgets, however long the chain is. An agent gets a pass with each message and needs no key of its own.
+- Limits on what one message may cost and how many calls it may lead to, and on how deep agents may call each other. They stop loops.
+- One view of a whole chain with the cost of each step, in the dashboard and with `relayorb gateway chain`. A chain is one trace in OpenTelemetry.
+- Access to agents for each key, user and team, prices, limits, guardrails also while agents stream, sign-in for each person, and a switch that stops an agent.
+- `callers_access` keeps an agent within what its caller may use.
+- Requests and chains say how long each step took (`took_ms`).
+- `needs_pass` on a key refuses it outside of a call to an agent.
+- Chat completions can use an agent as a model: `a2a/NAME`.
+- The import brings agents along, with who may use them.
+
 ## v1.1.0
 
 ### Added

@@ -74,6 +74,9 @@ pub struct Team {
     /// MCP servers and tools that its keys may use. Without a list, what each key's own says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_mcp: Option<Vec<String>>,
+    /// Agents that its keys may use. Without a list, what each key's own says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_agents: Option<Vec<String>>,
     /// Guardrails that check their requests, besides those that check everyone's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guardrails: Vec<String>,
@@ -103,6 +106,9 @@ pub struct User {
     /// MCP servers and tools that its keys may use. Without a list, what each key's own says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_mcp: Option<Vec<String>>,
+    /// Agents that its keys may use. Without a list, what each key's own says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_agents: Option<Vec<String>>,
     /// Guardrails that check their requests, besides those that check everyone's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guardrails: Vec<String>,
@@ -162,8 +168,8 @@ pub trait Group:
     /// Checks a change. Routes that were there before may have left the config since.
     fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()>;
     /// Whether it has a list of MCP servers that bounds its keys.
-    fn has_tools(&self) -> bool {
-        false
+    fn lists(&self) -> [bool; 2] {
+        [false; 2]
     }
 }
 
@@ -194,8 +200,8 @@ impl Group for Team {
     fn scope(name: &str) -> Scope {
         Scope::Team(name.to_owned())
     }
-    fn has_tools(&self) -> bool {
-        self.allowed_mcp.is_some()
+    fn lists(&self) -> [bool; 2] {
+        [self.allowed_mcp.is_some(), self.allowed_agents.is_some()]
     }
     fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()> {
         ensure!(
@@ -218,10 +224,20 @@ impl Group for Team {
             self.allowed_mcp.as_deref(),
             before.and_then(|before| before.allowed_mcp.as_deref()),
         )?;
+        config.check_agents(
+            self.allowed_agents.as_deref(),
+            before.and_then(|before| before.allowed_agents.as_deref()),
+        )?;
         config.check_guardrails(
             &self.guardrails,
             before.map_or(&[][..], |before| &before.guardrails),
         )
+    }
+}
+
+impl User {
+    fn lists(&self) -> [bool; 2] {
+        [self.allowed_mcp.is_some(), self.allowed_agents.is_some()]
     }
 }
 
@@ -254,6 +270,10 @@ impl Group for User {
         config.check_tools(
             self.allowed_mcp.as_deref(),
             before.and_then(|before| before.allowed_mcp.as_deref()),
+        )?;
+        config.check_agents(
+            self.allowed_agents.as_deref(),
+            before.and_then(|before| before.allowed_agents.as_deref()),
         )?;
         config.check_guardrails(
             &self.guardrails,
@@ -476,29 +496,51 @@ pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) 
         "only an admin can change this key's limits on single models"
     );
     let mut budgets = Vec::new();
-    let mut tools_bounded = false;
+    // Whether a team or user has a list of MCP servers, and one of agents.
+    let mut bounded = [false; 2];
+    let mut bound = |lists: [bool; 2]| {
+        for (all, list) in bounded.iter_mut().zip(lists) {
+            *all |= list;
+        }
+    };
     if let Some(team) = &app.team {
         ensure!(actor.belongs_to(team), "you aren't a member of team {team}");
         let team: Team = group(db, team)?.unwrap_or_default();
         budgets.extend(team.limits.budgets());
-        tools_bounded |= team.allowed_mcp.is_some();
+        bound(team.lists());
     }
     if let Some(user) = &app.user {
         let user: User = group(db, user)?.unwrap_or_default();
         budgets.extend(user.limits.budgets());
-        tools_bounded |= user.allowed_mcp.is_some();
+        bound(user.lists());
     }
     // Without a list of the team or the user, nothing would stop a key's own list.
+    let stays = |same: bool| {
+        // A list that an admin gave stays, but not for a team or user that didn't bound it.
+        same && before.is_some_and(|before| before.team == app.team && before.user == app.user)
+    };
+    for (bounded, list, same, what) in [
+        (
+            bounded[0],
+            &app.allowed_mcp,
+            was.allowed_mcp == app.allowed_mcp,
+            "MCP servers",
+        ),
+        (
+            bounded[1],
+            &app.allowed_agents,
+            was.allowed_agents == app.allowed_agents,
+            "agents",
+        ),
+    ] {
+        ensure!(
+            bounded || list.as_ref().is_none_or(Vec::is_empty) || stays(same),
+            "only an admin can give this key {what}, because neither its team nor its user has any"
+        );
+    }
     ensure!(
-        tools_bounded
-            || app.allowed_mcp.as_ref().is_none_or(Vec::is_empty)
-            // A list that an admin gave stays, but not for a team or user that didn't bound it.
-            || before.is_some_and(|before| {
-                before.allowed_mcp == app.allowed_mcp
-                    && before.team == app.team
-                    && before.user == app.user
-            }),
-        "only an admin can give this key MCP servers, because neither its team nor its user has any"
+        app.needs_pass || !was.needs_pass,
+        "only an admin can let this key work without the pass of an agent"
     );
     ensure!(
         budgets.iter().any(Option::is_some),
@@ -507,18 +549,17 @@ pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) 
     Ok(())
 }
 
-/// Takes the lists of MCP servers off the keys of a team or user that no longer has one. Those that
-/// members made themselves relied on it. A list that the key's other owner still bounds stays,
-/// because without it the key could use more than before.
-fn unbind_tools(db: &mut Db, matches: impl Fn(&App) -> bool) -> Result<Vec<String>> {
+/// Takes the lists of MCP servers and agents off the keys of a team or user that no longer has one.
+/// Those that members made themselves relied on it. A list that the key's other owner still bounds
+/// stays, because without it the key could use more than before. `lost` says which lists are gone.
+fn unbind(db: &mut Db, lost: [bool; 2], matches: impl Fn(&App) -> bool) -> Result<Vec<String>> {
     let mut changed = Vec::new();
+    if lost == [false; 2] {
+        return Ok(changed);
+    }
     for key in super::keys::list(db)? {
         let mut app = key.settings;
-        let has = app
-            .allowed_mcp
-            .as_ref()
-            .is_some_and(|list| !list.is_empty());
-        if key.revoked_ms.is_some() || !has || !matches(&app) {
+        if key.revoked_ms.is_some() || !matches(&app) {
             continue;
         }
         let team: Option<Team> = match &app.team {
@@ -529,12 +570,20 @@ fn unbind_tools(db: &mut Db, matches: impl Fn(&App) -> bool) -> Result<Vec<Strin
             Some(user) => group(db, user)?,
             None => None,
         };
-        if team.is_some_and(|team| team.allowed_mcp.is_some())
-            || user.is_some_and(|user| user.allowed_mcp.is_some())
-        {
+        let of_team = team.map(|team| team.lists()).unwrap_or_default();
+        let of_user = user.map(|user| user.lists()).unwrap_or_default();
+        let mut is_changed = false;
+        let lists = [&mut app.allowed_mcp, &mut app.allowed_agents];
+        for (at, list) in lists.into_iter().enumerate() {
+            let has = list.as_ref().is_some_and(|list| !list.is_empty());
+            if lost[at] && has && !of_team[at] && !of_user[at] {
+                *list = None;
+                is_changed = true;
+            }
+        }
+        if !is_changed {
             continue;
         }
-        app.allowed_mcp = None;
         db.execute(
             "UPDATE gateway_keys SET settings=?2 WHERE name=?1",
             args![&key.name, serde_json::to_string(&app)?],
@@ -542,6 +591,12 @@ fn unbind_tools(db: &mut Db, matches: impl Fn(&App) -> bool) -> Result<Vec<Strin
         changed.push(key.name);
     }
     Ok(changed)
+}
+
+/// Which lists were there before and are gone now.
+fn lost(before: Option<[bool; 2]>, after: [bool; 2]) -> [bool; 2] {
+    let before = before.unwrap_or_default();
+    [before[0] && !after[0], before[1] && !after[1]]
 }
 
 /// Adds or changes a user, and stops their keys in teams that they left.
@@ -576,18 +631,15 @@ fn change_user(
     if after.disabled {
         end_sessions(db, name)?;
     }
-    let had_tools = before.as_ref().is_some_and(|it| it.allowed_mcp.is_some());
-    let unbound = match had_tools && after.allowed_mcp.is_none() {
-        true => unbind_tools(db, |app| app.user.as_deref() == Some(name))?,
-        false => Vec::new(),
-    };
+    let lost = lost(before.as_ref().map(User::lists), after.lists());
+    let unbound = unbind(db, lost, |app| app.user.as_deref() == Some(name))?;
     record(
         db,
         actor,
         if is_new { "user.add" } else { "user.change" },
         name,
         &serde_json::json!({"before":before,"after":after,"revoked_keys":revoked,
-            "keys_without_mcp_list":unbound}),
+            "keys_without_lists":unbound}),
     )
 }
 
@@ -639,10 +691,8 @@ impl Ledger {
                 return Ok(());
             }
             put(db, &name, &after)?;
-            let unbound = match before.as_ref().is_some_and(G::has_tools) && !after.has_tools() {
-                true => unbind_tools(db, |app| app.team.as_ref() == Some(&name))?,
-                false => Vec::new(),
-            };
+            let lost = lost(before.as_ref().map(G::lists), after.lists());
+            let unbound = unbind(db, lost, |app| app.team.as_ref() == Some(&name))?;
             let action = match (G::KIND, is_new) {
                 (Whole::KIND, _) => "limits.change".to_owned(),
                 (kind, true) => format!("{kind}.add"),
@@ -654,7 +704,7 @@ impl Ledger {
                 &action,
                 &name,
                 &serde_json::json!({"before":before,"after":after,
-                    "keys_without_mcp_list":unbound}),
+                    "keys_without_lists":unbound}),
             )
         })
     }

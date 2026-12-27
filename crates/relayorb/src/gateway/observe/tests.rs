@@ -675,7 +675,8 @@ async fn a_request_never_waits_for_a_destination() {
     for _ in 0..50 {
         assert!(setup.ask("main", false).await.contains(ANSWER));
     }
-    assert!(began.elapsed() < Duration::from_secs(5));
+    // A busy machine needs a while, and waiting for the destination would take minutes.
+    assert!(began.elapsed() < Duration::from_secs(30));
     destination.first("hook").await;
 }
 

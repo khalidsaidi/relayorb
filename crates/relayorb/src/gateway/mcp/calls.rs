@@ -402,6 +402,10 @@ async fn reserve(
             watch.refused("blocked", &id, Some(&model));
             Err(RpcError::new(wire::REFUSED, message))
         }
+        Ok(Admission::Stopped(id, message)) => {
+            watch.refused("chain_limit", &id, Some(&model));
+            Err(RpcError::new(wire::REFUSED, message))
+        }
         Ok(Admission::Revoked) => Err(RpcError::new(
             wire::REFUSED,
             "This RelayOrb key doesn't work any more.",

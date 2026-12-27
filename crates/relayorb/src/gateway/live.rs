@@ -10,6 +10,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Serialize};
 
 use super::{
+    a2a::Agent,
     batches,
     config::{self, Config, Mirror, Names, Pool, Provider, RouteSettings},
     db::{args, Db},
@@ -37,6 +38,9 @@ pub struct Managed {
     pub routes: BTreeMap<String, RouteSettings>,
     pub pools: BTreeMap<String, Pool>,
     pub mcp_servers: BTreeMap<String, Server>,
+    pub agents: BTreeMap<String, Agent>,
+    /// Agents that an admin has stopped, also those in the config file.
+    pub stopped_agents: BTreeSet<String>,
     pub prompts: Prompts,
     pub guardrails: BTreeMap<String, Guardrail>,
     /// Guardrails that this version can't read. Doing without them could let through what they
@@ -55,7 +59,8 @@ impl Managed {
         let mut all = Self::default();
         let found = db.query(
             "SELECT kind, name, settings FROM gateway_groups
-             WHERE kind IN ('route','pool','mcp','guardrail','prompt','models','destination') AND removed_ms IS NULL ORDER BY kind, name",
+             WHERE kind IN ('route','pool','mcp','guardrail','prompt','models','destination',
+                'agent','agent_stop') AND removed_ms IS NULL ORDER BY kind, name",
             args![],
         )?;
         for row in found {
@@ -81,6 +86,14 @@ impl Managed {
                 "destination" => serde_json::from_str(&settings).map(|destination| {
                     all.logs.insert(name.clone(), destination);
                 }),
+                Agent::KIND => serde_json::from_str(&settings).map(|agent| {
+                    all.agents.insert(name.clone(), agent);
+                }),
+                Stop::KIND => {
+                    // Whatever a newer version adds to it, the agent stays stopped.
+                    all.stopped_agents.insert(name.clone());
+                    Ok(())
+                }
                 _ => serde_json::from_str(&settings).map(|server| {
                     all.mcp_servers.insert(name.clone(), server);
                 }),
@@ -286,6 +299,23 @@ fn join(file: &Config, managed: &Managed, warnings: &mut Vec<String>) -> Config 
             warnings.push(format!("From the dashboard, this isn't used: {err:#}"));
         } else {
             config.mcp_servers.insert(name.clone(), server.clone());
+        }
+    }
+    for (name, agent) in &managed.agents {
+        if file.agents.contains_key(name) {
+            warnings.push(format!(
+                "The agent {name} is in the config file too, so the one from the dashboard isn't \
+                 used."
+            ));
+        } else if let Err(err) = agent.validate(name) {
+            warnings.push(format!("From the dashboard, this isn't used: {err:#}"));
+        } else {
+            config.agents.insert(name.clone(), agent.clone());
+        }
+    }
+    for name in &managed.stopped_agents {
+        if let Some(agent) = config.agents.get_mut(name) {
+            agent.blocked = true;
         }
     }
     for (name, guardrail) in &managed.guardrails {
@@ -504,6 +534,53 @@ impl Addition for Server {
     }
 }
 
+impl Addition for Agent {
+    const KIND: &'static str = "agent";
+
+    fn is_in(file: &Config, name: &str) -> bool {
+        file.agents.contains_key(name)
+    }
+
+    fn put(self, managed: &mut Managed, name: &str) {
+        managed.agents.insert(name.to_owned(), self);
+    }
+
+    fn check(&self, name: &str, _: &Config, _: &List) -> Result<()> {
+        self.validate(name)?;
+        self.check_from_dashboard()
+    }
+
+    fn check_all(&self, name: &str, config: &mut Config) -> Result<()> {
+        config.agents.insert(name.to_owned(), self.clone());
+        config.check_agent(name, self)
+    }
+}
+
+/// Stops an agent until it's removed again. The agent itself can be in the config file.
+#[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
+pub struct Stop {}
+
+impl Addition for Stop {
+    const KIND: &'static str = "agent_stop";
+
+    fn is_in(_: &Config, _: &str) -> bool {
+        false
+    }
+
+    fn put(self, managed: &mut Managed, name: &str) {
+        managed.stopped_agents.insert(name.to_owned());
+    }
+
+    fn check(&self, _: &str, _: &Config, _: &List) -> Result<()> {
+        Ok(())
+    }
+
+    fn check_all(&self, name: &str, config: &mut Config) -> Result<()> {
+        ensure!(config.agents.contains_key(name), "no agent is named {name}");
+        Ok(())
+    }
+}
+
 impl Addition for Guardrail {
     const KIND: &'static str = "guardrail";
 
@@ -627,6 +704,11 @@ pub fn save<T: Addition>(
         config.routes.extend(managed.routes.clone());
         config.pools.extend(managed.pools.clone());
         config.guardrails.extend(managed.guardrails.clone());
+        config.mcp_servers.extend(managed.mcp_servers.clone());
+        config.agents.extend(managed.agents.clone());
+        let groups = managed.model_groups.iter();
+        let groups = groups.map(|(name, group)| (name.clone(), group.routes.clone()));
+        config.model_groups.extend(groups);
         settings.check_all(&name, &mut config)?;
         settings.put(&mut managed, &name);
         config.routes.extend(managed.routes);
@@ -684,7 +766,21 @@ pub fn remove(ledger: &Ledger, actor: &Actor, kind: &'static str, name: &str) ->
                 bail!("{owner} has a limit on {name}; change that first");
             }
         }
+        if kind == Agent::KIND {
+            if let Some(owner) = super::people::who_limits(db, &format!("a2a/{name}"))? {
+                bail!("{owner} has a limit on a2a/{name}; change that first");
+            }
+            if let Some((other, _)) = (managed.agents.iter())
+                .find(|(other, agent)| **other != name && agent.agents.contains(&name))
+            {
+                bail!("{other} may use {name}; change that first");
+            }
+        }
         if kind == Guardrail::KIND {
+            let mut agents = managed.agents.iter();
+            if let Some((user, _)) = agents.find(|(_, agent)| agent.guardrails.contains(&name)) {
+                bail!("the agent {user} uses {name}; change that first");
+            }
             let mut others = managed.guardrails.iter();
             if let Some((user, _)) = others.find(|(_, other)| other.with.contains(&name)) {
                 bail!("{user} uses {name}; change that first");

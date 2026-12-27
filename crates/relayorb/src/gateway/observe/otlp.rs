@@ -23,7 +23,7 @@ use super::{
     settings::{address, Langfuse, OpenTelemetry},
     timestamp, Env, Event, RouteInfo,
 };
-use crate::gateway::config::{digest, Api};
+use crate::gateway::config::Api;
 
 /// RelayOrb's own metrics that the conventions have names for, as far as chats go.
 const USAGE: [&str; 2] = ["relayorb.tokens", "relayorb.request.duration"];
@@ -195,7 +195,7 @@ pub fn trace_id(event: &Event) -> String {
 
 /// Stays the same when an event is sent again.
 pub fn span_id(event: &Event) -> String {
-    hex::encode(&digest(&event.id)[..8])
+    crate::gateway::a2a::chain::span_of(&event.id)
 }
 
 /// Whether a destination is the server that the standard variables are about.
@@ -477,7 +477,9 @@ fn span<'a>(event: &'a Event, describe: Describe) -> Span<'a> {
     Span {
         trace_id: trace_id(event),
         span_id: span_id(event),
-        parent_span_id: parent.map(|parent| parent.span.as_str()),
+        parent_span_id: parent
+            .map(|parent| parent.span.as_str())
+            .filter(|span| !span.is_empty()),
         // Says whether the caller's trace is sampled, and that its parent is in another process.
         flags: parent.map(|parent| 0x300 | u32::from(parent.sampled)),
         name: match &event.route {
@@ -508,6 +510,7 @@ fn operation(api: Api) -> &'static str {
         Api::Transcriptions | Api::Translations => "speech_to_text",
         Api::Rerank | Api::RerankV2 => "rerank",
         Api::Tool => "execute_tool",
+        Api::Agent => "invoke_agent",
         Api::PassThrough => "pass_through",
     }
 }
@@ -553,6 +556,7 @@ fn genai_attributes<'a>(event: &'a Event, all: &mut Attributes<'a>) {
     all.add("relayorb.key", &event.key);
     all.add("relayorb.team", event.team.as_ref());
     all.add("relayorb.customer", event.customer.as_ref());
+    all.add("relayorb.chain", event.chain.as_ref());
     all.add(
         "relayorb.tags",
         (!event.tags.is_empty()).then(|| event.tags.join(",")),
@@ -609,6 +613,7 @@ fn langfuse_attributes<'a>(event: &'a Event, all: &mut Attributes<'a>) {
     let kind = match event.api {
         Api::Embeddings => "embedding",
         Api::Search | Api::Moderations | Api::PassThrough | Api::Tool => "tool",
+        Api::Agent => "agent",
         Api::Rerank | Api::RerankV2 => "retriever",
         _ => "generation",
     };
@@ -812,6 +817,7 @@ fn genai_metrics(written: &Written, snapshot: &Snapshot) -> Vec<Value> {
         let operation = match kind.api {
             _ if chat => "chat",
             api if api == Api::Tool.name() => "execute_tool",
+            api if api == Api::Agent.name() => "invoke_agent",
             api => api,
         };
         let mut labels = vec![

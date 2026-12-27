@@ -1,5 +1,6 @@
 //! Request broker for model routing, rate limits and token budgets.
 
+mod a2a;
 mod admin;
 mod admin_limits;
 mod admin_setup;
@@ -125,6 +126,28 @@ enum Action {
         name: Option<String>,
         #[arg(long, env = "RELAYORB_CONFIG", default_value = "relayorb.json")]
         config: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check, add, change or block agents that speak the A2A protocol
+    #[command(visible_alias = "agents")]
+    Agent {
+        #[command(subcommand)]
+        action: Option<manage::AgentAction>,
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
+        config: PathBuf,
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Show what a call of an agent led to, with the cost of each step
+    Chain {
+        /// The chain, or the ID of any request in it [default: list the latest chains]
+        id: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -474,9 +497,17 @@ fn explain_outcome(outcome: &str) -> &str {
         "tool_error" => "The MCP server ran the tool, and the tool reported a problem to the model.",
         "tool_refused" => "The MCP server refused the call. It cost nothing.",
         "tool_denied" => "RelayOrb rejected the call because the key can't use this tool, or because it doesn't exist.",
-        "input_required" => "The MCP server asked the user a question before it did anything.",
-        "sign_in_required" => "Nobody has signed in to this MCP server for the key yet. The client got a link.",
-        "unreachable" => "RelayOrb could not reach the MCP server. Nothing was charged.",
+        "input_required" => "The MCP server or agent asked the user a question first.",
+        "sign_in_required" => "Nobody has signed in to this MCP server or agent for the key yet. The client got a link.",
+        "unreachable" => "RelayOrb could not reach the MCP server or agent. Nothing was charged.",
+        "task_failed" => "The agent said that it couldn't finish the task. Its answer says why.",
+        "task_canceled" => "Someone canceled the agent's task.",
+        "task_rejected" => "The agent didn't take the task.",
+        "task_open" => "The agent goes on with its task. The most it can cost is held until it says that it's done.",
+        "agent_refused" => "The agent didn't take the message. It cost nothing.",
+        "agent_blocked" => "RelayOrb rejected the message because an admin blocked the agent.",
+        "no_answer" => "The agent ended the connection without an answer. It cost nothing.",
+        "chain_limit" => "RelayOrb rejected the request because its chain of calls was as deep or had as many calls as it may. This stops loops. `relayorb gateway chain REQUEST_ID` shows the chain.",
         "invalid_json" => "RelayOrb rejected the request because its body was not valid JSON.",
         "missing_model" => "RelayOrb rejected the request because it lacked a model or route.",
         "route_denied" => "RelayOrb rejected the request because this app cannot use the requested model or route.",
@@ -608,11 +639,13 @@ async fn serve(
     if !address.ip().is_loopback() {
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
     }
+    tokio::spawn(server.clone().keep_settings_current());
     tokio::spawn(server.clone().keep_prices_current());
     let signing_in = server.clone();
     tokio::spawn(async move { sso::check(&signing_in).await });
     tokio::spawn(observe::run(server.clone()));
     tokio::spawn(batches::follow(server.clone()));
+    tokio::spawn(a2a::push::run(server.clone()));
     tokio::spawn(health::run(server.clone()));
     tokio::spawn(secrets::follow(server.clone()));
     axum::serve(listener, http::Gateway::shared_router(server.clone()))
@@ -785,6 +818,14 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             let config = Config::read(&config)?;
             secrets::load(config.secrets.as_ref()).await?;
             mcp::check(&config, &Ledger::open(&db)?, name, json).await?;
+        }
+        Action::Agent {
+            action,
+            config,
+            json,
+        } => manage::agents(action, &config, &db, json).await?,
+        Action::Chain { id, json } => {
+            a2a::admin::show_chains(&Ledger::open(&db)?, id.as_deref(), json)?;
         }
         Action::Check {
             routes,
