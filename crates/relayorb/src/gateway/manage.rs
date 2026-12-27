@@ -355,7 +355,10 @@ impl ChosenArg {
         let key = config::secret(name)?;
         let apps = config.apps.values().map(|app| app.key_env.as_deref());
         let mut taken = apps
-            .chain([config.admin_key_env.as_deref()])
+            .chain([
+                config.admin_key_env.as_deref(),
+                config.scim.as_ref().map(|scim| scim.key_env.as_str()),
+            ])
             .flatten()
             .filter_map(config::variable);
         ensure!(

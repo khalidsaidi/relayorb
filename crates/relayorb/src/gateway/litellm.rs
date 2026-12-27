@@ -3001,10 +3001,9 @@ impl PeopleConverter<'_> {
                 continue;
             }
             let name = text(&mut row, "user_email").unwrap_or_else(|| id.clone());
-            let name = name.to_ascii_lowercase().replace(
-                |letter: char| !letter.is_ascii_alphanumeric() && !"-_.+@".contains(letter),
-                "-",
-            );
+            let name = name
+                .to_ascii_lowercase()
+                .replace(|letter: char| !super::people::fits_user(letter), "-");
             let name = unused(name, &mut user_names);
             let place = format!("user {name}");
             let role = match text(&mut row, "user_role").as_deref() {

@@ -295,10 +295,7 @@ impl Outside {
             .collect();
         let (settings, file, ledger) = (jwt.clone(), config.clone(), ledger.clone());
         let caller = database(move || {
-            let name = match settings.user_claim.as_str() {
-                "email" => ledger.read(move |db| Ok(scim::who(db, &name)?.0))?,
-                _ => name,
-            };
+            let name = ledger.read(move |db| Ok(scim::who(db, &name)?.0))?;
             if !ledger.has_group::<User>(&name)? {
                 if !settings.create_users {
                     eprintln!("relayorb gateway: a token names {name}, who is no user here");

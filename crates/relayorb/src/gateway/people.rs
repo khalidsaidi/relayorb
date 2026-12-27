@@ -336,11 +336,14 @@ impl Group for Tag {
     }
 }
 
+/// Whether a user's name can have this in it.
+pub fn fits_user(letter: char) -> bool {
+    letter.is_ascii_alphanumeric() || "-_.+@'".contains(letter)
+}
+
 fn valid_user(name: &str) -> bool {
     (1..=128).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.+@'".contains(&byte))
+        && name.chars().all(fits_user)
         // One person must not become two by typing their address differently.
         && name == name.to_ascii_lowercase()
 }
@@ -693,6 +696,15 @@ pub fn remove<G: Group>(db: &mut Db, actor: &str, name: &str) -> Result<()> {
     )
 }
 
+/// Whether a name was ever given to one of these.
+pub fn was_there<G: Group>(db: &mut Db, name: &str) -> Result<bool> {
+    let found = db.query(
+        "SELECT 1 FROM gateway_groups WHERE kind=?1 AND name=?2",
+        args![G::KIND, name],
+    )?;
+    Ok(!found.is_empty())
+}
+
 /// Refuses to add someone again whom an admin removed.
 fn check_not_removed(db: &mut Db, name: &str) -> Result<()> {
     let removed = db.query(
@@ -789,7 +801,7 @@ impl Ledger {
             let (name, is_synced) = scim::who(db, &name)?;
             check_not_removed(db, &name)?;
             change_user(db, HOW, &config, &name, |user| {
-                change(&name, user, is_synced)
+                change(&name, user, is_synced && config.scim.is_some())
             })?;
             start_session(db, &digest, &name, HOW)
         })?;

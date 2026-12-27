@@ -553,8 +553,10 @@ async fn create(
 /// Refuses a chosen key that already belongs to an app in the config file, or to the admin.
 fn chosen(state: &Gateway, key: Option<String>) -> Result<Option<String>> {
     if let Some(key) = &key {
+        let digest = config::digest(key);
+        let directory = state.file.scim.as_ref().and_then(|scim| scim.key().ok());
         ensure!(
-            !state.has_fixed_key(&config::digest(key)),
+            !state.has_fixed_key(&digest) && directory != Some(digest),
             "this key was already used; choose another"
         );
     }

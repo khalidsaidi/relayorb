@@ -119,7 +119,10 @@ async fn a_directory_adds_people_and_turns_them_off() {
     assert_eq!(gateway.status_of(&key).await, 200);
     let place = format!("Users/{id}");
     let off = patch(json!([{"op":"Replace","path":"active","value":"False"}]));
-    assert_eq!(gateway.synced("PATCH", &place, off).await["active"], false);
+    assert_eq!(
+        gateway.synced("PATCH", &place, off.clone()).await["active"],
+        false
+    );
     assert_eq!(gateway.status_of(&key).await, 401);
     // Other changes don't let them in again, also without the field.
     let put = json!({"userName":"ada@example.com","externalId":"00u1"});
@@ -129,11 +132,24 @@ async fn a_directory_adds_people_and_turns_them_off() {
     gateway.synced("PATCH", &place, on.clone()).await;
     assert_eq!(gateway.status_of(&key).await, 200);
 
-    // An admin's own block stays, because nothing changed in the directory.
+    // Taking the field out doesn't, either.
+    for value in [
+        json!({"op":"remove","path":"active"}),
+        json!({"op":"replace","path":"active","value":null}),
+    ] {
+        gateway.synced("PATCH", &place, off.clone()).await;
+        gateway.synced("PATCH", &place, patch(json!([value]))).await;
+        assert_eq!(gateway.status_of(&key).await, 401);
+        gateway.synced("PATCH", &place, on.clone()).await;
+    }
+
+    // An admin's own block stays, whatever the directory does.
     let blocked = json!({"disabled":true});
     gateway.ok("PUT", "users/ada@example.com", blocked).await;
-    gateway.synced("PATCH", &place, on).await;
-    assert_eq!(gateway.status_of(&key).await, 401);
+    for change in [&on, &off, &on] {
+        gateway.synced("PATCH", &place, change.clone()).await;
+        assert_eq!(gateway.status_of(&key).await, 401);
+    }
 
     let (status, _) = gateway.scim("DELETE", &place, Value::Null).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -227,6 +243,16 @@ async fn groups_become_teams_and_roles() {
         .await;
     assert_eq!(gateway.teams("ada@a.com"), ["Sales---Co"]);
 
+    // An admin's own choice isn't the directory's to undo.
+    gateway.ok("PUT", "teams/extra", json!({})).await;
+    gateway
+        .ok(
+            "PUT",
+            "teams/extra/members/bob@a.com",
+            json!({"role":"lead"}),
+        )
+        .await;
+
     // The config decides anew at each start.
     let config = json!({"routes":{"main":{"provider":"openai","model":"gpt-6-luna"}},
         "scim":{"key_env":"SCIM_TEST_TOKEN","team_groups":{"R":"Sales---Co"},"role_groups":{"Bosses":"admin"}}});
@@ -234,9 +260,15 @@ async fn groups_become_teams_and_roles() {
     let config = Arc::new(config);
     for _ in 0..2 {
         catch_up(&gateway.ledger, &config).unwrap();
-        assert_eq!(gateway.teams("bob@a.com"), ["Sales---Co"]);
-        assert!(gateway.teams("ada@a.com").is_empty());
+        assert_eq!(gateway.teams("bob@a.com"), ["Sales---Co", "extra"]);
+        assert_eq!(gateway.teams("ada@a.com"), ["Sales---Co"]);
     }
+    // Without an entry, the group has a team of its own.
+    let config = json!({"routes":{"main":{"provider":"openai","model":"gpt-6-luna"}},
+        "scim":{"key_env":"SCIM_TEST_TOKEN"}});
+    let config: Config = serde_json::from_value(config).unwrap();
+    catch_up(&gateway.ledger, &Arc::new(config)).unwrap();
+    assert_eq!(gateway.teams("bob@a.com"), ["Bosses", "R", "extra"]);
 }
 
 #[tokio::test]
@@ -253,9 +285,25 @@ async fn an_address_can_change_and_go_to_someone_else() {
     assert_eq!(who("sam.b@a.com").unwrap(), ("sam@a.com".to_owned(), true));
     // Nobody gets the first one's budget and keys with the address.
     assert!(who("sam@a.com").is_err());
+    // The next name can't be one that somebody has.
+    gateway.ok("PUT", "users/sam+2@a.com", json!({})).await;
     gateway.provision("sam@a.com").await;
-    assert_eq!(who("sam@a.com").unwrap(), ("sam+2@a.com".to_owned(), true));
+    assert_eq!(who("sam@a.com").unwrap(), ("sam+3@a.com".to_owned(), true));
     assert_eq!(who("eve@a.com").unwrap(), ("eve@a.com".to_owned(), false));
+
+    // Whoever was deleted doesn't come back with an address of their own.
+    let place = format!("Users/{first}");
+    gateway.synced("DELETE", &place, Value::Null).await;
+    assert_eq!(who("sam.b@a.com").unwrap().0, "sam@a.com");
+    let config = json!({"routes":{"main":{"provider":"openai","model":"gpt-6-luna"}}});
+    let config: Config = serde_json::from_value(config).unwrap();
+    let add = gateway
+        .ledger
+        .add_from_token(&config, "sam@a.com", Limits::default());
+    assert!(add.unwrap_err().to_string().contains("removed"));
+    // Unless the directory adds them again, as who they were.
+    gateway.provision("sam.b@a.com").await;
+    assert!(gateway.user("sam@a.com").is_some());
 }
 
 #[tokio::test]

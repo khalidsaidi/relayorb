@@ -227,22 +227,21 @@ impl Place {
     }
 }
 
-/// The change of members that an edit asks for, if it is about them.
+/// Which members a change adds and removes.
+#[derive(Default)]
 pub struct Part {
+    /// Everyone else leaves.
     pub only: bool,
     pub add: Vec<String>,
     pub remove: Vec<String>,
 }
 
+/// The change of members that an edit asks for, if it is about them.
 pub fn members(edit: &Edit) -> Result<Option<Part>, String> {
     let Some(path) = edit.path.as_ref().filter(|path| path.is("members")) else {
         return Ok(None);
     };
-    let mut part = Part {
-        only: false,
-        add: Vec::new(),
-        remove: Vec::new(),
-    };
+    let mut part = Part::default();
     let named = match &path.only {
         None => None,
         Some(only) => match only.exact() {
@@ -342,6 +341,12 @@ fn patch_emails(
             }
         }
         (Some(part), _) => {
+            if part.eq_ignore_ascii_case("primary") && is_true(&value) {
+                // Only one can be the main one.
+                for item in list.iter_mut().filter_map(Value::as_object_mut) {
+                    item.shift_remove("primary");
+                }
+            }
             if kind != Kind::Remove && !list.iter().any(chosen) {
                 // It says what the new one is like, such as `type eq "work"`.
                 let mut new = json!({});

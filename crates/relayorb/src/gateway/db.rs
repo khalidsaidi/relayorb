@@ -201,6 +201,13 @@ impl std::fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
+/// Whether an error is the database's, or about what is in it.
+pub fn is_failure(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.is::<Failure>() || cause.is::<rusqlite::Error>() || cause.is::<serde_json::Error>()
+    })
+}
+
 /// Any number that no other program on the same database is likely to lock.
 const LOCK: i64 = 0x5265_6c61_794f_7262;
 

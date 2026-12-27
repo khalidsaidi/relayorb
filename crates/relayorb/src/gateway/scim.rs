@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use super::{
     config::{self, Config, Limits},
-    db::{args, Db},
+    db::{args, is_failure, Db},
     http::{sent_key, Gateway},
     ledger::Ledger,
     observe::timestamp,
@@ -41,6 +41,9 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_scim (
         external_id TEXT,
         email TEXT,
         member TEXT,
+        teams TEXT NOT NULL,
+        turned_off INTEGER NOT NULL,
+        unsettled INTEGER NOT NULL,
         resource TEXT NOT NULL,
         created_ms INTEGER NOT NULL,
         changed_ms INTEGER NOT NULL
@@ -59,10 +62,12 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_scim (
 const ACTOR: &str = "user sync";
 const USER: &str = "user";
 const GROUP: &str = "group";
-/// A group that the directory deleted, until its members have left its team.
-const GONE: &str = "gone";
+/// Someone whom the directory deleted. Their address must not let them in as someone new.
+const REMOVED: &str = "removed";
 /// So that requests get their turn at the database during a large change.
 const AT_ONCE: usize = 25;
+/// The same for changes that are only about who is in a group.
+const MOVED_AT_ONCE: usize = 500;
 const MOST_LISTED: usize = 1_000;
 
 const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
@@ -136,7 +141,7 @@ impl Scim {
     }
 }
 
-/// What the directory gets told. Other errors are the gateway's own.
+/// What the directory gets told. Every other error is the gateway's own.
 #[derive(Debug)]
 enum Problem {
     NotFound(String),
@@ -160,6 +165,14 @@ fn bad(why: impl Into<String>) -> anyhow::Error {
     Problem::Bad("invalidValue", why.into()).into()
 }
 
+/// Tells the directory what is wrong with a change, unless the database is what's wrong.
+fn blame(err: anyhow::Error) -> anyhow::Error {
+    match is_failure(&err) || err.is::<Problem>() {
+        true => err,
+        false => bad(format!("{err:#}")),
+    }
+}
+
 /// A user or group as the directory last described it.
 #[derive(Clone, Debug)]
 struct Record {
@@ -167,14 +180,18 @@ struct Record {
     kind: String,
     /// The `userName` in small letters, or a group's `displayName`.
     name: String,
-    /// The user or team here.
+    /// The user here, or the team that was made for a group.
     member: Option<String>,
+    /// The teams that someone is in because of their groups. Others are an admin's choice.
+    teams: BTreeSet<String>,
+    /// Whether the directory turned the user off, rather than an admin here.
+    turned_off: bool,
     resource: Value,
     created_ms: i64,
     changed_ms: i64,
 }
 
-const COLUMNS: &str = "id, kind, name, member, resource, created_ms, changed_ms";
+const COLUMNS: &str = "id, kind, name, member, teams, turned_off, resource, created_ms, changed_ms";
 
 fn records(db: &mut Db, condition: &str, args: Vec<super::db::Value>) -> Result<Vec<Record>> {
     db.query(
@@ -188,9 +205,11 @@ fn records(db: &mut Db, condition: &str, args: Vec<super::db::Value>) -> Result<
             kind: row.get(1)?,
             name: row.get(2)?,
             member: row.get(3)?,
-            resource: serde_json::from_str(&row.get::<String>(4)?)?,
-            created_ms: row.get(5)?,
-            changed_ms: row.get(6)?,
+            teams: serde_json::from_str(&row.get::<String>(4)?)?,
+            turned_off: row.get(5)?,
+            resource: serde_json::from_str(&row.get::<String>(6)?)?,
+            created_ms: row.get(7)?,
+            changed_ms: row.get(8)?,
         })
     })
     .collect()
@@ -209,6 +228,8 @@ impl Record {
             kind: kind.to_owned(),
             name: String::new(),
             member: None,
+            teams: BTreeSet::new(),
+            turned_off: false,
             resource,
             created_ms: now_ms(),
             changed_ms: 0,
@@ -225,7 +246,7 @@ impl Record {
         self.resource["active"] != false
     }
 
-    /// Takes the name from the description, and saves it all.
+    /// Takes the name from the description, and saves it all. A user's teams follow later.
     fn save(&mut self, db: &mut Db) -> Result<()> {
         let is_user = self.kind == USER;
         let field = if is_user { "userName" } else { "displayName" };
@@ -249,12 +270,21 @@ impl Record {
                 return Err(Problem::Taken(why).into());
             }
         }
+        if let Some(email) = &email {
+            // Someone has it again.
+            db.execute(
+                "DELETE FROM gateway_scim WHERE kind=?1 AND email=?2",
+                args![REMOVED, email],
+            )?;
+        }
         self.changed_ms = now_ms().max(self.created_ms);
         db.execute(
-            "INSERT INTO gateway_scim (id, kind, name, external_id, email, member, resource,
-                created_ms, changed_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+            "INSERT INTO gateway_scim (id, kind, name, external_id, email, member, teams,
+                turned_off, unsettled, resource, created_ms, changed_ms)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
              ON CONFLICT (id) DO UPDATE SET name=excluded.name, external_id=excluded.external_id,
-                email=excluded.email, member=excluded.member, resource=excluded.resource,
+                email=excluded.email, member=excluded.member, turned_off=excluded.turned_off,
+                unsettled=excluded.unsettled, resource=excluded.resource,
                 changed_ms=excluded.changed_ms",
             args![
                 &self.id,
@@ -263,6 +293,9 @@ impl Record {
                 self.text("externalId").map(str::to_owned),
                 email,
                 self.member.clone(),
+                serde_json::to_string(&self.teams)?,
+                i64::from(self.turned_off),
+                i64::from(is_user),
                 self.resource.to_string(),
                 self.created_ms,
                 self.changed_ms,
@@ -315,15 +348,21 @@ fn email(user: &Value) -> Option<String> {
         .map(str::to_lowercase)
 }
 
-/// The user here for an address that a sign-in provider vouched for, and whether a directory
-/// manages them.
+/// The user here for an address or name that a sign-in provider vouched for, and whether a
+/// directory manages them.
 pub fn who(db: &mut Db, address: &str) -> Result<(String, bool)> {
-    let found = records(db, "kind='user' AND email=?1", args![address])?;
-    if let Some(member) = found.into_iter().next().and_then(|user| user.member) {
-        return Ok((member, true));
+    // Someone's address comes before another one's user name.
+    for column in ["email", "name"] {
+        let condition = format!("kind<>'group' AND {column}=?1");
+        let found = records(db, &condition, args![address])?;
+        // Whoever is still there comes before someone who was deleted.
+        let found = found.into_iter().max_by_key(|user| user.kind == USER);
+        if let Some(member) = found.and_then(|user| user.member) {
+            return Ok((member, true));
+        }
     }
     // It was someone else's address once, and their keys still go by it.
-    let taken = records(db, "kind='user' AND member=?1", args![address])?;
+    let taken = records(db, "kind<>'group' AND member=?1", args![address])?;
     ensure!(
         taken.is_empty(),
         "{address} was the address of someone else before. The directory has to add you with it."
@@ -333,6 +372,11 @@ pub fn who(db: &mut Db, address: &str) -> Result<(String, bool)> {
 
 /// A name here for someone new. Whoever had the address before keeps the name.
 fn free_name(db: &mut Db, address: &str) -> Result<String> {
+    // Someone who comes back goes on with what they had spent.
+    let back = records(db, "kind='removed' AND email=?1", args![address])?;
+    if let Some(name) = back.into_iter().next().and_then(|user| user.member) {
+        return Ok(name);
+    }
     let (user, domain) = match address.split_once('@') {
         Some((user, domain)) => (user, format!("@{domain}")),
         None => (address, String::new()),
@@ -342,7 +386,9 @@ fn free_name(db: &mut Db, address: &str) -> Result<String> {
             1 => address.to_owned(),
             _ => format!("{user}+{number}{domain}"),
         };
-        if records(db, "kind='user' AND member=?1", args![&name])?.is_empty() {
+        let is_taken = !records(db, "kind<>'group' AND member=?1", args![&name])?.is_empty();
+        // Without a number, a user with this address is who is meant.
+        if !is_taken && (number == 1 || !people::was_there::<User>(db, &name)?) {
             return Ok(name);
         }
     }
@@ -362,64 +408,53 @@ fn save_user(
         let address = email(&user.resource).ok_or_else(|| bad("userName is missing"))?;
         user.member = Some(free_name(db, &address)?);
     }
-    user.save(db)?;
-    if was == Some(is_active) {
-        // An admin here can have turned them off or removed them, which stays as it is.
-        return Ok(());
-    }
     let name = user.member.clone().unwrap_or_default();
-    let is_known = people::group::<User>(db, &name)?.is_some();
-    if was.is_some() && !is_known && !is_active {
-        return Ok(());
+    let known: Option<User> = people::group(db, &name)?;
+    if was == Some(is_active) || was.is_some() && known.is_none() {
+        // An admin here can have turned them off or removed them, which stays as it is.
+        return user.save(db);
     }
+    let is_blocked = known.as_ref().is_some_and(|user| user.disabled) && !user.turned_off;
+    user.turned_off = !is_active && !is_blocked;
+    user.save(db)?;
     let limits = scim.new_user_limits.clone();
     people::change_user(db, ACTOR, config, &name, |known| {
-        let is_new = known.is_none();
         let mut user = known.unwrap_or(User {
             limits,
             ..User::default()
         });
-        if config
-            .sso
-            .as_ref()
-            .is_some_and(|sso| sso.makes_admin(&name))
-        {
+        if makes_admin(config, &name) {
             user.role = Role::Admin;
         }
-        // Adding someone who is here already doesn't lift a block.
-        if was.is_some() || is_new || !is_active {
-            user.disabled = !is_active;
-        }
+        user.disabled = !is_active || is_blocked;
         Ok(user)
     })
+    .map_err(blame)
 }
 
-/// The teams and roles that the directory's groups stand for.
+fn makes_admin(config: &Config, name: &str) -> bool {
+    let sso = config.sso.as_ref();
+    sso.is_some_and(|sso| sso.makes_admin(name))
+}
+
+/// The teams and roles that the directory's groups stand for, by the group's ID.
 struct Links {
-    /// By the group's ID: the team that it stands for now.
     teams: BTreeMap<String, String>,
-    /// Every team that belongs to a group, or did until now.
-    managed: BTreeSet<String>,
     roles: BTreeMap<String, Role>,
 }
 
 fn links(db: &mut Db, scim: &Scim) -> Result<Links> {
     let mut links = Links {
         teams: BTreeMap::new(),
-        managed: BTreeSet::new(),
         roles: BTreeMap::new(),
     };
-    for group in records(db, "kind<>'user'", args![])? {
-        links.managed.extend(group.member.clone());
-        if group.kind == GONE {
-            continue;
-        }
+    for group in records(db, "kind='group'", args![])? {
         if let Some(role) = group.in_list(&scim.role_groups) {
             links.roles.insert(group.id.clone(), *role);
         }
         if let Some(team) = team_of(scim, &group) {
+            // An admin can have removed it, and it isn't made again.
             if people::group::<Team>(db, &team)?.is_some() {
-                links.managed.insert(team.clone());
                 links.teams.insert(group.id, team);
             }
         }
@@ -464,13 +499,13 @@ fn make_team(db: &mut Db, config: &Config, scim: &Scim, group: &mut Record) -> R
             1 => plain.clone(),
             _ => format!("{plain}-{number}"),
         };
-        if !records(db, "kind<>'user' AND member=?1", args![&name])?.is_empty()
+        if !records(db, "kind='group' AND member=?1", args![&name])?.is_empty()
             || scim.team_groups.values().any(|team| *team == name)
         {
             continue;
         }
         if people::group::<Team>(db, &name)?.is_none() {
-            people::add_team(db, ACTOR, config, &name)?;
+            people::add_team(db, ACTOR, config, &name).map_err(blame)?;
         } else if name != group.name {
             // Only a team with the very same name is surely meant.
             continue;
@@ -481,100 +516,99 @@ fn make_team(db: &mut Db, config: &Config, scim: &Scim, group: &mut Record) -> R
     Err(bad("There are too many teams with this name"))
 }
 
-/// Brings the teams and roles of people here in line with their groups.
-fn settle(ledger: &Ledger, config: &Arc<Config>, scim: &Scim, users: &[String]) -> Result<()> {
-    let mut failed = None;
-    for some in users.chunks(AT_ONCE) {
-        let (some, config, scim) = (some.to_vec(), config.clone(), scim.clone());
-        let failures = ledger.write(move |db| {
+/// Brings the teams and roles of people in line with their groups, for everyone who still needs it.
+/// Fails if it doesn't work for one of `concerned`.
+fn settle(
+    ledger: &Ledger,
+    config: &Arc<Config>,
+    scim: &Scim,
+    concerned: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let (mut failed, mut after) = (None, String::new());
+    loop {
+        let (config, scim, last) = (config.clone(), scim.clone(), after.clone());
+        let (done, failures) = ledger.write(move |db| {
+            let some = records(
+                db,
+                &format!(
+                    "kind='user' AND unsettled=1 AND id>?1 AND id IN (SELECT id FROM \
+                    gateway_scim WHERE kind='user' AND unsettled=1 AND id>?1 ORDER BY id \
+                    LIMIT {AT_ONCE})"
+                ),
+                args![&last],
+            )?;
             let links = links(db, &scim)?;
-            let mut failures = Vec::new();
-            for id in some {
-                if let Err(err) = settle_one(db, &config, &scim, &links, &id) {
-                    if is_internal(&err) {
-                        return Err(err);
-                    }
-                    failures.push(err);
+            let (mut failures, mut done) = (Vec::new(), None);
+            for user in some {
+                done = Some(user.id.clone());
+                match settle_one(db, &config, &scim, &links, &user) {
+                    Ok(()) => {}
+                    Err(err) if err.is::<Problem>() => failures.push((user.id, err)),
+                    Err(err) => return Err(err),
                 }
             }
-            Ok(failures)
+            Ok((done, failures))
         })?;
-        for err in failures {
+        for (id, err) in failures {
             eprintln!("relayorb gateway: user sync: {err:#}");
-            failed = Some(err);
+            if concerned(&id) {
+                failed = Some(err);
+            }
+        }
+        match done {
+            Some(id) => after = id,
+            None => break,
         }
     }
     failed.map_or(Ok(()), |err| {
-        Err(anyhow::anyhow!(
+        Err(bad(format!(
             "Not everyone's teams could be changed: {err:#}"
-        ))
+        )))
     })
 }
 
-fn settle_one(db: &mut Db, config: &Config, scim: &Scim, links: &Links, id: &str) -> Result<()> {
-    let Some(user) = records(db, "id=?1 AND kind='user'", args![id])?.pop() else {
-        return Ok(());
-    };
-    let name = user.member.unwrap_or_default();
-    if people::group::<User>(db, &name)?.is_none() {
-        // An admin here removed them.
-        return Ok(());
-    }
-    let groups = groups_of(db, id)?;
-    let teams: BTreeSet<&String> = groups.iter().filter_map(|id| links.teams.get(id)).collect();
+fn settle_one(
+    db: &mut Db,
+    config: &Config,
+    scim: &Scim,
+    links: &Links,
+    user: &Record,
+) -> Result<()> {
+    let name = user.member.clone().unwrap_or_default();
+    let groups = groups_of(db, &user.id)?;
+    let teams = groups.iter().filter_map(|id| links.teams.get(id).cloned());
+    let teams: BTreeSet<String> = teams.collect();
     let roles: Vec<Role> = groups
         .iter()
         .filter_map(|id| links.roles.get(id).copied())
         .collect();
-    people::change_user(db, ACTOR, config, &name, |known| {
-        let mut user = known.unwrap_or_default();
-        user.teams
-            .retain(|team, _| teams.contains(team) || !links.managed.contains(team));
-        for team in teams {
-            user.teams.entry(team.clone()).or_insert(TeamRole::Member);
-        }
-        if !scim.role_groups.is_empty() {
-            user.role = [Role::Admin, Role::Viewer]
-                .into_iter()
-                .find(|role| roles.contains(role))
-                .unwrap_or_default();
-        }
-        if config
-            .sso
-            .as_ref()
-            .is_some_and(|sso| sso.makes_admin(&name))
-        {
-            user.role = Role::Admin;
-        }
-        Ok(user)
-    })
-}
-
-/// Remembers which team each group stands for now, after everyone has moved.
-fn finish(ledger: &Ledger, scim: &Scim) -> Result<()> {
-    let scim = scim.clone();
-    ledger.write(move |db| {
-        let links = links(db, &scim)?;
-        for group in records(db, "kind<>'user'", args![])? {
-            if group.kind == GONE {
-                db.execute("DELETE FROM gateway_scim WHERE id=?1", args![&group.id])?;
-                continue;
+    // An admin here can have removed them.
+    if people::group::<User>(db, &name)?.is_some() {
+        people::change_user(db, ACTOR, config, &name, |known| {
+            let mut now = known.unwrap_or_default();
+            now.teams
+                .retain(|team, _| teams.contains(team) || !user.teams.contains(team));
+            for team in &teams {
+                now.teams.entry(team.clone()).or_insert(TeamRole::Member);
             }
-            let now = links.teams.get(&group.id);
-            let is_there = match &group.member {
-                Some(team) => people::group::<Team>(db, team)?.is_some(),
-                None => false,
-            };
-            // A team that an admin removed isn't made again.
-            if now != group.member.as_ref() && (now.is_some() || is_there) {
-                db.execute(
-                    "UPDATE gateway_scim SET member=?2 WHERE id=?1",
-                    args![&group.id, now.cloned()],
-                )?;
+            if !scim.role_groups.is_empty() {
+                now.role = [Role::Admin, Role::Viewer]
+                    .into_iter()
+                    .find(|role| roles.contains(role))
+                    .unwrap_or_default();
             }
-        }
-        Ok(())
-    })
+            if makes_admin(config, &name) {
+                now.role = Role::Admin;
+            }
+            Ok(now)
+        })
+        .map_err(blame)?;
+    }
+    db.execute(
+        "UPDATE gateway_scim SET teams=?2, unsettled=0 WHERE id=?1",
+        args![&user.id, serde_json::to_string(&teams)?],
+    )?;
+    Ok(())
 }
 
 /// Applies the config to everyone. The groups in it can have changed since the last start, and a
@@ -584,18 +618,17 @@ pub fn catch_up(ledger: &Ledger, config: &Arc<Config>) -> Result<()> {
         return Ok(());
     };
     let (settings, all) = (scim.clone(), config.clone());
-    let users = ledger.write(move |db| {
+    ledger.write(move |db| {
         for mut group in records(db, "kind='group'", args![])? {
             make_team(db, &all, &settings, &mut group)?;
         }
-        let users = db.query("SELECT id FROM gateway_scim WHERE kind='user'", args![])?;
-        users
-            .iter()
-            .map(|row| row.get(0))
-            .collect::<Result<Vec<String>>>()
+        db.execute(
+            "UPDATE gateway_scim SET unsettled=1 WHERE kind='user'",
+            args![],
+        )?;
+        Ok(())
     })?;
-    settle(ledger, config, &scim, &users)?;
-    finish(ledger, &scim)
+    settle(ledger, config, &scim, |_| true)
 }
 
 fn members(db: &mut Db, group: &str) -> Result<Vec<String>> {
@@ -614,13 +647,27 @@ fn groups_of(db: &mut Db, user: &str) -> Result<Vec<String>> {
     rows.iter().map(|row| row.get(0)).collect()
 }
 
-/// Changes who is in a group.
-fn set_members(db: &mut Db, group: &str, add: &[String], remove: &[String]) -> Result<()> {
-    for id in add {
-        if records(db, "id=?1 AND kind='user'", args![id])?.is_empty() {
-            return Err(bad(format!("No user has the ID {id}")));
+/// Refuses members that aren't users.
+fn check_members(db: &mut Db, ids: &BTreeSet<String>) -> Result<()> {
+    let known: BTreeSet<String> = if ids.len() > 20 {
+        let rows = db.query("SELECT id FROM gateway_scim WHERE kind='user'", args![])?;
+        rows.iter().map(|row| row.get(0)).collect::<Result<_>>()?
+    } else {
+        let mut known = BTreeSet::new();
+        for id in ids {
+            let found = records(db, "id=?1 AND kind='user'", args![id])?;
+            known.extend(found.into_iter().map(|user| user.id));
         }
+        known
+    };
+    match ids.difference(&known).next() {
+        Some(id) => Err(bad(format!("No user has the ID {id}"))),
+        None => Ok(()),
     }
+}
+
+/// Changes who is in a group, and notes whose teams follow.
+fn move_members(db: &mut Db, group: &str, add: &[String], remove: &[String]) -> Result<()> {
     db.execute_many(
         "INSERT INTO gateway_scim_members VALUES (?1,?2) ON CONFLICT DO NOTHING",
         add.iter().map(|id| args![group, id]).collect(),
@@ -628,6 +675,19 @@ fn set_members(db: &mut Db, group: &str, add: &[String], remove: &[String]) -> R
     db.execute_many(
         "DELETE FROM gateway_scim_members WHERE group_id=?1 AND user_id=?2",
         remove.iter().map(|id| args![group, id]).collect(),
+    )?;
+    db.execute_many(
+        "UPDATE gateway_scim SET unsettled=1 WHERE id=?1",
+        add.iter().chain(remove).map(|id| args![id]).collect(),
+    )?;
+    Ok(())
+}
+
+fn unsettle_members(db: &mut Db, group: &str) -> Result<()> {
+    db.execute(
+        "UPDATE gateway_scim SET unsettled=1
+         WHERE id IN (SELECT user_id FROM gateway_scim_members WHERE group_id=?1)",
+        args![group],
     )?;
     Ok(())
 }
@@ -691,15 +751,6 @@ fn refusal(status: StatusCode, kind: Option<&str>, why: &str) -> Response {
     answer(status, &body)
 }
 
-/// Whether an error is about the gateway's database, rather than about what was asked.
-fn is_internal(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        cause.is::<rusqlite::Error>()
-            || cause.is::<tokio_postgres::Error>()
-            || cause.is::<serde_json::Error>()
-    })
-}
-
 /// The settings that a request works with.
 struct Desk {
     ledger: Ledger,
@@ -749,14 +800,10 @@ async fn serve(
         Some(Problem::NotFound(_)) => refusal(StatusCode::NOT_FOUND, None, &err.to_string()),
         Some(Problem::Taken(why)) => refusal(StatusCode::CONFLICT, Some("uniqueness"), why),
         Some(Problem::Bad(kind, why)) => refusal(StatusCode::BAD_REQUEST, Some(kind), why),
-        None if is_internal(&err) => {
+        None => {
             eprintln!("relayorb gateway: user sync: {err:#}");
             let why = "RelayOrb could not read or update its database.";
             refusal(StatusCode::INTERNAL_SERVER_ERROR, None, why)
-        }
-        None => {
-            let why = format!("{err:#}");
-            refusal(StatusCode::BAD_REQUEST, Some("invalidValue"), &why)
         }
     }
 }
@@ -956,14 +1003,13 @@ fn change(
         let mut user = find(db, USER, &user)?;
         let was = user.is_active();
         edit(&mut user.resource)?;
+        if user.resource.get("active").is_none() {
+            // Leaving it out must not let someone in again.
+            user.resource["active"] = json!(was);
+        }
         save_user(db, &config, &scim, &mut user, Some(was))
     })?;
-    settle(
-        &desk.ledger,
-        &desk.config,
-        &desk.scim,
-        std::slice::from_ref(&id),
-    )?;
+    settle(&desk.ledger, &desk.config, &desk.scim, |user| user == id)?;
     Ok((StatusCode::OK, Some(show(desk, USER, id, Wish::default())?)))
 }
 
@@ -974,12 +1020,8 @@ async fn put_user(
     body: Bytes,
 ) -> Response {
     serve(state, headers, move |desk| {
-        let mut new = shape::user(&parsed(&body)?).map_err(bad)?;
+        let new = shape::user(&parsed(&body)?).map_err(bad)?;
         change(desk, id, move |user| {
-            if new.get("active").is_none() {
-                // Leaving it out must not let someone in again.
-                new["active"] = user["active"].clone();
-            }
             *user = new;
             Ok(())
         })
@@ -1018,7 +1060,15 @@ async fn remove_user(
             if people::group::<User>(db, &name)?.is_some() {
                 people::remove::<User>(db, ACTOR, &name)?;
             }
-            db.execute("DELETE FROM gateway_scim WHERE id=?1", args![&id])?;
+            // An older one with the same user name keeps only its address.
+            db.execute(
+                "UPDATE gateway_scim SET name=id WHERE kind=?1 AND name=?2",
+                args![REMOVED, &user.name],
+            )?;
+            db.execute(
+                "UPDATE gateway_scim SET kind=?2, external_id=NULL, resource='{}' WHERE id=?1",
+                args![&id, REMOVED],
+            )?;
             db.execute(
                 "DELETE FROM gateway_scim_members WHERE user_id=?1",
                 args![&id],
@@ -1029,23 +1079,15 @@ async fn remove_user(
     .await
 }
 
-/// Which members a change adds and removes.
-#[derive(Default)]
-struct Moves {
-    /// Everyone else leaves.
-    only: bool,
-    add: Vec<String>,
-    remove: Vec<String>,
-}
-
-/// Saves a group and who is in it, and then changes the teams of everyone concerned.
+/// Saves a group and who is in it, and then changes the teams of everyone concerned. If it stops
+/// half way, the same request again does the rest.
 fn change_group(
     desk: &Desk,
     id: Option<String>,
-    edit: impl FnOnce(&mut Value) -> Result<Vec<Moves>> + Send + 'static,
+    edit: impl FnOnce(&mut Value) -> Result<Vec<shape::Part>> + Send + 'static,
 ) -> Result<String> {
     let (config, scim) = (desk.config.clone(), desk.scim.clone());
-    let (id, concerned) = desk.ledger.write(move |db| {
+    let (id, add, remove) = desk.ledger.write(move |db| {
         let (mut group, is_new) = match id {
             Some(id) => (find(db, GROUP, &id)?, false),
             None => (Record::new(GROUP, json!({})), true),
@@ -1054,32 +1096,43 @@ fn change_group(
         let moves = edit(&mut group.resource)?;
         group.save(db)?;
         make_team(db, &config, &scim, &mut group)?;
-        let mut concerned = BTreeSet::new();
         if before != group.resource {
             // Its name decides which team and role it stands for.
-            concerned.extend(members(db, &group.id)?);
+            unsettle_members(db, &group.id)?;
         }
-        let mut detail = json!({"group":group.name,"added":0,"removed":0});
-        for mut change in moves {
-            if change.only {
-                let there = members(db, &group.id)?.into_iter();
-                change.remove = there.filter(|id| !change.add.contains(id)).collect();
+        let there: BTreeSet<String> = members(db, &group.id)?.into_iter().collect();
+        let mut then = there.clone();
+        for part in moves {
+            if part.only {
+                then.clear();
             }
-            set_members(db, &group.id, &change.add, &change.remove)?;
-            for (field, list) in [("added", &change.add), ("removed", &change.remove)] {
-                detail[field] = json!(detail[field].as_u64().unwrap_or(0) + list.len() as u64);
+            then.extend(part.add);
+            for id in part.remove {
+                then.remove(&id);
             }
-            concerned.extend(change.add);
-            concerned.extend(change.remove);
         }
+        let add: BTreeSet<String> = then.difference(&there).cloned().collect();
+        let remove: Vec<String> = there.difference(&then).cloned().collect();
+        check_members(db, &add)?;
+        let detail = json!({"group":group.name,"added":add.len(),"removed":remove.len()});
         let action = if is_new { "group.add" } else { "group.change" };
-        let team = group.member.clone().unwrap_or_default();
+        let team = team_of(&scim, &group).unwrap_or_default();
         people::record(db, ACTOR, action, &team, &detail)?;
-        Ok((group.id, concerned))
+        Ok((group.id, add.into_iter().collect::<Vec<_>>(), remove))
     })?;
-    let concerned: Vec<String> = concerned.into_iter().collect();
-    settle(&desk.ledger, &desk.config, &desk.scim, &concerned)?;
-    finish(&desk.ledger, &desk.scim)?;
+    for (list, joins) in [(&add, true), (&remove, false)] {
+        for some in list.chunks(MOVED_AT_ONCE) {
+            let (group, some) = (id.clone(), some.to_vec());
+            desk.ledger.write(move |db| match joins {
+                true => move_members(db, &group, &some, &[]),
+                false => move_members(db, &group, &[], &some),
+            })?;
+        }
+    }
+    let (add, remove) = (BTreeSet::from_iter(add), BTreeSet::from_iter(remove));
+    settle(&desk.ledger, &desk.config, &desk.scim, |user| {
+        add.contains(user) || remove.contains(user)
+    })?;
     Ok(id)
 }
 
@@ -1089,9 +1142,9 @@ async fn add_group(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: 
         let add = shape::ids(&body["members"]).map_err(bad)?;
         let id = change_group(desk, None, move |group| {
             *group = shape::group(&body).map_err(bad)?;
-            Ok(vec![Moves {
+            Ok(vec![shape::Part {
                 add,
-                ..Moves::default()
+                ..shape::Part::default()
             }])
         })?;
         let group = show(desk, GROUP, id, Wish::default())?;
@@ -1110,10 +1163,10 @@ async fn put_group(
         let body = parsed(&body)?;
         // Some directories change members with PATCH only, and leave them out here.
         let moves = match shape::field(&body, "members") {
-            Some(list) => vec![Moves {
+            Some(list) => vec![shape::Part {
                 only: true,
                 add: shape::ids(list).map_err(bad)?,
-                ..Moves::default()
+                ..shape::Part::default()
             }],
             None => Vec::new(),
         };
@@ -1140,11 +1193,7 @@ async fn patch_group(
             for edit in &edits {
                 let wrong = |why| Problem::Bad("invalidPath", why);
                 match shape::members(edit).map_err(wrong)? {
-                    Some(part) => moves.push(Moves {
-                        only: part.only,
-                        add: part.add,
-                        remove: part.remove,
-                    }),
+                    Some(part) => moves.push(part),
                     None => shape::patch(group, edit).map_err(wrong)?,
                 }
             }
@@ -1163,25 +1212,24 @@ async fn remove_group(
     Path(id): Path<String>,
 ) -> Response {
     serve(state, headers, move |desk| {
+        let scim = desk.scim.clone();
         let concerned = desk.ledger.write(move |db| {
             let group = find(db, GROUP, &id)?;
             let concerned = members(db, &id)?;
-            // The name is free again for another group.
-            db.execute(
-                "UPDATE gateway_scim SET kind=?2, name=?1 WHERE id=?1",
-                args![&id, GONE],
-            )?;
+            unsettle_members(db, &id)?;
+            db.execute("DELETE FROM gateway_scim WHERE id=?1", args![&id])?;
             db.execute(
                 "DELETE FROM gateway_scim_members WHERE group_id=?1",
                 args![&id],
             )?;
             let detail = json!({"group":group.name,"removed":concerned.len()});
-            let team = group.member.unwrap_or_default();
+            let team = team_of(&scim, &group).unwrap_or_default();
             people::record(db, ACTOR, "group.remove", &team, &detail)?;
-            Ok(concerned)
+            Ok(concerned.into_iter().collect::<BTreeSet<_>>())
         })?;
-        settle(&desk.ledger, &desk.config, &desk.scim, &concerned)?;
-        finish(&desk.ledger, &desk.scim)?;
+        settle(&desk.ledger, &desk.config, &desk.scim, |user| {
+            concerned.contains(user)
+        })?;
         Ok((StatusCode::NO_CONTENT, None))
     })
     .await
