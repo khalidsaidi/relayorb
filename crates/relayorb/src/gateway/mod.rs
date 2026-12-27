@@ -639,6 +639,7 @@ async fn serve(
     if !address.ip().is_loopback() {
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
     }
+    tokio::spawn(server.clone().keep_settings_current());
     tokio::spawn(server.clone().keep_prices_current());
     let signing_in = server.clone();
     tokio::spawn(async move { sso::check(&signing_in).await });

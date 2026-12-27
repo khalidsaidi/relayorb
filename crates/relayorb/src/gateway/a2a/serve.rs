@@ -142,7 +142,8 @@ async fn caller(state: &Gateway, headers: &HeaderMap) -> Result<Caller, Problem>
         Ok(None) => Err(Problem::refused(
             "invalid_api_key",
             StatusCode::UNAUTHORIZED,
-            "Send a RelayOrb key in the Authorization header: Bearer rk-…",
+            "Send a RelayOrb key in the Authorization header: Bearer rk-… This one is missing, \
+             unknown or blocked, or it's the pass of an agent whose call is over.",
         )),
         Err(err) => {
             complain(&format!("{err:#}"));
@@ -581,8 +582,12 @@ async fn root(
 
 async fn show(state: Arc<Gateway>, headers: HeaderMap, name: String) -> Response {
     let open = find(&state.config().agents, &name);
-    if let Some((name, agent)) = open.filter(|(_, it)| it.public_card && !it.blocked) {
-        // Nobody's own sign-in can be used for this.
+    if let Some((name, mut agent)) = open.filter(|(_, it)| it.public_card && !it.blocked) {
+        // Nobody's own sign-in can be used for this, and nobody is asked for one.
+        if agent.has_user_sign_in() {
+            agent.oauth = None;
+            agent.user_token = None;
+        }
         let nobody = Caller::default();
         let visit = Visit::new(state, nobody, headers, name, agent);
         return visit.show_card().await;

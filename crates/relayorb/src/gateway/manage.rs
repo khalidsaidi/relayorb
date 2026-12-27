@@ -178,6 +178,9 @@ pub enum AgentAction {
         /// Agent that it may call on its caller's budget (repeatable); `none` for none
         #[arg(long = "agent", value_name = "AGENT")]
         agents: Vec<String>,
+        /// Let it use only what its caller may use too
+        #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+        callers_access: Option<bool>,
         #[command(flatten)]
         rails: GuardrailArg,
         /// Dollars that each message costs
@@ -240,6 +243,7 @@ pub async fn agents(
             models,
             mcp,
             agents,
+            callers_access,
             rails,
             price,
             max_cost,
@@ -254,6 +258,8 @@ pub async fn agents(
                 agent.url = url;
             }
             ensure!(!agent.url.is_empty(), "a new agent needs --url");
+            super::hidden::use_key(&file);
+            super::hidden::hide_saved(&mut agent.headers);
             agent.card_url = card_url.or(agent.card_url);
             for (header, value) in headers {
                 (agent.headers).retain(|other, _| !other.eq_ignore_ascii_case(&header));
@@ -268,6 +274,7 @@ pub async fn agents(
             agent.call_price_micros = price.or(agent.call_price_micros);
             agent.max_cost_micros = max_cost.or(agent.max_cost_micros);
             agent.max_calls = max_calls.or(agent.max_calls);
+            agent.callers_access = callers_access.unwrap_or(agent.callers_access);
             agent.everyone = everyone.unwrap_or(agent.everyone);
             agent.public_card = public_card.unwrap_or(agent.public_card);
             limits.apply(&mut agent.limits);

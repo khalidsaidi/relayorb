@@ -777,6 +777,10 @@ pub fn remove(ledger: &Ledger, actor: &Actor, kind: &'static str, name: &str) ->
             }
         }
         if kind == Guardrail::KIND {
+            let mut agents = managed.agents.iter();
+            if let Some((user, _)) = agents.find(|(_, agent)| agent.guardrails.contains(&name)) {
+                bail!("the agent {user} uses {name}; change that first");
+            }
             let mut others = managed.guardrails.iter();
             if let Some((user, _)) = others.find(|(_, other)| other.with.contains(&name)) {
                 bail!("{user} uses {name}; change that first");

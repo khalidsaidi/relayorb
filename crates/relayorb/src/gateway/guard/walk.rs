@@ -3,6 +3,7 @@
 //! Everything that isn't known to be structure counts as text, so that a kind of content that is
 //! new here is checked too.
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -449,7 +450,14 @@ pub fn message(value: &mut Value, spot: Spot, visit: Visit) {
     }
 }
 
-/// Whether this is a content block rather than the fields of a form.
+/// The text of a file that is sent along, if it is one.
+pub fn text_of_file(part: &Value) -> Option<String> {
+    let bytes = STANDARD.decode(part["raw"].as_str()?).ok()?;
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+}
+
 /// Visits the texts in the parts of a message to or from an agent, or of what an agent made.
 fn parts(holder: &mut Value, spot: Spot, visit: Visit) {
     if let Some(metadata) = holder.get_mut("metadata") {
@@ -463,6 +471,13 @@ fn parts(holder: &mut Value, spot: Spot, visit: Visit) {
         for name in ["data", "metadata"] {
             if let Some(value) = part.get_mut(name) {
                 data(value, spot, visit);
+            }
+        }
+        if let Some(before) = text_of_file(part) {
+            let mut text = before.clone();
+            visit(spot, &mut text);
+            if text != before {
+                part["raw"] = STANDARD.encode(text).into();
             }
         }
         for name in ["filename", "url"] {
@@ -501,6 +516,9 @@ pub fn agent_answer(event: &mut Value, visit: Visit) {
     }
     if let Some(artifact) = event.pointer_mut("/artifactUpdate/artifact") {
         artifact_texts(artifact, own, visit);
+    }
+    if let Some(metadata) = event.pointer_mut("/artifactUpdate/metadata") {
+        data(metadata, own, visit);
     }
     for place in ["/task", "/statusUpdate"] {
         let Some(holder) = event.pointer_mut(place) else {
@@ -560,6 +578,23 @@ pub fn joined(event: &Value) -> Option<Value> {
     Some(event)
 }
 
+/// The last text of each artifact of a task, if nothing comes after it, with the artifact's ID.
+pub fn ends(event: &mut Value) -> Vec<(Value, &mut String)> {
+    let artifacts = event["task"]["artifacts"].as_array_mut();
+    let ends = artifacts.into_iter().flatten().filter_map(|artifact| {
+        let id = artifact["artifactId"].clone();
+        match artifact["parts"]
+            .as_array_mut()?
+            .last_mut()?
+            .get_mut("text")?
+        {
+            Value::String(text) => Some((id, text)),
+            _ => None,
+        }
+    });
+    ends.collect()
+}
+
 fn artifact_texts(artifact: &mut Value, spot: Spot, visit: Visit) {
     for name in ["name", "description"] {
         if let Some(Value::String(text)) = artifact.get_mut(name) {
@@ -569,6 +604,7 @@ fn artifact_texts(artifact: &mut Value, spot: Spot, visit: Visit) {
     parts(artifact, spot, visit);
 }
 
+/// Whether this is a content block rather than the fields of a form.
 fn is_content(value: &Value) -> bool {
     matches!(
         value["type"].as_str(),

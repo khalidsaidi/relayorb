@@ -490,6 +490,8 @@ impl Totals {
 pub struct RequestRow {
     pub id: String,
     pub started_ms: i64,
+    /// How long it took. None while it runs, and for requests from before version 1.2.
+    pub took_ms: Option<i64>,
     pub app: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
@@ -651,7 +653,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
     );";
 
 /// Columns introduced after v0.4.0. Existing ledgers gain them on open.
-const ADDED_COLUMNS: [(&str, &str); 22] = [
+const ADDED_COLUMNS: [(&str, &str); 23] = [
     ("cache_write_1h_tokens", "INTEGER"),
     ("web_searches", "INTEGER"),
     ("retry_of", "TEXT"),
@@ -678,6 +680,7 @@ const ADDED_COLUMNS: [(&str, &str); 22] = [
     ("path", "TEXT"),
     // The trace that whoever began the chain put it in.
     ("trace", "TEXT"),
+    ("ended_ms", "INTEGER"),
 ];
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
@@ -983,7 +986,7 @@ const POSTGRES_TRIGGERS: &str =
     CREATE OR REPLACE TRIGGER gateway_spend_update AFTER UPDATE OF cost_micros ON gateway_requests
         FOR EACH ROW EXECUTE FUNCTION gateway_spend_update();";
 
-fn has_column(db: &mut Db, table: &str, column: &str) -> Result<bool> {
+pub(super) fn has_column(db: &mut Db, table: &str, column: &str) -> Result<bool> {
     let sql = if db.is_postgres() {
         "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
          AND table_name=?1 AND column_name=?2)"
@@ -1014,7 +1017,7 @@ fn schema_mark() -> String {
         POSTGRES_SCOPE_TRIGGER,
         super::cache::SCHEMA,
         a2a::store::SCHEMA,
-        "granted",
+        "granted, account of a task",
     ];
     let columns = ADDED_COLUMNS.map(|(column, kind)| format!("{column} {kind}"));
     let all = format!("{}{}", parts.concat(), columns.concat());
@@ -1071,6 +1074,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
             db.batch(&postgres(super::cache::SCHEMA))?;
             db.batch(&postgres(kept::SCHEMA))?;
             db.batch(&postgres(a2a::store::SCHEMA))?;
+            a2a::store::upgrade(db)?;
             let is_new = !has_column(db, "gateway_scope_spend", "scope")?;
             db.batch(&postgres(SCHEMA_V2))?;
             if is_new {
@@ -1122,6 +1126,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
         db.batch(super::cache::SCHEMA)?;
         db.batch(kept::SCHEMA)?;
         db.batch(a2a::store::SCHEMA)?;
+        a2a::store::upgrade(db)?;
         db.batch(SCHEMA_V2)?;
         if !has_trigger(db, "gateway_scope_spend_update")? {
             fill_scope_spend(db)?;
@@ -2139,7 +2144,7 @@ const FINISH: &str = "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, in
         cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7, cache_write_1h_tokens=?8,
         web_searches=?9, instance=NULL, image_input_tokens=?11, image_output_tokens=?12,
         audio_input_tokens=?13, audio_output_tokens=?14, images=?15, characters=?16,
-        audio_seconds=?17, reranks=?18
+        audio_seconds=?17, reranks=?18, ended_ms=?19
     WHERE id=?1 AND (outcome='pending' OR instance=?10)";
 
 fn finish_args(finish: &Finish, open_as: &str) -> Args {
@@ -2167,6 +2172,7 @@ fn finish_args(finish: &Finish, open_as: &str) -> Args {
         media.map(|media| media.characters),
         media.map(|media| media.audio_seconds),
         media.map(|media| media.reranks),
+        now_ms(),
     ]
 }
 
@@ -2464,14 +2470,17 @@ fn answer(
             // What the whole gateway spends isn't every app's business.
             if !scope.is_shared() {
                 message += &format!(
-                    " It could cost up to {}, and {} of {} is left. A lower output limit on the \
-                     request, or max_output_tokens on its route, holds less.",
+                    " It could cost up to {}, and {} of {} is left.",
                     short_usd(claim.reserve),
                     short_usd(
                         i64::try_from(totals.remaining(*budget, *spent).max(0)).unwrap_or(i64::MAX)
                     ),
                     short_usd(*budget)
                 );
+                if ![TOOLS, AGENTS].contains(&claim.served.provider) {
+                    message += " A lower output limit on the request, or max_output_tokens on its \
+                                route, holds less.";
+                }
             }
             let budget = Some(((*scope).clone(), *period));
             let answer = Admission::OverBudget(id.clone(), message, budget);
@@ -3512,9 +3521,10 @@ fn request_row(row: &Row) -> Result<RequestRow> {
         }),
         None => None,
     };
+    let started_ms: i64 = row.get(1)?;
     Ok(RequestRow {
         id: row.get(0)?,
-        started_ms: row.get(1)?,
+        started_ms,
         app: row.get(2)?,
         route: row.get(3)?,
         provider: row.get(4)?,
@@ -3536,6 +3546,9 @@ fn request_row(row: &Row) -> Result<RequestRow> {
         tags: labels(row.get(32)?)?,
         chain: row.get(33)?,
         parent: row.get(34)?,
+        took_ms: row
+            .get::<Option<i64>>(37)?
+            .map(|ended| (ended - started_ms).max(0)),
     })
 }
 

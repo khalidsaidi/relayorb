@@ -29,12 +29,10 @@ use crate::{
 
 /// The agent that a request's `model` names.
 pub fn named(body: &[u8]) -> Option<(String, Value)> {
-    let start = format!("\"{AGENT_PREFIX}");
-    // Most requests are for models, and reading them twice would take time.
-    let is_likely = body
-        .windows(start.len())
-        .any(|part| part == start.as_bytes());
-    if !is_likely {
+    // Most requests are for models, and reading them twice would take time. Some programs write
+    // a slash as `\/`, and letters can be written as numbers.
+    let start = |part: &[u8]| matches!(part, b"\"a2a/" | b"\"a2a\\");
+    if !body.windows(5).any(start) {
         return None;
     }
     let value: Value = serde_json::from_slice(body).ok()?;
@@ -227,11 +225,80 @@ pub async fn complete(
     with_request_id(response, &id)
 }
 
+/// What of an agent's answer a client has already.
+#[derive(Default)]
+struct Told {
+    /// The text of each artifact so far, without line breaks.
+    artifacts: std::collections::BTreeMap<String, String>,
+    last: Option<String>,
+    question: Option<String>,
+}
+
+impl Told {
+    /// Notes a text that goes out, and puts a line break before it if it begins something new.
+    fn say(&mut self, id: &str, text: &str) -> String {
+        let is_new = self.last.as_deref().is_some_and(|last| last != id);
+        self.last = Some(id.to_owned());
+        let known = self.artifacts.entry(id.to_owned()).or_default();
+        known.extend(text.chars().filter(|c| *c != '\n'));
+        match is_new {
+            true => format!("\n{text}"),
+            false => text.to_owned(),
+        }
+    }
+
+    /// What of a whole artifact is still missing.
+    fn rest(&self, id: &str, whole: &str) -> String {
+        let Some(known) = self.artifacts.get(id) else {
+            return whole.to_owned();
+        };
+        let mut known = known.chars().peekable();
+        let mut at = 0;
+        for (place, c) in whole.char_indices() {
+            if known.peek().is_none() {
+                break;
+            }
+            // What went out can't be taken back, so a text that has changed isn't sent again.
+            if c != '\n' && known.next() != Some(c) {
+                return String::new();
+            }
+            at = place + c.len_utf8();
+        }
+        whole[at..].to_owned()
+    }
+
+    /// The texts that a whole answer adds.
+    fn add(&mut self, whole: &Value) -> Vec<String> {
+        let mut new = Vec::new();
+        if whole["message"].is_object() {
+            let text = wire::text(&whole["message"]);
+            return vec![self.say("message", &text)];
+        }
+        let task = &whole["task"];
+        for artifact in task["artifacts"].as_array().into_iter().flatten() {
+            let id = artifact["artifactId"].to_string();
+            let rest = self.rest(&id, &wire::text(artifact));
+            if !rest.is_empty() {
+                new.push(self.say(&id, &rest));
+            }
+        }
+        // A question comes after what the agent found out. Of an agent that is done, its last
+        // words only matter if it has made nothing.
+        let asks = wire::state_of(whole).is_some_and(|state| !wire::is_final(&state));
+        let words = wire::text(&task["status"]["message"]);
+        let is_said = self.question.as_ref() == Some(&words);
+        if !words.is_empty() && !is_said && (asks || self.last.is_none()) {
+            self.question = Some(words.clone());
+            new.push(self.say("status", &words));
+        }
+        new
+    }
+}
+
 /// Turns the events of an agent into the text that a model would write.
 async fn write(visit: Visit, mut flow: Flow, out: mpsc::Sender<Result<String, Problem>>) {
     let mut tally = Tally::default();
-    let mut last_artifact = Value::Null;
-    let mut written = false;
+    let mut told = Told::default();
     while let Some(answer) = flow.events.recv().await {
         let event = match answer {
             Ok(event) => event,
@@ -242,16 +309,11 @@ async fn write(visit: Visit, mut flow: Flow, out: mpsc::Sender<Result<String, Pr
         };
         tally.add(&event);
         let artifact = &event["artifactUpdate"]["artifact"];
-        let mut text = wire::text(artifact);
-        if text.is_empty() {
-            continue;
+        let text = wire::text(artifact);
+        if !text.is_empty() {
+            let text = told.say(&artifact["artifactId"].to_string(), &text);
+            let _ = out.send(Ok(text)).await;
         }
-        if written && artifact["artifactId"] != last_artifact {
-            text.insert(0, '\n');
-        }
-        last_artifact = artifact["artifactId"].clone();
-        written = true;
-        let _ = out.send(Ok(text)).await;
     }
     // Some agents answer at once and go on. A model doesn't, so this waits for the end.
     let limit = visit.agent.timeout_seconds.unwrap_or(DEFAULT_SILENCE);
@@ -278,10 +340,7 @@ async fn write(visit: Visit, mut flow: Flow, out: mpsc::Sender<Result<String, Pr
             visit.read(&task, json!({})).await
         };
         match read.await {
-            Ok(now) => {
-                written = false;
-                tally.whole = json!({"task":now});
-            }
+            Ok(now) => tally.whole = json!({"task":now}),
             Err(problem) => {
                 let _ = out.send(Err(problem)).await;
                 return;
@@ -290,8 +349,10 @@ async fn write(visit: Visit, mut flow: Flow, out: mpsc::Sender<Result<String, Pr
     }
     if let Some(problem) = failure(&tally.whole) {
         let _ = out.send(Err(problem)).await;
-    } else if !written {
-        let _ = out.send(Ok(wire::answer_text(&tally.whole))).await;
+        return;
+    }
+    for text in told.add(&tally.whole) {
+        let _ = out.send(Ok(text)).await;
     }
 }
 
@@ -316,6 +377,22 @@ mod tests {
         assert!(before.contains("Instructions: Be brief.") && before.contains("Assistant: Hello"));
         assert_eq!(parts[1]["text"], "What is this?");
         assert_eq!(parts[2], json!({"raw":"aGk=","mediaType":"image/png"}));
+        assert!(named(br#"{"model":"a2a\/helper","messages":[]}"#).is_some());
         assert!(named(br#"{"model":"gpt","messages":[{"content":"\"a2a/x"}]}"#).is_none());
+    }
+
+    #[test]
+    fn nothing_is_written_twice_or_left_out() {
+        let mut told = Told::default();
+        assert_eq!(told.say("\"a\"", "Part one"), "Part one");
+        let task = |state: &str, words: &str| {
+            json!({"task":{"status":{"state":state,"message":{"parts":[{"text":words}]}},
+                "artifacts":[{"artifactId":"a","parts":[{"text":"Part"},{"text":" one"},
+                    {"text":"Part two"}]},{"artifactId":"b","parts":[{"text":"More"}]}]}})
+        };
+        let new = told.add(&task("TASK_STATE_INPUT_REQUIRED", "Which one?"));
+        assert_eq!(new.concat(), "\nPart two\nMore\nWhich one?");
+        let new = told.add(&task("TASK_STATE_COMPLETED", "Done"));
+        assert_eq!(new.concat(), "");
     }
 }

@@ -85,6 +85,15 @@ fn headers(settings: &mut Value) -> Option<&mut Map<String, Value>> {
     settings.get_mut("headers")?.as_object_mut()
 }
 
+/// Puts the placeholder where a saved value is sealed, so that saving the settings again keeps it.
+pub fn hide_saved(headers: &mut std::collections::BTreeMap<String, String>) {
+    for value in headers.values_mut() {
+        if value.starts_with(SEALED) {
+            HIDDEN.clone_into(value);
+        }
+    }
+}
+
 /// Settings as admins see them.
 pub fn hide(mut settings: Value) -> Value {
     for value in headers(&mut settings).into_iter().flat_map(Map::values_mut) {
@@ -98,7 +107,7 @@ pub fn hide(mut settings: Value) -> Value {
 /// Settings as everyone who reads the audit log sees them, where addresses can hold secrets too.
 pub fn for_log(settings: Value) -> Value {
     let mut settings = hide(settings);
-    for name in ["url", "base_url", "openapi"] {
+    for name in ["url", "base_url", "openapi", "card_url"] {
         let Some(place) = settings.get_mut(name) else {
             continue;
         };

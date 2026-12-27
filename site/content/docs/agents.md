@@ -56,7 +56,8 @@ curl http://127.0.0.1:8787/a2a/research \
        {"messageId":"1","role":"ROLE_USER","parts":[{"text":"Hello"}]}}}'
 ```
 
-- Streaming, long tasks, `GetTask`, `ListTasks`, `CancelTask`, following a task again and news by webhook work as in the protocol. Webhooks go only to public addresses, unless `"a2a": {"allow_private_webhooks": true}`.
+- Streaming, long tasks, `GetTask`, `ListTasks`, `CancelTask`, following a task again and news by webhook work as in the protocol. Webhooks go only to public addresses, unless `"a2a": {"allow_private_webhooks": true}`, and can have a token once the gateway has an [admin key](/docs/configuration).
+- A refused message is an error in JSON-RPC with HTTP status 200, as the SDKs expect. Its `reason` says why, such as `OVER_BUDGET`. Over plain HTTP it has a status such as 402.
 - `GET /a2a` lists the agents that a key may use, with their cards.
 - A key sees only the tasks and conversations that it began.
 - Chat apps and OpenAI SDKs can use an agent as a model: `"model": "a2a/research"` in chat completions.
@@ -70,7 +71,7 @@ relayorb gateway key create bot --team support --agent 'research' --daily-usd 5
 
 A key can use no agent until its own list, its team's or its user's names one. If several of them have a list, all have to allow it. A `*` stands for any text, and `--agent none` allows no agent. `"everyone": true` on an agent opens it to every key without a list.
 
-To stop an agent at once, press **Block** in the dashboard, or run `relayorb gateway agent block research`. This also works for agents in the config file, on every gateway with the same database.
+To stop an agent, press **Block** in the dashboard, or run `relayorb gateway agent block research`. This also works for agents in the config file, on every gateway with the same database. It takes effect within about a second, and also ends the passes that the agent has.
 
 ## One budget for a whole chain {#chains}
 
@@ -89,6 +90,8 @@ That's all an agent has to do. What it asks for with the pass:
 - is only what `models`, `mcp` and `agents` of that agent allow,
 - stops working a minute after the call ends.
 
+So an agent can use a model that its caller can't use directly. If that isn't what you want, set `"callers_access": true` on the agent, and it can use only what its caller may use too.
+
 An agent that also has a key of its own could go around this. Give that key `--needs-pass`, and it's refused unless the pass comes along.
 
 | Limit | Where |
@@ -97,23 +100,23 @@ An agent that also has a key of its own could go around this. Give that key `--n
 | The calls that a message may lead to | `max_calls` of the agent, or `a2a.max_calls`, which is 250 |
 | Agents at work for each other at once | `a2a.max_depth`, which is 8 |
 
-The last two stop agents that call each other without end. The one that would go too far gets an error, and nothing is sent.
+The last two stop agents that call each other without end. The one that would go too far gets an error, and nothing is sent. Set the first one too: 250 calls of an expensive model still cost a lot.
 
 Several messages can share one budget too. Give them the same name in `x-relayorb-chain`, and `x-relayorb-max-usd` holds for all of them together.
 
 ## See what a chain did {#trace}
 
-**Agents** in the dashboard lists the latest chains. **Show** opens one with each step, what it cost, and what it cost with everything below it. The same in the terminal, with the ID of any request in the chain:
+**Agents** in the dashboard lists the latest chains. **Show** opens one with each step, how long it took, what it cost, and what it cost with everything below it. The same in the terminal, with the ID of any request in the chain:
 
 ```sh
 relayorb gateway chain REQUEST_ID
 ```
 
 ```txt
-agent research  completed  $0.001  (with all below it $0.0212)
-  agent writer  completed  $0.00  (with all below it $0.0202)
-    fast  completed  $0.0101
-    fast  completed  $0.0101
+agent research  completed  $0.001  (with all below it $0.0212)  4.1 s
+  agent writer  completed  $0.00  (with all below it $0.0202)  3.8 s
+    fast  completed  $0.0101  1.9 s
+    fast  completed  $0.0101  1.7 s
 ```
 
 The answer to a message has its ID in `x-relayorb-request-id`. A chain is one trace, and agents get it in `traceparent`, so their own spans join it in [OpenTelemetry](/docs/logging#opentelemetry). If the client sends a `traceparent`, its trace goes on.
@@ -185,7 +188,7 @@ app = KeepPass(to_a2a(agent, port=9000))
 
 An answer is charged for `max_output_tokens` at most, and this much is [set aside](/docs/budgets#how) when a message is sent. `limits` hold for all keys together. For one key, team or user, use `--model-limit` with the name `a2a/writer`.
 
-A task that goes on after the answer keeps its reservation until the agent says that it's over, for at most `a2a.task_hours`, which is 24.
+A task that goes on after the answer keeps its reservation until the agent is done. RelayOrb asks the agent itself from time to time, so nobody has to fetch the result. After `a2a.task_hours`, which is 24, it stops asking and the reservation is charged.
 
 ## Sign in to agents {#sign-in}
 
@@ -205,7 +208,9 @@ For agents on Google Cloud or AWS, the gateway can sign in with its own account.
 
 ## Guardrails {#guardrails}
 
-[Guardrails](/docs/guardrails) check messages, answers, tasks and files' text, also while an agent streams and when a task is read later. Those that check every request check agents too. `"guardrails": ["privacy"]` on an agent adds optional ones.
+[Guardrails](/docs/guardrails) check messages, answers, tasks and text files, also while an agent streams and when a task is read later. While an agent is still writing, the end of its text waits if it could be the beginning of something to hide. Those that check every request check agents too. `"guardrails": ["privacy"]` on an agent adds optional ones.
+
+Personal data in answers is only hidden if the guardrail's `check` has `answers`. Files that aren't plain text, such as PDFs, can't be read: a message with one is refused while a guardrail that blocks or hides is on, unless that guardrail has `"if_unreadable": "allow"`. In answers they pass.
 
 ## All settings {#settings}
 
@@ -219,7 +224,7 @@ For agents on Google Cloud or AWS, the gateway can sign in with its own account.
 | `headers`, `forward_headers`, `oauth`, `user_token`, `cloud` | [Signing in](#sign-in) |
 | `everyone`, `blocked` | [Who may call it](#access) |
 | `public_card` | `true` shows its card without a key |
-| `models`, `mcp`, `agents`, `max_cost_micros`, `max_calls` | [What it may do for callers](#chains) |
+| `models`, `mcp`, `agents`, `callers_access`, `max_cost_micros`, `max_calls` | [What it may do for callers](#chains) |
 | `call_price_micros`, `token_prices`, `limits` | [Prices and limits](#prices) |
 | `guardrails` | Optional guardrails that check it |
 | `timeout_seconds` | How long it may be silent. 600 if left out |

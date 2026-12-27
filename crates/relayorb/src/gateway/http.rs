@@ -275,6 +275,16 @@ impl Gateway {
         }
     }
 
+    /// Takes over what other gateways and the command line change.
+    pub async fn keep_settings_current(self: Arc<Self>) {
+        loop {
+            let state = self.clone();
+            // A busy ledger only delays this until the next pass.
+            let _ = database(move || state.reload()).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     /// Keeps prices current for as long as the gateway runs.
     pub async fn keep_prices_current(self: Arc<Self>) {
         let mut tidied = None;
@@ -289,9 +299,6 @@ impl Gateway {
                     Err(err) => eprintln!("Kept the last good prices: {err:#}"),
                 }
             }
-            let state = self.clone();
-            // A busy ledger only delays this until the next pass.
-            let _ = database(move || state.reload()).await;
             self.mcp.tidy().await;
             if tidied.is_none_or(|tidied: Instant| tidied.elapsed() > Duration::from_secs(3_600)) {
                 tidied = Some(Instant::now());
@@ -373,9 +380,16 @@ impl Gateway {
             let Some(agent) = live.config.agents.get(name).filter(|agent| !agent.blocked) else {
                 return Ok(None);
             };
-            caller.app.allowed_routes = agent.models.clone();
-            caller.tools = Access(vec![agent.mcp.clone()]);
-            caller.agents = Access(vec![agent.agents.clone()]);
+            if agent.callers_access {
+                caller.bounds.push(agent.models.clone());
+                caller.tools.0.push(agent.mcp.clone());
+                caller.agents.0.push(agent.agents.clone());
+            } else {
+                caller.bounds.clear();
+                caller.app.allowed_routes = agent.models.clone();
+                caller.tools = Access(vec![agent.mcp.clone()]);
+                caller.agents = Access(vec![agent.agents.clone()]);
+            }
         } else if caller.app.needs_pass {
             return Ok(None);
         }
@@ -384,7 +398,9 @@ impl Gateway {
         let customer = caller.customer.clone();
         labels::read_headers(headers, &mut caller);
         // An agent can't say that it works for somebody else.
-        caller.customer = customer.or(caller.customer);
+        if caller.link.is_some() {
+            caller.customer = customer;
+        }
         if caller.link.is_none() {
             caller.link = labels::chain(headers, &caller.name).map(Arc::new);
         }
@@ -2069,7 +2085,8 @@ pub(super) fn unauthorized(api: Api) -> Response {
         api,
         StatusCode::UNAUTHORIZED,
         "invalid_api_key",
-        "Supply a valid RelayOrb app key in the Authorization or x-api-key header.",
+        "Supply a valid RelayOrb app key in the Authorization or x-api-key header. This one is \
+         missing, unknown or blocked, or it's the pass of an agent whose call is over.",
     );
     response
         .headers_mut()

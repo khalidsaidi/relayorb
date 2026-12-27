@@ -10,7 +10,6 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -18,12 +17,13 @@ use super::{
     calls::Visit,
     store::{self, Holder, Webhook},
     upstream::forwarded,
-    wire::{self, Problem, Version},
+    wire::{self, Method, Problem, Version},
 };
 use crate::{
     gateway::{
         config::digest,
         http::{complain, Gateway},
+        mcp::settings::Access,
     },
     store::now_ms,
 };
@@ -34,7 +34,9 @@ const LEASE_MS: i64 = 60_000;
 const MOST_TRIES: u32 = 8;
 const MOST_PER_TASK: usize = 10;
 /// How many tasks are looked after at once.
-const AT_ONCE: usize = 16;
+const AT_ONCE: usize = 64;
+/// How long looking after one may take. It ends before another gateway takes over.
+const PATIENCE: Duration = Duration::from_secs(45);
 
 /// What the ledger keeps about someone who wants news. It has secrets in it.
 #[derive(Serialize, Deserialize)]
@@ -159,6 +161,10 @@ fn read(visit: &Visit, config: &Value) -> Result<Subscriber, Problem> {
         }
     };
     let token = text(&config["token"]);
+    let version = match config["version"].as_str() {
+        Some("0.3") => Version::Old,
+        _ => Version::New,
+    };
     let has_vault = visit.state.mcp.vault.is_some();
     if (token.is_some() || authentication.is_some()) && !has_vault {
         return Err(invalid(
@@ -166,26 +172,59 @@ fn read(visit: &Visit, config: &Value) -> Result<Subscriber, Problem> {
              it has no admin key. Leave them out, or ask whoever runs it to set admin_key_env.",
         ));
     }
+    Ok(Subscriber {
+        url,
+        token,
+        authentication,
+        version,
+        ..this_gateway(visit)
+    })
+}
+
+/// What it takes to ask about a task again for the same caller.
+fn this_gateway(visit: &Visit) -> Subscriber {
+    let has_vault = visit.state.mcp.vault.is_some();
     let mut own = forwarded(&visit.name, &visit.agent, &visit.headers);
     own.remove("a2a-extensions");
     let headers = own
         .iter()
         .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())));
-    Ok(Subscriber {
-        url,
-        token,
-        authentication,
-        version: match config["version"].as_str() {
-            Some("0.3") => Version::Old,
-            _ => Version::New,
-        },
+    Subscriber {
+        url: String::new(),
+        token: None,
+        authentication: None,
+        version: Version::New,
         holder: Holder::of(&visit.caller, &visit.state.file),
         headers: match has_vault {
             true => headers.collect(),
             false => BTreeMap::new(),
         },
         secret: has_vault.then(|| hex::encode(visit.secret)),
-    })
+    }
+}
+
+/// Follows a task that goes on after its answer, because its price is only known at its end.
+pub async fn follow(visit: &Visit, task: &str) {
+    let sealed = seal(&visit.state, &visit.name, task, &this_gateway(visit));
+    let saved = async {
+        let webhook = Webhook {
+            settings: sealed?,
+            agent: visit.name.clone(),
+            task: task.to_owned(),
+            id: store::OWN.to_owned(),
+            owner: visit.owner(),
+            seen: String::new(),
+            tries: 0,
+            until_ms: now_ms() + i64::from(visit.handling().task_hours) * 3_600_000,
+        };
+        let ledger = &visit.state.ledger;
+        ledger
+            .store(move |db| store::add_webhook(db, &webhook))
+            .await
+    };
+    if let Err(err) = saved.await {
+        complain(&format!("agent {}, task {task}: {err:#}", visit.name));
+    }
 }
 
 /// Says what is wrong with an address before anything is sent to the agent.
@@ -297,6 +336,9 @@ pub async fn list(visit: &Visit, task: &str) -> Result<Vec<Value>, Problem> {
 }
 
 pub async fn remove(visit: &Visit, task: &str, id: &str) -> Result<(), Problem> {
+    if id == store::OWN {
+        return Err(invalid("Name the push notification settings by their id."));
+    }
     let (agent, task, id) = (visit.name.clone(), task.to_owned(), id.to_owned());
     visit
         .state
@@ -309,13 +351,15 @@ pub async fn remove(visit: &Visit, task: &str, id: &str) -> Result<(), Problem> 
 /// Looks after tasks for as long as the gateway runs.
 pub async fn run(state: Arc<Gateway>) {
     let mut failures = 0u32;
+    let places = Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
     loop {
+        let free = places.available_permits();
         // Asking first keeps a quiet gateway from writing to its ledger every second.
         let due = state.ledger.peek(store::has_due_webhooks).await;
         let found = match due {
-            Ok(false) => Ok(Vec::new()),
-            Ok(true) => {
-                let take = |db: &mut _| store::due_webhooks(db, LEASE_MS);
+            Ok(is_due) if !is_due || free == 0 => Ok(Vec::new()),
+            Ok(_) => {
+                let take = move |db: &mut _| store::due_webhooks(db, LEASE_MS, free);
                 state.ledger.store(take).await
             }
             Err(err) => Err(err),
@@ -323,12 +367,14 @@ pub async fn run(state: Arc<Gateway>) {
         match found {
             Ok(found) => {
                 failures = 0;
-                let state = &state;
-                futures_util::stream::iter(found)
-                    .for_each_concurrent(AT_ONCE, |webhook| async move {
-                        look_after(state.clone(), webhook).await;
-                    })
-                    .await;
+                for webhook in found {
+                    // One that is slow keeps nobody else waiting.
+                    let (state, place) = (state.clone(), places.clone().acquire_owned().await);
+                    tokio::spawn(async move {
+                        look_after(state, webhook).await;
+                        drop(place);
+                    });
+                }
             }
             Err(_) => failures = (failures + 1).min(30),
         }
@@ -343,18 +389,24 @@ async fn look_after(state: Arc<Gateway>, mut webhook: Webhook) {
     let whole = state.config().a2a.clone().unwrap_or_default().task_hours;
     let lived = Duration::from_secs(u64::from(whole) * 3_600).saturating_sub(age);
     // A task that has taken long will probably go on for a while.
+    let is_own = webhook.id == store::OWN;
     let usual = match lived.as_secs() {
+        0..60 if is_own => 10_000,
         0..60 => 2_000,
+        60..600 if is_own => 30_000,
         60..600 => 5_000,
+        _ if is_own => 120_000,
         _ => 30_000,
     };
-    let wait = match news(&state, &mut webhook).await {
+    let looked = tokio::time::timeout(PATIENCE, news(&state, &mut webhook)).await;
+    let looked = looked.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long")));
+    let wait = match looked {
         // Nothing changes any more. The settings can still be read.
         Ok(true) => webhook.until_ms - now_ms(),
         Ok(false) => usual,
         Err(err) => {
-            webhook.tries += 1;
-            if webhook.tries >= MOST_TRIES {
+            webhook.tries = (webhook.tries + 1).min(MOST_TRIES);
+            if webhook.tries >= MOST_TRIES && !is_own {
                 complain(&format!(
                     "{name}: gave up on its push notifications: {err:#}"
                 ));
@@ -389,11 +441,25 @@ async fn news(state: &Arc<Gateway>, webhook: &mut Webhook) -> Result<bool> {
     let (Some(task), Some(caller)) = found.await? else {
         return Ok(true);
     };
-    let Some(settings) = state.config().agents.get(&webhook.agent).cloned() else {
+    let config = state.config();
+    let Some(settings) = config.agents.get(&webhook.agent).cloned() else {
         return Ok(true);
     };
-    if task.owner != webhook.owner {
+    let is_own = webhook.id == store::OWN;
+    if task.owner != webhook.owner || (is_own && task.account.open.is_empty()) {
         return Ok(true);
+    }
+    // An agent that made the task has the access of agents, not that of the key it works for.
+    let access = match webhook.owner.split_once('\n') {
+        Some((_, name)) => match config.agents.get(name) {
+            Some(agent) if !agent.blocked => Access(vec![agent.agents.clone()]),
+            _ => return Ok(false),
+        },
+        None => caller.agents.clone(),
+    };
+    // It can be allowed again, and then the news goes on.
+    if settings.blocked || !settings.is_open_to(&webhook.agent, &access) {
+        return Ok(false);
     }
     let mut headers = HeaderMap::new();
     for (name, value) in &subscriber.headers {
@@ -413,11 +479,52 @@ async fn news(state: &Arc<Gateway>, webhook: &mut Webhook) -> Result<bool> {
     if let Some(secret) = &subscriber.secret {
         hex::decode_to_slice(secret, &mut visit.secret)?;
     }
+    if is_own {
+        let now = match visit.ask(Method::Get, json!({"id":task.id})).await {
+            Ok(now) => now,
+            Err(problem) if problem.code == wire::TASK_NOT_FOUND => {
+                let lost = visit.lose(&task).await;
+                return Ok(lost.unwrap_or(false));
+            }
+            Err(problem) => anyhow::bail!("{}", problem.message),
+        };
+        visit
+            .observe(&task, &now)
+            .await
+            .map_err(|problem| anyhow::anyhow!("{}", problem.message))?;
+        webhook.tries = 0;
+        // The next look finds whether that settled everything.
+        return Ok(false);
+    }
     let read = visit.read(&task, json!({})).await;
     let mut now = match read {
         Ok(now) => now,
-        Err(problem) if problem.code == wire::TASK_NOT_FOUND => return Ok(true),
-        Err(problem) => anyhow::bail!("{}", problem.message),
+        Err(problem) => {
+            let is_lost = problem.code == wire::TASK_NOT_FOUND;
+            let is_stopped = problem
+                .refusal
+                .is_some_and(|(code, _)| code == "guardrail_blocked");
+            if !is_lost && !is_stopped {
+                anyhow::bail!("{}", problem.message);
+            }
+            let (agent, id) = (webhook.agent.clone(), webhook.task.clone());
+            let task = state.ledger.peek(move |db| store::find(db, &agent, &id));
+            let Some(task) = task.await?.filter(|task| wire::is_final(&task.state)) else {
+                webhook.tries = 0;
+                return Ok(false);
+            };
+            // Its end is news, even if nothing of it can be shown.
+            let why = match is_lost {
+                true => "The agent doesn't know this task any more.",
+                false => problem.message.as_str(),
+            };
+            json!({"id":task.id,"contextId":task.context,"status":{"state":task.state,
+                "timestamp":crate::gateway::observe::timestamp(
+                    task.updated_ms.unsigned_abs().saturating_mul(1_000_000),
+                ),
+                "message":{"messageId":format!("{}-end", task.id),"role":"ROLE_AGENT",
+                    "parts":[{"text":why}]}}})
+        }
     };
     let state_now = wire::state_of(&json!({"task":now})).unwrap_or_default();
     let is_over = wire::is_final(&state_now);

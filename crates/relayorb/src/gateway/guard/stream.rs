@@ -438,6 +438,9 @@ impl Stream {
             {
                 self.finish(|_| true, out).await?;
             }
+            if super::is_unfinished(&event) {
+                return self.agent_task(event, out).await;
+            }
             self.guard.agent_answer(&mut event).await?;
             out.push(Out::Event(event));
             return Ok(());
@@ -455,13 +458,12 @@ impl Stream {
             _ => Vec::new(),
         };
         // What else it has, such as its name, comes with the first piece.
-        let mut rest = json!({"task":{"artifacts":[event["artifactUpdate"]["artifact"].take()]}});
-        self.guard.agent_answer(&mut rest).await?;
-        event["artifactUpdate"]["artifact"] = rest["task"]["artifacts"][0].take();
+        self.guard.agent_answer(&mut event).await?;
         let mut template = event.clone();
         if let Some(update) = template["artifactUpdate"].as_object_mut() {
             update.insert("append".into(), json!(true));
             update.shift_remove("lastChunk");
+            update.shift_remove("metadata");
         }
         template["artifactUpdate"]["artifact"] =
             json!({"artifactId":event["artifactUpdate"]["artifact"]["artifactId"]});
@@ -497,6 +499,33 @@ impl Stream {
             passed.push(json!({"text":""}));
         }
         event["artifactUpdate"]["artifact"]["parts"] = Value::Array(passed);
+        out.push(Out::Event(event));
+        Ok(())
+    }
+
+    /// A task as it is, whose artifacts may go on in later events.
+    async fn agent_task(&mut self, mut event: Value, out: &mut Vec<Out>) -> Result<(), Stop> {
+        if let Some(whole) = walk::joined(&event) {
+            event = whole;
+        }
+        let ends: Vec<(Value, String)> = walk::ends(&mut event)
+            .into_iter()
+            .map(|(id, text)| (id, std::mem::take(text)))
+            .collect();
+        self.guard.agent_answer(&mut event).await?;
+        let mut ready = Vec::new();
+        for (id, text) in ends {
+            let key = id.to_string();
+            self.channels.retain(|(own, _)| *own != key);
+            let template = json!({"artifactUpdate":{"taskId":event["task"]["id"],
+                "contextId":event["task"]["contextId"],"append":true,
+                "artifact":{"artifactId":id,"parts":[{"text":""}]}}});
+            let new = || (Place::Answers, None, template, Field::Artifact);
+            ready.push(self.more(&key, &text, new).await?);
+        }
+        for ((_, text), ready) in walk::ends(&mut event).into_iter().zip(ready) {
+            *text = ready;
+        }
         out.push(Out::Event(event));
         Ok(())
     }

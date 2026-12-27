@@ -13,6 +13,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::join_all;
 use serde_json::{json, Value};
 
@@ -36,7 +37,7 @@ async fn card(State(world): State<Shared>, Path(name): Path<String>, head: Heade
     let url = format!("http://{host}/a/{name}");
     let skills = json!([{"id":"talk","name":"Talk","description":"Talks","tags":[]}]);
     let mut card = json!({"name":format!("The {name}"),"description":"A test","version":"1",
-        "capabilities":{"streaming":true},"skills":skills,
+        "capabilities":{"streaming":!name.starts_with("plain")},"skills":skills,
         "defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"]});
     if name.starts_with("old") {
         card["url"] = url.into();
@@ -82,7 +83,12 @@ fn message(old: bool, text: &str) -> Value {
 fn task(old: bool, id: &str, now: &str) -> Value {
     let mut task =
         json!({"id":id,"contextId":format!("c-{id}"),"status":{"state":state(old, now)}});
-    if now == "completed" {
+    if id.starts_with("half") {
+        // It has written a part, and goes on.
+        let rest = if now == "completed" { "1 Thanks" } else { "" };
+        let text = format!("The card is 4111 1111 1111 111{rest}");
+        task["artifacts"] = json!([{"artifactId":"a","parts":[part(old, &text)]}]);
+    } else if now == "completed" {
         task["artifacts"] = json!([{"artifactId":"a","parts":[part(old, "Done at last")]}]);
     }
     if old {
@@ -134,8 +140,11 @@ async fn agent(
         _ => {}
     }
     assert_eq!(old, method.starts_with("message/"), "{name} got {method}");
-    let text = params["message"]["parts"][0]["text"].as_str().unwrap();
-    let text = text.to_owned();
+    let first = &params["message"]["parts"][0];
+    let text = match first["raw"].as_str() {
+        Some(raw) => String::from_utf8(STANDARD.decode(raw).unwrap()).unwrap(),
+        None => first["text"].as_str().unwrap().to_owned(),
+    };
     let gateway = {
         let mut world = world.lock().unwrap();
         world
@@ -199,8 +208,11 @@ async fn agent(
             tokio::time::sleep(Duration::from_millis(400)).await;
             say("Finally")
         }
-        "work" => {
-            let id = fresh();
+        "file" => answer(json!({"message":{"messageId":fresh(),"role":"ROLE_AGENT",
+            "parts":[{"raw":STANDARD.encode("Ask jane.doe@example.com"),
+                "mediaType":"text/plain"}]}})),
+        "work" | "half" => {
+            let id = format!("{verb}-{}", fresh());
             let mut world = world.lock().unwrap();
             world.tasks.insert(id.clone(), ("working".to_owned(), 0));
             let task = task(old, &id, "working");
@@ -665,6 +677,134 @@ async fn guardrails_read_what_agents_stream() {
         let state = &last["result"]["statusUpdate"]["status"]["state"];
         assert_eq!(state, "TASK_STATE_COMPLETED", "{text}");
     }
+}
+
+fn masks_all() -> Value {
+    json!({"guardrails":{"privacy":{"type":"personal_data","check":["prompts","answers"]}}})
+}
+
+#[tokio::test]
+async fn guardrails_read_text_files() {
+    let setup = start(json!({"beta":{}}), masks_all()).await;
+    let file = |bytes: &[u8]| {
+        json!({"message":{"messageId":fresh(),"role":"ROLE_USER",
+            "parts":[{"raw":STANDARD.encode(bytes),"mediaType":"text/plain"}]}})
+    };
+    let ask = |bytes: &'static [u8]| {
+        let (url, params) = (setup.gateway.url.clone(), file(bytes));
+        async move {
+            let answer = rpc(&url, "app-key", "beta", "SendMessage", params, &[]).await;
+            answer.json::<Value>().await.unwrap()
+        }
+    };
+    let answer = ask(b"I am joe@example.com").await;
+    assert!(answer["result"].is_object(), "{answer}");
+    let seen = setup.world.lock().unwrap().seen.last().unwrap().1.clone();
+    assert!(seen.starts_with("I am [EMAIL_"), "{seen}");
+    let answer = ask(b"file").await;
+    let raw = answer["result"]["message"]["parts"][0]["raw"].as_str();
+    let text = String::from_utf8(STANDARD.decode(raw.unwrap()).unwrap()).unwrap();
+    assert!(text.starts_with("Ask [EMAIL"), "{text}");
+    let answer = ask(b"\xff\xfe\x00").await;
+    assert!(words_of(&answer).contains("can't read"), "{answer}");
+}
+
+#[tokio::test]
+async fn what_an_agent_is_still_writing_shows_no_half_of_a_secret() {
+    for agent in ["beta", "plain"] {
+        let setup = start(json!({agent:{}}), masks_all()).await;
+        let (_, answer) = send(&setup.gateway.url, "app-key", agent, "half", &[]).await;
+        let task = &answer["result"]["task"];
+        assert!(!answer.to_string().contains("4111"), "{answer}");
+        let text = &task["artifacts"][0]["parts"][0]["text"];
+        assert_eq!(text, "The card is ", "{answer}");
+        // A stream has the whole at its end, whether or not the agent can stream.
+        let params = json!({"id":task["id"]});
+        let url = &setup.gateway.url;
+        if agent == "plain" {
+            let method = "SubscribeToTask";
+            let answer = rpc(url, "app-key", agent, method, params, &[]).await;
+            let all = answer.text().await.unwrap();
+            assert!(!all.contains("4111"), "{all}");
+            assert!(all.contains("[CARD") && all.contains("Thanks"), "{all}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_without_streams_is_followed_to_the_end() {
+    let setup = start(json!({"plain":{}}), json!({})).await;
+    let url = &setup.gateway.url;
+    let answer = rpc(
+        url,
+        "app-key",
+        "plain",
+        "SendStreamingMessage",
+        request("work"),
+        &[],
+    )
+    .await;
+    let all = answer.text().await.unwrap();
+    assert!(all.contains("TASK_STATE_WORKING"), "{all}");
+    assert!(all.contains("Done at last"), "{all}");
+}
+
+#[tokio::test]
+async fn each_message_about_a_task_is_settled_once() {
+    let prices = json!({"input_micros_per_million":0,"output_micros_per_million":1_000_000,
+        "max_output_tokens":1000});
+    let agent = json!({"beta":{"call_price_micros":10,"token_prices":prices}});
+    let setup = start(agent, json!({})).await;
+    let url = &setup.gateway.url;
+    let (_, first) = send(url, "app-key", "beta", "work", &[]).await;
+    let id = first["result"]["task"]["id"].clone();
+    // The agent answers the second message with a message, so only the first waits for the task.
+    let mut more = request("hello");
+    more["message"]["taskId"] = id.clone();
+    rpc(url, "app-key", "beta", "SendMessage", more, &[]).await;
+    let costs = || {
+        let rows = setup.gateway.ledger.read(|db| {
+            let sql = "SELECT outcome, cost_micros FROM gateway_requests ORDER BY started_ms, id";
+            let rows = db.query(sql, Default::default())?;
+            rows.iter()
+                .map(|row| Ok((row.get::<String>(0)?, row.get::<i64>(1)?)))
+                .collect::<anyhow::Result<Vec<_>>>()
+        });
+        rows.unwrap()
+    };
+    let before = costs();
+    assert_eq!(before[0], ("task_open".to_owned(), 1_010), "{before:?}");
+    // "Hello from beta" has 15 letters, which is 4 tokens.
+    assert_eq!(before[1], ("completed".to_owned(), 14), "{before:?}");
+    for _ in 0..3 {
+        rpc(url, "app-key", "beta", "GetTask", json!({"id":id}), &[]).await;
+    }
+    // "Done at last" is 3 tokens.
+    assert_eq!(costs()[0], ("completed".to_owned(), 13));
+}
+
+#[tokio::test]
+async fn an_agent_can_be_held_to_what_its_caller_may_use() {
+    let agents = json!({"free":{"models":["*"]},"held":{"models":["*"],"callers_access":true}});
+    let setup = start(agents, json!({})).await;
+    let limited = json!({"allowed_agents":["*"],"allowed_routes":["other"]});
+    let key = setup.key("limited", limited).await;
+    assert_eq!(setup.say(&key, "free", "model 1 main").await, "200");
+    assert_ne!(setup.say(&key, "held", "model 1 main").await, "200");
+    let key = setup.key(
+        "wide",
+        json!({"allowed_agents":["*"],"allowed_routes":["main"]}),
+    );
+    assert_eq!(setup.say(&key.await, "held", "model 1 main").await, "200");
+}
+
+#[tokio::test]
+async fn a_public_card_asks_nobody_to_sign_in() {
+    let agents = json!({"beta":{"public_card":true,"user_token":{}}});
+    let setup = start(agents, json!({})).await;
+    let url = format!("{}/a2a/beta/.well-known/agent-card.json", setup.gateway.url);
+    let answer = reqwest::get(url).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
 }
 
 #[tokio::test]

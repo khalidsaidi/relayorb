@@ -1295,8 +1295,10 @@ impl Guard {
     /// it.
     pub async fn agent_message(&self, request: &mut Value) -> Result<(), Stop> {
         let parts = request["message"]["parts"].as_array();
-        if (parts.into_iter().flatten()).any(|part| part["raw"].is_string()) && self.reads_texts() {
-            self.unread("files that are sent to an agent")?;
+        let is_unreadable =
+            |part: &Value| part["raw"].is_string() && walk::text_of_file(part).is_none();
+        if parts.into_iter().flatten().any(is_unreadable) && self.reads_texts() {
+            self.unread("files that aren't plain text")?;
         }
         self.walk(request, walk::agent_message, true).await
     }
@@ -1304,16 +1306,37 @@ impl Guard {
     /// Checks what an agent says, and puts back what was hidden from it.
     pub async fn agent_answer(&self, event: &mut Value) -> Result<(), Stop> {
         // An agent that streams makes a part of each piece, and a piece can end within a word.
-        let whole = walk::joined(event);
+        let mut whole = walk::joined(event);
+        if is_unfinished(event) {
+            // What the agent wrote last may be the beginning of something to hide.
+            let event = whole.get_or_insert_with(|| event.clone());
+            for (_, text) in walk::ends(event) {
+                text.truncate(self.settled(text));
+            }
+        }
         let Some(mut whole) = whole else {
             return self.walk(event, walk::agent_answer, false).await;
         };
-        let before = whole.clone();
+        let before = walk::joined(event);
         self.walk(&mut whole, walk::agent_answer, false).await?;
-        if whole != before {
+        if before.as_ref().unwrap_or(event) != &whole {
             *event = whole;
         }
         Ok(())
+    }
+
+    /// How much of a text that an agent is still writing can be shown.
+    fn settled(&self, text: &str) -> usize {
+        let place = Place::Answers;
+        let (_, cut) = self.set(place).act.settle(text, 0);
+        if !self.needs_services(&[place]) {
+            return cut;
+        }
+        // Other services get whole sentences.
+        let end = text[..cut]
+            .char_indices()
+            .rfind(|(_, letter)| matches!(letter, '\n' | '.' | '!' | '?' | '。' | '！' | '？'));
+        end.map_or(0, |(at, letter)| at + letter.len_utf8())
     }
 
     /// Remembers what was hidden under the name of a task or a context, whose answers can come
@@ -1446,4 +1469,11 @@ fn describe(kind: &str, place: Place) -> String {
     }
     let kind = kind.replace('_', " ").to_lowercase();
     format!("{place} contains something that isn't allowed: {kind}.")
+}
+
+/// Whether this is a task that the agent still works on.
+pub fn is_unfinished(event: &Value) -> bool {
+    event["task"].is_object()
+        && crate::gateway::a2a::wire::state_of(event)
+            .is_some_and(|state| !crate::gateway::a2a::wire::pauses(&state))
 }

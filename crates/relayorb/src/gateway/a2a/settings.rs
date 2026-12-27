@@ -125,6 +125,9 @@ pub struct Agent {
     /// The agents that it may call for its callers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<String>,
+    /// Lets it use only what its caller may use too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub callers_access: bool,
     /// The most that one message may cost, with everything that the agent does because of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_cost_micros: Option<i64>,
@@ -244,6 +247,15 @@ impl Agent {
             .as_ref()
             .map_or(0, |prices| prices.cost(input, tokens(output)));
         own.saturating_add(spent).min(self.reserve(input))
+    }
+
+    /// How much text one message can be charged for at most.
+    pub fn most_written(&self) -> usize {
+        let most = self.token_prices.as_ref();
+        let most = most.and_then(|prices| prices.max_output_tokens);
+        usize::try_from(most.unwrap_or(0))
+            .unwrap_or(usize::MAX)
+            .saturating_mul(4)
     }
 
     /// What signs in to agents is what signs in to MCP servers.

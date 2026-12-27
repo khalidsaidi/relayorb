@@ -124,7 +124,17 @@ async fn agents(State(state): State<Arc<Gateway>>, Extension(actor): Extension<A
 
 /// How an agent is doing: its card, or why there is none.
 async fn state_of(contact: Contact<'_>) -> Value {
-    match contact.card().await {
+    let looked = async {
+        let card = contact.card().await?;
+        // Anyone may read most cards, so this asks for a task that isn't there.
+        let nothing = json!({"id":"00000000-0000-0000-0000-000000000000"});
+        let asked = contact.ask(&card, super::wire::Method::Get, nothing);
+        match tokio::time::timeout(std::time::Duration::from_secs(10), asked).await {
+            Ok(Err(failure @ Failure::SignIn(_))) => Err(failure),
+            _ => Ok(card),
+        }
+    };
+    match looked.await {
         Ok(card) => json!({
             "state": "ready",
             "title": card.raw["name"],
@@ -361,7 +371,8 @@ pub async fn check(
         ensure!(config.agents.contains_key(name), "no agent is named {name}");
     }
     let admin_key = match &config.admin_key_env {
-        Some(variable) => Some(crate::gateway::config::secret(variable)?),
+        // Without it, only sign-ins that it protects can't be read.
+        Some(variable) => crate::gateway::config::secret(variable).ok(),
         None => None,
     };
     let (hub, accounts) = (Hub::default(), mcp::Hub::new(admin_key.as_deref())?);
@@ -509,6 +520,11 @@ pub fn show_chains(ledger: &Ledger, id: Option<&str>, json: bool) -> Result<()> 
         line += &format!("  {}", amount(&step["cost_micros"]));
         if step["total_micros"] != step["cost_micros"] && step["total_micros"] != 0 {
             line += &format!("  (with all below it {})", amount(&step["total_micros"]));
+        }
+        if let Some(took) = step["took_ms"].as_i64() {
+            #[allow(clippy::cast_precision_loss)]
+            let seconds = took as f64 / 1_000.0;
+            line += &format!("  {seconds:.1} s");
         }
         println!("{line}");
     }

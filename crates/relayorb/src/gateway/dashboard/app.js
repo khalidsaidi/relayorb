@@ -552,7 +552,7 @@ const OUTCOMES = {
   agent_blocked: ["Refused, agent blocked", "bad", "An admin blocked this agent. Nothing was sent."],
   no_answer: ["No answer", "bad", "The agent ended the connection without an answer. It cost nothing."],
   chain_limit: ["Refused, chain too long", "bad", "The chain of calls was as deep or had as many calls as it may. This stops loops. Nothing was sent."],
-  completed: ["Completed", "good", "The provider answered, and the cost is what it reported."],
+  completed: ["Completed", "good", "The answer is complete, and this is its real cost."],
   cached: ["From cache", "good", "Answered from memory at no cost."],
   pending: ["Running", "", "The most it can cost is held until the provider reports the real cost."],
   interrupted: ["Cut off", "warn", "The answer ended early. The cost is what the provider reported."],
@@ -675,7 +675,7 @@ async function usagePage() {
   ];
 }
 
-const requestView = { offset: 0, outcome: "", app: "", team: "", kind: "", days: "", customer: "", tag: "" };
+const requestView = { offset: 0, outcome: "", app: "", team: "", kind: "", days: "", customer: "", tag: "", model: "", user: "" };
 const allRequests = () => Object.fromEntries(Object.keys(requestView).map((name) => [name, name === "offset" ? 0 : ""]));
 async function requestsPage() {
   const size = 50;
@@ -688,7 +688,7 @@ async function requestsPage() {
   const teams = [...new Set([...Object.keys(data.teams || {}), ...data.apps.map((key) => key.team)])].filter(Boolean).sort();
   const pick = (label, name, options) => field(label, name, { options, value: requestView[name], onchange: change(name) });
   const download = async () => {
-    const columns = { time: (row) => new Date(row.started_ms).toISOString(), key: (row) => row.app, team: (row) => row.team, user: (row) => row.user, customer: (row) => row.customer, provider: (row) => row.provider, model_or_tool: (row) => row.model,
+    const columns = { time: (row) => new Date(row.started_ms).toISOString(), took_ms: (row) => row.took_ms, key: (row) => row.app, team: (row) => row.team, user: (row) => row.user, customer: (row) => row.customer, provider: (row) => row.provider, model_or_tool: (row) => row.model,
       result: (row) => row.outcome, input_tokens: (row) => row.usage?.input, cache_read_tokens: (row) => row.usage?.cache_read, cache_write_tokens: (row) => row.usage && row.usage.cache_write + row.usage.cache_write_1h, output_tokens: (row) => row.usage?.output, cost_usd: (row) => row.cost_micros === null ? "" : row.cost_micros / 1e6, id: (row) => row.id };
     const all = [];
     const most = 10000;
@@ -704,10 +704,10 @@ async function requestsPage() {
   };
   const change = (name) => (event) => { requestView[name] = event.target.value; requestView.offset = 0; show(); };
   const go = (by) => () => { requestView.offset = Math.max(0, requestView.offset + by); show(); };
-  const only = ["customer", "tag"].filter((name) => requestView[name]);
+  const only = ["model", "user", "customer", "tag"].filter((name) => requestView[name]);
   return [
     top("Requests",
-      only.map((name) => button(`Only ${name} ${requestView[name]} ×`, () => { requestView[name] = ""; requestView.offset = 0; show(); })),
+      only.map((name) => button(`Only ${name === "model" && requestView.kind === "agents" ? "agent" : name} ${requestView[name]} ×`, () => { requestView[name] = ""; requestView.offset = 0; show(); })),
       pick("When", "days", [["", "Any time"], ["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"]]),
       pick("What", "kind", [["", "Everything"], ["models", "Models"], ["tools", "Tools"], ["agents", "Agents"]]),
       teams.length ? pick("Team", "team", [["", "All teams"], ...teams.map((name) => [name, name])]) : null,
@@ -727,6 +727,7 @@ async function requestsPage() {
         requestView.offset ? button("Newer", go(-size)) : null, rows.length > size ? button("Older", go(size)) : null)),
   ];
 }
+const took = (row) => (row.took_ms === null ? "–" : row.took_ms < 1000 ? `${row.took_ms} ms` : row.took_ms < 120000 ? `${(row.took_ms / 1000).toFixed(1)} s` : `${Math.round(row.took_ms / 60000)} min`);
 const isStopped = (row) => row.guardrails?.some((note) => note.action === "blocked") && !row.outcome.startsWith("guardrail");
 const railNote = (note) => `${note.guardrail} ${note.action} ${Object.entries(note.found).map(([kind, times]) => `${count(times)} ${kindName(kind)}`).join(", ")}`;
 const railShort = (notes) => {
@@ -753,7 +754,7 @@ async function readText(row, place) {
 }
 function requestDetails(row) {
   const facts = [
-    ["Result", isStopped(row) ? "A guardrail stopped the answer. The provider had written it, so it costs as usual." : OUTCOMES[row.outcome]?.[2] || row.outcome], ["Time", new Date(row.started_ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })], ["Key", row.app], ["Team", row.team], ["User", row.user], ["Customer", row.customer], ["Tags", row.tags?.join(", ")],
+    ["Result", isStopped(row) ? "A guardrail stopped the answer. The provider had written it, so it costs as usual." : OUTCOMES[row.outcome]?.[2] || row.outcome], ["Time", new Date(row.started_ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })], ["Took", row.took_ms === null ? null : took(row)], ["Key", row.app], ["Team", row.team], ["User", row.user], ["Customer", row.customer], ["Tags", row.tags?.join(", ")],
     ...(row.provider === "mcp" ? [["Tool", row.model]] : row.provider === "a2a" ? [["Agent", row.model]] : [["Model", [row.provider, row.model].filter(Boolean).join(", ")], ["Route", row.route]]),
     ["Held at first", row.reserved_micros === null ? null : usd(row.reserved_micros)], ["Cost", row.cost_micros === null ? null : usd(row.cost_micros)],
     ["Tokens", row.usage && `${count(row.usage.input)} in, ${count(row.usage.cache_read)} from cache, ${count(row.usage.cache_write + row.usage.cache_write_1h)} to cache, ${count(row.usage.output)} out`],
@@ -771,7 +772,7 @@ function requestDetails(row) {
   const said = el("div", { className: "stack" });
   readText(row, said);
   const box = dialog("Request", el("dl", {}, facts.map(([name, value]) => [text("dt", name), text("dd", String(value))])), said,
-    el("div", { className: "end" }, correct || null, row.chain ? button("Show its chain", () => { box.close(); chainDetails(row.chain); }) : null, button("Close", () => box.close(), "primary")));
+    el("div", { className: "end" }, correct || null, row.provider === "a2a" ? button("Its other requests", () => { box.close(); requestView.kind = "agents"; requestView.model = row.model; requestView.offset = 0; location.hash === "#requests" ? show() : (location.hash = "requests"); }) : null, row.chain ? button("Show its chain", () => { box.close(); chainDetails(row.chain); }) : null, button("Close", () => box.close(), "primary")));
 }
 
 let keySearch = "";
@@ -1427,6 +1428,7 @@ async function agentForm(agent) {
       onchange: (event) => { own.hidden = !["user", "gateway"].includes(event.target.value); pasted.hidden = event.target.value !== "token"; } }), own, pasted,
     el("div", { className: "fields one" }, field("Headers", "headers", { rows: 2, value: headerLines(now.headers), placeholder: "Authorization: Bearer TOKEN", spellcheck: false },
       "For a key that everyone shares. One on each line. Nobody can read a value here again after you save it. ${RELAYORB_AGENT_NAME} takes it from a variable instead.")),
+    check("It can use only what its caller may use too", "callers_access", now.callers_access),
     check("Every key can use it", "everyone", now.everyone), check("Anyone can read its card, without a key", "public_card", now.public_card),
     railFields(now.guardrails, rails, "For its messages, besides those that check every request"),
     el("details", {}, text("summary", "More settings"), el("div", { className: "fields" },
@@ -1444,7 +1446,7 @@ async function agentForm(agent) {
   ], agent ? "Save changes" : "Add agent", async (fields) => {
     const name = agent?.name || fields.name.value.trim();
     const price_in = micros(fields.price_in) || 0, price_out = micros(fields.price_out) || 0;
-    const settings = { ...now, url: fields.url.value.trim(), headers: readHeaders(fields.headers), everyone: fields.everyone.checked, public_card: fields.public_card.checked,
+    const settings = { ...now, url: fields.url.value.trim(), headers: readHeaders(fields.headers), everyone: fields.everyone.checked, public_card: fields.public_card.checked, callers_access: fields.callers_access.checked,
       models: commas(fields.may_models), mcp: commas(fields.may_mcp), agents: commas(fields.may_agents), guardrails: readRails(),
       call_price_micros: micros(fields.price), max_cost_micros: micros(fields.most), max_calls: whole(fields.most_calls),
       limits: { ...limits, daily_budget_micros: micros(fields.daily), monthly_budget_micros: micros(fields.monthly), requests_per_minute: whole(fields.rpm), parallel_requests: whole(fields.parallel) },
@@ -1466,10 +1468,10 @@ async function chainDetails(id) {
     const kind = (step) => (step.provider === "a2a" ? "Agent" : step.provider === "mcp" ? "Tool" : "Model");
     const facts = [["Key", chain.app], ["Began", when(chain.started_ms)], ["Cost", usd(chain.cost_micros)], ["Held", chain.held_micros ? usd(chain.held_micros) : null], ["Requests", count(chain.requests)], ["Trace ID", chain.trace_id]].filter(([, value]) => value);
     const box = dialog("Chain of calls", el("dl", {}, facts.map(([name, value]) => [text("dt", name), text("dd", String(value))])),
-      table([["Step"], ["Result"], ["Cost", "num"], ["With all below", "num"], [""]], chain.steps.map((step) => {
+      table([["Step"], ["Result"], ["Time", "num"], ["Cost", "num"], ["With all below", "num"], [""]], chain.steps.map((step) => {
         const label = el("div", { className: "step" }, text("span", name(step), "name"), small(kind(step)));
         label.style.setProperty("--depth", Math.min(step.depth, 8));
-        return [label, outcome(isStopped(step) ? "guardrail_blocked" : step.outcome), step.cost_micros !== null ? usd(step.cost_micros) : step.reserved_micros !== null ? `${usd(step.reserved_micros)} held` : "–",
+        return [label, outcome(isStopped(step) ? "guardrail_blocked" : step.outcome), took(step), step.cost_micros !== null ? usd(step.cost_micros) : step.reserved_micros !== null ? `${usd(step.reserved_micros)} held` : "–",
           chain.steps.some((other) => other.parent === step.id) ? usd(step.total_micros) : "", button("Details", () => { box.close(); requestDetails(step); }, "plain")];
       })),
       chain.more ? text("p", `These are the first ${count(chain.steps.length)} steps.`, "hint") : null,

@@ -1,7 +1,7 @@
 //! One message to an agent, from the budget's yes to the end of the task, and all that can be
 //! asked about a task after that.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use futures_util::StreamExt;
@@ -10,10 +10,11 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::{
+    account::{Account, Heard},
     chain::{self, Link},
     push,
     settings::{Agent, Handling},
-    store::{self, Task},
+    store::{self, End, Task},
     upstream::{account_name, forwarded, Card, Contact},
     wire::{self, Answer, Method, Problem, Tally},
 };
@@ -157,7 +158,7 @@ impl Visit {
         agent: Agent,
     ) -> Self {
         Self {
-            secret: sent_key(&headers).unwrap_or_default(),
+            secret: sent_key(&mcp::with_own_key(&headers)).unwrap_or_default(),
             state,
             caller,
             headers,
@@ -312,24 +313,29 @@ impl Visit {
         let Some(state) = wire::state_of(&json!({"task":whole})) else {
             return Ok(());
         };
-        if state == task.state {
+        let ends = is_over(&state) && !task.account.open.is_empty();
+        if state == task.state && !ends {
             return Ok(());
         }
-        let end = is_over(&state).then(|| {
-            let bytes = wire::answer_bytes(&json!({"task":whole}));
-            let said = usize::try_from(task.said_bytes).unwrap_or(usize::MAX);
-            let cost = match state == "TASK_STATE_REJECTED" {
-                true => 0,
-                false => self.agent.cost(said, bytes),
-            };
-            (ending(&state), cost)
-        });
+        let ledger = &self.state.ledger;
         let (agent, id) = (self.name.clone(), task.id.clone());
-        self.state
-            .ledger
-            .store(move |db| store::change(db, &agent, &id, &state, end))
-            .await
-            .map_err(|err| internal(&err))
+        let saved = if ends {
+            let end = End {
+                agent,
+                settings: self.agent.clone(),
+                task: id,
+                outcome: Some(ending(&state)),
+                heard: Heard::of(&json!({"task":whole}), &BTreeSet::new()),
+                state,
+                own: None,
+            };
+            let store = move |db: &mut _| store::end(db, &end).map(|_| ());
+            ledger.store(store).await
+        } else {
+            let store = move |db: &mut _| store::change(db, &agent, &id, &state);
+            ledger.store(store).await
+        };
+        saved.map_err(|err| internal(&err))
     }
 
     /// Checks a task that the agent described, and puts back what was hidden from it.
@@ -346,10 +352,29 @@ impl Visit {
     /// Reads a task from the agent, as it is now.
     pub async fn read(&self, task: &Task, mut params: Value) -> Answer {
         params["id"] = task.id.as_str().into();
-        let mut now = self.ask(Method::Get, params).await?;
+        let mut now = match self.ask(Method::Get, params).await {
+            Err(problem) if problem.code == wire::TASK_NOT_FOUND => {
+                self.lose(task).await?;
+                return Err(problem);
+            }
+            answer => answer?,
+        };
         self.observe(task, &now).await?;
         self.check(&task.id, &mut now).await?;
         Ok(now)
+    }
+
+    /// Notes that the agent has forgotten a task, for instance because it was started again.
+    /// False if there's nothing to note, or if it may still turn up.
+    pub async fn lose(&self, task: &Task) -> Result<bool, Problem> {
+        if wire::is_final(&task.state) || now_ms() - task.created_ms < 30_000 {
+            return Ok(false);
+        }
+        let (agent, id) = (self.name.clone(), task.id.clone());
+        let ledger = &self.state.ledger;
+        let lost = ledger.store(move |db| store::lose(db, &agent, &id));
+        lost.await.map_err(|err| internal(&err))?;
+        Ok(true)
     }
 
     pub async fn cancel(&self, task: &Task, mut params: Value) -> Answer {
@@ -392,7 +417,7 @@ impl Visit {
         let (out, events) = mpsc::channel(32);
         tokio::spawn(async move {
             let mut checked = guard.map(|guard| Stream::new(guard, Api::Agent));
-            let mut tally = Tally::default();
+            let mut is_first = true;
             let Some(mut upstream) = upstream else {
                 self.watch_for(&task, &out).await;
                 return;
@@ -412,15 +437,22 @@ impl Visit {
                         return;
                     }
                 };
-                if tally.whole.is_null() && !event["task"].is_object() {
+                if is_first && !event["task"].is_object() {
                     // A stream begins with the task as it is. Older agents don't send it.
-                    if let Ok(now) = self.read(&task, json!({})).await {
-                        let _ = out.send(Ok(json!({"task":now}))).await;
+                    if let Ok(now) = self.ask(Method::Get, json!({"id":task.id})).await {
+                        let now = json!({"task":now});
+                        if !give(filter(checked.as_mut(), now).await, &out).await {
+                            return;
+                        }
                     }
                 }
-                tally.add(&event);
+                is_first = false;
                 if wire::state_of(&event).is_some_and(|state| is_over(&state)) {
-                    let _ = self.observe(&task, &tally.whole["task"]).await;
+                    // Only the whole task says what it cost. It may have changed since.
+                    let whole = self.ask(Method::Get, json!({"id":task.id})).await;
+                    if let (Ok(whole), Ok(task)) = (whole, self.task(&task.id).await) {
+                        let _ = self.observe(&task, &whole).await;
+                    }
                 }
                 if !give(filter(checked.as_mut(), event).await, &out).await {
                     return;
@@ -870,11 +902,48 @@ impl Work {
         }
         let (events, stop) = filter(checked, event).await;
         self.held.extend(events.into_iter().map(Ok));
-        match stop {
-            None => Ending::Complete,
-            Some(stop) => {
-                self.held.push(Err(stopped(stop)));
-                Ending::Stopped
+        if let Some(stop) = stop {
+            self.held.push(Err(stopped(stop)));
+            return Ending::Stopped;
+        }
+        if self.streams {
+            self.go_on().await;
+        }
+        Ending::Complete
+    }
+
+    /// Looks at the task until it's done, for a client that wants a stream from an agent without
+    /// one.
+    async fn go_on(&mut self) {
+        let Some(id) = self.known.clone() else {
+            return;
+        };
+        let mut last = self.tally.whole["task"].clone();
+        while !wire::state_of(&self.tally.whole).is_some_and(|state| wire::pauses(&state)) {
+            for answer in std::mem::take(&mut self.held) {
+                let _ = self.out.send(answer).await;
+            }
+            tokio::select! {
+                () = tokio::time::sleep(LOOK) => {}
+                () = self.out.closed() => return,
+            }
+            let read = self.visit.ask(Method::Get, json!({"id":id})).await;
+            let mut now = match read {
+                Ok(now) if now == last => continue,
+                Ok(now) => now,
+                Err(problem) => {
+                    self.held.push(Err(problem));
+                    return;
+                }
+            };
+            last.clone_from(&now);
+            self.tally.add(&json!({"task":now}));
+            match self.visit.check(&id, &mut now).await {
+                Ok(()) => self.held.push(Ok(json!({"task":now}))),
+                Err(problem) => {
+                    self.held.push(Err(problem));
+                    return;
+                }
             }
         }
     }
@@ -968,6 +1037,7 @@ impl Work {
             said_bytes: self.said as u64,
             created_ms: self.started.unwrap_or(now),
             updated_ms: now,
+            account: Account::default(),
         };
         let kept = self
             .visit
@@ -994,9 +1064,31 @@ impl Work {
 
     async fn close(mut self, how: Ending) {
         let (name, agent) = (self.visit.name.clone(), self.visit.agent.clone());
-        let written = self.tally.bytes();
         let state = wire::state_of(&self.tally.whole);
         let heard = !self.tally.whole.is_null();
+        let goes_on = !state.as_deref().is_some_and(is_over);
+        let written = match (&self.known, &state) {
+            // The bill is only made when the agent is done.
+            (Some(_), _) if goes_on && matches!(how, Ending::Complete | Ending::Failure(_)) => 0,
+            (Some(id), Some(state)) => {
+                let end = End {
+                    agent: name.clone(),
+                    settings: agent.clone(),
+                    task: id.clone(),
+                    outcome: (!goes_on).then(|| ending(state)),
+                    state: state.clone(),
+                    heard: self.tally.heard(),
+                    own: Some(self.bill.id.clone()),
+                };
+                let ledger = &self.visit.state.ledger;
+                let ended = ledger.store(move |db| store::end(db, &end)).await;
+                ended.unwrap_or_else(|err| {
+                    complain(&format!("{err:#}"));
+                    Account::default().charge(&self.tally.heard())
+                })
+            }
+            _ => Account::default().charge(&self.tally.heard()),
+        };
         let cost = agent.cost(self.said, written);
         if let Some(guard) = &self.guard {
             if let Some(notes) = guard.notes() {
@@ -1067,7 +1159,7 @@ impl Work {
         let known = self.known.clone();
         let saved = self.visit.state.ledger.store(move |db| {
             if let (Some(id), Some(state)) = (&known, &state) {
-                store::change(db, &name, id, state, None)?;
+                store::change(db, &name, id, state)?;
             }
             match goes_on {
                 // The pass goes on working for as long as the agent may.
@@ -1077,6 +1169,9 @@ impl Work {
         });
         if let Err(err) = saved.await {
             complain(&format!("{err:#}"));
+        }
+        if let (Some(id), "task_open") = (&self.known, outcome) {
+            push::follow(&self.visit, id).await;
         }
         for answer in self.held.into_iter().chain(problem.map(Err)) {
             let _ = self.out.send(answer).await;

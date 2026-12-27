@@ -5,15 +5,16 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    account::{Account, Heard},
     admin::ChainFilter,
     chain::{trace_of, Fence, Link, PASS_PREFIX},
+    settings::Agent,
 };
 use crate::{
     gateway::{
         config::{digest, App, Config},
         db::{args, Db, Row},
-        ledger::{bounded, rows, Caller, Ledger, RequestRow},
-        mcp::settings::Access,
+        ledger::{bounded, has_column, rows, Caller, Ledger, RequestRow},
         people::Actor,
     },
     store::now_ms,
@@ -70,6 +71,14 @@ pub const SCHEMA: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_chain
         PRIMARY KEY (agent, task, id)
     );
     CREATE INDEX IF NOT EXISTS gateway_agent_webhooks_due ON gateway_agent_webhooks(next_ms);";
+
+/// Adds what came after the first tables.
+pub fn upgrade(db: &mut Db) -> Result<()> {
+    if !has_column(db, "gateway_agent_tasks", "account")? {
+        db.batch("ALTER TABLE gateway_agent_tasks ADD COLUMN account TEXT")?;
+    }
+    Ok(())
+}
 
 /// How long a pass still works once its call is over, for what an agent does last.
 const GRACE_MS: i64 = 60_000;
@@ -276,7 +285,7 @@ pub fn expire(db: &mut Db, request: &str) -> Result<()> {
 }
 
 /// The caller that a pass stands for. Its limits are those of the first caller's key as they are
-/// now. What it may use is up to the agent that has the pass, which is the last one of its link.
+/// now. What it may use is up to the agent that has the pass, too.
 pub fn holder(db: &mut Db, digest: &[u8; 32], file: &Config) -> Result<Option<Caller>> {
     let found = db.query(
         "SELECT link, holder FROM gateway_passes WHERE digest=?1 AND expires_ms>?2",
@@ -291,10 +300,6 @@ pub fn holder(db: &mut Db, digest: &[u8; 32], file: &Config) -> Result<Option<Ca
         return Ok(None);
     };
     caller.link = Some(link.into());
-    caller.bounds.clear();
-    caller.app.allowed_routes.clear();
-    caller.tools = Access(vec![Vec::new()]);
-    caller.agents = Access(vec![Vec::new()]);
     Ok(Some(caller))
 }
 
@@ -323,10 +328,11 @@ pub struct Task {
     pub said_bytes: u64,
     pub created_ms: i64,
     pub updated_ms: i64,
+    pub account: Account,
 }
 
 const TASK: &str = "SELECT agent, id, context, owner, request, link, state, said_bytes, created_ms,
-    updated_ms FROM gateway_agent_tasks";
+    updated_ms, account FROM gateway_agent_tasks";
 
 fn task(row: &crate::gateway::db::Row) -> Result<Task> {
     Ok(Task {
@@ -340,6 +346,10 @@ fn task(row: &crate::gateway::db::Row) -> Result<Task> {
         said_bytes: row.get(7)?,
         created_ms: row.get(8)?,
         updated_ms: row.get(9)?,
+        account: match row.get::<Option<String>>(10)? {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Account::default(),
+        },
     })
 }
 
@@ -422,10 +432,12 @@ pub fn claim_context(db: &mut Db, agent: &str, id: &str, owner: &str) -> Result<
     Ok(owns == owner)
 }
 
-/// Keeps a task as the agent last described it. False if it's someone else's.
+/// Keeps a task as the agent last described it, with one more request that is about it. False if
+/// it's someone else's.
 pub fn keep(db: &mut Db, task: &Task) -> Result<bool> {
     let changed = db.execute(
-        "INSERT INTO gateway_agent_tasks VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+        "INSERT INTO gateway_agent_tasks (agent, id, context, owner, request, link, state,
+            said_bytes, created_ms, updated_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
          ON CONFLICT (agent, id) DO UPDATE SET request=excluded.request, link=excluded.link,
             state=excluded.state, said_bytes=excluded.said_bytes, updated_ms=excluded.updated_ms
             WHERE gateway_agent_tasks.owner=excluded.owner",
@@ -442,36 +454,131 @@ pub fn keep(db: &mut Db, task: &Task) -> Result<bool> {
             task.updated_ms,
         ],
     )?;
-    Ok(changed > 0)
+    if changed == 0 {
+        return Ok(false);
+    }
+    // Written first, the row belongs to this gateway until the end.
+    if let Some(mut now) = find(db, &task.agent, &task.id)? {
+        (now.account.open).push((task.request.clone(), task.said_bytes));
+        save_account(db, &now)?;
+    }
+    Ok(true)
 }
 
-/// Notes a task's new state, and what its request came to if that ends it.
-pub fn change(
-    db: &mut Db,
-    agent: &str,
-    id: &str,
-    state: &str,
-    end: Option<(&'static str, i64)>,
-) -> Result<()> {
+fn save_account(db: &mut Db, task: &Task) -> Result<()> {
+    db.execute(
+        "UPDATE gateway_agent_tasks SET account=?3 WHERE agent=?1 AND id=?2",
+        args![&task.agent, &task.id, serde_json::to_string(&task.account)?],
+    )?;
+    Ok(())
+}
+
+/// The end of a task's work, or of one request about it.
+pub struct End {
+    pub agent: String,
+    pub settings: Agent,
+    pub task: String,
+    pub state: String,
+    /// How requests that waited for this end. None if the agent goes on.
+    pub outcome: Option<&'static str>,
+    pub heard: Heard,
+    /// A request that settles itself.
+    pub own: Option<String>,
+}
+
+/// Charges what the agent wrote since the last time. Requests that waited for it are settled, and
+/// what is left for the request that settles itself is returned, in bytes.
+pub fn end(db: &mut Db, end: &End) -> Result<usize> {
+    // Written first, the row belongs to this gateway until the end.
+    db.execute(
+        "UPDATE gateway_agent_tasks SET updated_ms=updated_ms WHERE agent=?1 AND id=?2",
+        args![&end.agent, &end.task],
+    )?;
+    let mut task = find(db, &end.agent, &end.task)?.context("the task is gone")?;
+    let mut waiting = Vec::new();
+    let mut at_work = Vec::new();
+    for (request, said) in std::mem::take(&mut task.account.open) {
+        if end.own.as_ref() == Some(&request) {
+            continue;
+        }
+        let row = db.query(
+            "SELECT outcome FROM gateway_requests WHERE id=?1",
+            args![&request],
+        )?;
+        let outcome: Option<String> = row.first().map(|row| row.get(0)).transpose()?;
+        match outcome.as_deref() {
+            Some("task_open") => waiting.push((request, said)),
+            Some("pending") => at_work.push((request, said)),
+            _ => {}
+        }
+    }
+    // The request that is still being answered hears the end itself.
+    if end.own.is_none() && !at_work.is_empty() {
+        return Ok(0);
+    }
+    let mut left = task.account.charge(&end.heard);
+    if let Some(outcome) = end.outcome {
+        let last = waiting.len();
+        for (place, (request, said)) in waiting.drain(..).enumerate() {
+            let is_last = end.own.is_none() && place + 1 == last;
+            let written = match is_last {
+                true => left,
+                false => left.min(end.settings.most_written()),
+            };
+            left -= written;
+            let cost = match is_last && outcome == "task_rejected" {
+                true => 0,
+                false => (end.settings).cost(usize::try_from(said).unwrap_or(usize::MAX), written),
+            };
+            settle_open(db, &request, outcome, cost)?;
+            expire(db, &request)?;
+        }
+        change(db, &end.agent, &end.task, &end.state)?;
+    }
+    task.account.open = waiting;
+    task.account.open.append(&mut at_work);
+    save_account(db, &task)?;
+    Ok(left)
+}
+
+/// Notes that an agent doesn't know a task any more.
+pub fn lose(db: &mut Db, agent: &str, id: &str) -> Result<()> {
+    change(db, agent, id, "TASK_STATE_FAILED")?;
+    give_up(db, agent, id)
+}
+
+/// Lets the requests about a task keep the most that they could cost, as nobody will know better.
+fn give_up(db: &mut Db, agent: &str, id: &str) -> Result<()> {
+    let Some(mut task) = find(db, agent, id)? else {
+        return Ok(());
+    };
+    for (request, _) in std::mem::take(&mut task.account.open) {
+        db.execute(
+            "UPDATE gateway_requests SET outcome='interrupted_estimate'
+             WHERE id=?1 AND outcome='task_open'",
+            args![&request],
+        )?;
+        expire(db, &request)?;
+    }
+    save_account(db, &task)
+}
+
+/// Notes a task's new state.
+pub fn change(db: &mut Db, agent: &str, id: &str, state: &str) -> Result<()> {
     db.execute(
         "UPDATE gateway_agent_tasks SET state=?3, updated_ms=?4
          WHERE agent=?1 AND id=?2 AND state<>?3",
         args![agent, id, state, now_ms()],
     )?;
-    if let Some((outcome, cost)) = end {
-        let task = find(db, agent, id)?.context("the task is gone")?;
-        settle_open(db, &task.request, outcome, cost)?;
-        expire(db, &task.request)?;
-    }
     Ok(())
 }
 
 /// Replaces what was charged for a task that went on after its answer.
-pub fn settle_open(db: &mut Db, request: &str, outcome: &str, cost: i64) -> Result<()> {
+fn settle_open(db: &mut Db, request: &str, outcome: &str, cost: i64) -> Result<()> {
     db.execute(
-        "UPDATE gateway_requests SET outcome=?2, cost_micros=?3
+        "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, ended_ms=?4
          WHERE id=?1 AND outcome='task_open'",
-        args![request, outcome, cost],
+        args![request, outcome, cost, now_ms()],
     )?;
     Ok(())
 }
@@ -492,12 +599,21 @@ pub fn tidy(db: &mut Db) -> Result<()> {
         "DELETE FROM gateway_agent_contexts WHERE used_ms<?1",
         args![old],
     )?;
+    // What nobody heard the end of keeps its cost, but nothing works on it any more.
+    let sql = format!("{WEBHOOK} WHERE id=?1 AND until_ms<?2");
+    for row in &db.query(&sql, args![OWN, now])? {
+        let it = webhook(row)?;
+        give_up(db, &it.agent, &it.task)?;
+    }
     db.execute(
         "DELETE FROM gateway_agent_webhooks WHERE until_ms<?1",
         args![now],
     )?;
     Ok(())
 }
+
+/// The ID of the webhook by which the gateway itself follows a task, to learn what it cost.
+pub const OWN: &str = "";
 
 /// Where someone wants to hear about a task.
 #[derive(Clone, Debug)]
@@ -551,7 +667,7 @@ pub fn add_webhook(db: &mut Db, it: &Webhook) -> Result<()> {
 }
 
 pub fn webhooks(db: &mut Db, agent: &str, task: &str) -> Result<Vec<Webhook>> {
-    let sql = format!("{WEBHOOK} WHERE agent=?1 AND task=?2 ORDER BY id");
+    let sql = format!("{WEBHOOK} WHERE agent=?1 AND task=?2 AND id<>'' ORDER BY id");
     let found = db.query(&sql, args![agent, task])?;
     found.iter().map(webhook).collect()
 }
@@ -569,11 +685,11 @@ pub fn has_due_webhooks(db: &mut Db) -> Result<bool> {
     Ok(!db.query(sql, args![now_ms()])?.is_empty())
 }
 
-/// Takes the webhooks whose turn it is. Other gateways leave them alone for `lease_ms`.
-pub fn due_webhooks(db: &mut Db, lease_ms: i64) -> Result<Vec<Webhook>> {
+/// Takes webhooks whose turn it is. Other gateways leave them alone for `lease_ms`.
+pub fn due_webhooks(db: &mut Db, lease_ms: i64, most: usize) -> Result<Vec<Webhook>> {
     let now = now_ms();
-    let sql = format!("{WEBHOOK} WHERE next_ms<=?1 AND until_ms>?1 ORDER BY next_ms LIMIT 100");
-    let found = db.query(&sql, args![now])?;
+    let sql = format!("{WEBHOOK} WHERE next_ms<=?1 AND until_ms>?1 ORDER BY next_ms LIMIT ?2");
+    let found = db.query(&sql, args![now, most as u64])?;
     let mut mine = Vec::new();
     for row in &found {
         let it = webhook(row)?;

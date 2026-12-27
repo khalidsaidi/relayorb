@@ -1,6 +1,7 @@
 //! One address for all agents that speak the A2A protocol: `/a2a/<agent>`. What an agent does
 //! while it works for someone counts against that caller's budget.
 
+mod account;
 pub mod admin;
 pub mod bridge;
 mod calls;

@@ -127,7 +127,9 @@ pub fn read_body(api: Api, body: &mut Value, caller: &mut Caller) {
         let text = fields.get(name).and_then(Value::as_str);
         said = said.or(text.map(str::to_owned));
     }
-    if caller.customer.is_none() {
+    // An agent works for whoever its caller named, or for nobody.
+    let is_agent = (caller.link.as_ref()).is_some_and(|link| !link.agents.is_empty());
+    if caller.customer.is_none() && !is_agent {
         caller.customer = said.as_deref().and_then(label);
     }
 }

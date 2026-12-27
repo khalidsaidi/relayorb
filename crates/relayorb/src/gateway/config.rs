@@ -169,6 +169,7 @@ pub struct Config {
     pub sso: Option<Sso>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, App>,
+    #[serde(default)]
     pub routes: BTreeMap<String, RouteSettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pools: BTreeMap<String, Pool>,

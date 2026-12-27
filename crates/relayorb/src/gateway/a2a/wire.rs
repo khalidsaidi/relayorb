@@ -1,9 +1,13 @@
 //! The A2A protocol. Inside the gateway everything is in the form of version 1.0. Clients and
 //! agents of version 0.3 get what they say and hear translated.
 
+use std::collections::BTreeSet;
+
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+
+use super::account::Heard;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Version {
@@ -690,30 +694,27 @@ pub fn result_down(method: Method, mut result: Value) -> Value {
 
 /// All that people wrote in a message, a status or an artifact, by the size of the text.
 pub fn text_bytes(value: &Value) -> usize {
-    let parts = |parts: &Value| -> usize {
-        parts
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|part| match (&part["text"], &part["data"]) {
-                (Value::String(text), _) => text.len(),
-                (_, Value::Null) => 0,
-                (_, data) => data.to_string().len(),
-            })
-            .sum()
-    };
-    parts(&value["parts"])
+    plain(value).len()
+}
+
+/// The texts of a message or an artifact with nothing between them, so that it doesn't matter in
+/// how many pieces they came.
+pub fn plain(value: &Value) -> String {
+    texts(value).collect()
+}
+
+fn texts(value: &Value) -> impl Iterator<Item = String> + '_ {
+    let parts = value["parts"].as_array().into_iter().flatten();
+    parts.filter_map(|part| match (&part["text"], &part["data"]) {
+        (Value::String(text), _) => Some(text.clone()),
+        (_, Value::Null) => None,
+        (_, data) => Some(data.to_string()),
+    })
 }
 
 /// The text of a message or an artifact.
 pub fn text(value: &Value) -> String {
-    let parts = value["parts"].as_array().into_iter().flatten();
-    let texts = parts.filter_map(|part| match (&part["text"], &part["data"]) {
-        (Value::String(text), _) => Some(text.clone()),
-        (_, Value::Null) => None,
-        (_, data) => Some(data.to_string()),
-    });
-    texts.collect::<Vec<_>>().join("\n")
+    texts(value).collect::<Vec<_>>().join("\n")
 }
 
 /// Puts a task together from the events of a stream.
@@ -721,12 +722,15 @@ pub fn text(value: &Value) -> String {
 pub struct Tally {
     /// The whole answer so far: a message or a task.
     pub whole: Value,
+    /// Artifacts that go on from before this stream.
+    more: BTreeSet<String>,
 }
 
 impl Tally {
     pub fn add(&mut self, event: &Value) {
         if event["message"].is_object() || event["task"].is_object() {
             self.whole = event.clone();
+            self.more.clear();
             return;
         }
         if !self.whole["task"].is_object() {
@@ -762,24 +766,23 @@ impl Tally {
                         parts.extend(more);
                     }
                 }
-                Some(known) => *known = new.clone(),
-                None => all.push(new.clone()),
+                Some(known) => {
+                    self.more.remove(&new["artifactId"].to_string());
+                    *known = new.clone();
+                }
+                None => {
+                    if update["append"] == true {
+                        self.more.insert(new["artifactId"].to_string());
+                    }
+                    all.push(new.clone());
+                }
             }
         }
     }
 
-    /// How much the agent wrote.
-    pub fn bytes(&self) -> usize {
-        answer_bytes(&self.whole)
+    pub fn heard(&self) -> Heard {
+        Heard::of(&self.whole, &self.more)
     }
-}
-
-/// How much text an answer has.
-pub fn answer_bytes(whole: &Value) -> usize {
-    let artifacts = whole["task"]["artifacts"].as_array().into_iter().flatten();
-    text_bytes(&whole["message"])
-        + text_bytes(&whole["task"]["status"]["message"])
-        + artifacts.map(text_bytes).sum::<usize>()
 }
 
 /// What an agent answered, as one text.
@@ -800,6 +803,7 @@ pub fn answer_text(whole: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gateway::a2a::account::Account;
 
     #[test]
     fn both_versions_say_the_same() {
@@ -889,7 +893,7 @@ mod tests {
         ] {
             tally.add(&event);
         }
-        assert_eq!(tally.bytes(), 5);
+        assert_eq!(Account::default().charge(&tally.heard()), 5);
         assert_eq!(state_of(&tally.whole).unwrap(), "TASK_STATE_COMPLETED");
         assert_eq!(answer_text(&tally.whole), "Hel\nlo");
     }
