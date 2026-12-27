@@ -907,6 +907,7 @@ async function teamForm(team) {
     const name = team?.name || fields.name.value;
     await api(`teams/${path(name)}`, "PUT", { limits: { ...readLimits(fields), temporary_budget: team ? readRaise(fields, team.limits?.temporary_budget) : null },
       per_model: readRows("per_model"), per_member: $("dialog #per-member > fieldset").read(), members: readRows("members"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, team?.allowed_mcp), allowed_agents: readAgents(fields, team?.allowed_agents), guardrails: readRails(), organization: fields.organization?.value || null });
+    if (!admin()) me = await api("me");
     say(`Saved ${name}`);
   });
 }

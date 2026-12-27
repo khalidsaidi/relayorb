@@ -16,7 +16,7 @@ use super::{
     routing_tests::Harness,
 };
 
-/// Two routes whose requests reserve about 230 micros and cost 14.
+/// Two routes whose requests reserve about 2,300 micros and cost 14.
 pub(super) async fn start(extra: Value) -> Harness {
     Harness::start_with(
         extra,

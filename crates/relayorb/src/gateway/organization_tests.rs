@@ -25,9 +25,9 @@ impl Harness {
 #[tokio::test]
 async fn teams_share_what_their_organization_may_spend() {
     let gateway = start(json!({})).await;
-    // Enough for one more request after two that cost 14 each, but not after three.
+    // Holds one request at a time, and a few that cost 14 each.
     let limits =
-        json!({"limits":{"budget_micros":275},"per_model":{"other":{"requests_per_minute":1}}});
+        json!({"limits":{"budget_micros":2_380},"per_model":{"other":{"requests_per_minute":1}}});
     gateway.ok("PUT", "organizations/acme", limits).await;
     for team in ["web", "ml"] {
         gateway
@@ -41,7 +41,8 @@ async fn teams_share_what_their_organization_may_spend() {
     // The organization's budget is enough for a key without one.
     let web = gateway.key("web", json!({"team":"web"})).await;
     let ml = gateway.key("ml", json!({"team":"ml"})).await;
-    assert_eq!(gateway.chat_as(&web, "main").await.0, StatusCode::OK);
+    let (status, body) = gateway.chat_as(&web, "main").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(gateway.spent_by("acme").await, 14);
     assert_eq!(gateway.chat_as(&ml, "other").await.0, StatusCode::OK);
     let (status, body) = gateway.chat_as(&web, "other").await;
@@ -94,7 +95,7 @@ async fn teams_share_what_their_organization_may_spend() {
 #[tokio::test]
 async fn an_organizations_budget_holds_when_many_ask_at_once() {
     let gateway = start(json!({})).await;
-    let limits = json!({"limits":{"budget_micros":1_000}});
+    let limits = json!({"limits":{"budget_micros":10_000}});
     gateway.ok("PUT", "organizations/acme", limits).await;
     let mut keys = Vec::new();
     for team in 0..5 {
@@ -113,7 +114,7 @@ async fn an_organizations_budget_holds_when_many_ask_at_once() {
         }
     }
     let spent = gateway.spent_by("acme").await;
-    assert!((14..=1_000).contains(&spent), "{spent}");
+    assert!((14..=10_000).contains(&spent), "{spent}");
 }
 
 #[tokio::test]

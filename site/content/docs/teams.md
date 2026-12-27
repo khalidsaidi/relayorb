@@ -1,6 +1,6 @@
 ---
 title: Teams, sign-in and audit log
-description: Share one RelayOrb gateway with users and teams, roles, budgets at each level, single sign-on, user sync with SCIM and an audit log. All free.
+description: Share one RelayOrb gateway with users, teams and organizations, roles, budgets at each level, single sign-on, user sync with SCIM and an audit log. All free.
 ---
 ## Let others connect {#share}
 
@@ -44,8 +44,27 @@ relayorb gateway team set research --each-member monthly=50 \
 | `viewer` | See everything and change nothing |
 | `member` | Manage their own keys |
 | Team lead | Also manage the team's members and keys, but not its limits |
+| Organization admin | Also manage the [organization's](#organizations) teams, with their limits, members and keys |
 
 Removing a user or a team revokes its keys.
+
+## Organizations {#organizations}
+
+An organization holds several teams, such as those of a department or a client, to limits that they share:
+
+```sh
+relayorb gateway organization set acme --monthly-usd 5000
+relayorb gateway team set research --organization acme --monthly-usd 500
+relayorb gateway user set ana@example.com --runs acme
+```
+
+- A request must fit the limits of the organization as well. Its teams can have budgets that add up to more, and still stay within its own together.
+- Its models, tools, agents and guardrails count for every team in it. A team can narrow them, but not add to them.
+- `--runs` makes Ana an admin of the organization. She can add, change and remove its teams and add new people to them. She can't change the organization itself, and doesn't see other teams.
+- What a team spent stays with the organization that it was in at the time.
+- An organization can be removed when no team is in it. Turned off, it stops the keys of all its teams.
+
+`GET /admin/api/usage?by=organization` and the dashboard show what each one spent.
 
 ## Single sign-on {#sso}
 
