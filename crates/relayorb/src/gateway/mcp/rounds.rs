@@ -6,7 +6,7 @@
 //! is the last.
 
 mod left;
-mod native;
+pub mod native;
 mod shape;
 mod stream;
 #[cfg(test)]
@@ -330,8 +330,11 @@ impl Talk {
         if searches {
             native::tidy(api, &mut request, &mut entries);
         }
+        // Anthropic's entry for a search has a name, but isn't a tool of the client's.
+        let replaced = |entry: &&Value| searches && native::is_search(entry);
         let mut taken: BTreeSet<String> = entries
             .iter()
+            .filter(|entry| !replaced(entry))
             .filter_map(|tool| tool["name"].as_str().or(tool["function"]["name"].as_str()))
             .map(str::to_owned)
             .collect();
@@ -442,10 +445,11 @@ impl Talk {
             }
             all_lists.push((label.to_owned(), list));
         }
-        let with_tools = tools.as_array().is_some_and(|tools| !tools.is_empty());
+        let with_tools = !known.is_empty() || !offered.is_empty();
         history::restore(api, &mut request, with_tools);
         let mut calls = None;
-        if let (false, Some(fields)) = (all_lists.is_empty(), request.as_object_mut()) {
+        let runs_some = !all_lists.is_empty() || known.iter().any(|tool| tool.native.is_some());
+        if let (true, Some(fields)) = (runs_some, request.as_object_mut()) {
             // Providers count only their own tools for this.
             let most = fields.shift_remove("max_tool_calls");
             calls = most.and_then(|most| most.as_u64());

@@ -248,11 +248,20 @@ impl Converter<'_> {
             if let Some(base) = text(&mut params, "api_base") {
                 let base = self.resolve(base).unwrap_or_default();
                 if engine == Engine::Searxng {
-                    server["url"] = json!(format!("{}/search", base.trim_end_matches('/')));
+                    server["url"] = json!(match base.trim_end_matches('/') {
+                        "" => String::new(),
+                        base if base.ends_with("/search") => base.to_owned(),
+                        base => format!("{base}/search"),
+                    });
                 } else {
                     let why = "keeps the service's usual address. Set url if you need another";
                     self.notes.add("search_tools.api_base", &given, why);
                 }
+            }
+            let checked = serde_json::from_value::<Server>(server.clone()).map_err(Into::into);
+            if let Err(err) = checked.and_then(|server| server.validate(&wanted)) {
+                self.notes.add("search_tools", &given, format!("{err:#}"));
+                continue;
             }
             self.known.servers.insert(given, wanted.clone());
             servers.insert(wanted, server);
@@ -1198,6 +1207,8 @@ mod tests {
             search_tools:\n\
             - {search_tool_name: my.search, litellm_params: {search_provider: exa_ai, api_key: exa-1}}\n\
             - {search_tool_name: own, litellm_params: {search_provider: searxng, api_base: 'http://127.0.0.1:8888/'}}\n\
+            - {search_tool_name: lost, litellm_params: {search_provider: searxng}}\n\
+            - {search_tool_name: full, litellm_params: {search_provider: searxng, api_base: 'http://127.0.0.1:8888/search'}}\n\
             - {search_tool_name: other, litellm_params: {search_provider: dataforseo}}\n";
         let (converted, notes, config) = convert(file);
         let servers = &config.mcp_servers;
@@ -1205,8 +1216,10 @@ mod tests {
         let variable = header.trim_start_matches("${").trim_end_matches('}');
         assert_eq!(converted.secrets[variable], "exa-1");
         assert_eq!(servers["own"].place(), "http://127.0.0.1:8888/search");
+        assert_eq!(servers["full"].place(), "http://127.0.0.1:8888/search");
         assert!(servers["own"].everyone && !servers.contains_key("other"));
-        assert!(notes.open["search_tools"].1.contains("other"));
+        assert!(!servers.contains_key("lost"));
+        assert!(notes.open.contains_key("search_tools"));
     }
 
     #[test]

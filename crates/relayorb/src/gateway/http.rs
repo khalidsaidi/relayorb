@@ -608,11 +608,13 @@ fn native_api(route: &RouteSettings) -> &'static str {
 }
 
 async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
-    let app = match state.app(&headers).await {
-        Ok(Some(caller)) => caller.app,
+    let caller = match state.app(&headers).await {
+        Ok(Some(caller)) => caller,
         Ok(None) => return unauthorized(Api::Chat),
         Err(_) => return internal(Api::Chat),
     };
+    let searches = mcp::rounds::native::engine(&state, &caller).is_some();
+    let app = caller.app;
     let live = state.live();
     let mut models: BTreeMap<&String, Value> = BTreeMap::new();
     let own_names = live.config.own_model_names;
@@ -666,6 +668,9 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
         .into_response();
     }
     let mut list = json!({"object":"list","data":models.into_values().collect::<Vec<_>>()});
+    if searches {
+        list["web_search"] = json!(true);
+    }
     if own_names {
         // Requests can also name what isn't in the list.
         list["has_other_names"] = json!(true);

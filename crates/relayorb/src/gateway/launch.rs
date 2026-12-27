@@ -171,6 +171,8 @@ async fn run_elsewhere(tool: Tool, gateway: &str, args: &[String]) -> Result<i32
         /// Whether requests can also name models that aren't in the list.
         #[serde(default)]
         has_other_names: bool,
+        #[serde(default)]
+        web_search: bool,
     }
     let at = gateway.trim_end_matches('/').trim_end_matches("/v1");
     let url = reqwest::Url::parse(at).ok();
@@ -200,7 +202,8 @@ async fn run_elsewhere(tool: Tool, gateway: &str, args: &[String]) -> Result<i32
         .json()
         .await
         .with_context(|| format!("{at} didn't list its models as RelayOrb does"))?;
-    let models = Models::elsewhere(tool, list.data, list.has_other_names, args)?;
+    let mut models = Models::elsewhere(tool, list.data, list.has_other_names, args)?;
+    models.searches = list.web_search;
     start_tool(tool, at, &key, &models, args).await
 }
 

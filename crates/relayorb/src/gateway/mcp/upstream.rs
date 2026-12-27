@@ -234,13 +234,15 @@ impl Link {
         let Http {
             client: http,
             url,
-            mut headers,
+            headers,
             ..
         } = Http::new(target)?;
         let Some(engine) = target.server.search else {
             return Err(unreachable("it isn't a search service"));
         };
-        Desk::sign(engine, target.server.key_env.as_deref(), &mut headers)
+        let key_env = target.server.key_env.clone();
+        // Without a key, nobody should see the tool.
+        Desk::sign(engine, key_env.as_deref(), &mut headers.clone())
             .map_err(|err| Failure::SignIn(format!("{err:#}")))?;
         Ok(Self {
             about: About {
@@ -257,6 +259,7 @@ impl Link {
                 http,
                 url,
                 headers,
+                key_env,
             }),
         })
     }
@@ -470,8 +473,8 @@ impl Link {
             Line::Search(desk) => {
                 let answer = async {
                     match method {
-                        "tools/list" => Ok(Ok(json!({"tools":[Desk::tool()]}))),
-                        "tools/call" => desk.search(&params["arguments"]).await.map(Ok),
+                        "tools/list" => Ok(Ok(json!({"tools":[Desk::tool(desk.engine)]}))),
+                        "tools/call" => desk.search(&params["arguments"]).await,
                         _ => Ok(Err(RpcError::new(
                             wire::METHOD_NOT_FOUND,
                             format!("A search service has no {method}."),

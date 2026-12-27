@@ -24,7 +24,9 @@ use super::{
     calls::{self, Out, Work},
     engines,
     hub::{lock, Catalog, Parked, Question, Visitor},
-    pages, search,
+    pages,
+    rounds::native,
+    search,
     settings::{Server, SEPARATOR},
     upstream::{Client, Failure},
     wire::{self, Answer, Kind, RpcError},
@@ -344,7 +346,9 @@ async fn rest_search(
         Ok(call) => call,
         Err(refused) => return refused,
     };
-    call.servers.retain(|_, server| server.search.is_some());
+    let caller = call.visitor.caller.clone();
+    call.servers
+        .retain(|name, server| native::finds(&caller, name, server));
     let Some(first) = call.servers.keys().next().cloned() else {
         let why =
             "This key can't use a search service. Add one to mcp_servers, and give it to the \

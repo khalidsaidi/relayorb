@@ -36,11 +36,16 @@ pub fn asks(api: Api, request: &Value) -> bool {
     }
 }
 
+/// Whether a key can search with a server.
+pub fn finds(caller: &Caller, name: &str, server: &Server) -> bool {
+    server.search.is_some() && caller.tools.allows(name, server, TOOL)
+}
+
 /// The key's first search service.
 pub fn engine(state: &Gateway, caller: &Caller) -> Option<(String, Server)> {
     let servers = serve::reachable(state, caller, None).ok()?;
     let mut servers = servers.into_iter();
-    servers.find(|(_, server)| server.search.is_some() && server.offers(TOOL))
+    servers.find(|(name, server)| finds(caller, name, server))
 }
 
 /// Whether the gateway has to search, because a route that can get the request first can't. The
@@ -81,8 +86,8 @@ pub fn tidy(api: Api, request: &mut Value, entries: &mut Vec<Value>) {
     if api == Api::Chat {
         if let Some(mut options) = fields.shift_remove("web_search_options") {
             options["type"] = TOOL.into();
-            let place = options["user_location"]["approximate"].take();
-            options["user_location"] = place;
+            let place = options.pointer("/user_location/approximate").cloned();
+            options["user_location"] = place.unwrap_or_default();
             entries.push(options);
         }
     }
@@ -95,10 +100,16 @@ pub fn tidy(api: Api, request: &mut Value, entries: &mut Vec<Value>) {
     }
 }
 
-pub fn tool(name: &str, server: &Server, entry: Value, taken: &mut BTreeSet<String>) -> Tool {
-    // Anthropic's entry has a name of its own.
-    taken.remove(TOOL);
-    let mut definition = Desk::tool();
+pub(super) fn tool(
+    name: &str,
+    server: &Server,
+    entry: Value,
+    taken: &mut BTreeSet<String>,
+) -> Tool {
+    let mut definition = match server.search {
+        Some(engine) => Desk::tool(engine),
+        None => Value::Null,
+    };
     if let Some(about) = &server.description {
         let usual = definition["description"].as_str().unwrap_or_default();
         definition["description"] = format!("{usual} {about}").into();
@@ -139,7 +150,7 @@ pub fn narrow(entry: &Value, arguments: &mut Value) {
 }
 
 /// What the client sees of a search.
-pub fn shown(api: Api, ran: &Ran, pages: &[Value]) -> Vec<Value> {
+pub(super) fn shown(api: Api, ran: &Ran, pages: &[Value]) -> Vec<Value> {
     let input: Value = serde_json::from_str(&ran.asked.arguments).unwrap_or_default();
     let query = input["query"].as_str().unwrap_or_default();
     if api == Api::Responses {

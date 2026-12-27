@@ -1255,3 +1255,73 @@ async fn apps_can_search_without_a_model() {
     let spent: i64 = rows.iter().filter_map(|row| row.cost_micros).sum();
     assert_eq!(spent, 2 * 8_000);
 }
+
+#[tokio::test]
+async fn searches_leave_the_clients_own_tools_and_limits_alone() {
+    let search = ("web_search", r#"{"query":"news"}"#);
+    // One of its own with the same name.
+    let own = json!({"tools":[{"type":"function","name":"web_search","parameters":{"type":"object"}},
+        {"type":"web_search"}]});
+    let stage = searching(vec![("", vec![search])], json!({})).await;
+    let (_, answer) = stage.ask("responses", own).await;
+    assert_eq!(offered(&stage.asked()[0]), ["web_search", "web_search_2"]);
+    assert_eq!(answer["output"][1]["type"], "function_call", "{answer}");
+
+    let limited = json!({"tools":[{"type":"web_search"}],"max_tool_calls":1});
+    let stage = searching(vec![("", vec![search, search])], json!({})).await;
+    let (_, answer) = stage.ask("responses", limited).await;
+    assert_eq!(
+        answer["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|it| it["status"] == "failed")
+            .count(),
+        1,
+        "{answer}"
+    );
+    assert_eq!(stage.asked()[1]["tool_choice"], "none");
+
+    // A name that nobody has is the model's mistake, which it can put right.
+    let only = json!({"tools":[{"type":"web_search_20250305","name":"web_search"}]});
+    let stage = searching(
+        vec![("", vec![("search", "{}")]), ("Fine.", vec![])],
+        json!({}),
+    )
+    .await;
+    let (_, answer) = stage.ask("messages", only).await;
+    assert_eq!(answer["stop_reason"], "end_turn", "{answer}");
+    // A search without a question costs nothing.
+    let stage = searching(vec![("", vec![("web_search", "{}")])], json!({})).await;
+    let more = json!({"web_search_options":{"user_location":"US"},"tools":null});
+    let (status, answer) = stage.ask("chat/completions", more).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let rows = stage.setup.gateway.ledger.report(None, 10).unwrap();
+    assert_eq!(
+        rows.iter().filter_map(|row| row.cost_micros).sum::<i64>(),
+        2 * 20
+    );
+
+    // What was found stays in a chat.
+    let stage = searching(vec![("", vec![search])], json!({})).await;
+    let options = json!({"web_search_options":{},"tools":null});
+    let (_, answer) = stage.ask("chat/completions", options).await;
+    let next = json!({"web_search_options":{},"tools":null,"messages":[{"role":"user","content":"Go"},
+        answer["choices"][0]["message"],{"role":"user","content":"And?"}]});
+    stage.ask("chat/completions", next).await;
+    assert!(stage.asked().pop().unwrap()["messages"]
+        .to_string()
+        .contains("News."));
+
+    let gateway = &stage.setup.gateway;
+    let list = gateway.client.get(format!("{}/v1/models", gateway.url));
+    let list: Value = list
+        .bearer_auth("app-key")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["web_search"], true);
+}

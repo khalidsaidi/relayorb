@@ -92,7 +92,7 @@ Clients don't change. They ask for a web search the way they do with OpenAI or A
 
 - **Claude Code**'s WebSearch tool works on any model.
 - **Codex** searches on any model. `relayorb codex` turns that on.
-- **SDKs** use `{"type": "web_search"}` in responses, `{"type": "web_search_20250305", "name": "web_search"}` in messages, or `"web_search_options": {}` in chat completions. Allowed and blocked domains, the country and `max_uses` are followed.
+- **SDKs** use `{"type": "web_search"}` in responses, `{"type": "web_search_20250305", "name": "web_search"}` in messages, or `"web_search_options": {}` in chat completions. Allowed and blocked domains and `max_uses` are followed. So is the country, except with Linkup and SearXNG, which have no setting for it. Brave, SearXNG and Serper have room for about 20 allowed domains, and the answer says if some were left out.
 
 OpenAI's and Anthropic's own models keep their provider's search in responses and messages. The gateway searches for all others, and for those whose route has `"max_web_searches": 0`. If a key can use several search services, the first by name is used.
 
