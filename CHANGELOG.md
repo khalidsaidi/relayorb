@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.1
+
+### Fixed
+
+- Guardrails find personal data and secrets that an agent, or a message to one, splits over several parts.
+- A text file without a name is checked too if another file follows it.
+- PDFs and other files that arrive in pieces reach the client byte for byte.
+- Files that belong together in a stream no longer become one, and there's no empty text before them.
+
 ## v1.2.0
 
 ### Added

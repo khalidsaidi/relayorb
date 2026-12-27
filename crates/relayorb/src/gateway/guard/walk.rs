@@ -8,7 +8,7 @@ use base64::{
     Engine,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 /// Where in the exchange a text is.
 #[derive(
@@ -469,8 +469,20 @@ pub fn continues(file: &Value, part: &Value) -> bool {
     is_same("filename") && is_same("mediaType")
 }
 
-pub fn put_file(part: &mut Value, bytes: &[u8]) {
-    part["raw"] = STANDARD.encode(bytes).into();
+/// Whether what continues a part must be the same file, and doesn't claim to be text.
+pub fn is_one_file(part: &Value) -> bool {
+    // How PDF, ZIP, PNG and JPEG files begin, in base64.
+    let begins = ["JVBERi0", "UEsDB", "iVBORw0KGgo", "/9j/"];
+    let raw = part["raw"].as_str().unwrap_or_default();
+    if begins.iter().any(|begin| raw.starts_with(begin)) {
+        return true;
+    }
+    let kind = part["mediaType"].as_str();
+    !kind.is_some_and(|kind| kind.starts_with("text/"))
+        && (kind.is_some()
+            || part["filename"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty()))
 }
 
 /// What a file that is sent along has in it.
@@ -502,6 +514,12 @@ fn parts(holder: &mut Value, spot: Spot, visit: Visit) {
         for name in ["data", "metadata"] {
             if let Some(value) = part.get_mut(name) {
                 data(value, spot, visit);
+            }
+        }
+        let pieces = part.get_mut(PIECES).and_then(Value::as_array_mut);
+        for piece in pieces.into_iter().flatten() {
+            if let Some(metadata) = piece.get_mut("metadata") {
+                data(metadata, spot, visit);
             }
         }
         if let Some(before) = text_of_file(part) {
@@ -577,48 +595,160 @@ pub fn agent_answer(event: &mut Value, visit: Visit) {
     }
 }
 
-/// The answer with texts of an artifact that follow each other as one, and pieces of a file too.
-/// None if there are none.
+/// In a part that stands for several: what they were, and their content as one.
+const PIECES: &str = "\0pieces";
+const WHOLE: &str = "\0whole";
+
+/// Where the lists of parts are in an event of an agent, or in a message to one.
+fn lists(event: &Value) -> Vec<String> {
+    let mut all = vec![
+        "/message/parts".to_owned(),
+        "/statusUpdate/status/message/parts".to_owned(),
+        "/task/status/message/parts".to_owned(),
+    ];
+    for name in ["artifacts", "history"] {
+        let count = event["task"][name].as_array().map_or(0, Vec::len);
+        all.extend((0..count).map(|at| format!("/task/{name}/{at}/parts")));
+    }
+    all
+}
+
+/// Takes the names that `joined` uses out of an event that has just arrived, so that nobody can
+/// pass parts through with them.
+pub fn without_marks(event: &mut Value) {
+    for list in lists(event) {
+        let parts = event.pointer_mut(&list).and_then(Value::as_array_mut);
+        for fields in parts.into_iter().flatten().filter_map(Value::as_object_mut) {
+            fields.shift_remove(PIECES);
+            fields.shift_remove(WHOLE);
+            if let Some(Value::Object(raw)) = fields.get_mut("raw") {
+                raw.shift_remove(WHOLE);
+            }
+        }
+    }
+}
+
+/// Whether a part can go on with what this one began.
+fn goes_on(first: &Value, part: &Value) -> bool {
+    (first["text"].is_string() && part["text"].is_string())
+        || (first["raw"].is_string() && part["raw"].is_string() && continues(first, part))
+}
+
+/// The event with parts that follow each other as one, because something to hide can be split
+/// over them. None if there are none. `unjoined` takes them apart again.
 pub fn joined(event: &Value) -> Option<Value> {
-    let is_more = |two: &[Value]| {
-        two.iter().all(|part| part["text"].is_string())
-            || (two.iter().all(|part| part["raw"].is_string()) && continues(&two[0], &two[1]))
+    let lists = lists(event);
+    let has_pieces = |list: &String| {
+        let parts = event.pointer(list).and_then(Value::as_array);
+        parts.is_some_and(|parts| parts.windows(2).any(|two| goes_on(&two[0], &two[1])))
     };
-    let artifacts = event["task"]["artifacts"].as_array()?;
-    let has_pieces = |artifact: &Value| {
-        let parts = artifact["parts"].as_array();
-        parts.is_some_and(|parts| parts.windows(2).any(is_more))
-    };
-    if !artifacts.iter().any(has_pieces) {
+    if !lists.iter().any(has_pieces) {
         return None;
     }
     let mut event = event.clone();
-    let artifacts = event["task"]["artifacts"].as_array_mut()?;
-    for parts in artifacts
-        .iter_mut()
-        .filter_map(|it| it.get_mut("parts")?.as_array_mut())
-    {
-        let mut all: Vec<Value> = Vec::new();
-        for part in parts.drain(..) {
-            match (all.last_mut(), part["text"].as_str()) {
-                (Some(last), Some(text)) if last["text"].is_string() => {
-                    let own = last["text"].as_str().unwrap_or_default();
-                    last["text"] = (own.to_owned() + text).into();
+    for list in &lists {
+        if let Some(parts) = event.pointer_mut(list).and_then(Value::as_array_mut) {
+            let mut all = Vec::new();
+            let mut run: Vec<Value> = Vec::new();
+            for part in std::mem::take(parts) {
+                if run.first().is_some_and(|first| !goes_on(first, &part)) {
+                    join(std::mem::take(&mut run), &mut all);
                 }
-                (Some(last), None) if part["raw"].is_string() && continues(last, &part) => {
-                    let both = bytes_of_file(last).zip(bytes_of_file(&part));
-                    let both = both.map(|(own, more)| [own, more].concat());
-                    match both.filter(|bytes| may_be_text(bytes)) {
-                        Some(bytes) => put_file(last, &bytes),
-                        None => all.push(part),
-                    }
-                }
-                _ => all.push(part),
+                run.push(part);
             }
+            join(run, &mut all);
+            *parts = all;
         }
-        *parts = all;
     }
     Some(event)
+}
+
+/// Makes one part of a run of them, or as few as there can be.
+fn join(run: Vec<Value>, all: &mut Vec<Value>) {
+    if run.len() < 2 {
+        return all.extend(run);
+    }
+    if run[0]["text"].is_string() {
+        let text: String = run
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        return all.push(one_of(run, "text", text));
+    }
+    let bytes: Option<Vec<Vec<u8>>> = run.iter().map(bytes_of_file).collect();
+    let Some(bytes) = bytes else {
+        return all.extend(run);
+    };
+    let whole = bytes.concat();
+    if may_be_text(&whole) {
+        return all.push(one_of(run, "raw", STANDARD.encode(whole)));
+    }
+    if is_one_file(&run[0]) {
+        // It isn't text, even if some pieces of it look like it.
+        return all.extend(run.into_iter().map(|mut part| {
+            part["raw"] = json!({ WHOLE: part["raw"].take() });
+            part
+        }));
+    }
+    // Several files, as it seems.
+    let mut texts: Vec<Value> = Vec::new();
+    let mut text = Vec::new();
+    for (part, bytes) in run.into_iter().zip(bytes) {
+        let more = [&text[..], &bytes[..]].concat();
+        if may_be_text(&more) {
+            text = more;
+        } else {
+            join(std::mem::take(&mut texts), all);
+            text = bytes;
+        }
+        texts.push(part);
+    }
+    match may_be_text(&text) {
+        true => join(texts, all),
+        false => all.extend(texts),
+    }
+}
+
+fn one_of(run: Vec<Value>, name: &str, whole: String) -> Value {
+    let mut one = run[0].clone();
+    one[name] = whole.clone().into();
+    one[WHOLE] = whole.into();
+    one[PIECES] = Value::Array(run);
+    one
+}
+
+/// Takes the parts apart that `joined` made one, unless something in them has changed.
+pub fn unjoined(event: &mut Value) {
+    for list in lists(event) {
+        let Some(parts) = event.pointer_mut(&list).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let is_joined = |part: &Value| !part[PIECES].is_null() || !part["raw"][WHOLE].is_null();
+        if !parts.iter().any(is_joined) {
+            continue;
+        }
+        for mut part in std::mem::take(parts) {
+            if !part["raw"][WHOLE].is_null() {
+                part["raw"] = part["raw"][WHOLE].take();
+            }
+            match pieces(&mut part) {
+                Some((pieces, true)) => parts.extend(pieces),
+                _ => parts.push(part),
+            }
+        }
+    }
+}
+
+/// The pieces that a part stands for, and whether it still says what they did.
+pub fn pieces(part: &mut Value) -> Option<(Vec<Value>, bool)> {
+    let fields = part.as_object_mut()?;
+    let pieces = fields.shift_remove(PIECES)?;
+    let whole = fields.shift_remove(WHOLE)?;
+    let is_same = fields.get("text") == Some(&whole) || fields.get("raw") == Some(&whole);
+    match pieces {
+        Value::Array(pieces) => Some((pieces, is_same)),
+        _ => None,
+    }
 }
 
 /// The last text of each artifact of a task, if nothing comes after it, with the artifact's ID.

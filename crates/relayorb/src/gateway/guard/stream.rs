@@ -454,8 +454,9 @@ impl Stream {
             || self.files.iter().any(|file| file.key == key);
         let is_first = update["append"] != true;
         if is_first && is_known {
-            self.finish_where(|(own, _)| *own == key, out).await?;
-            self.finish_files(Some(&key), out).await?;
+            // This replaces the artifact, with what was still held of it.
+            self.files.retain(|file| file.key != key);
+            self.channels.retain(|(own, _)| *own != key);
         }
         let is_last = event["artifactUpdate"]["lastChunk"] == true;
         let parts = match event["artifactUpdate"]["artifact"]["parts"].take() {
@@ -473,36 +474,54 @@ impl Stream {
         template["artifactUpdate"]["artifact"] =
             json!({"artifactId":event["artifactUpdate"]["artifact"]["artifactId"]});
         let mut passed: Vec<Value> = Vec::new();
+        // The event that would have begun the artifact, if it was held.
+        let mut starts = None;
         for (place, mut part) in parts.into_iter().enumerate() {
             let bytes = walk::bytes_of_file(&part).filter(|_| self.holds_files());
-            if let Some(mut bytes) = bytes {
-                let known = self.files.iter().position(|file| file.key == key);
-                let more = known.filter(|at| {
-                    place == 0 && !is_first && walk::continues(&self.files[*at].part, &part)
+            if let Some(bytes) = bytes {
+                let more = self.files.iter().position(|file| {
+                    file.key == key
+                        && place == 0
+                        && !is_first
+                        && walk::continues(&file.first, &part)
                 });
                 if let Some(at) = more {
-                    let file = self.files.remove(at);
-                    bytes = [file.bytes, bytes].concat();
-                    part = file.part;
-                } else {
-                    self.finish_artifact(&key, &mut passed).await?;
+                    let file = &mut self.files[at];
+                    if file.is_text && file.takes(&bytes) {
+                        file.pieces.push(part);
+                        continue;
+                    }
+                    if !file.is_text || file.is_one {
+                        // It isn't text, even if some pieces of it look like it.
+                        file.is_text = false;
+                        let pieces = std::mem::take(&mut file.pieces);
+                        starts = starts.or(file.start.take());
+                        for mut piece in pieces.into_iter().chain([part]) {
+                            let raw = piece["raw"].take();
+                            let mut piece = self.checked_parts(vec![piece]).await?;
+                            piece[0]["raw"] = raw;
+                            passed.append(&mut piece);
+                        }
+                        continue;
+                    }
                 }
-                if walk::may_be_text(&bytes) {
-                    self.files.push(OpenFile {
-                        key: key.clone(),
-                        template: template.clone(),
-                        part,
-                        bytes,
-                    });
+                starts = starts.or(self.finish_artifact(&key, &mut passed).await?);
+                let mut file = OpenFile::new(key.clone(), template.clone(), part.clone());
+                if file.takes(&bytes) {
+                    file.pieces.push(part);
+                    self.files.push(file);
                 } else {
-                    walk::put_file(&mut part, &bytes);
-                    passed.push(self.checked_part(part).await?);
+                    passed.append(&mut self.checked_parts(vec![part.clone()]).await?);
+                    if file.is_one {
+                        file.is_text = false;
+                        self.files.push(file);
+                    }
                 }
                 continue;
             }
             if let Some(text) = part["text"].as_str().map(str::to_owned) {
                 if self.files.iter().any(|file| file.key == key) {
-                    self.finish_artifact(&key, &mut passed).await?;
+                    starts = starts.or(self.finish_artifact(&key, &mut passed).await?);
                 }
                 let mut template = template.clone();
                 part["text"] = json!("");
@@ -518,17 +537,31 @@ impl Stream {
                 }
                 continue;
             }
-            self.finish_artifact(&key, &mut passed).await?;
-            passed.push(self.checked_part(part).await?);
+            starts = starts.or(self.finish_artifact(&key, &mut passed).await?);
+            passed.append(&mut self.checked_parts(vec![part]).await?);
         }
         if is_last {
-            self.finish_artifact(&key, &mut passed).await?;
+            starts = starts.or(self.finish_artifact(&key, &mut passed).await?);
         }
         if passed.is_empty() {
             if !is_first && !is_last {
                 return Ok(());
             }
+            let held = self.files.iter_mut().find(|file| file.key == key);
+            if let Some(file) = held.filter(|_| !is_last) {
+                file.start = Some(event);
+                return Ok(());
+            }
             passed.push(json!({"text":""}));
+        }
+        if let Some(mut start) = starts {
+            for name in ["lastChunk", "metadata"] {
+                let value = event["artifactUpdate"][name].take();
+                if !value.is_null() {
+                    start["artifactUpdate"][name] = value;
+                }
+            }
+            event = start;
         }
         event["artifactUpdate"]["artifact"]["parts"] = Value::Array(passed);
         out.push(Out::Event(event));
@@ -537,6 +570,7 @@ impl Stream {
 
     /// A task as it is, whose artifacts may go on in later events.
     async fn agent_task(&mut self, mut event: Value, out: &mut Vec<Out>) -> Result<(), Stop> {
+        walk::without_marks(&mut event);
         if let Some(whole) = walk::joined(&event) {
             event = whole;
         }
@@ -547,22 +581,23 @@ impl Stream {
             self.channels.retain(|(own, _)| *own != key);
         }
         let holds = self.holds_files();
-        for (id, part) in walk::open_files(&mut event, |_| !holds) {
+        for (id, mut part) in walk::open_files(&mut event, |_| !holds) {
             let key = id.to_string();
-            self.files.push(OpenFile {
-                template: json!({"artifactUpdate":{"taskId":event["task"]["id"],
-                    "contextId":event["task"]["contextId"],"append":true,
-                    "artifact":{"artifactId":id}}}),
-                bytes: walk::bytes_of_file(&part).unwrap_or_default(),
-                key,
-                part,
-            });
+            let template = json!({"artifactUpdate":{"taskId":event["task"]["id"],
+                "contextId":event["task"]["contextId"],"append":true,
+                "artifact":{"artifactId":id}}});
+            let bytes = walk::bytes_of_file(&part).unwrap_or_default();
+            let pieces = walk::pieces(&mut part).map(|(pieces, _)| pieces);
+            let mut file = OpenFile::new(key, template, part.clone());
+            file.takes(&bytes);
+            file.pieces = pieces.unwrap_or_else(|| vec![part]);
+            self.files.push(file);
         }
         let ends: Vec<(Value, String)> = walk::ends(&mut event)
             .into_iter()
             .map(|(id, text)| (id, std::mem::take(text)))
             .collect();
-        self.guard.agent_answer(&mut event).await?;
+        self.guard.agent_event(&mut event).await?;
         let mut ready = Vec::new();
         for (id, text) in ends {
             let key = id.to_string();
@@ -584,43 +619,63 @@ impl Stream {
         self.guard.follows_answers()
     }
 
-    async fn checked_part(&self, part: Value) -> Result<Value, Stop> {
-        let mut whole = json!({"message":{"parts":[part]}});
+    async fn checked_parts(&self, parts: Vec<Value>) -> Result<Vec<Value>, Stop> {
+        let mut whole = json!({"message":{"parts":parts}});
         self.guard.agent_answer(&mut whole).await?;
-        Ok(whole["message"]["parts"][0].take())
+        match whole["message"]["parts"].take() {
+            Value::Array(parts) => Ok(parts),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Sends the files that were held, of one artifact or of all.
     async fn finish_files(&mut self, key: Option<&str>, out: &mut Vec<Out>) -> Result<(), Stop> {
         let ends = |file: &OpenFile| key.is_none_or(|key| file.key == key);
         while let Some(at) = self.files.iter().position(ends) {
-            let mut file = self.files.remove(at);
-            walk::put_file(&mut file.part, &file.bytes);
-            let part = self.checked_part(file.part).await?;
-            file.template["artifactUpdate"]["artifact"]["parts"] = json!([part]);
-            out.push(Out::Event(file.template));
+            let file = self.files.remove(at);
+            if file.pieces.is_empty() {
+                continue;
+            }
+            let parts = self.checked_parts(file.pieces).await?;
+            let mut event = file.start.unwrap_or(file.template);
+            event["artifactUpdate"]["artifact"]["parts"] = Value::Array(parts);
+            out.push(Out::Event(event));
         }
         Ok(())
     }
 
-    /// Ends the text of an artifact, and adds what was still held of it to these parts.
-    async fn finish_artifact(&mut self, key: &str, parts: &mut Vec<Value>) -> Result<(), Stop> {
+    /// Ends the text of an artifact, and adds what was still held of it to these parts. If the
+    /// event that begins the artifact was held too, that is returned.
+    async fn finish_artifact(
+        &mut self,
+        key: &str,
+        parts: &mut Vec<Value>,
+    ) -> Result<Option<Value>, Stop> {
         let mut held = Vec::new();
         self.finish_where(|(own, _)| own == key, &mut held).await?;
         self.finish_files(Some(key), &mut held).await?;
+        let mut start = None;
         for event in held {
-            if let Out::Event(mut event) = event {
-                let mut part = event["artifactUpdate"]["artifact"]["parts"][0].take();
+            let Out::Event(mut event) = event else {
+                continue;
+            };
+            let Value::Array(more) = event["artifactUpdate"]["artifact"]["parts"].take() else {
+                continue;
+            };
+            for part in more {
                 match parts.last_mut() {
                     Some(last) if last["text"].is_string() && part["text"].is_string() => {
                         let own = last["text"].as_str().unwrap_or_default().to_owned();
                         last["text"] = json!(own + part["text"].as_str().unwrap_or_default());
                     }
-                    _ => parts.push(part.take()),
+                    _ => parts.push(part),
                 }
             }
+            if event["artifactUpdate"]["append"] != true {
+                start = Some(event);
+            }
         }
-        Ok(())
+        Ok(start)
     }
 
     /// The events of Anthropic's Messages API.
@@ -970,14 +1025,53 @@ impl Stream {
     }
 }
 
-/// A text file that arrives in pieces. It goes on in one piece, once it's checked.
+/// A file that arrives in pieces. If it's text, it waits until all of it is checked.
 struct OpenFile {
     /// The artifact that it's in.
     key: String,
-    /// An event for one part of that artifact.
+    /// An event for more of that artifact.
     template: Value,
-    part: Value,
-    bytes: Vec<u8>,
+    /// The event that begins the artifact, if it waits too.
+    start: Option<Value>,
+    /// Its first part, for its name and type.
+    first: Value,
+    /// Whether more of it is surely the same file, whatever is in it.
+    is_one: bool,
+    is_text: bool,
+    pieces: Vec<Value>,
+    /// The beginning of a letter that the last piece ended in.
+    rest: Vec<u8>,
+}
+
+impl OpenFile {
+    fn new(key: String, template: Value, mut first: Value) -> Self {
+        let is_one = walk::is_one_file(&first);
+        first["raw"] = Value::Null;
+        Self {
+            key,
+            template,
+            start: None,
+            first,
+            is_one,
+            is_text: true,
+            pieces: Vec::new(),
+            rest: Vec::new(),
+        }
+    }
+
+    /// Whether it's still text with these bytes after it.
+    fn takes(&mut self, bytes: &[u8]) -> bool {
+        let all = [&self.rest[..], bytes].concat();
+        if !walk::may_be_text(&all) {
+            return false;
+        }
+        let end = match std::str::from_utf8(&all) {
+            Ok(_) => all.len(),
+            Err(err) => err.valid_up_to(),
+        };
+        self.rest = all[end..].to_vec();
+        true
+    }
 }
 
 enum Out {

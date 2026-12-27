@@ -265,6 +265,39 @@ async fn agent(
             let all = lines.collect::<String>();
             ([("content-type", "text/event-stream")], all).into_response()
         }
+        "split" => {
+            let file = |text: &str| json!({"raw":STANDARD.encode(text)});
+            let parts = match rest {
+                "text" => json!([{"text":"Ask jane.doe@exa"},{"text":"mple.com now"}]),
+                "file" => json!([file("Ask jane.doe@exa"), file("mple.com now")]),
+                "clean" => json!([{"text":"One."},{"text":"Two."}]),
+                "marked" => json!([{"text":"One.","\0whole":"One.",
+                    "\0pieces":[{"text":"jane.doe@example.com"}]}]),
+                _ => {
+                    json!([file("Ask jane.doe@example.com"), {"raw":STANDARD.encode(b"%PDF-1 \xff\x00")},
+                    file("tail")])
+                }
+            };
+            answer(json!({"message":{"messageId":fresh(),"role":"ROLE_AGENT","parts":parts}}))
+        }
+        "pdf" => {
+            let id = fresh();
+            let pieces: [&[u8]; 3] = [b"%PDF-1.7 a", b"\xff\xfe\x00", b" x@example.com %%EOF"];
+            let events = pieces.iter().enumerate().map(|(at, piece)| {
+                json!({"artifactUpdate":{"taskId":id,"contextId":"c","append":at > 0,
+                    "artifact":{"artifactId":"a","parts":[{"raw":STANDARD.encode(piece)}]}}})
+            });
+            let begins = json!({"task":task(false, &id, "working")});
+            let ends = json!({"statusUpdate":{"taskId":id,"contextId":"c",
+                "status":{"state":"TASK_STATE_COMPLETED"}}});
+            let events = std::iter::once(begins).chain(events).chain([ends]);
+            let lines = events.map(|event| {
+                let event = json!({"jsonrpc":"2.0","id":asked["id"],"result":event});
+                format!("data: {event}\n\n")
+            });
+            let all = lines.collect::<String>();
+            ([("content-type", "text/event-stream")], all).into_response()
+        }
         "stuck" => {
             let mut world = world.lock().unwrap();
             let id = "stuck".to_owned();
@@ -823,6 +856,75 @@ fn a_list_of_an_agent_opens_nothing() {
     assert!(!access.allows("crm", &server, "find"));
     access.within(&["crm".to_owned()]);
     assert!(!access.allows("crm", &server, "find"));
+}
+
+#[tokio::test]
+async fn guardrails_read_over_the_ends_of_parts() {
+    let setup = start(json!({"beta":{}}), masks_all()).await;
+    let ask = |what: &str| {
+        let asked = request(&format!("split {what}"));
+        let setup = &setup;
+        async move {
+            let mut answer = setup.rpc("app-key", "beta", "SendMessage", asked).await;
+            answer["result"]["message"]["parts"].take()
+        }
+    };
+    let text = |part: &Value| match part["raw"].as_str() {
+        Some(raw) => String::from_utf8_lossy(&STANDARD.decode(raw).unwrap()).into_owned(),
+        None => part["text"].as_str().unwrap().to_owned(),
+    };
+    for what in ["text", "file"] {
+        let parts = ask(what).await;
+        assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
+        let text = text(&parts[0]);
+        assert!(
+            text.starts_with("Ask [EMAIL") && text.ends_with("] now"),
+            "{text}"
+        );
+    }
+    let expected = json!([{"text":"One."},{"text":"Two."}]);
+    assert_eq!(ask("clean").await, expected);
+    assert_eq!(ask("marked").await, json!([{"text":"One."}]));
+    // A text and a PDF, neither with a name.
+    let parts = ask("mixed").await;
+    assert!(text(&parts[0]).starts_with("Ask [EMAIL"), "{parts}");
+    assert_eq!(
+        STANDARD.decode(parts[1]["raw"].as_str().unwrap()).unwrap(),
+        b"%PDF-1 \xff\x00"
+    );
+    assert_eq!(parts.as_array().unwrap().len(), 3);
+
+    // What the agent gets is checked in the same way.
+    let params = json!({"message":{"messageId":"1","role":"ROLE_USER",
+        "parts":[{"text":"I am joe@exa"},{"text":"mple.com"}]}});
+    setup.rpc("app-key", "beta", "SendMessage", params).await;
+    let seen = setup.world.lock().unwrap().seen.last().unwrap().1.clone();
+    assert!(seen.starts_with("I am [EMAIL_"), "{seen}");
+}
+
+#[tokio::test]
+async fn a_pdf_in_pieces_stays_as_it_is() {
+    let setup = start(json!({"beta":{}}), masks_all()).await;
+    let method = "SendStreamingMessage";
+    let answer = rpc(
+        &setup.gateway.url,
+        "app-key",
+        "beta",
+        method,
+        request("pdf"),
+        &[],
+    )
+    .await;
+    let all = answer.text().await.unwrap();
+    let mut file = Vec::new();
+    for line in all.lines().filter_map(|line| line.strip_prefix("data:")) {
+        let event: Value = serde_json::from_str(line).unwrap();
+        let parts = event["result"]["artifactUpdate"]["artifact"]["parts"].as_array();
+        for part in parts.into_iter().flatten() {
+            file.extend(STANDARD.decode(part["raw"].as_str().unwrap()).unwrap());
+        }
+    }
+    assert_eq!(file, b"%PDF-1.7 a\xff\xfe\x00 x@example.com %%EOF", "{all}");
 }
 
 #[tokio::test]
