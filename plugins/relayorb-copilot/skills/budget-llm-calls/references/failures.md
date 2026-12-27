@@ -1,6 +1,6 @@
 # Failures
 
-Messages are quoted from RelayOrb 1.0.2. Startup messages are printed to standard error
+Messages are quoted from RelayOrb 1.1.0. Startup messages are printed to standard error
 with the prefix `relayorb: `. HTTP errors have the body
 `{"error":{"code":"<code>","type":"<code>","message":"<message>"}}`.
 
@@ -36,7 +36,7 @@ None of these reach a provider.
 | 400 `unsupported_request` | Any other message | A rule in the [fit check](fit-check.md), which lists each message | As listed there |
 | 400 `unpriced_request` | "no known price for …" or another message about the price list | The route leaves out its prices and the list doesn't cover its model, deployment or server | Run `relayorb gateway prices update --config relayorb.json`. If it still isn't listed, set `context_tokens`, `max_output_tokens` and `prices` from the provider's pages. On `azure`, set `price_as` |
 | 400 `unpriced_request` | "Cannot reserve a reliable upper cost for this request." | The hold does not fit the ledger's number range | Check the route's prices and token limits |
-| 429 `rate_limited` | "This key has reached its requests-per-minute limit.", or a team, user or the gateway instead of the key, and `tokens-per-minute` or `parallel requests` | `requests_per_minute` requests were admitted for this app in the last 60 seconds. The response has `Retry-After: 60` | Raise `requests_per_minute` to the real peak and restart the gateway, or slow the caller |
+| 429 `rate_limited` | "This key has reached its … limit.", or a team, user or the gateway instead of the key, and `tokens-per-minute` or `parallel requests` | `requests_per_minute` requests were admitted for this app in the last 60 seconds. The response has `Retry-After: 60` | Raise `requests_per_minute` to the real peak and restart the gateway, or slow the caller |
 | 402 `over_budget` | "… It could cost up to …, and … of … is left." | Spent plus held plus this request's hold is above the budget the message names, which can also be the team's, the user's or the gateway's | See below |
 | 500 `ledger_error` | "RelayOrb could not complete a local accounting operation." | The ledger file could not be written | Check disk space and permissions on the ledger's directory |
 

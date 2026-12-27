@@ -89,6 +89,8 @@ pub struct Registry {
     spend: HashMap<Purse, i64>,
     refusals: HashMap<&'static str, u64>,
     provider_errors: HashMap<(Arc<RouteInfo>, String), i64>,
+    /// Requests in which each guardrail did something, by its name and what it did.
+    guardrails: HashMap<(String, String), u64>,
     pub health: HashMap<Arc<RouteInfo>, Health>,
 }
 
@@ -100,6 +102,21 @@ impl Registry {
     pub fn record(&mut self, event: &Event) {
         for attempt in &event.attempts {
             self.attempt(event, attempt);
+        }
+        for note in event
+            .guardrails
+            .iter()
+            .flat_map(|notes| notes.as_array())
+            .flatten()
+        {
+            if let (Some(name), Some(action)) =
+                (note["guardrail"].as_str(), note["action"].as_str())
+            {
+                *self
+                    .guardrails
+                    .entry((name.to_owned(), action.to_owned()))
+                    .or_default() += 1;
+            }
         }
         if event.refused {
             self.refuse(event.outcome);
@@ -255,7 +272,7 @@ pub async fn snapshot(gateway: &Arc<Gateway>, observer: &Observer) -> Snapshot {
             let (scope, name) = budget.kind_and_name();
             let labels = vec![
                 ("scope", scope.to_owned()),
-                ("name", name.to_owned()),
+                ("name", name),
                 ("period", budget.period.to_owned()),
             ];
             (labels, dollars(value(budget)))
@@ -418,6 +435,21 @@ impl Registry {
                         .iter()
                         .map(|(reason, count)| {
                             (vec![("reason", (*reason).to_owned())], *count as f64)
+                        })
+                        .collect(),
+                ),
+            },
+            Family {
+                name: "relayorb.guardrail_hits",
+                help: "Requests in which a guardrail did something, by what it did.",
+                unit: Unit::None,
+                points: Points::Counter(
+                    self.guardrails
+                        .iter()
+                        .map(|((name, action), count)| {
+                            let labels =
+                                vec![("guardrail", name.clone()), ("action", action.clone())];
+                            (labels, *count as f64)
                         })
                         .collect(),
                 ),

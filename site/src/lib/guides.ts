@@ -225,7 +225,7 @@ docker exec relayorb relayorb gateway user link ana@example.com --url https://ai
       },
       {
         q: "Can the admin read people's prompts?",
-        a: "Not in RelayOrb. It keeps who used which model, when, and the cost. Prompts and answers are only sent to a logging service if an admin turns that on.",
+        a: "Not by default. RelayOrb keeps who used which model, when, and the cost. Whoever runs the gateway can turn on keeping prompts and answers for some days, or sending them to a logging service.",
       },
       {
         q: "Which providers can it use?",

@@ -36,7 +36,7 @@ function replayDenial({ receipt, budget_micros, requests_per_minute }) {
   const free = receipt.required_micros === "0";
   const blocking = (receipt.other_budgets ?? []).filter(other => !free && needs(other) > BigInt(other.budget_micros));
   const check = (budget, rate) => {
-    // Tokens per minute and parallel requests can't be replayed, so they stay as recorded.
+    // Tokens or tool calls per minute and parallel requests can't be replayed, so they stay as recorded.
     if (receipt.limit || (rate !== undefined && receipt.requests_in_window >= rate)) return "rate_limited";
     if (!free && (required > BigInt(budget) || blocking.length > 0)) return "over_budget";
     return "admitted";
@@ -79,7 +79,7 @@ function replayDenial({ receipt, budget_micros, requests_per_minute }) {
 }
 
 function createServer() {
-  const server = new McpServer({ name: "relayorb", version: "1.0.2" });
+  const server = new McpServer({ name: "relayorb", version: "1.1.0" });
 
   server.registerTool("replay_gateway_denial", {
     title: replayTitle,
@@ -90,7 +90,7 @@ function createServer() {
         outcome: z.enum(["over_budget", "rate_limited"]),
         scope: owner.optional(),
         rate_scope: owner.optional(),
-        limit: z.enum(["tokens-per-minute", "parallel requests"]).optional(),
+        limit: z.enum(["tokens-per-minute", "parallel requests", "tool-calls-per-minute"]).optional(),
         requests_per_minute: requestRate.optional(),
         requests_in_window: z.number().int().nonnegative().max(4_294_967_295),
         budget_micros: positiveMicros,
@@ -98,14 +98,14 @@ function createServer() {
         held_micros: exactMicros,
         required_micros: exactMicros,
         period: budgetPeriod.optional(),
-        // Four periods for the app, its user, its team and the gateway.
+        // Four periods for each owner: the app, its user and team, tags, a customer, a provider and more.
         other_budgets: z.array(z.strictObject({
           scope: owner.optional(),
           period: budgetPeriod,
           budget_micros: positiveMicros,
           spent_micros: exactMicros,
           held_micros: exactMicros.optional(),
-        })).max(15).optional(),
+        })).max(400).optional(),
       }),
       budget_micros: positiveMicros.optional().describe("Proposed amount for the budget the receipt reports, in USD micros, as a decimal string. Other budgets stay as recorded."),
       requests_per_minute: requestRate.optional().describe("Proposed requests-per-minute cap."),
@@ -144,7 +144,7 @@ function createServer() {
           apps: { [app_name]: { key_env: "RELAYORB_APP_KEY", allowed_routes: routes, requests_per_minute, budget_micros } },
           routes: selectedRoutes,
         },
-        next_step: "Save config locally, for RelayOrb 1.0.2 or newer, and set the named environment variables in your shell. Prices and context limits come from the RelayOrb price list. Check them with relayorb gateway prices --config relayorb.json, then run relayorb gateway serve --config relayorb.json.",
+        next_step: "Save config locally, for RelayOrb 1.1.0 or newer, and set the named environment variables in your shell. Prices and context limits come from the RelayOrb price list. Check them with relayorb gateway prices --config relayorb.json, then run relayorb gateway serve --config relayorb.json.",
         source: exampleUrl,
       });
     } catch {

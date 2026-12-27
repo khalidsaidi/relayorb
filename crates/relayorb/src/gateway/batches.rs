@@ -3,9 +3,13 @@
 //! finished, however long that takes and however often the gateway restarts, and then becomes the
 //! cost of the usage in the results.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, Query, State},
@@ -15,23 +19,29 @@ use axum::{
     Json, Router,
 };
 use futures_util::StreamExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};
 
 use super::{
-    config::{micros, Api, App, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire},
-    db::{args, Db},
-    files::{self, batch_api, each_line, pass_on, StoredFile},
-    http::{
-        admit, database, denial, error, internal, refuse, unauthorized, unlimited, with_request_id,
-        Gateway,
+    config::{
+        micros, Api, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire, MOST_TAGS,
     },
+    db::{args, Db},
+    extras,
+    files::{self, batch_api, each_line, pass_on_lines, StoredFile},
+    http::{
+        admit, database, denial, error, guard_for, internal, refuse, unauthorized, unlimited,
+        with_request_id, Gateway,
+    },
+    labels,
     ledger::{self, Admission, Caller, Claim, Finish, Ledger},
+    live::Live,
     media::MediaUnits,
     media_requests,
     observe::Watch,
+    people::{self, Customer, Whole},
     prices::Priced,
-    provider,
+    provider, routing,
     uploads::{self, Refusal, MIB},
     upstream::{self, SendError},
 };
@@ -63,40 +73,112 @@ pub fn router() -> Router<Arc<Gateway>> {
         .route("/messages/batches/{id}/results", get(results_messages))
 }
 
+/// How many requests of a batch are parsed before they are checked.
+pub const AT_A_TIME: usize = 64;
+
 /// Checks and prices the requests of a batch, which all go to one route.
 pub struct Checker {
     state: Arc<Gateway>,
-    app: App,
+    caller: Caller,
+    headers: HeaderMap,
     priced: Arc<Priced>,
     /// The model that the client named, and the route that serves it.
     chosen: Option<(String, String, Route)>,
+    /// The tags of the request before, which the route suits.
+    tags: Vec<String>,
+    said: Said,
     /// In millionths of a micro.
     reserve: i128,
 }
 
 impl Checker {
-    pub fn new(state: Arc<Gateway>, app: App) -> Self {
+    pub fn new(state: Arc<Gateway>, caller: Caller, headers: HeaderMap) -> Self {
         Self {
             priced: state.priced(),
             state,
-            app,
+            caller,
+            headers,
             chosen: None,
+            tags: Vec::new(),
+            said: Said::default(),
             reserve: 0,
         }
     }
 
-    /// Adds the highest cost of one request, and returns its body as the provider will get it.
-    pub fn check(&mut self, api: Api, body: Value) -> Result<Value> {
-        let model = body["model"].as_str().context("choose a model")?;
-        if self.chosen.is_none() {
-            let (alias, route) = self.choose(api, model)?;
-            self.chosen = Some((model.to_owned(), alias, route));
+    /// Runs the guardrails on some requests at once, because the services they ask can be slow.
+    /// Needs a thread that may block.
+    pub fn guard(&self, bodies: Vec<Value>) -> Vec<Result<Value>> {
+        const AT_ONCE: usize = 16;
+        let live = self.state.live();
+        if live.guards.is_empty() {
+            return bodies.into_iter().map(Ok).collect();
         }
+        let checks = futures_util::stream::iter(bodies)
+            .map(|body| self.guarded(&live, body))
+            .buffered(AT_ONCE)
+            .collect();
+        tokio::runtime::Handle::current().block_on(checks)
+    }
+
+    async fn guarded(&self, live: &Live, mut body: Value) -> Result<Value> {
+        let model = body["model"].as_str().unwrap_or_default().to_owned();
+        let guard = guard_for(
+            &self.state,
+            live,
+            &self.caller,
+            &self.headers,
+            model,
+            &mut body,
+        );
+        if let Some(guard) = guard.map_err(|stop| anyhow!(stop.message))? {
+            let checked = guard.request(&mut body).await;
+            checked.map_err(|stop| anyhow!(stop.message))?;
+        }
+        Ok(body)
+    }
+
+    /// Adds the highest cost of one request, and returns its body as the provider will get it.
+    pub fn check(&mut self, api: Api, mut body: Value) -> Result<Value> {
+        let mut asks = Caller {
+            customer: self.caller.customer.clone(),
+            tags: self.caller.tags.clone(),
+            ..Caller::default()
+        };
+        labels::read_body(api, &mut body, &mut asks);
+        let model = body["model"].as_str().context("choose a model")?;
+        match &self.chosen {
+            None => {
+                let (alias, route) = self.choose(api, model, &asks.tags)?;
+                self.chosen = Some((model.to_owned(), alias, route));
+            }
+            Some((named, alias, _)) if named == model && self.tags != asks.tags => ensure!(
+                self.choose(api, model, &asks.tags)?.0 == *alias,
+                "the tags of its requests need different routes, so send them in batches of their own"
+            ),
+            Some(_) => {}
+        }
+        self.said.customers.extend(asks.customer);
+        self.said.tags.extend(asks.tags.iter().cloned());
+        self.tags = asks.tags;
+        ensure!(
+            self.said.tags.len() <= MOST_TAGS,
+            "the requests of a batch can have {MOST_TAGS} different tags together"
+        );
         let (named, _, route) = self.chosen.as_ref().context("choose a model")?;
         ensure!(
             named == model,
             "all requests in a batch must use the same model"
         );
+        ensure!(
+            super::vector_stores::named(&body).is_empty(),
+            "a batch can't search vector stores"
+        );
+        let mut body = body;
+        extras::apply_defaults(api, &mut body, route);
+        // A batch has a price of its own instead.
+        if let Some(fields) = body.as_object_mut() {
+            fields.shift_remove("service_tier");
+        }
         let mut prepared = media_requests::prepare(api, body, &[], route)?;
         ensure!(!prepared.stream, "requests in a batch can't stream");
         ensure!(
@@ -110,11 +192,13 @@ impl Checker {
         Ok(prepared.body)
     }
 
-    fn choose(&self, api: Api, model: &str) -> Result<(String, Route)> {
+    fn choose(&self, api: Api, model: &str, tags: &[String]) -> Result<(String, Route)> {
         let config = self.state.config();
-        let target = config
-            .target(&self.app, model)
+        let mut target = config
+            .target(&self.caller.app, model)
             .with_context(|| format!("this app cannot use the model or route {model}"))?;
+        let tags = tags.iter().cloned().collect();
+        routing::choose_by_tags(&mut target, &config, &self.caller.app.tags, &tags)?;
         let mut refusal = None;
         for (alias, _) in &target.primary {
             match self.priced.routes.get(*alias) {
@@ -130,10 +214,67 @@ impl Checker {
         }))
     }
 
-    /// The route, its settings with the prices of a batch, and the most the batch can cost.
-    pub fn finish(self) -> Result<(String, RouteSettings, i64)> {
+    /// The route, its settings with the prices of a batch, the most the batch can cost, and whom
+    /// it's for.
+    pub fn finish(self) -> Result<(String, RouteSettings, i64, Said)> {
         let (_, alias, route) = self.chosen.context("the batch has no requests")?;
-        Ok((alias, batch_settings(&route), micros(self.reserve)?))
+        let reserve = micros(self.reserve)?;
+        Ok((alias, batch_settings(&route), reserve, self.said))
+    }
+}
+
+/// The customers and tags that the requests of a batch name.
+#[derive(Default, Deserialize, PartialEq, Serialize)]
+pub struct Said {
+    customers: BTreeSet<String>,
+    tags: BTreeSet<String>,
+}
+
+impl Said {
+    /// Lets the whole batch count for them. It has one reservation, so it can't be split among
+    /// customers whose limits must hold.
+    pub async fn apply(
+        &self,
+        state: &Gateway,
+        api: Api,
+        caller: &mut Caller,
+    ) -> Result<(), Response> {
+        for tag in &self.tags {
+            if !caller.tags.contains(tag) {
+                caller.tags.push(tag.clone());
+            }
+        }
+        if caller.customer.is_some() {
+            return Ok(());
+        }
+        if self.customers.len() < 2 {
+            caller.customer = self.customers.first().cloned();
+            return Ok(());
+        }
+        let (ledger, customers) = (state.ledger.clone(), self.customers.clone());
+        let limited = database(move || {
+            ledger.read(move |db| {
+                let whole = people::groups::<Whole>(db)?;
+                let own = people::groups::<Customer>(db)?;
+                Ok(whole.iter().any(|(_, whole, _)| whole.per_customer.any())
+                    || own.iter().any(|(name, own, _)| {
+                        customers.contains(name) && (own.blocked || own.limits.any())
+                    }))
+            })
+        });
+        match limited.await {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(refuse(
+                state,
+                api,
+                caller,
+                Refusal::invalid(
+                    "The requests of this batch are for several customers, and customers have \
+                     limits here. Send a batch for each customer.",
+                ),
+            )),
+            Err(_) => Err(internal(api)),
+        }
     }
 }
 
@@ -336,7 +477,7 @@ struct NewBatch {
 
 async fn create(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
     let api = Api::Chat;
-    let caller = match find_caller(&state, &headers, api).await {
+    let mut caller = match find_caller(&state, &headers, api).await {
         Ok(caller) => caller,
         Err(response) => return response,
     };
@@ -358,6 +499,7 @@ async fn create(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Byt
         settings,
         endpoint: Some(endpoint),
         reserve: Some(reserve),
+        said,
         ..
     } = file
     else {
@@ -387,6 +529,9 @@ async fn create(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Byt
         return refused(
             "The route or its prices changed after this file was uploaded. Upload it again.",
         );
+    }
+    if let Err(response) = said.apply(&state, api, &mut caller).await {
+        return response;
     }
     let mut request = json!({"input_file_id":batch.input_file_id,"endpoint":endpoint,
         "completion_window":"24h"});
@@ -434,16 +579,22 @@ fn check_messages(checker: &mut Checker, body: &[u8]) -> Result<Vec<u8>> {
         "a batch holds at most 100,000 requests"
     );
     let mut checked = b"{\"requests\":[".to_vec();
-    for (index, request) in batch.requests.iter().enumerate() {
-        let params = serde_json::from_str(request.params.get())
-            .map_err(anyhow::Error::from)
-            .and_then(|params| checker.check(Api::Messages, params))
-            .with_context(|| format!("request {}", request.custom_id))?;
-        if index > 0 {
-            checked.push(b',');
+    for some in batch.requests.chunks(AT_A_TIME) {
+        let mut bodies = Vec::new();
+        for request in some {
+            let params = serde_json::from_str(request.params.get());
+            bodies.push(params.with_context(|| format!("request {}", request.custom_id))?);
         }
-        let request = json!({"custom_id":request.custom_id,"params":params});
-        serde_json::to_writer(&mut checked, &request)?;
+        for (request, params) in some.iter().zip(checker.guard(bodies)) {
+            let params = params
+                .and_then(|params| checker.check(Api::Messages, params))
+                .with_context(|| format!("request {}", request.custom_id))?;
+            if checked.last() != Some(&b'[') {
+                checked.push(b',');
+            }
+            let request = json!({"custom_id":request.custom_id,"params":params});
+            serde_json::to_writer(&mut checked, &request)?;
+        }
     }
     checked.extend_from_slice(b"]}");
     Ok(checked)
@@ -455,7 +606,7 @@ async fn create_messages(
     body: Body,
 ) -> Response {
     let api = Api::Messages;
-    let caller = match find_caller(&state, &headers, api).await {
+    let mut caller = match find_caller(&state, &headers, api).await {
         Ok(caller) => caller,
         Err(response) => return response,
     };
@@ -469,16 +620,19 @@ async fn create_messages(
         Ok(body) => body,
         Err(refusal) => return refuse(&state, api, &caller, refusal),
     };
-    let mut checker = Checker::new(state.clone(), caller.app.clone());
+    let mut checker = Checker::new(state.clone(), caller.clone(), headers.clone());
     let checked = tokio::task::spawn_blocking(move || {
         let body = check_messages(&mut checker, &body)?;
         anyhow::Ok((body, checker.finish()?))
     });
-    let (body, (route, settings, reserve)) = match checked.await {
+    let (body, (route, settings, reserve, said)) = match checked.await {
         Ok(Ok(checked)) => checked,
         Ok(Err(err)) => return refuse(&state, api, &caller, Refusal::invalid(format!("{err:#}"))),
         Err(_) => return internal(api),
     };
+    if let Err(response) = said.apply(&state, api, &mut caller).await {
+        return response;
+    }
     let new = Submission {
         route,
         settings,
@@ -523,7 +677,7 @@ async fn reserve_and_send(
     let claim = Claim {
         retry_of: None,
         alias: new.route.clone(),
-        route: new.settings.clone(),
+        served: (&new.settings).into(),
         reserve: new.reserve,
         record_shortfall: true,
     };
@@ -813,6 +967,7 @@ async fn refresh(state: &Gateway, batch: &mut Batch) -> Result<()> {
         object: json!({"id":id,"object":"file","purpose":"batch_output","bytes":bytes,
             "created_at":now_ms() / 1000,"filename":format!("{}_{id}.jsonl", batch.id),
             "status":"processed"}),
+        said: Said::default(),
     });
     let files: Vec<StoredFile> = files.collect();
     let (ledger, id, app) = (state.ledger.clone(), batch.id.clone(), batch.app.clone());
@@ -1049,6 +1204,10 @@ async fn results_messages(
     Path(id): Path<String>,
 ) -> Response {
     let api = Api::Messages;
+    let caller = match find_caller(&state, &headers, api).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
     let batch = match current(&state, &headers, id, api).await {
         Ok(batch) => batch,
         Err(response) => return response,
@@ -1065,7 +1224,7 @@ async fn results_messages(
         &headers,
         |get| get,
     );
-    pass_on(sent.await, api).await
+    pass_on_lines(&state, &headers, &caller, sent.await, api).await
 }
 
 async fn remove_messages(

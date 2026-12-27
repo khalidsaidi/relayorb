@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -23,14 +23,17 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
+    balance::{Running, Traffic},
     cache,
-    cloud::{AwsKeys, EventStream, GoogleTokens},
-    config::{self, Api, Config, Demand, Provider, Route, RouteSettings, Usage, Wire},
+    cloud::{AwsAccount, EventStream, GoogleTokens, ToSign},
+    config::{self, Api, Config, Demand, Prices, Provider, Route, RouteSettings, Usage, Wire},
+    extras,
+    guard::{self, Guard},
     http::{error, internal, Gateway},
     ledger::{Finish, Grant, Ledger},
     media_requests,
     observe::{self, Listener},
-    provider::{self, prompt_too_long, Estimate, Step},
+    provider::{self, against_policy, prompt_too_long, Estimate, Step},
     translate,
     uploads::Upload,
 };
@@ -38,7 +41,7 @@ use super::{
 #[derive(Clone)]
 pub struct Credentials {
     keys: BTreeMap<String, HeaderValue>,
-    aws: Option<Arc<AwsKeys>>,
+    aws: Option<Arc<AwsAccount>>,
     google: Option<Arc<GoogleTokens>>,
 }
 
@@ -67,11 +70,35 @@ impl Credentials {
                 self.keys.insert(name.to_owned(), key);
             }
         } else if route.provider == Provider::Bedrock && self.aws.is_none() {
-            self.aws = Some(Arc::new(AwsKeys::from_env()?));
+            self.aws = Some(Arc::new(AwsAccount::from_env(client.clone())?));
         } else if route.provider == Provider::Vertex && self.google.is_none() {
             self.google = Some(Arc::new(GoogleTokens::from_env(client.clone())?));
         }
-        Ok(())
+        // A missing variable shows now, and not with the first request.
+        extras::add_headers(&route.headers, &mut HeaderMap::new())
+    }
+
+    /// The same credentials with what their variables hold now, if that is something else.
+    pub fn renewed(&self, client: &reqwest::Client) -> Option<Self> {
+        let mut all = self.clone();
+        let mut changed = false;
+        for (name, key) in &mut all.keys {
+            let now = config::secret(name).ok();
+            let now = now.and_then(|now| HeaderValue::from_str(&now).ok());
+            if let Some(mut now) = now.filter(|now| now != key) {
+                now.set_sensitive(true);
+                *key = now;
+                changed = true;
+            }
+        }
+        if let Some(aws) = &mut all.aws {
+            let now = AwsAccount::from_env(client.clone()).ok();
+            if let Some(now) = now.filter(|now| !now.is_same(aws)) {
+                *aws = Arc::new(now);
+                changed = true;
+            }
+        }
+        changed.then_some(all)
     }
 
     #[cfg(test)]
@@ -83,7 +110,7 @@ impl Credentials {
         }
     }
 
-    async fn authorize(
+    pub(super) async fn authorize(
         &self,
         route: &RouteSettings,
         url: &reqwest::Url,
@@ -112,14 +139,16 @@ impl Credentials {
             (Provider::Bedrock, None) => {
                 if let Some(aws) = &self.aws {
                     let region = route.region.as_deref().unwrap_or_default();
-                    headers.extend(aws.sign(
-                        "POST",
+                    let request = ToSign {
+                        method: "POST",
                         url,
                         region,
-                        "bedrock",
+                        service: "bedrock",
                         body,
-                        crate::store::now_ms(),
-                    )?);
+                        more: &[],
+                    };
+                    let keys = aws.keys().await?;
+                    headers.extend(keys.sign(&request, crate::store::now_ms())?);
                 }
             }
             (Provider::Vertex, _) => {
@@ -129,7 +158,7 @@ impl Credentials {
             }
             (_, None) => {}
         }
-        Ok(())
+        extras::add_headers(&route.headers, headers)
     }
 }
 
@@ -137,9 +166,15 @@ impl Credentials {
 #[derive(Clone)]
 pub struct CacheSlot {
     pub key: cache::Key,
+    /// Whose answers these are, and for which version of the API.
+    pub scope: String,
     pub ttl: Duration,
     pub route: String,
     pub left_out: Option<String>,
+    /// The question, if others that mean the same may get this answer.
+    pub near: Option<cache::Near>,
+    /// Whether to keep the answer at all.
+    pub keep: bool,
 }
 
 impl CacheSlot {
@@ -160,6 +195,12 @@ pub struct Charge {
     pub(super) demand: Demand,
     pub(super) started: Instant,
     observed: observe::Try,
+    /// Set when `route` has the prices of a service tier. OpenAI can answer with the default one.
+    standard: Option<Prices>,
+    paid: Arc<OnceLock<i64>>,
+    /// The route's name, and its place among those that are busy.
+    alias: String,
+    _running: Option<Arc<Running>>,
 }
 
 impl Charge {
@@ -179,6 +220,36 @@ impl Charge {
             demand,
             started: Instant::now(),
             observed,
+            standard: None,
+            paid: Arc::default(),
+            alias: String::new(),
+            _running: None,
+        }
+    }
+
+    /// Counts the attempt as one that keeps this route busy until its answer is complete.
+    pub fn on(mut self, alias: &str, traffic: &Traffic) -> Self {
+        alias.clone_into(&mut self.alias);
+        self._running = Some(traffic.start(alias));
+        self
+    }
+
+    /// Remembers the prices that count if the provider doesn't use the tier it was asked for.
+    pub fn or_standard(mut self, prices: Option<Prices>) -> Self {
+        self.standard = prices;
+        self
+    }
+
+    /// Holds what the attempt cost, once it's settled.
+    pub fn paid(&self) -> Arc<OnceLock<i64>> {
+        self.paid.clone()
+    }
+
+    fn served_at(&mut self, tier: &Value) {
+        if tier == "default" {
+            if let Some(prices) = self.standard.take() {
+                self.route.prices = prices;
+            }
         }
     }
 
@@ -225,6 +296,7 @@ impl Charge {
             counts_for: self.grant.counts_for.clone(),
         })?;
         self.observed.settled(outcome, usage, cost);
+        let _ = self.paid.set(cost);
         Ok(())
     }
 
@@ -245,8 +317,25 @@ impl Charge {
         (None, cost.unwrap_or(self.reserve).min(self.reserve))
     }
 
-    fn not_charged(&self, outcome: &'static str) -> Result<()> {
+    pub(super) fn not_charged(&self, outcome: &'static str) -> Result<()> {
         self.finish(outcome, None, 0, 0)
+    }
+
+    /// Writes down what guardrails did to the request and its answer.
+    pub(super) fn guarded(&self, guard: &Guard) {
+        self.notes()(guard);
+    }
+
+    /// The same, for after the charge is gone.
+    pub(super) fn notes(&self) -> impl Fn(&Guard) + Send + 'static {
+        let (ledger, id) = (self.ledger.clone(), self.grant.id.clone());
+        let observed = self.observed.clone();
+        move |guard| {
+            if let Some(notes) = guard.notes() {
+                ledger.note_guardrails(&id, &notes);
+                observed.guarded(Some(&notes));
+            }
+        }
     }
 
     fn annotate(&self, status: StatusCode, headers: &HeaderMap) -> Result<()> {
@@ -418,6 +507,7 @@ async fn send(
             }
         }
     }
+    extras::forward_headers(&route.forward_headers, client, &mut headers);
     let (Ok(url), Ok(bytes)) = (reqwest::Url::parse(&url), serde_json::to_vec(&body)) else {
         return Err(SendError::NotSent(
             "RelayOrb could not build the provider request.",
@@ -541,15 +631,18 @@ pub async fn count_tokens(
         .ok()?
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn attempt(
     state: &std::sync::Arc<Gateway>,
     client: &HeaderMap,
     api: Api,
     prepared: &provider::Request,
     files: &[Upload],
-    charge: Charge,
+    mut charge: Charge,
     slot: Option<CacheSlot>,
+    guard: Option<&Arc<Guard>>,
 ) -> Attempt {
+    let guard = guard.filter(|guard| guard.follows_answers());
     let started = charge.started;
     let wire = charge.route.wire();
     // What the provider speaks, when that isn't the client's format.
@@ -619,7 +712,7 @@ pub async fn attempt(
         return internal(api).into();
     }
     if status.is_success() && api.is_media() {
-        return media_requests::respond(response, charge, prepared, api)
+        return media_requests::respond(response, charge, prepared, api, guard)
             .await
             .into();
     }
@@ -634,7 +727,16 @@ pub async fn attempt(
                 || value.starts_with("application/vnd.amazon.eventstream")
         });
     if status.is_success() && prepared.stream && streams {
-        return stream(state.clone(), response, charge, prepared, api, slot).into();
+        return stream(
+            state.clone(),
+            response,
+            charge,
+            prepared,
+            api,
+            slot,
+            guard.cloned(),
+        )
+        .into();
     }
     let bytes = match response.bytes().await {
         Ok(bytes) => bytes,
@@ -674,8 +776,10 @@ pub async fn attempt(
         charge.observed.status(status.as_u16());
     }
     let failed = failed.or_else(|| {
-        let too_long = status.is_client_error() && json.as_ref().is_some_and(prompt_too_long);
-        too_long.then_some(Retry {
+        // Another model can have more room, or other rules about what it answers.
+        let elsewhere = |reply| prompt_too_long(reply) || against_policy(reply);
+        let refused = status.is_client_error() && json.as_ref().is_some_and(elsewhere);
+        refused.then_some(Retry {
             after: None,
             same_route: false,
             cool_down: false,
@@ -699,11 +803,24 @@ pub async fn attempt(
             web_searches: prepared.demand.web_searches.into(),
             ..Usage::default()
         }),
+        (Some(_), Api::Moderations) if charge.route.first_party() => {
+            status.is_success().then(Usage::default)
+        }
         (Some(json), _) => provider::reported_usage(wire, upstream_api, json),
         (None, _) => None,
     };
     if let Some(json) = json.as_ref().filter(|_| status.is_success()) {
-        charge.observed.answered(|answer| answer.read(json));
+        // With guardrails, logs get the answer after those have seen it.
+        if guard.is_none() {
+            charge.observed.answered(|answer| answer.read(json));
+        }
+        charge.served_at(&json["service_tier"]);
+        if let Some(id) = json["id"]
+            .as_str()
+            .filter(|_| upstream_api == Api::Responses)
+        {
+            state.stored.remember(id, &charge.alias);
+        }
     }
     let unwanted = json
         .as_ref()
@@ -775,16 +892,34 @@ pub async fn attempt(
         } else {
             bytes
         };
+        let body = match guard {
+            Some(guard) => {
+                let Ok(mut value) = serde_json::from_slice(&body) else {
+                    return error(
+                        api,
+                        StatusCode::BAD_GATEWAY,
+                        "upstream_body",
+                        "The model provider returned an answer that guardrails can't read.",
+                    )
+                    .into();
+                };
+                let checked = guard.answer(&mut value).await;
+                charge.guarded(guard);
+                if let Err(stop) = checked {
+                    return error(api, stop.status(), stop.code, &stop.message).into();
+                }
+                let body = value.to_string();
+                charge.observed.answered(|answer| {
+                    let hidden = guard.hide_again(&body);
+                    answer.read(&serde_json::from_str(&hidden).unwrap_or(Value::Null));
+                });
+                Bytes::from(body)
+            }
+            None => body,
+        };
         let content_type = HeaderValue::from_static("application/json");
         if let Some(slot) = slot.filter(|_| answered) {
-            state.cache.insert(
-                slot.key,
-                slot.ttl,
-                &slot.route,
-                slot.left_out,
-                content_type.clone(),
-                body.clone(),
-            );
+            state.cache.insert(slot, content_type.clone(), body.clone());
         }
         let mut output = (status, Body::from(body)).into_response();
         output
@@ -799,7 +934,7 @@ pub async fn attempt(
         && message.is_some_and(translate::tools_conflict);
     // Keep a provider's error as it is when it has the shape clients expect.
     let mut output = match json {
-        Some(value) if api == Api::Messages && translation.is_some() => {
+        Some(value) if matches!(api, Api::Messages | Api::Gemini) && translation.is_some() => {
             let message =
                 provider::error_message(&value).unwrap_or("The model provider returned an error.");
             let message = match translation {
@@ -871,13 +1006,40 @@ pub(super) fn events(response: reqwest::Response, provider: Provider) -> Events 
     .boxed()
 }
 
+/// The start of an event that says what went wrong, as clients of each API expect it.
+fn error_event(api: Api, name: String) -> Event {
+    let event = Event::default();
+    match api {
+        Api::Messages | Api::Responses => event.event(name),
+        // Google's SDKs read only events without a name.
+        Api::Gemini => event,
+        _ => event.event("error"),
+    }
+}
+
+/// Adds what the answer cost, in dollars, to the usage of a chat completion.
+fn with_cost(event: String, micros: Option<i64>) -> String {
+    let known = micros.filter(|_| event.contains("\"usage\":"));
+    let Some((cost, Ok(mut chunk))) =
+        known.map(|cost| (cost, serde_json::from_str::<Value>(&event)))
+    else {
+        return event;
+    };
+    if chunk["choices"].is_array() && chunk["usage"].is_object() {
+        chunk["usage"]["cost"] = json!(cost as f64 / 1_000_000.0);
+        return chunk.to_string();
+    }
+    event
+}
+
 fn stream(
     state: std::sync::Arc<Gateway>,
     response: reqwest::Response,
-    charge: Charge,
+    mut charge: Charge,
     prepared: &provider::Request,
     api: Api,
     slot: Option<CacheSlot>,
+    guard: Option<Arc<Guard>>,
 ) -> Response {
     // These clients dispatch on the event name.
     let named = matches!(api, Api::Messages | Api::Responses);
@@ -896,6 +1058,9 @@ fn stream(
         let mut events = events(response, charge.route.provider);
         let mut transcript = slot.as_ref().map(|_| String::new());
         let mut listener = Listener::new(charge.observed.clone());
+        let mut checker = guard
+            .as_ref()
+            .map(|guard| guard::Stream::new(guard.clone(), api));
         loop {
             let next = tokio::select! {
                 _ = send.closed() => {
@@ -908,12 +1073,23 @@ fn stream(
                 break;
             };
             let mut step = codec.read(data);
+            charge.served_at(codec.tier());
+            if let Some(id) = codec.take_response_id() {
+                state.stored.remember(&id, &charge.alias);
+            }
             if let Some(reply) = &mut reply {
                 step = step.map(|step| reply.step(step, codec.usage()));
             }
-            let name = |data: &str| match &reply {
-                Some(_) => translate::event_name(data),
-                None => name.clone(),
+            let mut stopped = None;
+            if let (Some(checker), Ok(Step::Data(events) | Step::Done(events))) =
+                (&mut checker, &mut step)
+            {
+                (*events, stopped) = checker.step(std::mem::take(events)).await;
+            }
+            let own_names = reply.is_some() || checker.is_some();
+            let name = |data: &str| match own_names {
+                true => translate::event_name(data),
+                false => name.clone(),
             };
             let emit = |data: String| {
                 let event = Event::default();
@@ -934,11 +1110,47 @@ fn stream(
                 }
             }
             if let Ok(Step::Data(events) | Step::Done(events)) = &step {
-                listener.hear(events, codec.has_output());
+                match guard.as_ref().filter(|_| listener.reads()) {
+                    Some(guard) => {
+                        let hidden: Vec<String> =
+                            events.iter().map(|event| guard.hide_again(event)).collect();
+                        listener.hear(&hidden, codec.has_output());
+                    }
+                    None => listener.hear(events, codec.has_output()),
+                }
             }
+            if let (Some(stop), Some(checker), Some(guard)) = (stopped, &mut checker, &guard) {
+                // Hanging up stops the model, so the rest of the answer isn't paid for.
+                let (events, outcome) = match step {
+                    Ok(Step::Data(events)) => (events, "guardrail_blocked"),
+                    Ok(Step::Done(events)) => (events, "completed"),
+                    _ => (Vec::new(), "interrupted"),
+                };
+                let settled = charge.settle(outcome, codec.usage(), codec.estimate(&charge.route));
+                charge.guarded(guard);
+                if settled.is_err() {
+                    return;
+                }
+                let refusal = checker.refusal(&stop);
+                let kind = match named {
+                    true => translate::event_name(&refusal),
+                    false => "error".to_owned(),
+                };
+                let last = Event::default().event(kind).data(refusal);
+                for event in events.into_iter().map(emit).chain([last]) {
+                    if send.send(Ok(event)).await.is_err() {
+                        break;
+                    }
+                }
+                return;
+            }
+            let price = |event: String| match codec.usage().filter(|_| include_usage) {
+                Some(usage) => with_cost(event, charge.route.prices.cost(usage).ok()),
+                None => event,
+            };
             match step {
                 Ok(Step::Data(events)) => {
-                    for event in events {
+                    for event in events.into_iter().map(price) {
                         if send.send(Ok(emit(event))).await.is_err() {
                             charge.observed.client_left();
                             let _ = charge.settle(
@@ -960,17 +1172,20 @@ fn stream(
                             .await;
                         return;
                     }
-                    if let Some((slot, transcript)) = slot.zip(transcript) {
-                        state.cache.insert(
-                            slot.key,
-                            slot.ttl,
-                            &slot.route,
-                            slot.left_out,
-                            HeaderValue::from_static("text/event-stream"),
-                            transcript.into(),
-                        );
+                    if let Some(guard) = &guard {
+                        charge.guarded(guard);
                     }
-                    for event in events {
+                    if let Some((slot, transcript)) = slot.zip(transcript) {
+                        let kind = HeaderValue::from_static("text/event-stream");
+                        state.cache.insert(slot, kind, transcript.into());
+                    }
+                    // Clients skip comments, and curl shows them. Google's SDK can't read them.
+                    if let Some(cost) = charge.paid.get().filter(|_| api != Api::Gemini) {
+                        let note =
+                            Event::default().comment(format!("x-relayorb-cost-micros: {cost}"));
+                        let _ = send.send(Ok(note)).await;
+                    }
+                    for event in events.into_iter().map(price) {
                         if send.send(Ok(emit(event))).await.is_err() {
                             break;
                         }
@@ -984,13 +1199,7 @@ fn stream(
                         codec.estimate(&charge.route),
                     );
                     let _ = send
-                        .send(Ok(Event::default()
-                            .event(if named {
-                                name(&event)
-                            } else {
-                                "error".to_owned()
-                            })
-                            .data(event)))
+                        .send(Ok(error_event(api, name(&event)).data(event)))
                         .await;
                     return;
                 }
@@ -998,16 +1207,20 @@ fn stream(
             }
         }
         let _ = charge.settle("interrupted", codec.usage(), codec.estimate(&charge.route));
+        if let (Some(checker), Some(guard)) = (&mut checker, &guard) {
+            for event in checker.rest().await.0 {
+                let kind = translate::event_name(&event);
+                let event = Event::default().data(event);
+                let event = if named { event.event(kind) } else { event };
+                let _ = send.send(Ok(event)).await;
+            }
+            charge.guarded(guard);
+        }
         if let Some(reply) = &mut reply {
             // A stream that was built here can still end in a way that clients understand.
             let event = reply.fail("The model provider's answer was cut off. Try again.", false);
-            let name = match named {
-                true => translate::event_name(&event),
-                false => "error".to_owned(),
-            };
-            let _ = send
-                .send(Ok(Event::default().event(name).data(event)))
-                .await;
+            let name = translate::event_name(&event);
+            let _ = send.send(Ok(error_event(api, name).data(event))).await;
             return;
         }
         let _ = send

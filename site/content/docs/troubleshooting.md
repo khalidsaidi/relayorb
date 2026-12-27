@@ -25,6 +25,7 @@ relayorb gateway diagnose
 | 401 | `invalid_api_key` | Send a RelayOrb key, not the provider's. It may have been revoked or have expired |
 | 403 | `route_denied` | The key may not use this model. See `GET /v1/models`, or change the key's `--route` |
 | 402 | `over_budget` | The message names the budget. Raise it, or lower `max_tokens` so that [less is reserved](/docs/budgets#reserved) |
+| 402 | `storage_limit` | [Vector stores](/docs/clients#vector-stores) could grow beyond `vector_store_gb` |
 | 429 | `rate_limited` | The key's own limit. Raise `--rpm`, `--tpm` or `--parallel` |
 | 400 | `unpriced_request` | No known price. Run `relayorb gateway prices update`, or [set one](/docs/configuration#prices) |
 | 400 | `unsupported_request` | The message names the field that [can't be priced](/docs/clients#refused) |

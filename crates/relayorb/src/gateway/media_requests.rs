@@ -1,7 +1,7 @@
 //! Requests for images, speech, transcription and reranking: the most that each can cost, and
 //! what it did cost.
 
-use std::io;
+use std::{io, sync::Arc};
 
 use anyhow::{bail, ensure, Context, Result};
 use axum::{
@@ -18,6 +18,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::{
     audio,
     config::{Api, CacheWrites, Demand, Provider, Route, Usage},
+    guard::{self, Guard},
     http::{error, internal},
     media::{MediaPrices, MediaUnits},
     provider::{self, Estimate, Request},
@@ -490,7 +491,10 @@ pub async fn respond(
     charge: Charge,
     prepared: &Request,
     api: Api,
+    guard: Option<&Arc<Guard>>,
 ) -> Response {
+    // Only these answers are texts.
+    let guard = guard.filter(|_| matches!(api, Api::Transcriptions | Api::Translations));
     let content_type = response
         .headers()
         .get(header::CONTENT_TYPE)
@@ -501,7 +505,7 @@ pub async fn respond(
         if api == Api::Speech && !prepared.include_usage {
             return sound(response, charge, &prepared.body);
         }
-        return stream(response, charge, api);
+        return stream(response, charge, api, guard.cloned());
     }
     let known = usage(api, &charge.route, &charge.demand, &Value::Null);
     let estimate = || Estimate::hidden(&charge.route, charge.started, charge.demand);
@@ -513,7 +517,7 @@ pub async fn respond(
         let body = Body::from_stream(response.bytes_stream());
         return ([(header::CONTENT_TYPE, content_type)], body).into_response();
     }
-    let Ok(bytes) = response.bytes().await else {
+    let Ok(mut bytes) = response.bytes().await else {
         if charge.settle("interrupted", known, estimate()).is_err() {
             return internal(api);
         }
@@ -529,6 +533,26 @@ pub async fn respond(
     let used = usage(api, &charge.route, &charge.demand, &reply);
     if charge.settle("completed", used, estimate()).is_err() {
         return internal(api);
+    }
+    if let Some(guard) = guard {
+        let checked = match reply.is_object() {
+            true => {
+                let mut reply = reply;
+                let checked = guard.answer(&mut reply).await;
+                bytes = reply.to_string().into();
+                checked
+            }
+            false => {
+                let mut text = String::from_utf8_lossy(&bytes).into_owned();
+                let checked = guard.answer_text(&mut text).await;
+                bytes = text.into();
+                checked
+            }
+        };
+        charge.guarded(guard);
+        if let Err(stop) = checked {
+            return error(api, stop.status(), stop.code, &stop.message);
+        }
     }
     ([(header::CONTENT_TYPE, content_type)], bytes).into_response()
 }
@@ -565,20 +589,44 @@ async fn follow(
     Ok(())
 }
 
-fn stream(response: reqwest::Response, charge: Charge, api: Api) -> Response {
+fn stream(
+    response: reqwest::Response,
+    charge: Charge,
+    api: Api,
+    guard: Option<Arc<Guard>>,
+) -> Response {
     let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(4);
     tokio::spawn(async move {
         let client = send.clone();
+        let noted = guard.as_ref().map(|_| charge.notes());
+        let mut checker = guard.clone().map(|guard| guard::Stream::new(guard, api));
+        let mut stopped = false;
         let followed = follow(response, charge, api, async move |name, _, data| {
-            let event = Event::default().data(data);
-            let event = if name == "message" {
-                event
-            } else {
-                event.event(name)
-            };
-            let _ = client.send(Ok(event)).await;
+            if stopped {
+                return;
+            }
+            let mut events = vec![data];
+            if let Some(checker) = &mut checker {
+                let (checked, stop) = checker.step(events).await;
+                events = checked;
+                stopped = stop.is_some();
+                events.extend(stop.map(|stop| checker.refusal(&stop)));
+            }
+            for data in events {
+                let event = Event::default().data(data);
+                let event = if name == "message" {
+                    event
+                } else {
+                    event.event(&name)
+                };
+                let _ = client.send(Ok(event)).await;
+            }
         });
-        if let Err(err) = followed.await {
+        let followed = followed.await;
+        if let (Some(note), Some(guard)) = (noted, &guard) {
+            note(guard);
+        }
+        if let Err(err) = followed {
             let _ = send.send(Err(io::Error::other(err.to_string()))).await;
         }
     });

@@ -5,6 +5,8 @@
 
 mod bridge;
 mod chat;
+pub mod completions;
+mod gemini;
 mod messages;
 mod responses;
 
@@ -17,15 +19,21 @@ use serde_json::{json, Value};
 
 use super::{
     config::{Api, CacheWrites, Provider, Route, RouteSettings, Usage, Wire},
+    extras,
     provider::{self, Request, Step},
 };
 
 pub use bridge::tools_conflict;
+pub use gemini::count_tokens as count_gemini_tokens;
 pub use messages::count_tokens;
 
 /// Whether a route can answer this API only by way of chat completions.
 pub fn needed(api: Api, route: &RouteSettings) -> bool {
-    matches!(api, Api::Messages | Api::Responses) && !route.supports(api)
+    match api {
+        Api::Messages | Api::Responses => !route.supports(api),
+        Api::Completions | Api::Gemini => true,
+        _ => false,
+    }
 }
 
 /// Whether chat completions for this route can go through OpenAI's own Responses API.
@@ -84,8 +92,10 @@ pub fn bridge_key(body: &Value, route: &RouteSettings) -> Option<String> {
 /// The sampling settings that OpenAI's reasoning models may refuse.
 pub const SAMPLING: [&str; 2] = ["temperature", "top_p"];
 
-/// Settings that only steer the choice of words. They are left out for models without them.
-const HARMLESS: [&str; 7] = [
+/// Settings that only steer the choice of words, or its speed. They are left out for models
+/// without them.
+const HARMLESS: [&str; 8] = [
+    "prediction",
     "temperature",
     "top_p",
     "top_k",
@@ -98,7 +108,14 @@ const HARMLESS: [&str; 7] = [
 /// The settings in a client's request that aren't in the one for the provider.
 pub fn left_out(asked: &Value, sent: &Value) -> Option<String> {
     let missing = |field: &&str| !asked[*field].is_null() && sent[*field].is_null();
-    let fields: Vec<&str> = HARMLESS.into_iter().filter(missing).collect();
+    let mut fields: Vec<&str> = HARMLESS.into_iter().filter(missing).collect();
+    // The project's own tier isn't used either, but nobody asks for `auto` to get one.
+    let tier = asked["service_tier"].as_str();
+    if tier.is_some_and(|tier| !["auto", "default"].contains(&tier))
+        && asked["service_tier"] != sent["service_tier"]
+    {
+        fields.push("service_tier");
+    }
     (!fields.is_empty()).then(|| fields.join(", "))
 }
 
@@ -128,12 +145,27 @@ pub fn prepare_bridged(body: Value, route: &Route) -> Result<Request> {
 
 pub fn prepare(api: Api, body: &Value, route: &Route) -> Result<Request> {
     let (mut chat, mut translation) = match api {
+        Api::Completions => {
+            let mut chat = completions::to_chat(body, route)?;
+            extras::apply_defaults(Api::Chat, &mut chat, route);
+            let mut request = provider::prepare_for(Api::Chat, chat, route)?;
+            let mut translation = Translation::new(api, route);
+            translation.stops = completions::stops(body, route);
+            request.translation = Some(translation);
+            return Ok(request);
+        }
         Api::Messages => messages::to_chat(body, route)?,
+        Api::Gemini => gemini::to_chat(body, route)?,
         _ => responses::to_chat(body, route)?,
     };
     let (asked, field) = match api {
-        Api::Messages => (&body["max_tokens"], "max_tokens"),
-        _ => (&body["max_output_tokens"], "max_output_tokens"),
+        Api::Messages => (body["max_tokens"].clone(), "max_tokens"),
+        Api::Gemini => {
+            let fields = chat.as_object_mut();
+            let asked = fields.and_then(|fields| fields.remove("max_completion_tokens"));
+            (asked.unwrap_or_default(), "maxOutputTokens")
+        }
+        _ => (body["max_output_tokens"].clone(), "max_output_tokens"),
     };
     // Agents ask for their model's full limit, which can be more than this one has left.
     let most = provider::default_output(&chat, route);
@@ -148,6 +180,7 @@ pub fn prepare(api: Api, body: &Value, route: &Route) -> Result<Request> {
             chat["max_completion_tokens"] = json!(asked.min(most.into()));
         }
     }
+    extras::apply_defaults(Api::Chat, &mut chat, route);
     let stream = chat["stream"] == true;
     if stream {
         chat["stream_options"] = json!({"include_usage":true});
@@ -308,8 +341,14 @@ impl Translation {
         } else {
             reply
         };
-        if self.api == Api::Chat {
-            return Some(completion.clone());
+        match self.api {
+            Api::Chat => return Some(completion.clone()),
+            Api::Completions => {
+                let mut answer = completions::from_chat(completion)?;
+                completions::Stops::new(&self.stops).cut(&mut answer, true);
+                return Some(answer);
+            }
+            _ => {}
         }
         let choice = completion["choices"].get(0)?;
         let mut message = choice["message"].clone();
@@ -412,8 +451,9 @@ trait Writer: Send + Sync {
 /// Translates a stream from the provider's format to the client's.
 pub struct Reply {
     bridge: Option<bridge::Reader>,
-    /// Unset for clients of chat completions.
+    /// Unset for clients of chat completions and of text completions.
     answer: Option<Answer>,
+    text: Option<completions::Stops>,
     include_usage: bool,
 }
 
@@ -422,7 +462,10 @@ impl Reply {
         Self {
             bridge: (translation.sent == Api::Responses)
                 .then(|| bridge::Reader::new(translation.keeps_reasoning())),
-            answer: (translation.api != Api::Chat).then(|| Answer::new(translation.clone())),
+            answer: (!matches!(translation.api, Api::Chat | Api::Completions))
+                .then(|| Answer::new(translation.clone())),
+            text: (translation.api == Api::Completions)
+                .then(|| completions::Stops::new(&translation.stops)),
             include_usage,
         }
     }
@@ -465,6 +508,10 @@ impl Reply {
             (None, bridge) => {
                 if let (true, Some(bridge)) = (is_last && self.include_usage, bridge) {
                     chunks.extend(usage.map(|usage| bridge.usage(usage)));
+                }
+                if let Some(stops) = &mut self.text {
+                    chunks = chunks.iter().filter_map(completions::from_chat).collect();
+                    chunks.retain_mut(|chunk| stops.cut(chunk, false));
                 }
                 let done = is_last.then(|| "[DONE]".to_owned());
                 chunks.iter().map(Value::to_string).chain(done).collect()
@@ -514,6 +561,7 @@ impl Answer {
     fn new(translation: Translation) -> Self {
         let writer: Box<dyn Writer> = match translation.api {
             Api::Messages => Box::new(messages::Writer::new(&translation)),
+            Api::Gemini => Box::new(gemini::Writer::new(&translation)),
             _ => Box::new(responses::Writer::new(&translation)),
         };
         Self {
@@ -920,6 +968,14 @@ fn effort(route: &Route, wanted: Option<&str>) -> Option<&'static str> {
 
 /// The version of a model of OpenAI's own that reasons. Those refuse sampling settings and stop
 /// sequences.
+/// Whether OpenAI's Responses API takes `temperature` and `top_p` for this model.
+pub fn takes_sampling(route: &Route) -> bool {
+    let model = route.price_as.as_deref().unwrap_or(&route.model);
+    let is_reasoner =
+        model.starts_with('o') && model[1..].starts_with(|c: char| c.is_ascii_digit());
+    !is_openai(route) || openai_version(route).is_none() && !is_reasoner
+}
+
 fn openai_version(route: &Route) -> Option<(u32, u32)> {
     if !is_openai(route) {
         return None;

@@ -1,6 +1,6 @@
 # Fit check
 
-These rules come from the gateway's request handling in RelayOrb 1.0.2
+These rules come from the gateway's request handling in RelayOrb 1.1.0
 (`crates/relayorb/src/gateway/provider.rs`, `http.rs` and `config.rs`). A call site fits
 only if every rule for its endpoint holds. The gateway rejects a request that breaks a
 rule with `400 unsupported_request`, before anything is sent to a provider.
@@ -10,21 +10,25 @@ rule with `400 unsupported_request`, before anything is sent to a provider.
 | Call | Serves |
 |---|---|
 | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/messages/count_tokens` | Every text model of every provider. RelayOrb translates when the provider speaks another API |
+| `POST /v1/completions` | Every text model |
+| `POST /v1beta/models/MODEL:generateContent` and its streaming form | Gemini's API, on every text model |
+| `POST /v1/moderations` | OpenAI's moderation, which is free |
 | `POST /v1/embeddings` | Providers with an embeddings API |
 | `POST /v1/images/generations`, `/v1/images/edits`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations` | Models with a media price, mostly from OpenAI, Azure, Gemini, Groq and xAI |
 | `POST /v1/rerank`, `/v2/rerank` | Cohere |
 | `/v1/files`, `/v1/batches`, `/v1/messages/batches` | OpenAI, Azure, Groq and Anthropic batches |
 
-Fine-tuning, moderation, assistants, vector stores, video and realtime calls do not fit. The
+Vector stores and `/v1/realtime` are in beta and work only on OpenAI, and realtime on Azure too.
+Fine-tuning, assistants and video do not fit. The
 [provider pages](https://relayorb.com/docs/providers) say what each of the 34 providers has.
 A `base_url` on an `openai` or `anthropic` route reaches any other compatible server, with
 prices set by hand.
 
 ## What cannot be priced
 
-On every endpoint, the gateway refuses hosted tools other than web search, stored prompts and
-conversations, fast mode and priority tiers, regional inference, background responses and
-server-side compaction. Web search is limited to the route's `max_web_searches`, 3 by default.
+On every endpoint, the gateway refuses hosted tools other than web search and file search,
+prompts stored at OpenAI, fast mode, regional inference, background responses and server-side compaction. `service_tier`
+works where the tier's price is known, and OpenAI is asked for its default tier elsewhere. Web search is limited to the route's `max_web_searches`, 3 by default.
 
 These need the original provider: Anthropic's web search tool, PDFs in Messages and
 `container` need a Claude model.
@@ -37,17 +41,18 @@ Allowed top-level fields:
 `temperature`, `top_p`, `stop`, `tools`, `tool_choice`, `parallel_tool_calls`, `n`,
 `response_format`, `reasoning_effort`, `verbosity`, `frequency_penalty`, `presence_penalty`,
 `seed`, `logit_bias`, `logprobs`, `top_logprobs`, `user`, `metadata`, `store`,
-`prompt_cache_key`, `safety_identifier`
+`service_tier`, `prediction`, `prompt_cache_key`, `safety_identifier`
 
 Any other field is refused with "this gateway doesn't support FIELD in chat completions".
-Common ones are `service_tier`, `prediction`, `modalities`, `audio`, `functions` and
-`function_call`. `metadata`, `store` and OpenAI's cache and safety identifiers only go to OpenAI
-and Azure. Claude has no `seed`, `logit_bias` or penalties, so they are left out there.
+Common ones are `modalities`, `audio`, `functions` and `function_call`. A route's
+`extra_fields` lets through fields that only its provider knows. `metadata`, `store`,
+`service_tier`, `prediction` and OpenAI's cache and safety identifiers only go to OpenAI and
+Azure. Claude has no `seed`, `logit_bias` or penalties, so they are left out there.
 `scripts/verify_gateway.sh -r` shows whether a body passes.
 
 | Field | Rule | Message when broken |
 |---|---|---|
-| `n` | Absent, `null` or `1` | "only one completion is supported" |
+| `n` | From 1 to 128, and only 1 on Claude routes. Each answer holds the whole output cap | "n must be from 1 to 128"; "Claude gives one answer to a request" |
 | `max_tokens`, `max_completion_tokens` | At most one of the two; from 1 to the route's `max_output_tokens`. When both are absent the route's cap is used, or less when the prompt is long | "send only one output limit"; "the output limit must be from 1 to N tokens on this route" |
 | `stream_options` | Only with `"stream": true`, and only the key `include_usage` | "unsupported stream options" |
 | `tools` | Every tool has `"type": "function"` and a function name | "only client-side function tools are supported" |
@@ -97,5 +102,5 @@ Settle these with the developer before step 3:
   again each UTC day, week and month. A request must fit every budget that is set.
 - Every in-flight request holds the cost of its prompt at one token per byte, plus its
   whole output cap. See [config and sizing](config-and-sizing.md).
-- The gateway reads the config once, at startup. Keys made with `relayorb gateway key
+- The gateway reads the config file at startup. Keys made with `relayorb gateway key
   create` change without a restart.

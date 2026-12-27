@@ -6,7 +6,7 @@ description: Set up the RelayOrb LLM gateway for Claude Code, Codex or an app, m
 # RelayOrb
 
 Use the [docs](https://relayorb.com/docs), also as [one Markdown file](https://relayorb.com/llms-full.txt),
-for RelayOrb 1.0.2. Give the user a command to run locally, or their specific config.
+for RelayOrb 1.1.0. Give the user a command to run locally, or their specific config.
 Ask for `relayorb --version` when it matters. Keep credentials in environment variables
 and use sanitized excerpts of logs, configuration, and usage output.
 
@@ -36,7 +36,7 @@ limits when the [price list](https://relayorb.com/prices) covers the model. On `
 provider's own pages. `relayorb gateway prices` shows what each route uses.
 
 OpenAI SDKs use `http://127.0.0.1:8787/v1`, and Anthropic SDKs `http://127.0.0.1:8787`,
-with a RelayOrb key. Any text model works through both. Sending a request can incur
+with a RelayOrb key. Gemini SDKs use `http://127.0.0.1:8787` too. Any text model works through all of them. Sending a request can incur
 provider charges; `GET /v1/models` does not.
 
 ## Import an existing setup
@@ -58,6 +58,17 @@ The gateway answers only its own machine unless started with `--listen` and
 `--allow-remote`. Recommend those only when the user wants to share it, with TLS in
 front. Several gateways can share a PostgreSQL ledger with `--db`. The dashboard at `/admin`
 needs the admin key, or single sign-on once it is set up.
+
+## Share MCP servers and add guardrails
+
+`mcp_servers` in the config, or **MCP servers** in the dashboard, puts MCP servers and REST APIs
+with an OpenAPI file behind `/mcp`, with the same keys. `allowed_mcp` on a key names the servers
+and tools it may use. See the [MCP gateway](https://relayorb.com/docs/tools).
+
+`guardrails` in the config, or **Guardrails** in the dashboard, hides personal data and secrets
+from models, blocks prompt attacks, limits what tools are called with, and asks checks of the
+user's own. `relayorb gateway guardrail try "TEXT"` shows what they do without a model. See
+[guardrails](https://relayorb.com/docs/guardrails).
 
 ## Diagnose
 

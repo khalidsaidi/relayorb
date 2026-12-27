@@ -9,6 +9,17 @@ function heading(token: Tokens.Heading) {
   return { text, id: id ?? slug(text) };
 }
 
+/** What a block without a title of its own is called. Commands need no name. */
+const LANGUAGES: Record<string, string> = {
+  json: "JSON",
+  yaml: "YAML",
+  toml: "TOML",
+  hcl: "Terraform",
+  python: "Python",
+  text: "Output",
+  txt: "Text",
+};
+
 export function headings(source: string) {
   return marked
     .lexer(source)
@@ -22,7 +33,7 @@ export function Markdown({ source, id }: { source: string; id: string }) {
     <div className="prose">
       {marked.lexer(source).map((token, index) => {
         if (token.type === "code") {
-          const title = token.lang?.match(/title="([^"]+)"/)?.[1] ?? "";
+          const title = token.lang?.match(/title="([^"]+)"/)?.[1] ?? LANGUAGES[token.lang?.split(" ")[0] ?? ""] ?? "";
           return <CodeBlock key={index} title={title} code={token.text} snippetId={`docs_${id}`} />;
         }
         if (token.type === "heading") {

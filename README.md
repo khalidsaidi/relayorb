@@ -1,6 +1,6 @@
 # RelayOrb
 
-**One gateway for all your AI models, with budgets that hold.** Give each person, app and team a key with a spending limit. It works with Claude Code, Codex and the OpenAI and Anthropic SDKs, on models from 34 providers. Free, open source, and one file to run.
+**One gateway for your AI models and tools, with budgets that hold.** Give each person, app and team a key with a spending limit. It works with Claude Code, Codex and the OpenAI and Anthropic SDKs, on models from 34 providers. Free, open source, and one file to run.
 
 ```bash
 npx @khalidsaidi/relayorb start
@@ -36,6 +36,28 @@ answer = client.chat.completions.create(
 ```
 
 Any model works through Chat Completions, Responses and Anthropic's Messages. RelayOrb translates when the provider speaks another API. Images, speech, transcription, reranking, embeddings and batches are served too, under the same budgets. [Clients and APIs](https://relayorb.com/docs/clients)
+
+## Tools
+
+Put your MCP servers, and REST APIs with an OpenAPI file, behind the same address and keys. Each key, user and team gets the servers and tools it may use, people sign in with their own accounts, and every call is limited and logged.
+
+```bash
+claude mcp add --transport http tools http://127.0.0.1:8787/mcp --header "Authorization: Bearer $RELAYORB_KEY"
+```
+
+Models can use the same tools through the usual APIs, without an MCP client. [MCP gateway](https://relayorb.com/docs/tools)
+
+## Guardrails
+
+Hide personal data and secrets from models and put them back in the answer, block prompt attacks, control what tools are called with, and add checks of your own. All of it works while answers stream, and the built-in checks need no other service.
+
+```console
+$ relayorb gateway guardrail try "Refund ana@example.com to card 4111 1111 1111 1111."
+Refund [EMAIL_KVVW] to card [CARD_NFSK].
+privacy masked: 1 credit_card, 1 email
+```
+
+[Guardrails, and how much they find](https://relayorb.com/docs/guardrails)
 
 ## Keys, teams and budgets
 
@@ -74,7 +96,7 @@ On 4 virtual cores with a fake provider. [All the results](https://relayorb.com/
 
 ## Logging
 
-Usage and costs go to OpenTelemetry, Prometheus, Langfuse and webhooks, and in beta to Datadog and Slack. Prompts and answers are never logged unless you turn that on, and never written to RelayOrb's own database. [Logging](https://relayorb.com/docs/logging)
+Usage and costs go to OpenTelemetry, Prometheus, Langfuse and webhooks, and in beta to Datadog and Slack. Prompts and answers are never logged or kept unless you turn that on. [Logging](https://relayorb.com/docs/logging)
 
 ## MCP recording
 
@@ -254,7 +276,7 @@ Recordings are stored in `~/.relayorb/recordings.db`. Override this with `--db <
 ### Good to know
 
 - **Recordings contain everything the tools saw and returned**, including file contents, API responses, and any secrets passed as arguments. Treat exported session files accordingly before committing them.
-- RelayOrb supports the stdio transport, which is what local MCP servers use. Streamable HTTP servers aren't supported yet.
+- The recorder supports the stdio transport, which is what local MCP servers use. For servers over HTTP there is the [MCP gateway](https://relayorb.com/docs/tools).
 - `check` answers server-initiated requests (sampling, roots, elicitation) the way the agent did in the recording. A request the recording has no answer for gets a JSON-RPC error, so record a session in which the agent answered it.
 
 ## Development

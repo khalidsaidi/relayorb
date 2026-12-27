@@ -530,7 +530,7 @@ pub fn new_key(config: &Config, ledger: &Ledger, name: &str, daily: i64) -> Resu
         daily_budget_micros: Some(daily),
         ..App::default()
     };
-    admin::create_key(config, ledger, &TERMINAL, name, &app, None)
+    admin::create_key(config, ledger, &TERMINAL, name, &app, None, None)
 }
 
 /// How this program was started, for the commands that it suggests.

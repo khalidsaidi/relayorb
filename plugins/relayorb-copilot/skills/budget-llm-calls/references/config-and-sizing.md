@@ -4,7 +4,7 @@
 
 `relayorb.json` is read by `relayorb gateway serve --config relayorb.json`. The bundled
 [example](../assets/relayorb.example.json) is a copy of
-`site/public/gateway.example.json` from RelayOrb 1.0.2. Unknown fields are refused
+`site/public/gateway.example.json` from RelayOrb 1.1.0. Unknown fields are refused
 ("relayorb.json line L, column C: …"), and JSON has no comments, so the file
 cannot carry notes.
 
@@ -78,6 +78,7 @@ hold    = ceil((input × ceiling + output cap × output price) / 1,000,000)
   `context_tokens`. A Claude image adds 4,784 tokens.
 - Allowed web searches multiply the input, because the model rereads it after each one,
   and add 20,000 tokens per result and the search fee.
+- `n` answers hold the output cap `n` times.
 - The output cap is the request's own limit, or the route's `max_output_tokens`.
 - `long_context` rates apply when the input passes their threshold.
 

@@ -1,0 +1,325 @@
+//! What a key can ask about itself: what it may use, its limits, and what is left of them.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use axum::{
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::{
+    config::{self, Api, Limits},
+    http::{database, error, granted_routes, internal, sent_key, unauthorized, Gateway},
+    ledger::{totals_with, Caller, Ledger, Scope, Totals},
+    people::{self, Team, User},
+};
+use crate::{show::format_utc, store::now_ms};
+
+pub fn router() -> Router<Arc<Gateway>> {
+    Router::new().route("/key", get(own))
+}
+
+/// Where LiteLLM's clients ask.
+pub fn router_for_litellm() -> Router<Arc<Gateway>> {
+    Router::new()
+        .route("/key/info", get(info))
+        .route("/model/info", get(model_info))
+        .route("/v1/model/info", get(model_info))
+}
+
+/// The models that a key can use, as LiteLLM describes them. Prices are in dollars per token.
+async fn model_info(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+    let app = match state.app(&headers).await {
+        Ok(Some(caller)) => caller.app,
+        Ok(None) => return unauthorized(Api::Chat),
+        Err(_) => return internal(Api::Chat),
+    };
+    let live = state.live();
+    let mut all = Vec::new();
+    for (alias, routes) in granted_routes(&live, &app) {
+        for (route, priced) in routes {
+            let provider = route.provider.name();
+            let mut info = json!({"id":alias,"db_model":false,"litellm_provider":provider});
+            if let Some(priced) = priced {
+                let mode = [
+                    (Api::Chat, "chat"),
+                    (Api::Embeddings, "embedding"),
+                    (Api::Images, "image_generation"),
+                    (Api::Speech, "audio_speech"),
+                    (Api::Transcriptions, "audio_transcription"),
+                    (Api::Rerank, "rerank"),
+                ];
+                let mode = mode.iter().find(|(api, _)| priced.supports(*api));
+                info["mode"] = json!(mode.map(|(_, name)| name));
+                let tokens = |count: u32| (count > 0).then_some(count);
+                info["max_input_tokens"] = json!(tokens(priced.context_tokens));
+                info["max_output_tokens"] = json!(tokens(priced.max_output_tokens));
+                info["max_tokens"] = info["max_output_tokens"].clone();
+                let prices = json!(priced.prices);
+                for (field, own) in [
+                    ("input_cost_per_token", "input_micros_per_million"),
+                    ("output_cost_per_token", "output_micros_per_million"),
+                    (
+                        "cache_read_input_token_cost",
+                        "cache_read_micros_per_million",
+                    ),
+                    (
+                        "cache_creation_input_token_cost",
+                        "cache_write_micros_per_million",
+                    ),
+                ] {
+                    let dollars = prices[own].as_f64().map(|micros| micros / 1e12);
+                    info[field] = json!(dollars);
+                }
+            }
+            all.push(json!({"model_name":alias,"model_info":info,
+                "litellm_params":{"model":format!("{provider}/{}", route.model)}}));
+        }
+    }
+    Json(json!({"data":all})).into_response()
+}
+
+/// Limits that a key's requests have to fit, with what was used of them.
+type Rule = (Scope, Limits, Totals);
+
+/// The limits of a key, of its user and of its team. Those of the whole gateway, of providers and
+/// of tags are left out, because what others spend is nobody's business.
+fn rules(ledger: &Ledger, caller: &Caller) -> Result<Vec<Rule>> {
+    let (name, app, names) = (
+        caller.name.clone(),
+        caller.app.clone(),
+        caller.names.clone(),
+    );
+    ledger.read(move |db| {
+        let mut all = vec![(Scope::Key(name), app.limits(), app.per_model)];
+        if let Some(user) = &app.user {
+            let found = people::group::<User>(db, user)?.unwrap_or_default();
+            all.push((Scope::User(user.clone()), found.limits, found.per_model));
+        }
+        if let Some(team) = &app.team {
+            let mut found = people::group::<Team>(db, team)?.unwrap_or_default();
+            all.push((Scope::Team(team.clone()), found.limits, found.per_model));
+            if let Some(user) = &app.user {
+                let own = found.members.remove(user).unwrap_or(found.per_member);
+                let scope = Scope::Member(team.clone(), user.clone());
+                all.push((scope, own, Default::default()));
+            }
+        }
+        let mut rules = Vec::new();
+        for (scope, limits, per_model) in all {
+            for (model, limits) in per_model {
+                rules.push((Scope::Model(Box::new(scope.clone()), model), limits));
+            }
+            // The key's own spending matters even without a limit.
+            if limits.any() || matches!(scope, Scope::Key(_)) {
+                rules.push((scope, limits));
+            }
+        }
+        let scopes: Vec<Scope> = rules.iter().map(|(scope, _)| scope.clone()).collect();
+        let totals = totals_with(db, &scopes, &names, now_ms())?;
+        let rules = rules.into_iter().zip(totals);
+        Ok(rules
+            .map(|((scope, limits), totals)| (scope, limits, totals))
+            .collect())
+    })
+}
+
+/// The caller of a request with its rules, or the answer that refuses it.
+async fn look_up(state: &Gateway, headers: &HeaderMap) -> Result<(Caller, Vec<Rule>), Response> {
+    let broken = || {
+        error(
+            Api::Chat,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ledger_unavailable",
+            "The spending ledger is unavailable.",
+        )
+    };
+    let caller = state.app(headers).await.map_err(|_| broken())?;
+    let caller = caller.ok_or_else(|| unauthorized(Api::Chat))?;
+    let (ledger, asking) = (state.ledger.clone(), caller.clone());
+    let rules = database(move || rules(&ledger, &asking)).await;
+    Ok((caller, rules.map_err(|_| broken())?))
+}
+
+/// Each budget with what is left of it.
+fn budgets(rules: &[Rule]) -> Vec<Value> {
+    let each = rules.iter().flat_map(|(scope, limits, totals)| {
+        let (kind, name) = scope.kind_and_name();
+        totals.budgets(limits).map(move |(period, budget, spent)| {
+            let left = budget
+                .saturating_sub(spent)
+                .saturating_sub(totals.held_micros)
+                .max(0);
+            json!({
+                "scope": kind,
+                "name": name,
+                "period": period,
+                "budget_micros": budget,
+                "spent_micros": spent,
+                "held_micros": totals.held_micros,
+                "remaining_micros": left,
+            })
+        })
+    });
+    each.collect()
+}
+
+/// Each limit on how much runs per minute or at once.
+fn rates(rules: &[Rule]) -> Vec<Value> {
+    let each = rules.iter().filter_map(|(scope, limits, _)| {
+        let (kind, name) = scope.kind_and_name();
+        let rates = [
+            (
+                "requests_per_minute",
+                limits.requests_per_minute.map(u64::from),
+            ),
+            ("tokens_per_minute", limits.tokens_per_minute),
+            ("parallel_requests", limits.parallel_requests.map(u64::from)),
+            (
+                "tool_calls_per_minute",
+                limits.tool_calls_per_minute.map(u64::from),
+            ),
+        ];
+        let mut shown = json!({"scope": kind, "name": name});
+        for (rate, most) in rates {
+            if let Some(most) = most {
+                shown[rate] = most.into();
+            }
+        }
+        (shown.as_object()?.len() > 2).then_some(shown)
+    });
+    each.collect()
+}
+
+async fn own(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+    let (caller, rules) = match look_up(&state, &headers).await {
+        Ok(found) => found,
+        Err(refused) => return refused,
+    };
+    let totals = rules
+        .iter()
+        .find(|(scope, ..)| matches!(scope, Scope::Key(_)));
+    let totals = totals.map(|(.., totals)| *totals).unwrap_or_default();
+    let budgets = budgets(&rules);
+    let left = budgets
+        .iter()
+        .filter_map(|budget| budget["remaining_micros"].as_i64());
+    Json(json!({
+        "object": "key",
+        "name": caller.name,
+        "user": caller.app.user,
+        "team": caller.app.team,
+        "tags": caller.app.tags,
+        "allowed_routes": caller.app.allowed_routes,
+        "spent_micros": totals.spent_micros,
+        "spent_today_micros": totals.spent_today_micros,
+        "spent_this_week_micros": totals.spent_this_week_micros,
+        "spent_this_month_micros": totals.spent_this_month_micros,
+        "held_micros": totals.held_micros,
+        // The least that any budget leaves. Null if nobody but the gateway sets one.
+        "remaining_micros": left.min(),
+        "budgets": budgets,
+        "rate_limits": rates(&rules),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct Asked {
+    key: Option<String>,
+}
+
+/// The answer that LiteLLM gives, as far as the two have the same things.
+async fn info(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Query(asked): Query<Asked>,
+) -> Response {
+    let (caller, rules) = match look_up(&state, &headers).await {
+        Ok(found) => found,
+        Err(refused) => return refused,
+    };
+    let own = sent_key(&headers).map(hex::encode).unwrap_or_default();
+    if let Some(other) = asked.key {
+        // LiteLLM's clients may name a key by its digest.
+        if hex::encode(config::digest(&other)) != own && other != own {
+            return error(
+                Api::Chat,
+                StatusCode::FORBIDDEN,
+                "not_your_key",
+                "A key can only look itself up. Admins see all keys in the dashboard.",
+            );
+        }
+    }
+    let dollars = |micros: i64| micros as f64 / 1_000_000.0;
+    let app = &caller.app;
+    let totals = rules
+        .iter()
+        .find(|(scope, ..)| matches!(scope, Scope::Key(_)));
+    let totals = totals.map(|(.., totals)| *totals).unwrap_or_default();
+    let budget = totals.budgets(&app.limits()).next();
+    let (spent, most, period) = match budget {
+        Some((period, budget, spent)) => (spent, Some(dollars(budget)), Some(period)),
+        None => (totals.spent_micros, None, None),
+    };
+    let per_model: serde_json::Map<String, Value> = app
+        .per_model
+        .iter()
+        .filter_map(|(model, limits)| {
+            let (period, budget, _) = Totals::default().budgets(limits).next()?;
+            let shown = json!({"budget_limit":dollars(budget),"time_period":duration(period)});
+            Some((model.clone(), shown))
+        })
+        .collect();
+    let mut metadata = app.metadata.clone();
+    if !app.tags.is_empty() {
+        metadata.insert("tags".to_owned(), json!(app.tags));
+    }
+    let raise = app
+        .temporary_budget
+        .filter(|raise| raise.until_ms > now_ms());
+    if let Some(raise) = raise {
+        let until = format_utc(raise.until_ms).replace(' ', "T") + "Z";
+        metadata.insert(
+            "temp_budget_increase".to_owned(),
+            dollars(raise.add_micros).into(),
+        );
+        metadata.insert("temp_budget_expiry".to_owned(), until.into());
+    }
+    Json(json!({
+        "key": own,
+        "info": {
+            "key_name": caller.name,
+            "key_alias": caller.name,
+            "spend": dollars(spent),
+            "max_budget": most,
+            "budget_duration": period.and_then(duration),
+            "model_max_budget": per_model,
+            "models": app.allowed_routes,
+            "tpm_limit": app.limits().tokens_per_minute,
+            "rpm_limit": app.limits().requests_per_minute,
+            "max_parallel_requests": app.limits().parallel_requests,
+            "user_id": app.user,
+            "team_id": app.team,
+            "metadata": metadata,
+            "blocked": false,
+        },
+    }))
+    .into_response()
+}
+
+/// A period in LiteLLM's words. A lifetime has none.
+fn duration(period: &str) -> Option<&'static str> {
+    match period {
+        "daily" => Some("1d"),
+        "weekly" => Some("7d"),
+        "monthly" => Some("1mo"),
+        _ => None,
+    }
+}

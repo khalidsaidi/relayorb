@@ -17,12 +17,13 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
-    admin_setup,
+    admin_limits, admin_setup,
     config::{self, App, Config},
     http::{database, sent_key, Gateway},
-    ledger::{Ledger, RequestFilter, Scope, Totals, UsageFilter},
+    ledger::{Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
+    observe::kept,
     people::{self, Actor, Group, Team, TeamRole, User, Whole},
-    sso,
+    prompts, sso,
 };
 use crate::store::now_ms;
 
@@ -110,6 +111,7 @@ pub fn create_key(
     name: &str,
     app: &App,
     expires_ms: Option<i64>,
+    chosen: Option<String>,
 ) -> Result<String> {
     ensure!(
         !config.apps.contains_key(name),
@@ -117,7 +119,7 @@ pub fn create_key(
     );
     check_key(config, name, None, app)?;
     let (checked, owner) = (app.clone(), actor.clone());
-    ledger.create_key(actor, name, app, expires_ms, move |db| {
+    ledger.create_key(actor, name, app, expires_ms, chosen, move |db| {
         people::check_grant(db, &owner, None, &checked)
     })
 }
@@ -130,7 +132,22 @@ fn check_key(config: &Config, name: &str, before: Option<&App>, app: &App) -> Re
     );
     let known = before.map_or(&[][..], |before| &before.allowed_routes);
     people::check_routes(&app.allowed_routes, known, config)?;
+    config.check_tools(
+        app.allowed_mcp.as_deref(),
+        before.and_then(|before| before.allowed_mcp.as_deref()),
+    )?;
+    config.check_guardrails(
+        &app.guardrails,
+        before.map_or(&[][..], |before| &before.guardrails),
+    )?;
+    config.check_per_model(
+        &app.per_model,
+        before.map_or(&Default::default(), |before| &before.per_model),
+    )?;
     let mut rest = app.clone();
+    rest.guardrails = Vec::new();
+    rest.per_model.clear();
+    rest.allowed_mcp = None;
     if !rest.allowed_routes.is_empty() {
         rest.allowed_routes = vec!["*".to_owned()];
     }
@@ -161,6 +178,7 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
         .route("/admin/api/overview", get(overview))
         .route("/admin/api/requests", get(requests))
         .route("/admin/api/requests/{id}/reconcile", post(reconcile))
+        .route("/admin/api/requests/{id}/content", get(request_content))
         .route("/admin/api/usage", get(usage))
         .route("/admin/api/keys", post(create))
         .route("/admin/api/keys/{name}", patch(update).delete(revoke))
@@ -177,6 +195,8 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
         .route("/admin/api/limits", get(limits).put(put_limits))
         .route("/admin/api/audit", get(audit))
         .merge(admin_setup::router())
+        .merge(prompts::router())
+        .merge(admin_limits::router())
         .route_layer(middleware::from_fn_with_state(state, identify));
     Router::new()
         .route("/admin", get(page))
@@ -190,7 +210,7 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
 }
 
 /// A part of the dashboard, which loads nothing from anywhere else.
-fn part(kind: &'static str, content: &'static str) -> Response {
+pub fn part(kind: &'static str, content: &'static str) -> Response {
     (
         [
             (header::CONTENT_TYPE, kind),
@@ -307,7 +327,7 @@ pub async fn change<T: Serialize + Send + 'static>(
     }
 }
 
-fn parse<T: DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
+pub fn parse<T: DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
     serde_json::from_slice(body)
         .map_err(|err| Box::new(failure(StatusCode::BAD_REQUEST, &err.to_string())))
 }
@@ -396,7 +416,9 @@ async fn overview(
         let mut shown = admin_setup::models(&state, &actor)?;
         let whole = if actor.sees_everything() {
             let (whole, totals) = state.ledger.whole()?;
-            json!({"limits":whole.limits,"totals":totals})
+            let mut shown = json!(whole);
+            shown["totals"] = json!(totals);
+            shown
         } else {
             Value::Null
         };
@@ -417,6 +439,28 @@ async fn requests(
 ) -> Response {
     filter.limit = Some(filter.limit.unwrap_or(50).min(MAX_REQUESTS));
     read(move || state.ledger.requests(&actor, filter)).await
+}
+
+/// The prompt and answer of a request, for those who may see the request.
+async fn request_content(
+    State(state): State<Arc<Gateway>>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+) -> Response {
+    let logging = state.file.logging.as_ref();
+    let keeps = logging.is_some_and(|logging| logging.keep_content_days.is_some());
+    let found = database(move || {
+        let mut found = kept::read(&state.ledger, &actor, id)?;
+        if let Some(content) = &mut found {
+            content["keeps"] = json!(keeps);
+        }
+        Ok(found)
+    });
+    match found.await {
+        Ok(Some(content)) => Json(content).into_response(),
+        Ok(None) => failure(StatusCode::NOT_FOUND, "There is no such request."),
+        Err(_) => unreadable(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -449,7 +493,15 @@ async fn usage(
     Extension(actor): Extension<Actor>,
     Query(filter): Query<UsageFilter>,
 ) -> Response {
-    read(move || state.ledger.usage(&actor, filter)).await
+    let as_csv = filter.format == Some(Format::Csv);
+    let rows = match database(move || state.ledger.usage(&actor, filter)).await {
+        Ok(rows) => rows,
+        Err(_) => return unreadable(),
+    };
+    if as_csv {
+        return admin_limits::csv(&rows);
+    }
+    Json(rows).into_response()
 }
 
 #[derive(Deserialize)]
@@ -457,6 +509,8 @@ struct NewKey {
     name: String,
     expires_ms: Option<i64>,
     settings: App,
+    /// The key itself, for one that clients already have. Usually RelayOrb makes it.
+    key: Option<String>,
 }
 
 async fn create(
@@ -483,10 +537,28 @@ async fn create(
             &new.name,
             &new.settings,
             new.expires_ms,
+            chosen(&state, new.key)?,
         )?;
         Ok(json!({"name":new.name,"key":key}))
     })
     .await
+}
+
+/// Refuses a chosen key that already belongs to an app in the config file, or to the admin.
+fn chosen(state: &Gateway, key: Option<String>) -> Result<Option<String>> {
+    if let Some(key) = &key {
+        ensure!(
+            !state.has_fixed_key(&config::digest(key)),
+            "this key was already used; choose another"
+        );
+    }
+    Ok(key)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Rotation {
+    key: Option<String>,
 }
 
 async fn update(
@@ -519,9 +591,18 @@ async fn rotate(
     State(state): State<Arc<Gateway>>,
     Extension(actor): Extension<Actor>,
     Path(name): Path<String>,
+    body: Bytes,
 ) -> Response {
+    let asked: Rotation = match body.is_empty() {
+        true => Rotation::default(),
+        false => match parse(&body) {
+            Ok(asked) => asked,
+            Err(refused) => return *refused,
+        },
+    };
     change(StatusCode::OK, move || {
-        let key = state.ledger.rotate_key(&actor, &name)?;
+        let chosen = chosen(&state, asked.key)?;
+        let key = state.ledger.rotate_key(&actor, &name, chosen)?;
         Ok(json!({"name":name,"key":key}))
     })
     .await
@@ -534,6 +615,7 @@ async fn revoke(
 ) -> Response {
     change(StatusCode::OK, move || {
         state.ledger.revoke_key(&actor, &name)?;
+        state.mcp.forget_owner(&format!("key:{name}"));
         Ok(json!({"name":name}))
     })
     .await
@@ -564,7 +646,7 @@ async fn teams(State(state): State<Arc<Gateway>>, Extension(actor): Extension<Ac
 }
 
 /// Changes a whole group. Only admins may.
-async fn put_group<G: Group>(
+pub async fn put_group<G: Group>(
     state: Arc<Gateway>,
     actor: Actor,
     name: String,
@@ -603,12 +685,15 @@ async fn put_limits(
     put_group::<Whole>(state, actor, String::new(), body).await
 }
 
-async fn remove<G: Group>(state: Arc<Gateway>, actor: Actor, name: String) -> Response {
+pub async fn remove<G: Group>(state: Arc<Gateway>, actor: Actor, name: String) -> Response {
     if !actor.is_admin() {
         return forbidden();
     }
     change(StatusCode::OK, move || {
         state.ledger.remove_group::<G>(&actor, &name)?;
+        if G::KIND == User::KIND {
+            state.mcp.forget_owner(&format!("user:{name}"));
+        }
         Ok(json!({"name":name}))
     })
     .await
@@ -757,7 +842,9 @@ async fn limits(State(state): State<Arc<Gateway>>, Extension(actor): Extension<A
     }
     read(move || {
         let (whole, totals) = state.ledger.whole()?;
-        Ok(json!({"limits":whole.limits,"totals":totals}))
+        let mut shown = json!(whole);
+        shown["totals"] = json!(totals);
+        Ok(shown)
     })
     .await
 }

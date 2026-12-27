@@ -1,8 +1,8 @@
 ---
 title: Logging, metrics and alerts
-description: Send usage and costs to Prometheus, OpenTelemetry, Langfuse, webhooks, Datadog (beta) and Slack (beta). Prompts are never logged unless you turn that on.
+description: Send usage and costs to Prometheus, OpenTelemetry, Langfuse, S3, webhooks, Datadog (beta) and Slack (beta). Prompts are never logged unless you turn that on.
 ---
-Add what you use to `relayorb.json`, or set it up with the dashboard's hints. Secrets are read from environment variables or from `relayorb.env` next to the file.
+Add what you use to `relayorb.json`, or [add destinations while the gateway runs](#running). Secrets are read from environment variables or from `relayorb.env` next to the file.
 
 ```json
 "logging": {
@@ -17,6 +17,7 @@ Add what you use to `relayorb.json`, or set it up with the dashboard's hints. Se
   "webhooks": [
     { "url": "https://example.com/hook", "secret_env": "HOOK_SECRET", "requests": true, "alerts": true }
   ],
+  "s3": { "bucket": "my-logs", "region": "eu-west-1", "prefix": "relayorb/" },
   "slack": { "webhook_env": "SLACK_WEBHOOK_URL" },
   "alerts": { "budget_percent": [80, 100], "providers": true, "prices": true, "dropped_events": true }
 }
@@ -32,7 +33,73 @@ relayorb gateway logging test --config relayorb.json
 
 ## Prompts and answers {#content}
 
-They are left out by default. `"content": true` sends them to OpenTelemetry, Langfuse, Datadog and webhooks, up to `content_bytes` of each. Slack, Prometheus and RelayOrb's own database never get them. A client can keep a single request out with the header `x-relayorb-log-content: false`.
+They are left out by default. `"content": true` sends them to OpenTelemetry, Langfuse, Datadog, S3 and webhooks, up to `content_bytes` of each. Slack and Prometheus never get them. A client can keep a single request out with the header `x-relayorb-log-content: false`.
+
+`content` on a destination overrides the setting for that one alone, so prompts can go to your own Langfuse and nowhere else.
+
+### Read them in the dashboard {#keep}
+
+```json
+"logging": { "keep_content_days": 30 }
+```
+
+This keeps prompts and answers in RelayOrb's own database for 30 days and then removes them. Open a request under **Requests** to read them, or ask `GET /admin/api/requests/ID/content`. It's off by default and doesn't depend on `content`.
+
+- Whoever may see a request may read its text: admins and viewers all of them, team admins those of their team, and members those of their own keys.
+- Text is kept as [guardrails](/docs/guardrails) left it, so what they masked stays masked. It's cut at `content_bytes`, and the header above keeps a request out.
+- Images, sound and files aren't kept.
+- It isn't encrypted by RelayOrb, and it's in your backups of the database too. The database grows with it.
+- If you turn the setting off, nothing more is kept, and what is there goes when its days are over.
+
+## A destination for some teams {#teams}
+
+OpenTelemetry, Langfuse, Datadog, S3 and Slack take a list as well as a single destination, as webhooks do. `only` and `except` choose whose requests each one gets, by team or by key. A name may end in `*`.
+
+```json
+"langfuse": [
+  { "project": "pk-lf-shared", "secret_key_env": "LANGFUSE_SECRET_KEY", "except": { "teams": ["research"] } },
+  { "project": "pk-lf-research", "secret_key_env": "LANGFUSE_RESEARCH_KEY", "only": { "teams": ["research"] }, "content": true }
+],
+"slack": [
+  { "webhook_env": "SLACK_WEBHOOK_URL" },
+  { "webhook_env": "SLACK_RESEARCH_URL", "only": { "teams": ["research"] } }
+]
+```
+
+A Slack channel or webhook with `only` hears about the budgets of those teams and keys, and not about providers, prices or the whole gateway. Metrics are about the whole gateway too, so OpenTelemetry and Datadog get none with `only` or `except`. A second OpenTelemetry server takes its keys from the variable that `headers_env` names, written as in `OTEL_EXPORTER_OTLP_HEADERS`. The headers in `OTEL_EXPORTER_OTLP_HEADERS` itself go only to the server in `OTEL_EXPORTER_OTLP_ENDPOINT`, or to the one in the config file if it's the only one there.
+
+## Add a destination while the gateway runs {#running}
+
+Admins add, change and remove destinations under **Settings** in the dashboard, with `PUT /admin/api/logging/destinations/NAME`, or here:
+
+```sh
+relayorb gateway logging set research-langfuse --team research \
+  '{"type":"langfuse","project":"pk-lf-research","secret_key_env":"RELAYORB_LOG_RESEARCH"}'
+relayorb gateway logging list
+relayorb gateway logging remove research-langfuse
+```
+
+Every gateway on the same database uses it within seconds. `type` is `langfuse`, `opentelemetry`, `webhook`, `s3`, `datadog` or `slack`, and the other settings are those of the config file. Without `--team` or `--key`, it gets everyone's requests.
+
+Keys are never entered here, only the name of a variable where the gateway runs. The name has to start with `RELAYORB_LOG_`, unless the config file already uses that variable for the same server. This way nobody can send another key of the gateway to a server of their own. A new variable needs a restart, except in a [secret manager](/docs/deploy). If a variable isn't set, the dashboard says so and the other destinations go on.
+
+Metrics go only to destinations in the config file.
+
+## S3 and other storage {#s3}
+
+Every event becomes a line of JSON in a file such as `relayorb/2026-12-26/101502-ID.jsonl`, which Athena, DuckDB and Spark can read. Events wait up to `every_seconds` for others to go into the same file. That is 10 by default.
+
+The gateway uses the usual AWS credentials: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the role of the pod, task or instance it runs on. It needs only `s3:PutObject`. For Cloudflare R2, MinIO, Backblaze or Google Cloud Storage, give the address and the names of variables with keys:
+
+```json
+"s3": {
+  "bucket": "my-logs",
+  "region": "auto",
+  "endpoint": "https://ACCOUNT_ID.r2.cloudflarestorage.com",
+  "access_key_id_env": "R2_KEY_ID",
+  "secret_access_key_env": "R2_SECRET"
+}
+```
 
 ## Prometheus {#prometheus}
 
@@ -51,7 +118,7 @@ Traces and metrics follow the conventions for generative AI and go out as OTLP o
 
 ## Alerts {#alerts}
 
-Slack and webhooks can tell you when a budget reaches the percentages you choose, a provider fails or recovers, a price changes a lot, or events were dropped.
+Slack and webhooks can tell you when a budget reaches the percentages you choose, a provider keeps failing, a price changes a lot, or events were dropped. The alert about a provider comes within 20 seconds if every request to a model fails, and after a minute if it's only the rate limit.
 
 Webhooks are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can check them.
 

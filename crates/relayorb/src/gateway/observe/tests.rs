@@ -2,7 +2,7 @@
 
 use crate::gateway::db::args;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{atomic::AtomicU16, Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -10,7 +10,7 @@ use std::{
 use axum::{
     body::{Body, Bytes},
     extract::{Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
     Router,
@@ -24,6 +24,8 @@ use super::*;
 use crate::gateway::{
     config::digest,
     ledger::{test_path, Ledger},
+    people::{Actor, Group},
+    routing_tests::Harness,
 };
 
 const PROMPT: &str = "a very private question";
@@ -660,7 +662,7 @@ async fn metrics_need_their_own_token_or_the_admin_key() {
 
     let config: Config =
         serde_json::from_value(json!({"logging":{"prometheus":{}},"routes":{}})).unwrap();
-    let refused = Observer::start(&config, false, &|_| None).err().unwrap();
+    let refused = Observer::start(&config, false, |_| None).err().unwrap();
     assert!(refused.to_string().contains("admin key"), "{refused}");
 }
 
@@ -692,6 +694,7 @@ fn numbers(url: &str) -> Queue<Number> {
         render: Arc::new(move |items: &[Arc<Number>]| {
             let numbers: Vec<usize> = items.iter().map(|item| item.0).collect();
             Ok(deliver::Call {
+                method: Method::POST,
                 url: url.clone(),
                 headers: HeaderMap::new(),
                 body: serde_json::to_vec(&numbers)?.into(),
@@ -700,6 +703,7 @@ fn numbers(url: &str) -> Queue<Number> {
             })
         }),
         wants: Arc::new(|_| true),
+        pace: deliver::Pace::default(),
         advice: |_| "",
     };
     Queue::start(sink, deliver::client().unwrap())
@@ -1082,7 +1086,9 @@ async fn the_test_command_tries_everything_and_fails_if_one_does() {
     logging.as_object_mut().unwrap().shift_remove("prometheus");
     let config: Config = serde_json::from_value(json!({"logging":logging,"routes":{}})).unwrap();
     let env = |name: &str| (!name.starts_with("OTEL_")).then(|| name.to_owned());
-    test_destinations(&config, &env).await.unwrap();
+    test_destinations(&config, &Added::new(), &env)
+        .await
+        .unwrap();
     for path in SPANS
         .into_iter()
         .chain(["slack", "otel/v1/metrics", "datadog/api/v2/series"])
@@ -1090,7 +1096,9 @@ async fn the_test_command_tries_everything_and_fails_if_one_does() {
         assert!(!destination.calls(path).is_empty(), "{path}");
     }
     destination.answer(401);
-    assert!(test_destinations(&config, &env).await.is_err());
+    assert!(test_destinations(&config, &Added::new(), &env)
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -1107,7 +1115,8 @@ async fn the_test_command_never_repeats_a_secret() {
     let logging = json!({"langfuse":{"url":format!("{url}/hidden-path"),"project":"pk",
         "secret_key_env":"LANGFUSE_KEY"}});
     let config: Config = serde_json::from_value(json!({"logging":logging,"routes":{}})).unwrap();
-    let trials = try_destinations(&config, &|name| Some(name.to_owned()));
+    let added = Added::new();
+    let trials = try_destinations(&config, &added, &|name: &str| Some(name.to_owned()));
     let said = trials.await.unwrap().remove(0).said;
     assert!(said.contains("answered 403: No: ***"), "{said}");
     let login = STANDARD.encode("pk:LANGFUSE_KEY");
@@ -1137,4 +1146,356 @@ fn only_valid_trace_parents_count() {
     ] {
         assert_eq!(read(bad), None, "{bad}");
     }
+}
+
+#[tokio::test]
+async fn teams_can_have_destinations_of_their_own() {
+    let (destination, url) = Destination::start().await;
+    let hook = |name: &str, more: Value| {
+        let mut hook = json!({"url":format!("{url}/{name}"),"secret_env":"HOOK_SECRET"});
+        for (field, value) in more.as_object().unwrap() {
+            hook[field] = value.clone();
+        }
+        hook
+    };
+    let logging = json!({
+        "webhooks": [
+            hook("research", json!({"only":{"teams":["ml"]},"content":true})),
+            hook("others", json!({"except":{"teams":["m*"]}})),
+            hook("all", json!({})),
+        ],
+        "langfuse": [{"url":format!("{url}/langfuse"),"project":"pk","secret_key_env":"LANGFUSE",
+            "only":{"keys":["someone-else"]}}],
+        "alerts": {"budget_percent":[1]},
+    });
+    let setup = Setup::new(logging, json!({"daily_budget_micros":10_000})).await;
+    setup.ask("main", false).await;
+    let kinds = |path: &str| {
+        let calls = destination.calls(path);
+        let kinds = calls.iter().map(|(_, body)| body["type"].as_str().unwrap());
+        kinds.map(str::to_owned).collect::<BTreeSet<String>>()
+    };
+    let both = BTreeSet::from(["alert".to_owned(), "requests".to_owned()]);
+    until(|| kinds("research") == both, "research").await;
+    until(|| kinds("all") == both, "all").await;
+    let request = |path: &str| {
+        let calls = destination.calls(path);
+        let found = calls.iter().find(|(_, body)| body["type"] == "requests");
+        found.unwrap().1["data"][0].clone()
+    };
+    assert_eq!(request("research")["team"], "ml");
+    assert!(request("research")["content"].is_object());
+    assert!(request("all")["content"].is_null());
+    assert!(destination.calls("others").is_empty());
+    assert!(destination.calls("langfuse").is_empty());
+}
+
+#[tokio::test]
+async fn storage_gets_files_with_an_event_on_each_line() {
+    let files: Arc<Mutex<Vec<(String, HeaderMap, String)>>> = Arc::default();
+    let seen = files.clone();
+    let url = listen(
+        Router::new().fallback(move |request: axum::extract::Request| async move {
+            let (parts, body) = request.into_parts();
+            assert_eq!(parts.method, Method::PUT);
+            let body = axum::body::to_bytes(body, 1_000_000).await.unwrap();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            let file = (parts.uri.path().to_owned(), parts.headers, body);
+            seen.lock().unwrap().push(file);
+        }),
+    )
+    .await;
+    let logging = json!({"s3":{"bucket":"calls","prefix":"gate way/","endpoint":url,
+        "access_key_id_env":"KEY_ID","secret_access_key_env":"SECRET","every_seconds":1}});
+    let setup = Setup::new(logging, json!({"requests_per_minute":100})).await;
+    for _ in 0..3 {
+        setup.ask("main", false).await;
+    }
+    until(|| !files.lock().unwrap().is_empty(), "a file").await;
+    let (path, headers, body) = files.lock().unwrap()[0].clone();
+    assert!(
+        path.starts_with("/calls/gate%20way/20") && path.ends_with(".jsonl"),
+        "{path}"
+    );
+    let signed = headers["authorization"].to_str().unwrap();
+    assert!(signed.contains("Credential=KEY_ID/") && signed.contains("/us-east-1/s3/"));
+    assert!(signed.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date"));
+    let lines: Vec<Value> = body
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines.iter().all(|line| line["outcome"] == "completed"));
+}
+
+#[tokio::test]
+async fn several_collectors_keep_their_headers_apart() {
+    let (destination, url) = Destination::start().await;
+    let shared = format!("{url}/shared");
+    let logging: Logging = serde_json::from_value(json!({"opentelemetry":[
+        {}, {"endpoint":"http://collector.internal:4318","only":{"teams":["ml"]}}]}))
+    .unwrap();
+    let env = move |name: &str| match name {
+        "OTEL_EXPORTER_OTLP_ENDPOINT" => Some(shared.clone()),
+        "OTEL_EXPORTER_OTLP_HEADERS" => Some("authorization=shared".to_owned()),
+        _ => None,
+    };
+    let sinks = Destinations::read(&logging, &env).unwrap().events;
+    let sample = Arc::new(Event::sample(false));
+    let headers = |index: usize| {
+        let call = (sinks[index].render)(std::slice::from_ref(&sample)).unwrap();
+        call.headers.get("authorization").cloned()
+    };
+    assert_eq!(headers(0).unwrap(), "shared");
+    assert_eq!(headers(1), None);
+    drop(destination);
+}
+
+#[tokio::test]
+async fn an_alert_about_any_kind_of_budget_stays_true_until_it_is_sent() {
+    let setup = Setup::new(json!({"alerts":{"budget_percent":[1]}}), json!({})).await;
+    let limits = json!({"daily_budget_micros":100});
+    let own = json!({"limits":{"daily_budget_micros":100},"per_model":{"main":limits},
+        "members":{"ana":limits}});
+    let whole = json!({"per_provider":{"openai":limits}});
+    let one = json!({"limits":limits});
+    let rows = [
+        ("team", "ml", own),
+        ("tag", "night", one.clone()),
+        ("customer", "acme", one),
+        (crate::gateway::people::Whole::KIND, "", whole),
+    ];
+    setup
+        .ledger
+        .write(move |db| {
+            for (kind, name, settings) in rows {
+                db.execute(
+                    "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,1)
+                     ON CONFLICT (kind, name) DO UPDATE SET settings=excluded.settings",
+                    args![kind, name, settings.to_string()],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let observer = setup.gateway.observer.as_ref().unwrap();
+    setup
+        .ledger
+        .write(|db| {
+            db.batch(
+                "INSERT INTO gateway_requests (id, started_ms, app, route, provider, model, outcome,
+                    reserved_micros, cost_micros, input_tokens, cache_read_tokens, cache_write_tokens,
+                    output_tokens, team, member, customer, tags)
+                 VALUES ('spent', NOW_MS, 'app', 'main', 'openai', 'm', 'pending', 90, NULL, 1, 0, 0, 1,
+                    'ml', 'ana', 'acme', '[\"night\"]')"
+                    .replace("NOW_MS", &crate::store::now_ms().to_string())
+                    .as_str(),
+            )?;
+            db.batch("UPDATE gateway_requests SET outcome='completed', cost_micros=90")
+        })
+        .unwrap();
+    let state = setup.gateway.clone();
+    let all = database(move || alerts::budgets(&state.config(), &state.ledger, None));
+    let all = all.await.unwrap();
+    let mut kinds = BTreeSet::new();
+    for budget in all.iter().filter(|budget| budget.limit == 100) {
+        let alert = budget.alert(&[1], false).unwrap();
+        kinds.insert(budget.scope.describe());
+        let over = alerts::is_over(&setup.gateway, observer, &alert).await;
+        assert!(!over.unwrap(), "{}", alert.id);
+    }
+    assert!(kinds.len() >= 6, "{kinds:?}");
+}
+
+#[tokio::test]
+async fn admins_add_and_remove_destinations_while_the_gateway_runs() {
+    let (destination, url) = Destination::start().await;
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let ledger = Ledger::open(&test_path(dir.path())).unwrap();
+    let provider = listen(Router::new().route("/{*path}", post(provider))).await;
+    // Without a logging field in the config.
+    let setup = Setup::on(dir, ledger, provider, Value::Null, json!({})).await;
+    let call = async |method: &str, path: &str, body: Value| {
+        let url = format!("{}/admin/api/{path}", setup.url);
+        let request = setup.client.request(method.parse().unwrap(), url);
+        let answer = request
+            .bearer_auth("admin-key")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = answer.status().as_u16();
+        (status, answer.json::<Value>().await.unwrap())
+    };
+    let hook = |path: &str, more: Value| {
+        let mut hook = json!({"type":"webhook","url":format!("{url}/{path}"),
+            "secret_env":"RELAYORB_LOG_HOOK","only":{"teams":["ml"]}});
+        for (field, value) in more.as_object().unwrap() {
+            hook[field] = value.clone();
+        }
+        hook
+    };
+    setup.ask("main", false).await;
+    // Only variables that are meant for this can go to a new server.
+    let bad = hook("a", json!({"secret_env":"OPENAI_API_KEY"}));
+    let (status, answer) = call("PUT", "logging/destinations/ml-hook", bad).await;
+    assert_eq!(status, 400, "{answer}");
+    assert!(answer.to_string().contains("RELAYORB_LOG_"), "{answer}");
+    for (name, settings) in [
+        ("otel", json!({"type":"opentelemetry"})),
+        ("s3", json!({"type":"s3","bucket":"calls"})),
+        (
+            "typo",
+            json!({"type":"webhook","url":url,"secret_env":"RELAYORB_LOG_A","contents":true}),
+        ),
+    ] {
+        let path = format!("logging/destinations/{name}");
+        assert_eq!(call("PUT", &path, settings).await.0, 400, "{name}");
+    }
+
+    let good = hook("a", json!({"content":true}));
+    let saved = call("PUT", "logging/destinations/ml-hook", good.clone()).await;
+    assert_eq!(saved.0, 200, "{}", saved.1);
+    setup.ask("main", false).await;
+    let (_, body) = destination.first("a").await;
+    assert_eq!(body["data"].as_array().unwrap().len(), 1);
+    assert_eq!(body["data"][0]["content"]["input"][0]["content"], PROMPT);
+    let shown = call("GET", "settings", json!({})).await.1;
+    assert_eq!(shown["destinations"][0]["name"], "ml-hook");
+    assert_eq!(shown["destinations"][0]["problem"], Value::Null);
+    assert_eq!(shown["logging"][0]["name"], "ml-hook");
+    assert!(!shown.to_string().contains("whsec"));
+    let tried = call("POST", "logging/test", json!({})).await.1;
+    assert_eq!(tried[0]["passed"], true, "{tried}");
+
+    // Another team's requests aren't for this one, and a changed address counts at once.
+    let other = hook("b", json!({"only":{"teams":["sales"]}}));
+    let saved = call("PUT", "logging/destinations/sales-hook", other).await;
+    assert_eq!(saved.0, 200, "{}", saved.1);
+    call("PUT", "logging/destinations/ml-hook", hook("c", json!({}))).await;
+    setup.ask("main", false).await;
+    let (_, body) = destination.first("c").await;
+    assert_eq!(body["data"][0]["content"], Value::Null);
+    let before = destination.calls("c").len();
+    call("DELETE", "logging/destinations/ml-hook", json!({})).await;
+    setup.ask("main", false).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(destination.calls("c").len(), before);
+    let requests = |path: &str| {
+        let calls = destination.calls(path);
+        calls
+            .iter()
+            .filter(|(_, body)| body["type"] == "requests")
+            .count()
+    };
+    assert_eq!(requests("b"), 0);
+    let trail = call("GET", "audit", json!({})).await.1.to_string();
+    assert!(
+        trail.contains("destination.add") && trail.contains("destination.remove"),
+        "{trail}"
+    );
+}
+
+#[tokio::test]
+async fn text_is_kept_for_those_who_may_see_the_request() {
+    let logging = json!({"keep_content_days":7});
+    let setup = Setup::new(logging, json!({"guardrails":[]})).await;
+    let ask = async |header: Option<&str>| {
+        let mut request = setup.chat("main", false);
+        if let Some(value) = header {
+            request = request.header("x-relayorb-log-content", value);
+        }
+        let answer = request.send().await.unwrap();
+        answer.headers()["x-relayorb-request-id"]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (id, private) = (ask(None).await, ask(Some("false")).await);
+    let observer = setup.gateway.observer.clone().unwrap();
+    let read = |actor: Actor, id: &str| {
+        let ledger = setup.ledger.clone();
+        let id = id.to_owned();
+        async move {
+            database(move || kept::read(&ledger, &actor, id))
+                .await
+                .unwrap()
+        }
+    };
+    let user = |role: &str, teams: Value| {
+        let user = serde_json::from_value(json!({"role":role,"teams":teams})).unwrap();
+        move |name: &str| Actor::User(name.to_owned(), user)
+    };
+    let admin = || Actor::Operator("test");
+    let began = Instant::now();
+    while read(admin(), &id).await.unwrap()["kept"] != true {
+        assert!(began.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let shown = read(admin(), &id).await.unwrap();
+    assert_eq!(shown["input"][0]["content"], PROMPT);
+    assert_eq!(shown["output"][0]["content"], ANSWER);
+    observer.kept.save(&setup.ledger).await;
+    assert_eq!(read(admin(), &private).await.unwrap()["kept"], false);
+    assert_eq!(read(admin(), "nope").await, None);
+
+    let sees = [
+        (user("member", json!({"ml":"member"}))("ana"), true),
+        (user("member", json!({"ml":"member"}))("bob"), false),
+        (user("member", json!({"ml":"lead"}))("lea"), true),
+        (user("member", json!({"sales":"lead"}))("sam"), false),
+        (user("viewer", json!({}))("vic"), true),
+    ];
+    for (actor, may) in sees {
+        let name = actor.name().to_owned();
+        assert_eq!(read(actor, &id).await.is_some(), may, "{name}");
+    }
+
+    // Its time ends, and then the row goes too.
+    let age = "UPDATE gateway_contents SET expires_ms=1";
+    setup.ledger.write(move |db| db.batch(age)).unwrap();
+    assert_eq!(read(admin(), &id).await.unwrap()["kept"], false);
+    kept::Keeper::new(None).tidy(&setup.ledger).await;
+    let left = setup.ledger.read(|db| {
+        db.query_one("SELECT COUNT(*) FROM gateway_contents", args![])?
+            .get::<i64>(0)
+    });
+    assert_eq!(left.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn metrics_count_what_guardrails_did() {
+    let settings = json!({"logging":{"prometheus":{}},"guardrails":{
+        "privacy":{"type":"personal_data"},
+        "words":{"type":"words","words":["forbidden"]}}});
+    let route = ("main", "openai", "good", json!({}));
+    let app = json!({"requests_per_minute":10});
+    let setup = Harness::start_with(settings, app, &[route]).await;
+    let send = async |text: &str| {
+        let body = json!({"model":"main","max_tokens":50,
+            "messages":[{"role":"user","content":text}]});
+        let request = setup
+            .client
+            .post(format!("{}/v1/chat/completions", setup.url));
+        let answer = request
+            .bearer_auth("app-key")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        answer.status().as_u16()
+    };
+    assert_eq!(send("Card 4111 1111 1111 1111").await, 200);
+    assert_eq!(send("Card 4111 1111 1111 1111").await, 200);
+    assert_eq!(send("This is forbidden").await, 400);
+    let page = setup.client.get(format!("{}/metrics", setup.url));
+    let page = page.bearer_auth("admin-key").send().await.unwrap();
+    let page = page.text().await.unwrap();
+    for line in [
+        "relayorb_guardrail_hits_total{guardrail=\"privacy\",action=\"masked\"} 2",
+        "relayorb_guardrail_hits_total{guardrail=\"words\",action=\"blocked\"} 1",
+    ] {
+        assert!(page.contains(line), "{line}\n{page}");
+    }
+    assert!(!page.contains("4111"));
 }

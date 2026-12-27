@@ -3,17 +3,17 @@
 //! Webhooks follow the Standard Webhooks specification, so receivers can check the signature with
 //! one of its libraries: base64(HMAC-SHA256(secret, "{webhook-id}.{webhook-timestamp}.{body}")).
 
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::hmac;
 use serde_json::json;
 
 use super::{
     alerts::{Alert, Channel},
-    deliver::{batch, Call, Sink, TIMEOUT},
+    deliver::{batch, Call, Pace, Sink, TIMEOUT},
     otlp::json_headers,
     secret,
     settings::{address, Slack, Webhook},
@@ -37,6 +37,7 @@ fn signed(url: &reqwest::Url, key: &hmac::Key, id: String, body: Vec<u8>) -> Res
     headers.insert("webhook-id", HeaderValue::try_from(&id)?);
     let key = key.clone();
     Ok(Call {
+        method: Method::POST,
         url: url.clone(),
         headers,
         body: body.into(),
@@ -54,11 +55,7 @@ fn signed(url: &reqwest::Url, key: &hmac::Key, id: String, body: Vec<u8>) -> Res
     })
 }
 
-pub fn webhook(
-    settings: &Webhook,
-    names: &mut HashSet<String>,
-    env: Env,
-) -> Result<(Option<Sink<Event>>, Option<Channel>)> {
+pub fn webhook(settings: &Webhook, env: Env) -> Result<(Option<Sink<Event>>, Option<Channel>)> {
     let url = address("a webhook's url", &settings.url)?;
     let secret = secret(env, &settings.secret_env)?;
     let key = match secret.strip_prefix("whsec_") {
@@ -68,14 +65,7 @@ pub fn webhook(
         None => secret.into_bytes(),
     };
     let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
-    let host = format!("webhook {}", url.host_str().unwrap_or_default());
-    let name = (1..)
-        .map(|count| match count {
-            1 => host.clone(),
-            count => format!("{host} {count}"),
-        })
-        .find(|name| names.insert(name.clone()))
-        .unwrap_or(host);
+    let name = format!("webhook {}", url.host_str().unwrap_or_default());
     let requests = settings.requests.then(|| {
         let (url, key) = (url.clone(), key.clone());
         Sink {
@@ -89,6 +79,7 @@ pub fn webhook(
                 signed(&url, &key, id, body)
             }),
             wants: Arc::new(|_| true),
+            pace: Pace::default(),
             advice: webhook_advice,
         }
     });
@@ -102,6 +93,7 @@ pub fn webhook(
             signed(&url, &key, id, serde_json::to_vec(&body)?)
         }),
         advice: webhook_advice,
+        audience: settings.audience(),
     });
     Ok((requests, alerts))
 }
@@ -109,7 +101,7 @@ pub fn webhook(
 pub fn slack(settings: &Slack, env: Env) -> Result<Channel> {
     let url = address(&settings.webhook_env, &secret(env, &settings.webhook_env)?)?;
     Ok(Channel {
-        name: "slack".to_owned(),
+        name: settings.audience().name("slack"),
         render: Arc::new(move |alert: &Alert| {
             let escape = |text: &str| {
                 text.replace('&', "&amp;")
@@ -118,6 +110,7 @@ pub fn slack(settings: &Slack, env: Env) -> Result<Channel> {
             };
             let text = format!("*{}*\n{}", escape(&alert.title), escape(&alert.text));
             Ok(Call {
+                method: Method::POST,
                 url: url.clone(),
                 headers: json_headers(),
                 body: serde_json::to_vec(&json!({"text":text}))?.into(),
@@ -133,5 +126,6 @@ pub fn slack(settings: &Slack, env: Env) -> Result<Channel> {
             }
             _ => "",
         },
+        audience: settings.audience(),
     })
 }

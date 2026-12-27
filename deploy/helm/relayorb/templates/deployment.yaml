@@ -1,0 +1,122 @@
+{{- $postgres := include "relayorb.postgres" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "relayorb.name" . }}
+  labels: {{- include "relayorb.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicas }}
+  {{- end }}
+  strategy:
+    {{- if $postgres }}
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+    {{- else }}
+    # Two gateways must not write to the same file.
+    type: Recreate
+    {{- end }}
+  selector:
+    matchLabels: {{- include "relayorb.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "relayorb.selector" . | nindent 8 }}
+        {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{ end }}
+      annotations:
+        # A changed config or key starts the gateways again.
+        checksum/config: {{ .Values.config | toJson | sha256sum }}
+        checksum/keys: {{ printf "%s%s" (.Values.keys | toJson) .Values.database.url | sha256sum }}
+        {{- with .Values.podAnnotations }}{{ toYaml . | nindent 8 }}{{ end }}
+    spec:
+      serviceAccountName: {{ include "relayorb.name" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.mountToken }}
+      terminationGracePeriodSeconds: {{ .Values.stopSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: relayorb
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # So that commands with kubectl exec find the config.
+          workingDir: /config
+          args: [gateway, serve, --config, /config/relayorb.json, --listen, "0.0.0.0:8787", --allow-remote]
+          ports: [{ name: http, containerPort: 8787 }]
+          envFrom:
+            - secretRef: { name: {{ include "relayorb.name" . }} }
+            {{- range .Values.existingSecrets }}
+            - secretRef: { name: {{ . }} }
+            {{- end }}
+          env:
+            {{- if .Values.database.existingSecret }}
+            - name: RELAYORB_DB
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.existingSecretKey }}
+            {{- end }}
+            {{- with .Values.env }}{{ toYaml . | nindent 12 }}{{ end }}
+          startupProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 5
+          {{- if semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version }}
+          lifecycle:
+            # Requests can still arrive for a moment after Kubernetes decides to stop a pod.
+            preStop: { sleep: { seconds: 5 } }
+          {{- end }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+            {{- with .Values.volumeMounts }}{{ toYaml . | nindent 12 }}{{ end }}
+      volumes:
+        - name: config
+          configMap: { name: {{ include "relayorb.name" . }} }
+        - name: tmp
+          emptyDir: {}
+        - name: data
+          {{- if $postgres }}
+          emptyDir: {}
+          {{- else }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.database.volume.existingClaim | default (include "relayorb.name" .) }}
+          {{- end }}
+        {{- with .Values.volumes }}{{ toYaml . | nindent 8 }}{{ end }}
+      {{- if $postgres }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "relayorb.selector" . | nindent 14 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

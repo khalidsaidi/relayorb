@@ -359,6 +359,32 @@ def openai_audio(page):
     return models
 
 
+def openai_realtime(page):
+    """Models for conversations over a WebSocket."""
+    section = re.search(r"^GPT-Realtime$(.*?)<a id=\"other-audio-models\">", page, re.M | re.S)
+    need(section, "OpenAI's realtime prices moved")
+    rates = collections.defaultdict(dict)
+    for cells in markdown_rows(section[1]):
+        if cells[0].startswith("gpt-realtime"):
+            rates[cells[0]][cells[1]] = [micros(cell) for cell in cells[2:5]]
+    models = {}
+    for name, kinds in rates.items():
+        limits = openai_limits(name)
+        if not limits or not kinds.keys() >= {"Audio", "Text"}:
+            continue
+        text, audio, image = kinds["Text"], kinds["Audio"], kinds.get("Image")
+        media = {"audio_input_micros_per_million": audio[0], "audio_output_micros_per_million": audio[1]}
+        if image:
+            media = {"image_input_micros_per_million": image[0], **media}
+        entry = media_model(media, text[0], text[1], limits)
+        # The gateway counts cached text and audio together, so the dearer one is the price.
+        entry["prices"]["cache_read_micros_per_million"] = max(text[2], audio[2])
+        models[name] = entry
+        models.setdefault(openai_snapshot(name), entry)
+    need(models, "OpenAI lists no realtime models")
+    return models
+
+
 def openai():
     page = fetch(OPENAI + "pricing.md")
     need("up to 272,000 input tokens" in page, "OpenAI's long-context threshold moved")
@@ -396,7 +422,7 @@ def openai():
             rates = dict(zip(["input", "output", "cache_read"], map(micros, cells)))
             models[name] = model(*about[:2], prices(rates, None, None, fee))
     need(latest, "OpenAI's model pages no longer mark the latest models")
-    return {**models, **openai_images(page), **openai_audio(page)}, latest
+    return {**models, **openai_images(page), **openai_audio(page), **openai_realtime(page)}, latest
 
 
 # Anthropic

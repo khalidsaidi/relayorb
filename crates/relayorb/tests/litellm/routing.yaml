@@ -1,0 +1,61 @@
+# A proxy that chooses between models in several ways, and passes some paths through.
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_API_KEY
+      temperature: 0.2
+      reasoning_effort: low
+      extra_headers: {"X-Team": "research", "X-Gate": "Bearer os.environ/GATE_TOKEN"}
+      tags: ["eu"]
+      silent_model: large
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_SECOND_KEY
+      tags: ["default"]
+  - model_name: large
+    litellm_params:
+      model: anthropic/claude-sonnet-5-6
+      api_key: os.environ/ANTHROPIC_API_KEY
+  - model_name: tiers
+    litellm_params:
+      model: openai/my-model
+      api_base: https://models.example.com/v1
+      api_key: os.environ/OPENAI_API_KEY
+      input_cost_per_token: 0.000001
+      output_cost_per_token: 0.000002
+      input_cost_per_token_priority: 0.000003
+      output_cost_per_token_priority: 0.000004
+  - model_name: smart
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        tiers:
+          SIMPLE: chat
+          COMPLEX: large
+          REASONING: [large]
+      complexity_router_default_model: chat
+
+router_settings:
+  routing_strategy: latency-based-routing
+  enable_tag_filtering: true
+  optional_pre_call_checks: ["session_affinity", "responses_api_deployment_check"]
+
+litellm_settings:
+  content_policy_fallbacks: [{"large": ["tiers"]}]
+  model_group_settings:
+    forward_client_headers_to_llm_api: ["chat"]
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  pass_through_endpoints:
+    - path: /tools/search
+      target: https://search.example.com/v2
+      headers: {Authorization: "bearer os.environ/SEARCH_API_KEY", content-type: application/json}
+      forward_headers: true
+      include_subpath: true
+      cost_per_request: 0.005
+      auth: true
+    - path: /v1/special
+      target: https://special.example.com

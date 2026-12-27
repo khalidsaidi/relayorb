@@ -805,6 +805,10 @@ impl Priced {
             .map(|(name, settings)| {
                 let route = list
                     .resolve(settings, basis.1)
+                    .map(|mut route| {
+                        route.adjust(config.adjustment(settings.provider));
+                        route
+                    })
                     .map_err(|err| format!("{err:#}"));
                 (name.clone(), route)
             })
@@ -841,6 +845,7 @@ impl Priced {
             let settings = &config.routes[name];
             if let Ok((entry, provider, model)) = list.find(settings) {
                 if settings.prices.is_none() {
+                    kept.provider_prices = None;
                     kept.prices = model.prices_on(new.basis.1).clone();
                     kept.listing = Some(Listing::new(entry, provider, model, new.basis.1));
                 }
@@ -849,6 +854,7 @@ impl Priced {
                     kept.context_tokens = kept.context_tokens.max(model.context_tokens);
                 }
             }
+            kept.adjust(config.adjustment(settings.provider));
             *route = Ok(kept);
         }
         for (name, route) in &new.routes {

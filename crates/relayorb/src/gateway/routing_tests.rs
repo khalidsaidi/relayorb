@@ -18,7 +18,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    config::{digest, Api, App, CacheWrites, Config, Demand, Route, RouteSettings, Usage},
+    config::{digest, Api, App, CacheWrites, Config, Demand, Route, Usage},
     http::Gateway,
     ledger::{test_path, Admission, Caller, Claim, Finish, Grant, Ledger},
     prices::List,
@@ -43,6 +43,9 @@ async fn upstream(
     if let Some(reply) = super::translate_tests::upstream(&path, &body) {
         return reply;
     }
+    if let Some(reply) = super::request_tests::upstream(&path, &body) {
+        return reply;
+    }
     let overloaded = (
         StatusCode::from_u16(529).unwrap(),
         Json(json!({"type":"error","error":{"type":"overloaded_error","message":"busy"}})),
@@ -53,6 +56,15 @@ async fn upstream(
         "content":[{"type":"text","text":"native"}],"stop_reason":"end_turn",
         "usage":{"input_tokens":5,"cache_creation_input_tokens":7,"output_tokens":2,
             "cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":4}}});
+    if server == "vectors" {
+        // Questions about heights point one way, and all others another.
+        let text = body["input"].as_str().unwrap();
+        let tall = f64::from(text.contains("tall") || text.contains("height"));
+        let vector = [tall, 1.0 - tall, text.len() as f64 / 1_000.0];
+        return Json(json!({"data":[{"embedding":vector}],
+            "usage":{"prompt_tokens":8,"total_tokens":8}}))
+        .into_response();
+    }
     if path.ends_with("/embeddings") {
         return Json(json!({"data":[],"usage":{"prompt_tokens":8,"total_tokens":8}}))
             .into_response();
@@ -345,6 +357,14 @@ fn merge(target: &mut Value, extra: Value) {
             target[key] = value.clone();
         }
     }
+}
+
+/// A stream without the comment that says what it cost, which an answer from memory hasn't.
+pub fn without_cost(text: &str) -> String {
+    let parts = text.split_inclusive("\n\n");
+    parts
+        .filter(|part| !part.starts_with(": x-relayorb-cost-micros"))
+        .collect()
 }
 
 fn header<'a>(response: &'a reqwest::Response, name: &str) -> &'a str {
@@ -787,7 +807,7 @@ async fn cached_answers_cost_nothing_and_stay_with_their_app() {
     let again = gateway.message(ask.clone()).await;
     assert_eq!(header(&again, "x-relayorb-cache"), "hit");
     assert_eq!(header(&again, "content-type"), "text/event-stream");
-    assert_eq!(again.text().await.unwrap(), first);
+    assert_eq!(again.text().await.unwrap(), without_cost(&first));
     assert_eq!(gateway.ledger.totals("app").unwrap().spent_micros, spent);
     assert_eq!(gateway.outcomes(), ["completed", "cached"]);
 
@@ -1162,6 +1182,8 @@ fn admit(ledger: &Ledger, name: &str, app: &App, claim: Claim) -> Admission {
         name: name.to_owned(),
         app: app.clone(),
         stored: false,
+        tools: Default::default(),
+        ..Caller::default()
     };
     tokio::runtime::Builder::new_current_thread()
         .build()
@@ -1185,7 +1207,7 @@ fn claim(route: &Route, reserve: i64) -> Claim {
     Claim {
         retry_of: None,
         alias: "one".into(),
-        route: RouteSettings::clone(route),
+        served: route.settings().into(),
         reserve,
         record_shortfall: true,
     }
@@ -1373,6 +1395,9 @@ fn ledgers_from_v0_4_0_gain_the_new_columns() {
     let row = ledger.report(None, 1).unwrap().pop().unwrap();
     assert_eq!((row.usage.unwrap().output, row.retry_of), (2, None));
     assert_eq!(ledger.totals("app").unwrap().spent_micros, 5);
+    // What was spent before counts for the kinds of limits that came later, too.
+    let provider = vec![super::ledger::Scope::Provider("openai".to_owned())];
+    assert_eq!(ledger.all_totals(provider).unwrap()[0].spent_micros, 5);
 }
 
 #[tokio::test]

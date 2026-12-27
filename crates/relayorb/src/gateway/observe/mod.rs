@@ -4,12 +4,15 @@
 //! part of the gateway that works on the request lets go of the record, it becomes an event, which
 //! goes to a bounded queue for each destination.
 
+pub mod added;
 pub mod alerts;
 pub mod content;
 mod datadog;
 mod deliver;
+pub mod kept;
 mod metrics;
 mod otlp;
+mod s3;
 pub mod settings;
 #[cfg(test)]
 mod tests;
@@ -17,9 +20,9 @@ mod trial;
 mod webhook;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Arc, Mutex, MutexGuard, PoisonError, RwLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -31,21 +34,27 @@ use serde_json::{json, Value};
 
 use super::{
     config::{self, Api, Config, RouteSettings, Usage},
-    http::Gateway,
-    ledger::{Caller, Scope},
+    http::{database, Gateway},
+    ledger::{Caller, Scope, PASS_THROUGH, TOOLS},
 };
+use added::{Added, Destination};
 use content::{Content, Transcript};
 use deliver::Queue;
-use settings::Logging;
-pub use trial::{run as test_destinations, try_all as try_destinations};
+use settings::{Audience, Logging};
+pub use trial::run as test_destinations;
+use trial::try_all as try_destinations;
 
 /// Clients turn content logging off for one request with `x-relayorb-log-content: false`.
 const CONTENT_HEADER: &str = "x-relayorb-log-content";
 /// How long a stopping gateway waits for its destinations.
 const LAST_CALL: Duration = Duration::from_secs(5);
+/// How long a destination that was removed or changed has for what it didn't get yet.
+const GOODBYE: Duration = Duration::from_secs(60);
 
 /// Looks up an environment variable.
 type Env<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
+/// The same for the life of a gateway.
+type Read = fn(&str) -> Option<String>;
 
 fn secret(env: Env, name: &str) -> Result<String> {
     let value = env(name).with_context(|| format!("set the {name} environment variable"))?;
@@ -81,6 +90,26 @@ impl RouteInfo {
             provider: route.provider.name(),
             model: route.model.clone(),
             server,
+        }
+    }
+
+    /// A path that goes to another server as it is.
+    fn passed(path: &str) -> Self {
+        Self {
+            alias: path.to_owned(),
+            provider: PASS_THROUGH,
+            model: path.to_owned(),
+            server: None,
+        }
+    }
+
+    /// A tool of an MCP server.
+    fn tool(server: &str, tool: &str) -> Self {
+        Self {
+            alias: server.to_owned(),
+            provider: TOOLS,
+            model: tool.to_owned(),
+            server: None,
         }
     }
 }
@@ -144,7 +173,10 @@ impl Attempt {
             _ if self.client_left => None,
             Some(status) if status >= 400 => Some(status.to_string()),
             _ if self.outcome.starts_with("completed")
-                || matches!(self.outcome, "cached" | "over_reservation") =>
+                || matches!(
+                    self.outcome,
+                    "cached" | "over_reservation" | "input_required"
+                ) =>
             {
                 None
             }
@@ -157,7 +189,11 @@ impl Attempt {
     /// client that cancelled it.
     fn provider_failed(&self) -> bool {
         self.error().is_some()
-            && self.outcome != "batch_cancelled"
+            // A tool that says no, or that nobody has signed in to, does its job.
+            && !matches!(
+                self.outcome,
+                "batch_cancelled" | "tool_error" | "tool_refused" | "sign_in_required"
+            )
             && !matches!(self.status, Some(400 | 409 | 413 | 415 | 422))
     }
 }
@@ -189,6 +225,8 @@ pub struct Event {
     pub attempts: Vec<Attempt>,
     pub parent: Option<TraceParent>,
     pub content: Option<Content>,
+    /// What guardrails found and did.
+    pub guardrails: Option<Value>,
 }
 
 impl Event {
@@ -286,6 +324,9 @@ impl Event {
             "fallbacks": fallbacks,
             "attempts": attempts,
         });
+        if let Some(guardrails) = &self.guardrails {
+            event["guardrails"] = guardrails.clone();
+        }
         if let Some(content) = &self.content {
             event["content"] = json!({
                 "input": content::plain(&content.input),
@@ -341,6 +382,7 @@ impl Event {
                 output: text("assistant", "Yes, this is a test event."),
                 truncated: false,
             }),
+            guardrails: None,
         }
     }
 }
@@ -376,20 +418,49 @@ struct Spender {
     user: Option<String>,
 }
 
-/// Watches all requests for the destinations in the config.
+/// Where events and alerts go. Admins can change this while the gateway runs.
+#[derive(Default)]
+struct Outlets {
+    queues: Vec<Arc<Queue<Event>>>,
+    alerts: Vec<alerts::Channel>,
+    /// How many of each come from the config file. Those stay first.
+    from_file: (usize, usize),
+    added: BTreeMap<String, Outlet>,
+}
+
+/// Where requests and alerts of one destination go.
+type Ways = (Option<Arc<Queue<Event>>>, Option<alerts::Channel>);
+
+/// A destination from the dashboard.
+#[derive(Clone)]
+struct Outlet {
+    settings: Destination,
+    /// Or why it can't work.
+    works: Result<Ways, String>,
+}
+
+/// Watches all requests for the destinations in the config and in the dashboard.
 pub struct Observer {
+    /// What the config file says.
     settings: Logging,
+    /// Whether the file has a `logging` field at all.
+    in_file: bool,
+    env: Read,
     routes: RwLock<HashMap<String, Arc<RouteInfo>>>,
     metrics: Mutex<metrics::Registry>,
     open: AtomicI64,
-    queues: Vec<Queue<Event>>,
-    alerts: Vec<alerts::Channel>,
+    outlets: RwLock<Arc<Outlets>>,
+    kept: kept::Keeper,
     exporters: Vec<deliver::Exporter>,
     /// Who spent or was refused since the last look at budgets, with the budgets that didn't cover
     /// a request.
     spenders: Mutex<HashMap<Spender, HashSet<(Scope, &'static str)>>>,
     metrics_token: Option<[u8; 32]>,
     client: reqwest::Client,
+    /// Whether anyone wants to know about requests.
+    active: AtomicBool,
+    /// Whether anything needs prompts and answers.
+    keeps_content: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -397,19 +468,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Observer {
-    /// Reads the destinations and starts their queues, if the config has any.
-    pub fn start(config: &Config, has_admin_key: bool, env: Env) -> Result<Option<Arc<Self>>> {
-        let Some(settings) = config.logging.clone() else {
-            return Ok(None);
-        };
-        let destinations = Destinations::read(&settings, env)?;
+    /// Reads the destinations in the config and starts their queues.
+    pub fn start(config: &Config, has_admin_key: bool, env: Read) -> Result<Arc<Self>> {
+        let settings = config.logging.clone().unwrap_or_default();
+        let destinations = Destinations::read(&settings, &env)?;
         let token = settings
             .prometheus
             .as_ref()
             .and_then(|prometheus| prometheus.token_env.as_deref());
         let metrics_token = token
             .map(|name| {
-                let token = secret(env, name)?;
+                let token = secret(&env, name)?;
                 ensure!(token.len() >= 32, "{name} needs at least 32 characters");
                 anyhow::Ok(config::digest(&token))
             })
@@ -419,22 +488,118 @@ impl Observer {
             "logging.prometheus needs token_env or an admin key, because /metrics shows who spends what"
         );
         let client = deliver::client()?;
-        Ok(Some(Arc::new(Self {
+        let queues: Vec<_> = destinations
+            .events
+            .into_iter()
+            .map(|sink| Arc::new(Queue::start(sink, client.clone())))
+            .collect();
+        Ok(Arc::new(Self {
             routes: RwLock::default(),
             metrics: Mutex::default(),
             open: AtomicI64::new(0),
-            queues: destinations
-                .events
-                .into_iter()
-                .map(|sink| Queue::start(sink, client.clone()))
-                .collect(),
-            alerts: destinations.alerts,
+            outlets: RwLock::new(Arc::new(Outlets {
+                from_file: (queues.len(), destinations.alerts.len()),
+                queues,
+                alerts: destinations.alerts,
+                added: BTreeMap::new(),
+            })),
+            kept: kept::Keeper::new(settings.keep_content_days),
             exporters: destinations.metrics,
             spenders: Mutex::default(),
             metrics_token,
             client,
+            active: AtomicBool::new(config.logging.is_some()),
+            keeps_content: AtomicBool::new(settings.wants_content()),
+            in_file: config.logging.is_some(),
             settings,
-        })))
+            env,
+        }))
+    }
+
+    fn outlets(&self) -> Arc<Outlets> {
+        let outlets = self.outlets.read().unwrap_or_else(PoisonError::into_inner);
+        outlets.clone()
+    }
+
+    /// Takes over the destinations from the dashboard. One that didn't change goes on, and one
+    /// that couldn't work is tried again.
+    pub fn adopt(&self, wanted: &Added) {
+        let mut current = self.outlets.write().unwrap_or_else(PoisonError::into_inner);
+        let goes_on = |name: &String, settings: &Destination| {
+            let before = current.added.get(name)?;
+            (before.settings == *settings && before.works.is_ok()).then(|| before.clone())
+        };
+        if wanted.len() == current.added.len()
+            && wanted.iter().all(|(name, it)| goes_on(name, it).is_some())
+        {
+            return;
+        }
+        let file = current.from_file;
+        let mut next = Outlets {
+            queues: current.queues[..file.0].to_vec(),
+            alerts: current.alerts[..file.1].to_vec(),
+            from_file: file,
+            added: BTreeMap::new(),
+        };
+        let mut names: HashSet<String> = next.queues.iter().map(|it| it.name().into()).collect();
+        names.extend(next.alerts.iter().map(|it| it.name.clone()));
+        for (name, settings) in wanted {
+            let title = unused(name, &mut names);
+            let outlet = goes_on(name, settings).unwrap_or_else(|| Outlet {
+                settings: settings.clone(),
+                works: self
+                    .outlet(&title, settings)
+                    .map_err(|err| format!("{err:#}")),
+            });
+            if let Ok((queue, channel)) = &outlet.works {
+                next.queues.extend(queue.clone());
+                next.alerts.extend(channel.clone());
+            }
+            next.added.insert(name.clone(), outlet);
+        }
+        let wants = |it: &Outlet| it.settings.alone(Some(&self.settings)).wants_content();
+        self.keeps_content.store(
+            self.settings.wants_content() || next.added.values().any(wants),
+            Ordering::Relaxed,
+        );
+        self.active
+            .store(self.in_file || !next.added.is_empty(), Ordering::Relaxed);
+        let next = Arc::new(next);
+        let last = std::mem::replace(&mut *current, next.clone());
+        drop(current);
+        for queue in &last.queues {
+            if !next.queues.iter().any(|other| Arc::ptr_eq(queue, other)) {
+                let queue = queue.clone();
+                // What waits still belongs there.
+                tokio::spawn(async move { queue.finish(GOODBYE).await });
+            }
+        }
+    }
+
+    /// Starts one destination from the dashboard.
+    fn outlet(&self, name: &str, settings: &Destination) -> Result<Ways> {
+        let mut ready = Destinations::added(name, settings, &self.settings, &self.env)?;
+        let queue = |sink| Arc::new(Queue::start(sink, self.client.clone()));
+        Ok((ready.events.pop().map(queue), ready.alerts.pop()))
+    }
+
+    /// Sends a sample to every destination.
+    pub async fn try_all(&self, config: &Config, added: &Added) -> Result<Vec<trial::Trial>> {
+        try_destinations(config, added, &self.env).await
+    }
+
+    /// Whether prompts and answers go anywhere outside the gateway.
+    pub fn sends_content(&self) -> bool {
+        let sends = |it: &Outlet| it.settings.alone(Some(&self.settings)).sends_content();
+        self.settings.sends_content() || self.outlets().added.values().any(sends)
+    }
+
+    /// Destinations from the dashboard, and why one can't work.
+    pub fn added(&self) -> Vec<(String, Destination, Option<String>)> {
+        let outlets = self.outlets();
+        let all = outlets.added.iter();
+        all.map(|(name, it)| (name.clone(), it.settings.clone(), it.works.clone().err()))
+            .collect()
     }
 
     /// Takes note of the routes, which can change while the gateway runs.
@@ -448,7 +613,11 @@ impl Observer {
         // What a route did with other settings says nothing about it now.
         lock(&self.metrics)
             .health
-            .retain(|route, _| routes.get(&route.alias) == Some(route));
+            .retain(|route, _| match route.provider {
+                TOOLS => config.mcp_servers.contains_key(&route.alias),
+                PASS_THROUGH => config.pass_through.contains_key(&route.alias),
+                _ => routes.get(&route.alias) == Some(route),
+            });
     }
 
     fn route(&self, name: &str) -> Option<Arc<RouteInfo>> {
@@ -458,7 +627,8 @@ impl Observer {
 
     fn record(&self, event: Event) {
         lock(&self.metrics).record(&event);
-        if !self.alerts.is_empty() && !self.settings.alerts.budget_percent.is_empty() {
+        let outlets = self.outlets();
+        if !outlets.alerts.is_empty() && !self.settings.alerts.budget_percent.is_empty() {
             let spender = Spender {
                 key: event.key.clone(),
                 team: event.team.clone(),
@@ -470,7 +640,8 @@ impl Observer {
                 .extend(event.budget.clone());
         }
         let event = Arc::new(event);
-        for queue in &self.queues {
+        self.kept.push(&event);
+        for queue in &outlets.queues {
             queue.push(event.clone());
         }
     }
@@ -485,15 +656,18 @@ impl Observer {
         self.settings.prometheus.is_some()
     }
 
-    pub fn alert_channels(&self) -> impl Iterator<Item = &str> {
-        self.alerts.iter().map(|channel| channel.name.as_str())
+    pub fn alert_channels(&self) -> Vec<String> {
+        let outlets = self.outlets();
+        let channels = outlets.alerts.iter();
+        channels.map(|channel| channel.name.clone()).collect()
     }
 
     /// How many events each destination got, lost and still has waiting.
-    pub fn deliveries(&self) -> Vec<(&str, deliver::Counts)> {
-        self.queues
+    pub fn deliveries(&self) -> Vec<(String, deliver::Counts)> {
+        self.outlets()
+            .queues
             .iter()
-            .map(|queue| (queue.name(), queue.counts()))
+            .map(|queue| (queue.name().to_owned(), queue.counts()))
             .collect()
     }
 }
@@ -506,29 +680,79 @@ struct Destinations {
 }
 
 impl Destinations {
+    /// One from the dashboard, under its name there.
+    fn added(name: &str, settings: &Destination, file: &Logging, env: Env) -> Result<Self> {
+        let alone = settings.alone(Some(file));
+        alone.validate()?;
+        let mut ready = Self::read_with(&alone, env, false)?;
+        // Those are about the whole gateway, whose operator has the config file.
+        ready.metrics.clear();
+        ensure!(
+            !ready.events.is_empty() || !ready.alerts.is_empty(),
+            "the OTEL_* variables of the gateway turn OpenTelemetry off"
+        );
+        for sink in &mut ready.events {
+            sink.name = name.to_owned();
+        }
+        for channel in &mut ready.alerts {
+            channel.name = name.to_owned();
+        }
+        Ok(ready)
+    }
+
+    /// Those in the config file.
     fn read(settings: &Logging, env: Env) -> Result<Self> {
+        Self::read_with(settings, env, true)
+    }
+
+    fn read_with(settings: &Logging, env: Env, in_file: bool) -> Result<Self> {
         let (mut events, mut alerts, mut metrics) = (Vec::new(), Vec::new(), Vec::new());
-        if let Some(settings) = &settings.opentelemetry {
-            let (spans, exporter) = otlp::opentelemetry(settings, env)?;
-            events.extend(spans);
-            metrics.extend(exporter);
+        let whole = settings;
+        // Metrics are about the whole gateway, so a destination for some doesn't get them.
+        for settings in &whole.opentelemetry {
+            let audience = settings.audience();
+            // Headers in the standard variables usually have the key of one server. Another one
+            // must not get it.
+            let is_only = in_file && whole.opentelemetry.len() == 1;
+            let shares = is_only || otlp::is_usual_server(settings, env);
+            let (spans, exporter) = otlp::opentelemetry(settings, env, shares)?;
+            metrics.extend(exporter.filter(|_| audience.is_everyone()));
+            events.extend(spans.map(|sink| for_audience(sink, audience, whole)));
         }
-        if let Some(settings) = &settings.langfuse {
-            events.push(otlp::langfuse(settings, env)?);
+        for settings in &whole.langfuse {
+            let sink = otlp::langfuse(settings, env)?;
+            events.push(for_audience(sink, settings.audience(), whole));
         }
-        if let Some(settings) = &settings.datadog {
+        for settings in &whole.datadog {
+            let audience = settings.audience();
             let (spans, exporter) = datadog::datadog(settings, env)?;
-            events.push(spans);
-            metrics.push(exporter);
+            metrics.extend(Some(exporter).filter(|_| audience.is_everyone()));
+            events.push(for_audience(spans, audience, whole));
+        }
+        for settings in &whole.s3 {
+            let sink = s3::s3(settings, env)?;
+            events.push(for_audience(sink, settings.audience(), whole));
+        }
+        for settings in &whole.webhooks {
+            let audience = settings.audience();
+            let (requests, channel) = webhook::webhook(settings, env)?;
+            events.extend(requests.map(|sink| for_audience(sink, audience.clone(), whole)));
+            alerts.extend(channel.map(|channel| alerts::Channel {
+                name: audience.name(&channel.name),
+                ..channel
+            }));
+        }
+        for settings in &whole.slack {
+            alerts.push(webhook::slack(settings, env)?);
+        }
+        // The ledger remembers by name which destination heard which alert.
+        let mut names = HashSet::new();
+        for sink in &mut events {
+            sink.name = unused(&sink.name, &mut names);
         }
         let mut names = HashSet::new();
-        for settings in &settings.webhooks {
-            let (requests, channel) = webhook::webhook(settings, &mut names, env)?;
-            events.extend(requests);
-            alerts.extend(channel);
-        }
-        if let Some(settings) = &settings.slack {
-            alerts.push(webhook::slack(settings, env)?);
+        for channel in &mut alerts {
+            channel.name = unused(&channel.name, &mut names);
         }
         Ok(Self {
             events,
@@ -538,15 +762,68 @@ impl Destinations {
     }
 }
 
+/// The name, with a number if another destination has it.
+fn unused(name: &str, taken: &mut HashSet<String>) -> String {
+    (1..)
+        .map(|count| match count {
+            1 => name.to_owned(),
+            count => format!("{name} {count}"),
+        })
+        .find(|name| taken.insert(name.clone()))
+        .unwrap_or_default()
+}
+
+/// Gives a destination only the events, and the parts of them, that are for it.
+fn for_audience(
+    sink: deliver::Sink<Event>,
+    audience: Audience,
+    settings: &Logging,
+) -> deliver::Sink<Event> {
+    let deliver::Sink {
+        name,
+        render,
+        wants,
+        pace,
+        advice,
+    } = sink;
+    let name = audience.name(&name);
+    // Others may get the text that this one doesn't.
+    let hides = !audience.content.unwrap_or(settings.content);
+    deliver::Sink {
+        name,
+        render: Arc::new(move |events| {
+            if !hides {
+                return render(events);
+            }
+            let without: Vec<Arc<Event>> = events
+                .iter()
+                .map(|event| match &event.content {
+                    Some(_) => Arc::new(Event {
+                        content: None,
+                        ..Event::clone(event)
+                    }),
+                    None => event.clone(),
+                })
+                .collect();
+            render(&without)
+        }),
+        wants: Arc::new(move |event: &Event| {
+            wants(event) && audience.has(event.team.as_deref(), Some(&event.key))
+        }),
+        pace,
+        advice,
+    }
+}
+
 /// Sends alerts and metrics for as long as the gateway runs.
 pub async fn run(gateway: Arc<Gateway>) {
     let Some(observer) = gateway.observer.clone() else {
         return;
     };
     let mut loops = tokio::task::JoinSet::new();
-    if !observer.alerts.is_empty() {
-        loops.spawn(alerts::watch(gateway.clone(), observer.clone()));
-    }
+    loops.spawn(alerts::watch(gateway.clone(), observer.clone()));
+    let (ledger, keeping) = (gateway.ledger.clone(), observer.clone());
+    loops.spawn(async move { keeping.kept.run(&ledger).await });
     for index in 0..observer.exporters.len() {
         let (gateway, observer) = (gateway.clone(), observer.clone());
         loops.spawn(async move {
@@ -581,10 +858,14 @@ pub async fn finish(gateway: &Arc<Gateway>) {
             exporter.export(&observer.client, snapshot).await;
         }
     };
+    let outlets = observer.outlets();
     let _ = tokio::join!(
         tokio::time::timeout(LAST_CALL, last),
-        futures_util::future::join_all(observer.queues.iter().map(|queue| queue.finish(LAST_CALL)))
+        tokio::time::timeout(LAST_CALL, observer.kept.save(&gateway.ledger)),
+        futures_util::future::join_all(outlets.queues.iter().map(|queue| queue.finish(LAST_CALL)))
     );
+    let ledger = gateway.ledger.clone();
+    let _ = database(move || ledger.flush(LAST_CALL)).await;
 }
 
 pub use metrics::page as metrics_page;
@@ -612,6 +893,7 @@ struct State {
     ended: Option<Duration>,
     attempts: Vec<Attempt>,
     content: Option<Content>,
+    guardrails: Option<Value>,
 }
 
 struct Refusal {
@@ -623,6 +905,7 @@ struct Refusal {
 
 impl Watch {
     pub fn open(observer: Option<&Arc<Observer>>, api: Api, headers: &HeaderMap) -> Self {
+        let observer = observer.filter(|it| it.active.load(Ordering::Relaxed));
         Self(observer.map(|observer| {
             observer.open.fetch_add(1, Ordering::Relaxed);
             // Anything but a clear yes keeps the content out.
@@ -636,7 +919,8 @@ impl Watch {
                 started: now_nanos(),
                 parent: TraceParent::read(headers),
                 state: Mutex::new(State {
-                    content: (observer.settings.content && wanted).then(Content::default),
+                    content: (observer.keeps_content.load(Ordering::Relaxed) && wanted)
+                        .then(Content::default),
                     ..State::default()
                 }),
             })
@@ -682,7 +966,13 @@ impl Watch {
             state.refusal = Some(Refusal {
                 code,
                 id: id.to_owned(),
-                route: route.and_then(|route| open.observer.route(route)),
+                route: route.and_then(|route| match open.api {
+                    Api::Tool => route
+                        .split_once('/')
+                        .map(|(server, _)| Arc::new(RouteInfo::tool(server, route))),
+                    Api::PassThrough => Some(Arc::new(RouteInfo::passed(route))),
+                    _ => open.observer.route(route),
+                }),
                 budget: None,
             });
         });
@@ -697,6 +987,13 @@ impl Watch {
         });
     }
 
+    /// Notes what guardrails did so far.
+    pub fn guarded(&self, notes: Option<&Value>) {
+        if let Some(notes) = notes {
+            self.change(|_, state| state.guardrails = Some(notes.clone()));
+        }
+    }
+
     /// Notes what the client got.
     pub fn answered(&self, status: StatusCode) {
         self.change(|_, state| state.status = status.as_u16());
@@ -704,12 +1001,26 @@ impl Watch {
 
     /// Follows one attempt at a provider. The route may be gone from the config by now.
     pub fn attempt(&self, id: &str, alias: &str, route: &RouteSettings, reserved: i64) -> Try {
+        self.follow(id, reserved, || RouteInfo::new(alias, route))
+    }
+
+    /// Follows a call of a tool, which is named `server/tool`.
+    pub fn tool(&self, id: &str, server: &str, tool: &str, reserved: i64) -> Try {
+        self.follow(id, reserved, || RouteInfo::tool(server, tool))
+    }
+
+    /// Follows a request to a path that is passed on.
+    pub fn passed(&self, id: &str, path: &str, reserved: i64) -> Try {
+        self.follow(id, reserved, || RouteInfo::passed(path))
+    }
+
+    fn follow(&self, id: &str, reserved: i64, route: impl FnOnce() -> RouteInfo) -> Try {
         let mut index = 0;
         self.change(|_, state| {
             index = state.attempts.len();
             state.attempts.push(Attempt {
                 id: id.to_owned(),
-                route: Arc::new(RouteInfo::new(alias, route)),
+                route: Arc::new(route()),
                 outcome: "unresolved",
                 status: None,
                 usage: None,
@@ -743,6 +1054,10 @@ impl Try {
 
     pub fn status(&self, status: u16) {
         self.change(|attempt| attempt.status = Some(status));
+    }
+
+    pub fn guarded(&self, notes: Option<&Value>) {
+        self.watch.guarded(notes);
     }
 
     pub fn client_left(&self) {
@@ -802,6 +1117,11 @@ impl Listener {
             attempt,
             heard: false,
         }
+    }
+
+    /// Whether someone wants to read the answer.
+    pub fn reads(&self) -> bool {
+        self.transcript.is_some()
     }
 
     /// Takes in what the client gets. `has_output` says whether the model has written anything.
@@ -880,6 +1200,7 @@ impl Drop for Open {
             attempts: state.attempts,
             parent: self.parent.take(),
             content: state.content,
+            guardrails: state.guardrails,
         });
     }
 }

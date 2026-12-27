@@ -16,17 +16,22 @@ These manage a gateway while it runs. They use `relayorb.json` in this folder, o
 | Command | What it does |
 |---|---|
 | `relayorb gateway serve --config FILE [--listen ADDRESS] [--allow-remote]` | Run a gateway from a configuration file |
-| `relayorb gateway key create NAME` | Make a key. `update`, `rotate`, `revoke` and `list` go with it |
-| `relayorb gateway team set NAME` | Add or change a team. Also `remove` and `list` |
-| `relayorb gateway user set EMAIL` | Add or change a user. Also `link`, `remove` and `list` |
-| `relayorb gateway limits` | Show or change the limits on everything together |
+| `relayorb gateway key create NAME` | Make a key. `update`, `rotate`, `block`, `allow`, `reset`, `revoke` and `list` go with it |
+| `relayorb gateway team set NAME` | Add or change a team. Also `reset`, `remove` and `list` |
+| `relayorb gateway user set EMAIL` | Add or change a user. Also `link`, `reset`, `remove` and `list` |
+| `relayorb gateway customer set NAME` | Limits for one [customer](/docs/budgets#customers). Also `block`, `allow`, `reset`, `remove` and `list` |
+| `relayorb gateway tag set NAME` | Limits for one [tag](/docs/budgets#tags). Also `reset`, `remove` and `list` |
+| `relayorb gateway limits` | Show or change the limits on everything together, on models, on providers and for each customer |
 | `relayorb gateway usage [--app NAME] [--json]` | Spending, what is left, and recent requests |
+| `relayorb gateway usage --by WHAT [--days 30] [--csv]` | Totals for each day by key, team, user, customer, tag, provider or model |
 | `relayorb gateway diagnose` | Explain the last request |
 | `relayorb gateway audit` | Who changed what |
 | `relayorb gateway prices [update [--accept]]` | What each route costs and where the price is from |
+| `relayorb gateway check [ROUTE...]` | Send each model the smallest request, and say [which ones work](/docs/scale#health) |
 | `relayorb gateway providers` | The providers by name, and which keys are set |
 | `relayorb gateway import litellm config.yaml` | [Import an existing setup](/docs/import) |
 | `relayorb gateway logging test` | Send a sample to each [logging](/docs/logging) destination |
+| `relayorb gateway logging set NAME JSON` | Add or change a destination [while the gateway runs](/docs/logging#running). Also `list` and `remove` |
 | `relayorb gateway reconcile ID --cost-micros AMOUNT` | Correct an estimated cost |
 | `relayorb gateway export-denial [--app NAME]` | Save why a request was refused, without its prompt |
 

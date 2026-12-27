@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::Result;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use tokio::{
     sync::{mpsc, watch, Semaphore},
     task::{JoinHandle, JoinSet},
@@ -47,6 +47,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// A request to a destination.
 #[derive(Clone)]
 pub struct Call {
+    pub method: Method,
     pub url: reqwest::Url,
     pub headers: HeaderMap,
     pub body: bytes::Bytes,
@@ -56,7 +57,27 @@ pub struct Call {
 }
 
 type Sign = dyn Fn(&[u8], &mut HeaderMap) -> Result<()> + Send + Sync;
+pub type Wants<T> = dyn Fn(&T) -> bool + Send + Sync;
 type Render<T> = dyn Fn(&[Arc<T>]) -> Result<Call> + Send + Sync;
+
+/// How much goes into one call.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    /// How long the first item of a batch waits for others.
+    pub linger: Duration,
+    pub items: usize,
+    pub bytes: usize,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            linger: LINGER,
+            items: BATCH,
+            bytes: BATCH_BYTES,
+        }
+    }
+}
 
 /// Where items of one kind go.
 #[derive(Clone)]
@@ -64,7 +85,8 @@ pub struct Sink<T> {
     pub name: String,
     pub render: Arc<Render<T>>,
     /// Which items to send at all.
-    pub wants: Arc<dyn Fn(&T) -> bool + Send + Sync>,
+    pub wants: Arc<Wants<T>>,
+    pub pace: Pace,
     /// What to check when it refuses a request with one of these statuses.
     pub advice: Advice,
 }
@@ -137,7 +159,7 @@ pub async fn send(client: &reqwest::Client, mut call: Call) -> Reply {
         };
     }
     let request = client
-        .post(call.url)
+        .request(call.method, call.url)
         .headers(call.headers)
         .timeout(call.timeout)
         .body(call.body);
@@ -482,6 +504,7 @@ async fn work<T: Item>(
     mut closing: watch::Receiver<bool>,
 ) {
     let slots = Arc::new(Semaphore::new(PARALLEL));
+    let pace = shared.sink.pace;
     let mut sending = JoinSet::new();
     loop {
         let first = tokio::select! {
@@ -496,8 +519,8 @@ async fn work<T: Item>(
         let Some(first) = first else { break };
         let mut bytes = first.bytes();
         let mut batch = vec![first];
-        let full = Instant::now() + LINGER;
-        while batch.len() < BATCH && bytes < BATCH_BYTES {
+        let full = Instant::now() + pace.linger;
+        while batch.len() < pace.items && bytes < pace.bytes {
             let next = tokio::select! {
                 biased;
                 item = items.recv() => item,

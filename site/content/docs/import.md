@@ -1,6 +1,6 @@
 ---
 title: Import an existing setup
-description: Turn an existing proxy config into RelayOrb with one command. Models, keys, budgets, teams, users, fallbacks and load balancing come along, and clients keep their keys.
+description: Turn an existing proxy config into RelayOrb with one command. Models, keys, budgets, teams, users, MCP servers, guardrails and fallbacks come along, and clients keep their keys.
 ---
 `relayorb gateway import litellm` reads a LiteLLM `config.yaml`, and its database if you have one. It changes nothing there, so you can try RelayOrb next to it and go back at any time.
 
@@ -23,9 +23,8 @@ Wrote relayorb.env with 1 secret. Keep it private
 Everything together may spend $500.00 a month. Change it with `relayorb gateway limits --monthly-usd 500`
 
 Not the same as before:
-  litellm_params.temperature (backup): isn't added to requests; send it from the client
-  router_settings.routing_strategy (usage-based-routing-v2): became weighted choice
-  rpm and tpm of a deployment (chat, cheap): became weights; limits apply to keys, users, teams and the whole gateway
+  router_settings.routing_strategy (usage-based-routing-v2): became `least_busy`, the nearest strategy here
+  rpm and tpm of a deployment (chat, cheap): became weights; to enforce them, set a limit on the route under Settings in the dashboard, or with `relayorb gateway limits --model-limit`
 
 Not needed here: api_version, database_url, redis_host
 
@@ -56,15 +55,31 @@ If other machines connect, add `--listen 0.0.0.0:4000 --allow-remote`.
 |---|---|
 | `model_list`, wildcards, `model_group_alias` | Routes and pools with the same names |
 | Several deployments of one model | A pool, with `weight`, `rpm` or `tpm` as weights |
-| `fallbacks`, `context_window_fallbacks`, `num_retries`, `timeout`, `cooldown_time` | The same on routes and pools |
+| `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `num_retries`, `timeout`, `cooldown_time` | The same on routes and pools |
+| `temperature` and other settings of a deployment, `extra_headers`, `forward_client_headers_to_llm_api` | [What a route adds](/docs/configuration#defaults) |
+| `routing_strategy`, `session_affinity`, `silent_model`, `tags` with `enable_tag_filtering` | [Load balancing](/docs/configuration#routing) |
+| `auto_router/complexity_router` | A pool with [`hard_routes`](/docs/configuration#difficulty) |
+| `pass_through_endpoints` | [`pass_through`](/docs/configuration#pass-through). Each needs a key now |
 | Keys, teams, users, budgets, spending, model access | The same, with the same key values |
+| Members' budgets in a team, limits on single models, customers, tags | The same, with their spending |
+| `access_groups` | [Lists of models](/docs/configuration#model-groups) with the same names |
+| `provider_budget_config`, `max_budget` of a deployment, `max_end_user_budget` | Limits on providers, on models and for each customer |
+| `cost_discount_config`, `cost_margin_config` | [Discounts and margins](/docs/configuration#adjust), without fixed amounts for each request |
+| `cache` in memory or Redis, also by meaning | The same, for each key. See [cache](/docs/cache) |
+| `enable_jwt_auth` | [Tokens as keys](/docs/teams#jwt), if `JWT_ISSUER` and `JWT_AUDIENCE` are set |
 | `max_budget` of the proxy | A limit on everything together |
 | Prices of your own | Prices on the route |
-| Langfuse, OpenTelemetry, Prometheus, Datadog (beta), Slack (beta) | [Logging](/docs/logging) |
+| Langfuse, OpenTelemetry, Prometheus, S3, Datadog (beta), Slack (beta), a Langfuse project per team | [Logging](/docs/logging) |
+| `key_management_system` for AWS, Google, Azure and Vault | [Secrets](/docs/deploy#secrets) |
+| `mcp_servers`, also with `spec_path` or `is_byok`, and `mcp_semantic_tool_filter` | [MCP gateway](/docs/tools). Tools of a REST API keep the names in its file, with capital letters |
+| `guardrails` for content filters, secrets, Presidio, moderation, Bedrock, tool permissions, prompt injection and the generic API | [Guardrails](/docs/guardrails). Others are listed as not converted, and nothing does their work until you choose something else |
+| `prompts` in the config or in `.prompt` files | [Prompts](/docs/prompts) |
+| `background_health_checks` | [Health checks](/docs/scale#health) |
 
 ## What is different {#different}
 
 - **Budget periods.** The old periods roll from when a key was made. RelayOrb uses UTC days, weeks from Monday and calendar months. The import picks the nearest one.
 - **Unknown prices.** RelayOrb refuses a model without a known price until you set one. The import tells you which ones.
 - **Reservations.** A request that could cost more than the rest of the budget is refused, also when it would probably cost less. Set `max_tokens` to what you need. See [how budgets hold](/docs/budgets#how).
+- **Difficulty.** Routers with four levels, or that ask a model, become two levels, easy and hard, with fixed rules.
 - **A limit on everything.** Without a budget in the old config, the import sets $100 a month for everything together. Choose another with `--monthly-usd`.

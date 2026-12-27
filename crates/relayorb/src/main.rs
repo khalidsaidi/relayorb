@@ -16,7 +16,7 @@ mod store;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -36,6 +36,8 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// Read once from the command line, so the size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Set up a gateway from the provider keys on this machine, and run it
     Start {
@@ -170,7 +172,12 @@ fn main() {
     std::process::exit(code);
 }
 
-async fn run(cli: Cli) -> Result<i32> {
+async fn run(mut cli: Cli) -> Result<i32> {
+    // A database address holds a password, so containers get it as a file.
+    if let (None, Some(path)) = (&cli.db, std::env::var_os("RELAYORB_DB_FILE")) {
+        let text = std::fs::read_to_string(path).context("read RELAYORB_DB_FILE")?;
+        cli.db = Some(text.trim().into());
+    }
     let ledger = cli
         .db
         .clone()

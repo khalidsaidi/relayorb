@@ -35,6 +35,18 @@ class Provider(http.server.BaseHTTPRequestHandler):
         answer = {"id": "1", "object": "chat.completion", "created": 1, "model": "m",
                   "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Hello"}}],
                   "usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}}
+        self.reply(answer)
+
+    def do_GET(self):
+        """A REST API with one operation, which tells callers what token they sent."""
+        if self.path == "/v1/openapi.json":
+            answer = {"openapi": "3.0.0", "info": {"title": "Notes", "version": "1"}, "paths": {"/me": {"get": {
+                "operationId": "who_am_i", "summary": "Says who asks", "responses": {"200": {"description": "You"}}}}}}
+        else:
+            answer = {"token": self.headers["authorization"]}
+        self.reply(answer)
+
+    def reply(self, answer):
         body = json.dumps(answer).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -109,8 +121,8 @@ class Dashboard(unittest.TestCase):
         page.get_by_role("link", name=name, exact=True).click()
         expect(page.get_by_role("heading", level=1, name=name)).to_be_visible()
 
-    def ask(self, key, model="small"):
-        body = {"model": model, "messages": [{"role": "user", "content": "Hi"}]}
+    def ask(self, key, model="small", **more):
+        body = {"model": model, "messages": [{"role": "user", "content": "Hi"}], **more}
         request = urllib.request.Request(
             self.url + "/v1/chat/completions", json.dumps(body).encode(),
             {"authorization": "Bearer " + key, "content-type": "application/json"})
@@ -197,7 +209,7 @@ class Dashboard(unittest.TestCase):
         expect(page.locator("dialog [role=alert]")).to_be_visible()
         page.get_by_label("Person").fill("ana@example.com")
         page.get_by_role("button", name="Add to team").click()
-        expect(page.locator("dialog")).to_contain_text("ana@example.com")
+        expect(page.locator("dialog[open]")).to_contain_text("ana@example.com")
         page.get_by_role("button", name="Done").click()
         self.make_key(page, "not-anas")
 
@@ -256,15 +268,45 @@ class Dashboard(unittest.TestCase):
         form.get_by_role("button", name="Add group").click()
         expect(page.get_by_role("row", name=re.compile("^mixed "))).to_contain_text("extra, 2")
         self.assertEqual(self.ask(key, "mixed"), 200)
+        page.get_by_role("row", name=re.compile("^mixed ")).get_by_role("button", name="Edit").click()
+        form = page.get_by_role("dialog")
+        form.get_by_label("Which one to choose").select_option("cheapest")
+        form.get_by_label("Keep each conversation on one model").check()
+        form.get_by_text("More settings").click()
+        form.get_by_label("Send a copy to").select_option(index=1)
+        form.get_by_label("Of how many requests").fill("5")
+        form.get_by_role("button", name="Save changes").click()
+        mixed = page.get_by_role("row", name=re.compile("^mixed "))
+        expect(mixed).to_contain_text("The cheapest for the request")
+        expect(mixed).to_contain_text("Copies 5%")
+        self.assertEqual(self.ask(key, "mixed"), 200)
+        mixed.get_by_role("button", name="Edit").click()
+        form = page.get_by_role("dialog")
+        expect(form.get_by_label("Which one to choose")).to_have_value("cheapest")
+        expect(form.get_by_label("Keep each conversation on one model")).to_be_checked()
+        form.get_by_label("Send a copy to").select_option("")
+        form.get_by_role("button", name="Save changes").click()
+        expect(mixed).not_to_contain_text("Copies")
         # A model on a server of one's own needs no key, and editing keeps its prices.
         page.get_by_role("row", name=re.compile("^extra ")).get_by_role("button", name="Edit").click()
         form = page.get_by_role("dialog")
         expect(form.get_by_label("Price in")).to_have_value("1")
         form.get_by_label("Variable with the key").fill("")
         form.get_by_label("Retries").fill("2")
+        form.get_by_label("Tags").fill("eu, fast")
+        form.get_by_label("Temperature").fill("0.3")
+        form.get_by_label("System prompt").fill("Be brief.")
+        form.get_by_label("Headers for the provider").fill("X-Team: red")
         form.get_by_role("button", name="Save changes").click()
+        expect(form).to_have_count(0)
+        page.reload()
         expect(page.get_by_role("row", name=re.compile("^extra "))).to_contain_text("$2.00")
         self.assertEqual(self.ask(key, "extra"), 200)
+        page.get_by_role("row", name=re.compile("^extra ")).get_by_role("button", name="Edit").click()
+        form = page.get_by_role("dialog")
+        for label, value in {"Tags": "eu, fast", "Temperature": "0.3", "System prompt": "Be brief.", "Headers for the provider": "X-Team: red"}.items():
+            expect(form.get_by_label(label)).to_have_value(value)
+        form.get_by_role("button", name="Cancel").click()
         page.get_by_role("row", name=re.compile("^extra ")).get_by_role("button", name="Remove").click()
         page.get_by_role("dialog").get_by_role("button", name="Remove").click()
         expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("mixed uses extra")
@@ -281,6 +323,144 @@ class Dashboard(unittest.TestCase):
         self.go(page, "Usage")
         page.get_by_label("Split by").select_option("key")
         expect(page.get_by_role("cell", name="models")).to_be_visible()
+
+    def test_prompts_have_versions(self):
+        page = self.open()
+        self.sign_in(page)
+        key = self.make_key(page, "prompts")
+        self.go(page, "Prompts")
+        page.get_by_role("button", name="Add prompt").click()
+        form = page.get_by_role("dialog")
+        form.get_by_label("Name").fill("greeting")
+        form.get_by_label("Text").fill("Greet {{who}}.")
+        form.get_by_role("button", name="Add message").click()
+        form.get_by_label("Text").nth(1).fill("Hello")
+        self.check(page, "Add prompt")
+        form.get_by_role("button", name="Add prompt").click()
+        row = page.get_by_role("row", name=re.compile("^greeting "))
+        expect(row).to_contain_text("who")
+        self.assertEqual(self.ask(key, prompt_id="greeting", prompt_variables={"who": "Ana"}), 200)
+        self.assertEqual(self.ask(key, prompt_id="greeting"), 400)
+        row.get_by_role("button", name="Edit").click()
+        form = page.get_by_role("dialog")
+        expect(form.get_by_label("Text").nth(1)).to_have_value("Hello")
+        form.get_by_label("Text").first.fill("Greet everyone.")
+        form.get_by_role("button", name="Save new version").click()
+        expect(row).not_to_contain_text("who")
+        self.assertEqual(self.ask(key, prompt_id="greeting"), 200)
+        row.get_by_role("button", name="Versions").click()
+        page.get_by_text(re.compile("^Version 1,")).click()
+        self.check(page, "Versions")
+        page.get_by_role("button", name="Use this version").click()
+        expect(row).to_contain_text("who")
+        row.get_by_role("button", name="Use it").click()
+        expect(page.get_by_role("dialog").locator("pre").first).to_contain_text('"prompt_id": "greeting"')
+        page.get_by_role("button", name="Done").click()
+        self.go(page, "Audit log")
+        expect(page.get_by_role("row", name=re.compile("went to another version of prompt greeting"))).to_be_visible()
+
+    def test_models_can_be_checked(self):
+        page = self.open()
+        self.sign_in(page)
+        self.go(page, "Models")
+        page.get_by_role("button", name="Check models").click()
+        expect(page.get_by_role("row", name=re.compile("^small "))).to_contain_text("Works")
+
+    def test_people_enter_tokens_for_a_rest_api(self):
+        page = self.open()
+        self.sign_in(page)
+        self.go(page, "MCP servers")
+        page.get_by_role("button", name="Add server").click()
+        form = page.get_by_role("dialog")
+        form.get_by_label("Name").fill("notes")
+        form.get_by_label("Address", exact=True).fill(self.provider)
+        expect(form.get_by_label("Address of the OpenAPI file")).to_be_hidden()
+        form.get_by_label("What is there").select_option("openapi")
+        form.get_by_label("Address of the OpenAPI file").fill(self.provider + "/openapi.json")
+        form.get_by_label("Sign-in", exact=True).select_option("token")
+        form.get_by_label("Where people get one").fill("Ask Bo")
+        form.get_by_label("Every key can use it").check()
+        self.check(page, "Add MCP server")
+        form.get_by_role("button", name="Add server").click()
+        row = page.get_by_role("row", name=re.compile("^notes"))
+        expect(row).to_contain_text("Everyone with their own token")
+        row.get_by_role("button", name="Edit").click()
+        expect(form.get_by_label("What is there")).to_have_value("openapi")
+        expect(form.get_by_label("Where people get one")).to_have_value("Ask Bo")
+        page.keyboard.press("Escape")
+
+        admin = lambda method, path, body: json.load(urllib.request.urlopen(urllib.request.Request(
+            self.url + "/admin/api/" + path, json.dumps(body).encode(),
+            {"authorization": "Bearer " + ADMIN_KEY, "content-type": "application/json"}, method=method)))
+        admin("PUT", "users/cy", {"role": "member"})
+        key = admin("POST", "keys", {"name": "cy-1", "settings": {"allowed_routes": ["*"], "user": "cy", "daily_budget_micros": 1000000}})["key"]
+        cy = self.open()
+        cy.goto(self.url + admin("POST", "users/cy/link", {})["path"])
+        self.go(cy, "MCP servers")
+        row = cy.get_by_role("row", name=re.compile("^notes"))
+        with cy.expect_popup() as popup:
+            row.get_by_role("button", name="Enter token").click()
+        entry = popup.value
+        expect(entry.get_by_text("Ask Bo")).to_be_visible()
+        self.check(entry, "Your token")
+        entry.get_by_label("Token").fill("cys-own-token")
+        entry.get_by_role("button", name="Save").click()
+        expect(entry.get_by_role("button", name="Save")).to_have_count(0)
+        cy.reload()
+        expect(row).to_contain_text("RelayOrb has yours")
+        expect(row).to_contain_text("1 tool")
+        call = urllib.request.Request(
+            self.url + "/mcp-rest/tools/call", json.dumps({"name": "notes-who_am_i"}).encode(),
+            {"authorization": "Bearer " + key, "content-type": "application/json"})
+        self.assertIn("Bearer cys-own-token", urllib.request.urlopen(call).read().decode())
+        row.get_by_role("button", name="Forget token").click()
+        cy.get_by_role("dialog").get_by_role("button", name="Forget token").click()
+        expect(row.get_by_role("button", name="Enter token")).to_be_visible()
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(call)
+        self.assertEqual(refused.exception.code, 401)
+
+    def test_the_api_describes_itself(self):
+        page = self.open()
+        self.sign_in(page)
+        self.go(page, "Settings")
+        page.get_by_role("link", name="Do all this from a program").click()
+        expect(page.get_by_role("heading", level=2, name="Teams and users")).to_be_visible()
+        page.get_by_label("Find an address").fill("post keys")
+        expect(page.get_by_role("heading", level=2, name="Teams and users")).to_be_hidden()
+        page.locator("summary", has_text="Makes a key.").click()
+        expect(page.locator("pre:visible")).to_contain_text('"daily_budget_micros": 5000000')
+        self.check(page, "API")
+
+    def test_limits_on_a_model_a_block_and_a_customer(self):
+        page = self.open()
+        self.sign_in(page)
+        key = self.make_key(page, "narrow")
+        row = page.get_by_role("row", name=re.compile("^narrow"))
+        row.get_by_role("button", name="Edit").click()
+        form = page.get_by_role("dialog")
+        form.get_by_text("Limits on single models").click()
+        form.get_by_label("Model", exact=True).fill("small")
+        form.get_by_role("button", name="Add", exact=True).click()
+        self.check(page, "The form of a key")
+        form.get_by_role("group", name="small").get_by_label("Requests a minute").fill("1")
+        form.get_by_role("button", name="Save changes").click()
+        expect(row).to_contain_text("small")
+        self.assertEqual([self.ask(key), self.ask(key), self.ask(key, "large")], [200, 429, 200])
+        row.get_by_role("button", name="Block").click()
+        expect(row.get_by_role("button", name="Allow again")).to_be_visible()
+        self.assertEqual(self.ask(key, "large"), 401)
+        row.get_by_role("button", name="Allow again").click()
+        expect(row.get_by_role("button", name="Block")).to_be_visible()
+        self.assertEqual(self.ask(key, "large"), 200)
+        self.go(page, "Customers")
+        page.get_by_role("button", name="Add customer").click()
+        form = page.get_by_role("dialog")
+        form.get_by_label("Name").fill("acme")
+        form.get_by_label("Each day").fill("7")
+        form.get_by_role("button", name="Save limits").click()
+        expect(page.get_by_role("row", name=re.compile("^acme"))).to_contain_text("of $7.00 today")
+        self.check(page, "Customers")
 
     def check(self, page, name):
         found = [f"{rule['id']}: {node['html'][:120]}" for rule in Axe().run(page).response["violations"] for node in rule["nodes"]]
@@ -312,7 +492,7 @@ class Dashboard(unittest.TestCase):
             page.get_by_label("Admin key").fill(ADMIN_KEY)
             page.get_by_role("button", name="Sign in").click()
             expect(page.locator("#view h1")).to_be_visible()
-            for name in ("Usage", "Requests", "Keys", "Teams", "Users", "Models", "Settings", "Audit log"):
+            for name in ("Usage", "Requests", "Keys", "Teams", "Users", "Models", "Prompts", "Settings", "Audit log"):
                 page.get_by_role("button", name="Menu").click()
                 self.go(page, name)
                 over = page.evaluate("document.documentElement.scrollWidth - innerWidth")

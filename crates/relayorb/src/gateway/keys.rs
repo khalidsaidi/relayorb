@@ -9,6 +9,7 @@ use super::{
     config::{digest, App, Limits},
     db::{args, Db},
     ledger::Ledger,
+    mcp,
     people::{check_owner, record, Actor, Role, User},
 };
 use crate::store::now_ms;
@@ -28,6 +29,27 @@ pub fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+/// Checks a key that someone chose instead of a random one.
+pub fn check_chosen(key: &str) -> Result<()> {
+    let kinds: std::collections::BTreeSet<u8> = key.bytes().collect();
+    ensure!(
+        (32..=512).contains(&key.len())
+            && key.bytes().all(|byte| byte.is_ascii_graphic())
+            && kinds.len() >= 8,
+        "a key that you choose needs 32 to 512 letters, digits or symbols, without spaces, and has \
+         to be hard to guess"
+    );
+    Ok(())
+}
+
+/// The digest of a key that no other key had, not even one that was revoked.
+fn unused(db: &mut Db, key: &str) -> Result<[u8; 32]> {
+    let digest = digest(key);
+    let used = db.query("SELECT 1 FROM gateway_keys WHERE digest=?1", args![&digest])?;
+    ensure!(used.is_empty(), "this key was already used; choose another");
+    Ok(digest)
 }
 
 pub fn generate() -> String {
@@ -55,25 +77,32 @@ pub fn list(db: &mut Db) -> Result<Vec<KeyRecord>> {
 }
 
 impl Ledger {
-    /// Stores a new key and returns it. It can't be read back later. `check` runs in the same
-    /// transaction.
+    /// Stores a new key and returns it. It can't be read back later. `chosen` replaces the random
+    /// one. `check` runs in the same transaction.
     pub fn create_key(
         &self,
         actor: &Actor,
         name: &str,
         app: &App,
         expires_ms: Option<i64>,
+        chosen: Option<String>,
         check: impl FnOnce(&mut Db) -> Result<()> + Send + 'static,
     ) -> Result<String> {
         ensure!(
             valid_name(name),
             "a key name needs 1 to 64 letters, digits, dots, dashes or underscores"
         );
-        let key = generate();
-        let digest = digest(&key);
-        let (name, app) = (name.to_owned(), app.clone());
+        let is_chosen = chosen.is_some();
+        let key = chosen.unwrap_or_else(generate);
+        check_chosen(&key)?;
+        let (name, app, secret) = (name.to_owned(), app.clone(), key.clone());
         self.write_as(actor, move |db, actor| {
+            ensure!(
+                !is_chosen || actor.is_admin(),
+                "only an admin can choose what a key is"
+            );
             check(db)?;
+            let digest = unused(db, &secret)?;
             check_owner(db, &name, &app)?;
             let added = db.execute(
                 "INSERT INTO gateway_keys (name, digest, settings, created_ms, expires_ms, granted)
@@ -126,11 +155,17 @@ impl Ledger {
     }
 
     /// Replaces a key's secret. Its settings and spending stay.
-    pub fn rotate_key(&self, actor: &Actor, name: &str) -> Result<String> {
-        let key = generate();
-        let digest = digest(&key);
-        let name = name.to_owned();
+    pub fn rotate_key(&self, actor: &Actor, name: &str, chosen: Option<String>) -> Result<String> {
+        let is_chosen = chosen.is_some();
+        let key = chosen.unwrap_or_else(generate);
+        check_chosen(&key)?;
+        let (name, secret) = (name.to_owned(), key.clone());
         self.write_as(actor, move |db, actor| {
+            ensure!(
+                !is_chosen || actor.is_admin(),
+                "only an admin can choose what a key is"
+            );
+            let digest = unused(db, &secret)?;
             let key = managed(db, actor, &name)?;
             // Whoever rotates a key gets to use it.
             ensure!(
@@ -160,6 +195,7 @@ impl Ledger {
                 "UPDATE gateway_keys SET revoked_ms=?2 WHERE name=?1",
                 args![&name, now_ms()],
             )?;
+            mcp::oauth::forget_owner(db, &format!("key:{name}"))?;
             record(
                 db,
                 actor.name(),

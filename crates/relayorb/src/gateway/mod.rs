@@ -1,7 +1,9 @@
 //! Request broker for model routing, rate limits and token budgets.
 
 mod admin;
+mod admin_limits;
 mod admin_setup;
+mod api_docs;
 mod audio;
 mod balance;
 mod batches;
@@ -9,26 +11,41 @@ mod cache;
 mod cloud;
 mod config;
 mod db;
+mod extras;
 mod files;
+mod gemini;
+mod guard;
+mod health;
 mod http;
 mod keys;
+mod labels;
 pub mod launch;
 mod ledger;
 mod litellm;
 mod live;
 mod manage;
+mod mcp;
 mod media;
 mod media_requests;
 mod observe;
+mod outside;
+mod own_key;
+mod pass_through;
 mod people;
 mod prices;
+mod prompts;
 mod provider;
 mod providers;
+mod realtime;
+mod routing;
+mod secrets;
+mod similar;
 mod sso;
 pub mod start;
 mod translate;
 mod uploads;
 mod upstream;
+mod vector_stores;
 
 use std::{
     fs,
@@ -42,7 +59,7 @@ use clap::{Args, Subcommand};
 
 use config::Config;
 use ledger::Ledger;
-use manage::{KeyAction, LimitArgs, TeamAction, UserAction, TERMINAL};
+use manage::{CustomerAction, KeyAction, TagAction, TeamAction, UserAction, WholeArgs, TERMINAL};
 use prices::{List, Priced};
 
 #[derive(Args)]
@@ -82,6 +99,33 @@ enum Action {
     },
     /// List the providers a route can name, and which of their keys are set
     Providers,
+    /// List guardrails, or try them on a text
+    Guardrail {
+        #[command(subcommand)]
+        action: Option<manage::GuardrailAction>,
+        #[arg(long, default_value = "relayorb.json", global = true)]
+        config: PathBuf,
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Connect to each MCP server in the config, and show what it offers
+    Mcp {
+        /// Only this server, with all of its tools
+        name: Option<String>,
+        #[arg(long, default_value = "relayorb.json")]
+        config: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Send each model the smallest request it takes, and say which ones work
+    Check {
+        /// Only these routes
+        routes: Vec<String>,
+        #[arg(long, default_value = "relayorb.json")]
+        config: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Create, change, list or revoke keys while the gateway runs
     Key {
         #[command(subcommand)]
@@ -103,10 +147,24 @@ enum Action {
         #[arg(long, default_value = "relayorb.json", global = true)]
         config: PathBuf,
     },
+    /// Limit or block the customers that apps name in their requests
+    Customer {
+        #[command(subcommand)]
+        action: CustomerAction,
+        #[arg(long, default_value = "relayorb.json", global = true)]
+        config: PathBuf,
+    },
+    /// Limit what has a tag, such as a project or a feature
+    Tag {
+        #[command(subcommand)]
+        action: TagAction,
+        #[arg(long, default_value = "relayorb.json", global = true)]
+        config: PathBuf,
+    },
     /// Show or change the limits on everything that goes through the gateway
     Limits {
         #[command(flatten)]
-        limits: LimitArgs,
+        limits: WholeArgs,
         #[arg(long, default_value = "relayorb.json")]
         config: PathBuf,
     },
@@ -128,6 +186,15 @@ enum Action {
         limit: u32,
         #[arg(long)]
         json: bool,
+        /// Show totals for each day instead, by one of these
+        #[arg(long, value_enum)]
+        by: Option<ledger::By>,
+        /// How many days to show with --by
+        #[arg(long, default_value_t = 30, requires = "by")]
+        days: u32,
+        /// Write the table with --by as CSV for spreadsheets
+        #[arg(long, requires = "by", conflicts_with = "json")]
+        csv: bool,
     },
     /// Explain the latest recorded request and show outstanding holds in the local ledger
     Diagnose {
@@ -151,12 +218,15 @@ enum Action {
         #[command(subcommand)]
         from: ImportFrom,
     },
-    /// Check the destinations in the config's logging field
+    /// Manage where logs and alerts go, and check that they arrive
     Logging {
         #[command(subcommand)]
         action: LoggingAction,
         #[arg(long, default_value = "relayorb.json", global = true)]
         config: PathBuf,
+        /// Print JSON
+        #[arg(long, global = true)]
+        json: bool,
     },
     /// Correct an estimated or unresolved request to the provider's charge in USD micros
     Reconcile {
@@ -186,6 +256,23 @@ enum PricesAction {
 enum LoggingAction {
     /// Send a sample event and a sample alert to each destination, and say what happened
     Test,
+    /// Show the destinations that were added while the gateway runs
+    List,
+    /// Add or change a destination, which running gateways use within seconds
+    Set {
+        name: String,
+        /// The same JSON as in the config, with a type: opentelemetry, langfuse, datadog, webhook,
+        /// s3 or slack. Use - to read it from standard input
+        settings: String,
+        /// Only for this team. Repeat it for more
+        #[arg(long = "team", value_name = "NAME")]
+        teams: Vec<String>,
+        /// Only for this key. Repeat it for more
+        #[arg(long = "key", value_name = "NAME")]
+        keys: Vec<String>,
+    },
+    /// Remove a destination that was added while the gateway runs
+    Remove { name: String },
 }
 
 #[derive(Args)]
@@ -337,12 +424,19 @@ fn show_diagnosis(db: &Path, request: Option<ledger::RequestRow>, holds: &[ledge
 
 fn explain_outcome(outcome: &str) -> &str {
     match outcome {
+        "tool_error" => "The MCP server ran the tool, and the tool reported a problem to the model.",
+        "tool_refused" => "The MCP server refused the call. It cost nothing.",
+        "tool_denied" => "RelayOrb rejected the call because the key can't use this tool, or because it doesn't exist.",
+        "input_required" => "The MCP server asked the user a question before it did anything.",
+        "sign_in_required" => "Nobody has signed in to this MCP server for the key yet. The client got a link.",
+        "unreachable" => "RelayOrb could not reach the MCP server. Nothing was charged.",
         "invalid_json" => "RelayOrb rejected the request because its body was not valid JSON.",
         "missing_model" => "RelayOrb rejected the request because it lacked a model or route.",
         "route_denied" => "RelayOrb rejected the request because this app cannot use the requested model or route.",
         "unsupported_request" => "RelayOrb rejected the request because a parameter was invalid or unsupported for this route. The client response contains the details.",
         "unpriced_request" => "RelayOrb could not estimate a reliable reservation and rejected the request.",
         "rate_limited" => "RelayOrb rejected the request because the app reached its rolling 60-second request limit.",
+        "blocked" => "RelayOrb rejected the request because an admin blocked the customer it is for.",
         "over_budget" => "RelayOrb rejected the request because its required reservation didn't fit what was left of a budget.",
         "provider_rejected" => "The provider rejected the request. RelayOrb released the reservation.",
         "setting_refused" => "The model doesn't take temperature or top_p. RelayOrb sent the request again without it, at no extra cost. The answer's x-relayorb-left-out header names the setting.",
@@ -358,6 +452,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "batch_failed" | "batch_cancelled" | "batch_expired" => "The batch ended early. RelayOrb charged the requests that had finished.",
         "completed" => "RelayOrb recorded this request as completed and settled its usage.",
         "over_reservation" => "The estimated charge exceeded the reservation. RelayOrb recorded the reported usage.",
+        "unused" => "This held money for a realtime conversation's next answer, which never came. It cost nothing.",
         "imported" => "This is spending from before the switch to RelayOrb.",
         "reconciled" => "The owner reconciled this request and released its reservation.",
         _ => "The ledger contains an outcome this build does not recognize.",
@@ -389,6 +484,7 @@ async fn serve(
     admin_key: Option<String>,
     ready: impl FnOnce(&Config, &Ledger, SocketAddr) -> Result<()>,
 ) -> Result<()> {
+    secrets::load(config.secrets.as_ref()).await?;
     let ledger = Ledger::open(db)?;
     // PostgreSQL serves several gateways at once, a file only one.
     let lock = (!ledger.is_shared())
@@ -453,6 +549,8 @@ async fn serve(
     tokio::spawn(async move { sso::check(&signing_in).await });
     tokio::spawn(observe::run(server.clone()));
     tokio::spawn(batches::follow(server.clone()));
+    tokio::spawn(health::run(server.clone()));
+    tokio::spawn(secrets::follow(server.clone()));
     axum::serve(listener, http::Gateway::shared_router(server.clone()))
         .with_graceful_shutdown(stop_signal())
         .await?;
@@ -614,9 +712,30 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             show_prices(&config, &ledger, json)?;
         }
         Action::Providers => providers::show(),
+        Action::Guardrail {
+            action,
+            config,
+            json,
+        } => manage::guardrails(action, &config, &db, json).await?,
+        Action::Mcp { name, config, json } => {
+            let config = Config::read(&config)?;
+            secrets::load(config.secrets.as_ref()).await?;
+            mcp::check(&config, &Ledger::open(&db)?, name, json).await?;
+        }
+        Action::Check {
+            routes,
+            config,
+            json,
+        } => {
+            let (config, ledger) = (Config::read(&config)?, Ledger::open(&db)?);
+            secrets::load(config.secrets.as_ref()).await?;
+            health::check_from_terminal(config, ledger, routes, json).await?;
+        }
         Action::Key { action, config } => manage::keys(action, &config, &db)?,
         Action::Team { action, config } => manage::teams(action, &config, &db)?,
         Action::User { action, config } => manage::users(action, &config, &db)?,
+        Action::Customer { action, config } => manage::customers(action, &config, &db)?,
+        Action::Tag { action, config } => manage::tags(action, &config, &db)?,
         Action::Limits { limits, config } => manage::whole(limits, &config, &db)?,
         Action::Audit { limit, json } => manage::audit(limit, json, &db)?,
         Action::Usage {
@@ -624,7 +743,20 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             app,
             limit,
             json,
+            by,
+            days,
+            csv,
         } => {
+            if by.is_some() {
+                let filter = ledger::UsageFilter {
+                    days: Some(days),
+                    by,
+                    name: None,
+                    format: csv.then_some(ledger::Format::Csv),
+                };
+                ensure!(app.is_none(), "--by shows all keys; leave --app out");
+                return manage::usage(filter, json, &db);
+            }
             let config = Config::read(&config)?;
             let ledger = Ledger::open(&db)?;
             let mut summaries = admin::summaries(&config, &ledger, &TERMINAL)?;
@@ -707,12 +839,10 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
             from: ImportFrom::Litellm(import),
         } => litellm::run(import, &db)?,
         Action::Logging {
-            action: LoggingAction::Test,
+            action,
             config,
-        } => {
-            let config = Config::read(&config)?;
-            observe::test_destinations(&config, &config::variable).await?;
-        }
+            json,
+        } => manage::logging(action, &config, &db, json).await?,
         Action::Reconcile {
             request_id,
             cost_micros,
@@ -750,9 +880,13 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
 }
 
 #[cfg(test)]
+mod health_tests;
+#[cfg(test)]
 mod live_tests;
 #[cfg(test)]
 mod media_tests;
+#[cfg(test)]
+mod own_tests;
 #[cfg(test)]
 mod people_tests;
 #[cfg(test)]
@@ -760,8 +894,14 @@ mod price_tests;
 #[cfg(test)]
 mod providers_tests;
 #[cfg(test)]
+mod realtime_tests;
+#[cfg(test)]
+mod request_tests;
+#[cfg(test)]
 mod routing_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod translate_tests;
+#[cfg(test)]
+mod vector_store_tests;

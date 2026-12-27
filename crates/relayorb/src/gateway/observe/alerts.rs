@@ -16,6 +16,7 @@ use super::{
     deliver::{self, Advice, Call, Reply},
     lock,
     metrics::Health,
+    settings::Audience,
     Observer, RouteInfo, Spender,
 };
 use crate::{
@@ -23,8 +24,8 @@ use crate::{
         config::{digest, Config, Limits},
         db::args,
         http::{database, Gateway},
-        ledger::{month_start, scopes, totals, week_start, Ledger, Scope},
-        people::{self, Team, User, Whole},
+        ledger::{month_start, scopes, totals_with, week_start, Ledger, Scope},
+        people::{self, Customer, Tag, Team, User, Whole},
         prices::{today, Priced},
     },
     store::now_ms,
@@ -36,10 +37,14 @@ const DAY_MS: i64 = 1_440 * MINUTE_MS;
 /// How long a gateway has to deliver an alert before another one may try.
 const LEASE_MS: i64 = 5 * MINUTE_MS;
 const TRY_FOR: Duration = Duration::from_secs(240);
+const ASK_AGAIN_MS: i64 = MINUTE_MS;
 /// How long after a problem ends it counts as a new one.
 const QUIET_MS: i64 = 60 * MINUTE_MS;
-/// A provider keeps failing after this many failures in a row over at least a minute.
-const FAILURES: u32 = 5;
+/// How many failures in a row, over how much time, mean that a provider keeps failing. People want
+/// to know before the minute is over if every request fails, but a blip of a second isn't news.
+const FAILING: [(u32, i64); 2] = [(5, 10_000), (3, MINUTE_MS)];
+/// Too many requests is often over in seconds.
+const LIMITED: [(u32, i64); 1] = [(5, MINUTE_MS)];
 /// The most budgets that metrics show.
 const MOST_BUDGETS: usize = 10_000;
 
@@ -57,6 +62,8 @@ pub struct Alert {
     beyond: Vec<String>,
     /// Whose budget this is about.
     scope: Option<Scope>,
+    /// The team of the key that this is about.
+    team: Option<String>,
 }
 
 impl Alert {
@@ -70,6 +77,7 @@ impl Alert {
             expires_ms: now_ms() + QUIET_MS,
             beyond: Vec::new(),
             scope: None,
+            team: None,
         }
     }
 
@@ -101,16 +109,33 @@ pub struct Channel {
     pub name: String,
     pub render: Arc<Render>,
     pub advice: Advice,
+    /// Whose budgets it hears about. Only a channel for everyone hears the rest.
+    pub audience: Audience,
+}
+
+impl Channel {
+    fn wants(&self, alert: &Alert) -> bool {
+        let Some(scope) = &alert.scope else {
+            return self.audience.only.is_none();
+        };
+        match scope.whose() {
+            Scope::Key(key) => self.audience.has(alert.team.as_deref(), Some(key)),
+            Scope::Team(team) | Scope::Member(team, _) => self.audience.has(Some(team), None),
+            _ => self.audience.only.is_none(),
+        }
+    }
 }
 
 /// One budget and how much of it is used.
 pub struct Budget {
     pub scope: Scope,
+    /// The team of a key.
+    team: Option<String>,
     pub period: &'static str,
     /// The UTC day the period began. Zero for a lifetime budget.
     start: i64,
     pub limit: i64,
-    spent: i64,
+    pub spent: i64,
     held: i64,
 }
 
@@ -121,13 +146,8 @@ impl Budget {
             .saturating_sub(self.held)
     }
 
-    pub fn kind_and_name(&self) -> (&'static str, &str) {
-        match &self.scope {
-            Scope::Key(name) => ("key", name),
-            Scope::User(name) => ("user", name),
-            Scope::Team(name) => ("team", name),
-            Scope::Everything => ("gateway", ""),
-        }
+    pub fn kind_and_name(&self) -> (&'static str, String) {
+        self.scope.kind_and_name()
     }
 
     /// The first moment that doesn't belong to this period any more.
@@ -148,7 +168,7 @@ impl Budget {
 
     /// The alert for the highest share that was reached. A budget is used up when it can't cover
     /// the next request, which is usually a little before the last cent.
-    fn alert(&self, percents: &[u32], refused: bool) -> Option<Alert> {
+    pub(super) fn alert(&self, percents: &[u32], refused: bool) -> Option<Alert> {
         let used_up = self.reached(100) || refused && self.reached(90);
         let percent = *percents
             .iter()
@@ -159,12 +179,7 @@ impl Budget {
             let (period, start, limit) = (self.period, self.start, self.limit);
             format!("budget:{kind}:{name}:{period}:{start}:{limit}:{percent}")
         };
-        let whose = match &self.scope {
-            Scope::Everything => "The whole gateway".to_owned(),
-            Scope::Key(_) => format!("Key {name}"),
-            Scope::User(_) => format!("User {name}"),
-            Scope::Team(_) => format!("Team {name}"),
-        };
+        let whose = self.scope.describe();
         let period = self.period;
         let title = if percent == 100 {
             format!("{whose} has used up its {period} budget")
@@ -183,6 +198,7 @@ impl Budget {
         }
         let mut alert = Alert::new(id(percent), "budget", title, text);
         alert.scope = Some(self.scope.clone());
+        alert.team = self.team.clone();
         alert.expires_ms = self.end_ms();
         alert.beyond = percents
             .iter()
@@ -225,38 +241,90 @@ pub fn budgets(
     let active = ledger.keys()?.into_iter().filter(|key| {
         key.revoked_ms.is_none() && key.expires_ms.is_none_or(|expires| expires > now)
     });
-    limited.extend(active.map(|key| (Scope::Key(key.name), key.settings.limits())));
+    let teams: HashMap<String, String> = config
+        .apps
+        .iter()
+        .filter_map(|(name, app)| Some((name.clone(), app.team.clone()?)))
+        .chain(
+            ledger
+                .keys()?
+                .into_iter()
+                .filter_map(|key| Some((key.name, key.settings.team?))),
+        )
+        .collect();
+    let active: Vec<_> = active.collect();
+    let models = |of: Scope, limits: BTreeMap<String, Limits>| {
+        let models = limits.into_iter();
+        models.map(move |(name, limits)| (Scope::Model(Box::new(of.clone()), name), limits))
+    };
+    for (name, app) in &config.apps {
+        limited.extend(models(Scope::Key(name.clone()), app.per_model.clone()));
+    }
+    for key in active {
+        let limits = key.settings.limits();
+        limited.push((Scope::Key(key.name.clone()), limits));
+        limited.extend(models(Scope::Key(key.name), key.settings.per_model));
+    }
     let wanted = |(scope, limits): &(Scope, Limits)| {
-        limits.budgets().iter().any(Option::is_some) && only.is_none_or(|only| only.contains(scope))
+        limits.budgets().iter().any(Option::is_some)
+            && only.is_none_or(|only| only.contains(scope.owner_of_limits()))
     };
     limited.retain(wanted);
     let only_groups = only.cloned();
+    let names = config.names();
     ledger.read(move |db| {
         let mut all: Vec<(Scope, Limits)> = Vec::new();
+        let users = people::groups::<User>(db)?;
         for (name, team, _) in people::groups::<Team>(db)? {
+            let members = users
+                .iter()
+                .filter(|(_, user, _)| user.teams.contains_key(&name));
+            for (user, ..) in members {
+                let limits = team.members.get(user).unwrap_or(&team.per_member);
+                let scope = Scope::Member(name.clone(), user.clone());
+                all.push((scope, limits.clone()));
+            }
+            all.extend(models(Scope::Team(name.clone()), team.per_model));
             all.push((Scope::Team(name), team.limits));
         }
-        for (name, user, _) in people::groups::<User>(db)? {
+        for (name, user, _) in users {
+            all.extend(models(Scope::User(name.clone()), user.per_model));
             all.push((Scope::User(name), user.limits));
         }
         for (_, whole, _) in people::groups::<Whole>(db)? {
             all.push((Scope::Everything, whole.limits));
+            all.extend(models(Scope::Everything, whole.per_model));
+            for (provider, limits) in whole.per_provider {
+                all.push((Scope::Provider(provider), limits));
+            }
+        }
+        for (name, tag, _) in people::groups::<Tag>(db)? {
+            all.push((Scope::Tag(name), tag.limits));
+        }
+        for (name, customer, _) in people::groups::<Customer>(db)? {
+            all.push((Scope::Customer(name), customer.limits));
         }
         all.retain(|(scope, limits)| {
             limits.budgets().iter().any(Option::is_some)
-                && only_groups.as_ref().is_none_or(|only| only.contains(scope))
+                && only_groups
+                    .as_ref()
+                    .is_none_or(|only| only.contains(scope.owner_of_limits()))
         });
         all.append(&mut limited);
         all.truncate(MOST_BUDGETS);
         let day = today();
         let scopes: Vec<Scope> = all.iter().map(|(scope, _)| scope.clone()).collect();
-        let totals = totals(db, &scopes, now_ms())?;
+        let totals = totals_with(db, &scopes, &names, now_ms())?;
         ensure!(day == today(), "a new day began while reading the budgets");
         let mut budgets = Vec::new();
         for ((scope, limits), totals) in all.into_iter().zip(totals) {
             for (period, limit, spent) in totals.budgets(&limits) {
                 budgets.push(Budget {
                     scope: scope.clone(),
+                    team: match scope.whose() {
+                        Scope::Key(key) => teams.get(key).cloned(),
+                        _ => None,
+                    },
                     period,
                     start: match period {
                         "daily" => day,
@@ -289,7 +357,13 @@ fn touched<'a>(spenders: impl Iterator<Item = &'a Spender>) -> BTreeSet<Scope> {
 }
 
 fn keeps_failing(health: &Health) -> bool {
-    health.failures >= FAILURES && health.last_ms - health.since_ms >= MINUTE_MS
+    let limits = match health.error.as_str() {
+        "429" => &LIMITED[..],
+        _ => &FAILING[..],
+    };
+    limits.iter().any(|(failures, time)| {
+        health.failures >= *failures && health.last_ms - health.since_ms >= *time
+    })
 }
 
 fn provider_id(route: &RouteInfo) -> String {
@@ -396,7 +470,7 @@ pub(super) async fn is_over(
 ) -> Result<bool> {
     if let Some(scope) = alert.scope.clone() {
         let state = gateway.clone();
-        let only = BTreeSet::from([scope]);
+        let only = BTreeSet::from([scope.owner_of_limits().clone()]);
         let found = database(move || budgets(&state.config(), &state.ledger, Some(&only))).await?;
         let percents = &observer.settings.alerts.budget_percent;
         // Whether a request was refused isn't known any more, so either will do.
@@ -428,18 +502,38 @@ struct Told {
     by_channel: Vec<Arc<std::sync::Mutex<HashMap<String, i64>>>>,
 }
 
+impl Told {
+    fn new(channels: &[Channel]) -> Self {
+        Self {
+            current: Arc::default(),
+            by_channel: channels.iter().map(|_| Arc::default()).collect(),
+        }
+    }
+}
+
 /// Looks for something to say every few seconds.
 pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
     let settings = &observer.settings.alerts;
-    let told = Told {
-        current: Arc::default(),
-        by_channel: observer.alerts.iter().map(|_| Arc::default()).collect(),
-    };
-    let mut busy: Vec<Option<tokio::task::JoinHandle<()>>> =
-        observer.alerts.iter().map(|_| None).collect();
+    let mut outlets = observer.outlets();
+    let mut told = Told::new(&outlets.alerts);
+    let mut busy: Vec<Option<tokio::task::JoinHandle<()>>> = Vec::new();
+    busy.resize_with(outlets.alerts.len(), || None);
     let mut dropped: HashMap<String, u64> = HashMap::new();
     let mut everyone = true;
     loop {
+        let latest = observer.outlets();
+        if !Arc::ptr_eq(&latest, &outlets) {
+            // A new destination may have missed something. The ledger knows what the others heard.
+            outlets = latest;
+            told = Told::new(&outlets.alerts);
+            busy.clear();
+            busy.resize_with(outlets.alerts.len(), || None);
+            everyone = true;
+        }
+        if outlets.alerts.is_empty() {
+            tokio::time::sleep(TICK).await;
+            continue;
+        }
         let now = now_ms();
         let mut alerts = Vec::new();
         if !settings.budget_percent.is_empty() {
@@ -472,9 +566,9 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
         }
         if settings.dropped_events {
             for (name, counts) in observer.deliveries() {
-                let before = dropped.insert(name.to_owned(), counts.dropped).unwrap_or(0);
+                let before = dropped.insert(name.clone(), counts.dropped).unwrap_or(0);
                 if counts.dropped > before {
-                    alerts.push(dropped_alert(name, counts.dropped));
+                    alerts.push(dropped_alert(&name, counts.dropped));
                 }
             }
         }
@@ -484,7 +578,7 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
             current.extend(alerts.into_iter().map(|alert| (alert.id.clone(), alert)));
         }
         for ((channel, told_here), busy) in
-            observer.alerts.iter().zip(&told.by_channel).zip(&mut busy)
+            outlets.alerts.iter().zip(&told.by_channel).zip(&mut busy)
         {
             // One that is slow or down doesn't hold up the others.
             if busy.as_ref().is_some_and(|task| !task.is_finished()) {
@@ -495,11 +589,14 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
                 told_here.retain(|_, until| *until > now);
                 lock(&told.current)
                     .values()
+                    .filter(|alert| channel.wants(alert))
                     .filter(|alert| {
                         told_here
                             .get(&alert.id)
                             // A problem that goes on isn't new, so its fact lasts longer.
-                            .is_none_or(|until| alert.expires_ms - until > QUIET_MS / 2)
+                            .is_none_or(|until| {
+                                alert.kind != "budget" && alert.expires_ms - until > QUIET_MS / 2
+                            })
                     })
                     .cloned()
                     .collect()
@@ -521,17 +618,24 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
                         }
                         let sent = tell(&gateway.ledger, &observer.client, &channel, &alert).await;
                         if sent.unwrap_or(false) {
-                            lock(&told_here).insert(alert.id, alert.expires_ms);
+                            // The ledger forgets that a budget was announced when an admin sets
+                            // its spending back, so it's asked again after a while.
+                            let until = match alert.kind {
+                                "budget" => alert.expires_ms.min(now_ms() + ASK_AGAIN_MS),
+                                _ => alert.expires_ms,
+                            };
+                            lock(&told_here).insert(alert.id, until);
                         }
                     }
                 }));
             }
         }
         // What was handed over is remembered only while some channel still has to hear it.
-        lock(&told.current).retain(|id, _| {
-            told.by_channel
-                .iter()
-                .any(|told_here| !lock(told_here).contains_key(id))
+        lock(&told.current).retain(|id, alert| {
+            let mut channels = outlets.alerts.iter().zip(&told.by_channel);
+            channels.any(|(channel, told_here)| {
+                channel.wants(alert) && !lock(told_here).contains_key(id)
+            })
         });
         tokio::time::sleep(TICK).await;
     }
@@ -656,6 +760,7 @@ mod tests {
     fn budget(period: &'static str, start: i64, spent: i64) -> Budget {
         Budget {
             scope: Scope::Team("ml".to_owned()),
+            team: None,
             period,
             start,
             limit: 1_000_000,
@@ -737,8 +842,28 @@ mod tests {
             provider_alerts(&HashMap::from([(route.clone(), health)]), 1_000_000).len()
         };
         assert_eq!(count(5, 900_000, 990_000), 1);
-        assert_eq!(count(4, 900_000, 990_000), 0);
-        assert_eq!(count(50, 980_000, 990_000), 0);
+        assert_eq!(count(2, 900_000, 990_000), 0);
+        assert_eq!(count(50, 981_000, 990_000), 0);
         assert_eq!(count(5, 100_000, 300_000), 0);
+    }
+
+    #[test]
+    fn failing_for_seconds_is_news_and_a_blip_is_not() {
+        let failing = |failures, seconds: i64, error: &str| {
+            keeps_failing(&Health {
+                failures,
+                since_ms: 0,
+                last_ms: seconds * 1_000,
+                error: error.to_owned(),
+            })
+        };
+        assert!(failing(12, 40, "500"));
+        assert!(failing(5, 10, "connection_error"));
+        // A model that is only checked every minute.
+        assert!(failing(3, 120, "401"));
+        assert!(!failing(50, 2, "500"));
+        assert!(!failing(2, 300, "500"));
+        assert!(!failing(12, 40, "429"));
+        assert!(failing(12, 60, "429"));
     }
 }

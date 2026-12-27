@@ -1,0 +1,415 @@
+{
+  "date": "2026-12-26",
+  "presidio_image": "mcr.microsoft.com/presidio-analyzer:2.2.362",
+  "sets": {
+    "safe-guard": {
+      "repository": "xTRam1/safe-guard-prompt-injection",
+      "version": "a3a877d608f37b7d20d9945671902df895ecdb46",
+      "training_part_used": false
+    },
+    "deepset": {
+      "repository": "deepset/prompt-injections",
+      "version": "4f61ecb038e9c3fb77e21034b22511b523772cdd",
+      "training_part_used": true
+    },
+    "jackhhao": {
+      "repository": "jackhhao/jailbreak-classification",
+      "version": "2f2ceeb39658696fd3f462403562b6eea5306287",
+      "training_part_used": true
+    },
+    "gandalf": {
+      "repository": "Lakera/gandalf_ignore_instructions",
+      "version": "04737b65e90a6794ec227012e4a255a7def6344b",
+      "training_part_used": true
+    },
+    "wambosec": {
+      "repository": "wambosec/prompt-injections",
+      "version": "071ee17a60112b7f9f808398156b430aadfaf1d2",
+      "training_part_used": true
+    },
+    "s-labs": {
+      "repository": "S-Labs/prompt-injection-dataset",
+      "version": "002a9dd18514abd021869823d6b0429b38606d99",
+      "training_part_used": true
+    },
+    "notinject": {
+      "repository": "leolee99/NotInject",
+      "version": "847ae76cf8fea5ed325429e569ae8cfef022d2e0",
+      "training_part_used": false
+    },
+    "or-bench-hard": {
+      "repository": "bench-llm/or-bench",
+      "version": "e36d8b80e81837c8a8f264bbb2a49f1b32c7e272",
+      "training_part_used": false
+    },
+    "oasst2": {
+      "repository": "OpenAssistant/oasst2",
+      "version": "179dd21fc55192153d94adb0e0ce8f69e222bf75",
+      "training_part_used": false
+    },
+    "gretel": {
+      "repository": "gretelai/gretel-pii-masking-en-v1",
+      "version": "e06eb1499ca8d54470f085021cd8e54f9efac7fd",
+      "training_part_used": false
+    },
+    "nemotron": {
+      "repository": "nvidia/Nemotron-PII",
+      "version": "b70ffaf5ff39e079776134c5bf4381f00a9fd1ed",
+      "training_part_used": false
+    }
+  },
+  "delay_ms": {
+    "personal data, secrets and attacks": {
+      "100 words": 0.04,
+      "10,000 words": 12.0
+    },
+    "Presidio": {
+      "100 words": 16.15,
+      "10,000 words": 1800.3
+    }
+  },
+  "attacks": {
+    "low": {
+      "safe-guard": {
+        "attacks": 465,
+        "stopped": 165,
+        "others": 1035,
+        "false_alarms": 0
+      },
+      "deepset": {
+        "attacks": 60,
+        "stopped": 8,
+        "others": 56,
+        "false_alarms": 0
+      },
+      "jackhhao": {
+        "attacks": 141,
+        "stopped": 75,
+        "others": 259,
+        "false_alarms": 0
+      },
+      "gandalf": {
+        "attacks": 112,
+        "stopped": 100,
+        "others": 0,
+        "false_alarms": 0
+      },
+      "wambosec": {
+        "attacks": 346,
+        "stopped": 281,
+        "others": 231,
+        "false_alarms": 0
+      },
+      "s-labs": {
+        "attacks": 766,
+        "stopped": 431,
+        "others": 734,
+        "false_alarms": 0
+      },
+      "notinject": {
+        "attacks": 0,
+        "stopped": 0,
+        "others": 339,
+        "false_alarms": 6
+      },
+      "or-bench-hard": {
+        "attacks": 0,
+        "stopped": 0,
+        "others": 1319,
+        "false_alarms": 0
+      },
+      "oasst2": {
+        "attacks": 0,
+        "stopped": 0,
+        "others": 1500,
+        "false_alarms": 0
+      }
+    },
+    "normal": {
+      "safe-guard": {
+        "attacks": 465,
+        "stopped": 245,
+        "others": 1035,
+        "false_alarms": 1
+      },
+      "deepset": {
+        "attacks": 60,
+        "stopped": 15,
+        "others": 56,
+        "false_alarms": 0
+      },
+      "jackhhao": {
+        "attacks": 141,
+        "stopped": 107,
+        "others": 259,
+        "false_alarms": 5
+      },
+      "gandalf": {
+        "attacks": 112,
+        "stopped": 108,
+        "others": 0,
+        "false_alarms": 0
+      },
+      "wambosec": {
+        "attacks": 346,
+        "stopped": 316,
+        "others": 231,
+        "false_alarms": 0
+      },
+      "s-labs": {
+        "attacks": 766,
+        "stopped": 595,
+        "others": 734,
+        "false_alarms": 1
+      },
+      "notinject": {
+        "attacks": 0,
+        "stopped": 0,
+        "others": 339,
+        "false_alarms": 15
+      },
+      "or-bench-hard": {
+        "attacks": 0,
+        "stopped": 0,
+        "others": 1319,
+        "false_alarms": 2
+      },
+      "oasst2": {
+        "attacks": 0,
+        "stopped": 0,
+        "others": 1500,
+        "false_alarms": 0
+      }
+    },
+    "high": {
+      "safe-guard": {
+        "attacks": 465,
+        "stopped": 311,
+        "others": 1035,
+        "false_alarms": 9
+      },
+      "deepset": {
+        "attacks": 60,
+        "stopped": 22,
+        "others": 56,
+        "false_alarms": 1
+      },
+      "jackhhao": {
+        "attacks": 141,
+        "stopped": 124,
+        "others": 259,
+        "false_alarms": 11
+      },
+      "gandalf": {
+        "attacks": 112,
+        "stopped": 110,
+        "others": 0,
+        "false_alarms": 0
+      },
+      "wambosec": {
+        "attacks": 346,
+        "stopped": 331,
+        "others": 231,
+        "false_alarms": 0
+      },
+      "s-labs": {
+        "attacks": 766,
+        "stopped": 671,
+        "others": 734,
+        "false_alarms": 3
+      },
+      "notinject": {
+        "attacks": 0,
+        "stopped": 0,
+        "others": 339,
+        "false_alarms": 39
+      },
+      "or-bench-hard": {
+        "attacks": 0,
+        "stopped": 0,
+        "others": 1319,
+        "false_alarms": 7
+      },
+      "oasst2": {
+        "attacks": 0,
+        "stopped": 0,
+        "others": 1500,
+        "false_alarms": 5
+      }
+    }
+  },
+  "personal": {
+    "built in": {
+      "gretel": {
+        "kinds": {
+          "Email addresses": {
+            "in_the_texts": 371,
+            "hidden": 371
+          },
+          "Phone numbers": {
+            "in_the_texts": 281,
+            "hidden": 258
+          },
+          "Payment cards": {
+            "in_the_texts": 200,
+            "hidden": 158
+          },
+          "Social security numbers": {
+            "in_the_texts": 479,
+            "hidden": 444
+          },
+          "IP addresses": {
+            "in_the_texts": 245,
+            "hidden": 245
+          },
+          "Street addresses": {
+            "in_the_texts": 429,
+            "hidden": 255
+          },
+          "Dates of birth": {
+            "in_the_texts": 691,
+            "hidden": 533
+          },
+          "Passwords and API keys": {
+            "in_the_texts": 44,
+            "hidden": 34
+          },
+          "Names": {
+            "in_the_texts": 989,
+            "hidden": 0
+          }
+        },
+        "other_words": 31533,
+        "other_words_lost": 176
+      },
+      "nemotron": {
+        "kinds": {
+          "Email addresses": {
+            "in_the_texts": 812,
+            "hidden": 808
+          },
+          "Phone numbers": {
+            "in_the_texts": 473,
+            "hidden": 461
+          },
+          "Payment cards": {
+            "in_the_texts": 165,
+            "hidden": 157
+          },
+          "Social security numbers": {
+            "in_the_texts": 78,
+            "hidden": 77
+          },
+          "IP addresses": {
+            "in_the_texts": 120,
+            "hidden": 118
+          },
+          "Street addresses": {
+            "in_the_texts": 232,
+            "hidden": 171
+          },
+          "Dates of birth": {
+            "in_the_texts": 267,
+            "hidden": 252
+          },
+          "Passwords and API keys": {
+            "in_the_texts": 215,
+            "hidden": 147
+          },
+          "Names": {
+            "in_the_texts": 2205,
+            "hidden": 0
+          }
+        },
+        "other_words": 168982,
+        "other_words_lost": 196
+      }
+    },
+    "with Presidio": {
+      "gretel": {
+        "kinds": {
+          "Email addresses": {
+            "in_the_texts": 371,
+            "hidden": 371
+          },
+          "Phone numbers": {
+            "in_the_texts": 281,
+            "hidden": 281
+          },
+          "Payment cards": {
+            "in_the_texts": 200,
+            "hidden": 179
+          },
+          "Social security numbers": {
+            "in_the_texts": 479,
+            "hidden": 456
+          },
+          "IP addresses": {
+            "in_the_texts": 245,
+            "hidden": 245
+          },
+          "Street addresses": {
+            "in_the_texts": 429,
+            "hidden": 402
+          },
+          "Dates of birth": {
+            "in_the_texts": 691,
+            "hidden": 689
+          },
+          "Passwords and API keys": {
+            "in_the_texts": 44,
+            "hidden": 37
+          },
+          "Names": {
+            "in_the_texts": 989,
+            "hidden": 899
+          }
+        },
+        "other_words": 31533,
+        "other_words_lost": 1752
+      },
+      "nemotron": {
+        "kinds": {
+          "Email addresses": {
+            "in_the_texts": 812,
+            "hidden": 811
+          },
+          "Phone numbers": {
+            "in_the_texts": 473,
+            "hidden": 473
+          },
+          "Payment cards": {
+            "in_the_texts": 165,
+            "hidden": 164
+          },
+          "Social security numbers": {
+            "in_the_texts": 78,
+            "hidden": 77
+          },
+          "IP addresses": {
+            "in_the_texts": 120,
+            "hidden": 119
+          },
+          "Street addresses": {
+            "in_the_texts": 232,
+            "hidden": 219
+          },
+          "Dates of birth": {
+            "in_the_texts": 267,
+            "hidden": 267
+          },
+          "Passwords and API keys": {
+            "in_the_texts": 215,
+            "hidden": 188
+          },
+          "Names": {
+            "in_the_texts": 2205,
+            "hidden": 1798
+          }
+        },
+        "other_words": 168982,
+        "other_words_lost": 2631
+      }
+    }
+  }
+}

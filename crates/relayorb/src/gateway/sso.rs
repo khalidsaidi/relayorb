@@ -86,11 +86,7 @@ impl Sso {
                 "sso.public_url can't have a path; give the gateway a host name of its own"
             );
         }
-        ensure!(
-            self.new_user_limits.are_valid(),
-            "sso.new_user_limits must be above zero"
-        );
-        Ok(())
+        self.new_user_limits.check("sso's new_user_limits:")
     }
 
     fn redirect_uri(&self) -> String {
@@ -154,7 +150,7 @@ async fn discover(state: &Gateway, sso: &Sso) -> Result<Provider> {
     Ok(found)
 }
 
-fn is_safe(url: &reqwest::Url) -> bool {
+pub fn is_safe(url: &reqwest::Url) -> bool {
     url.scheme() == "https" || (url.scheme() == "http" && config::is_loopback(url))
 }
 
@@ -472,7 +468,7 @@ pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, value)| value.to_owned())
 }
 
-fn with_cookie(
+pub fn with_cookie(
     mut response: Response,
     name: &str,
     value: &str,

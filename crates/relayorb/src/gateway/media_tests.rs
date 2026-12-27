@@ -20,7 +20,9 @@ use super::{
     batches,
     config::{digest, Config},
     http::Gateway,
-    ledger::{Ledger, RequestRow},
+    ledger::{test_path, Ledger, RequestRow, Scope},
+    manage::TERMINAL,
+    people::{Customer, Whole},
 };
 
 /// A provider whose batches run until a test ends them.
@@ -208,8 +210,17 @@ const METRICS_TOKEN: &str = "METRICS_TOKEN_WITH_32_CHARACTERS!";
 
 impl Harness {
     async fn start(budget: i64) -> Self {
+        Self::guarded(budget, json!({})).await
+    }
+
+    async fn guarded(budget: i64, guardrails: Value) -> Self {
+        Self::with(budget, json!({"guardrails":guardrails}), json!({})).await
+    }
+
+    /// `extra` goes into the config, and `changes` into its routes.
+    async fn with(budget: i64, extra: Value, changes: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let ledger = Ledger::open(&dir.path().join("gateway.db")).unwrap();
+        let ledger = Ledger::open(&test_path(dir.path())).unwrap();
         let provider_state = Shared::default();
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/v1", socket.local_addr().unwrap());
@@ -217,15 +228,31 @@ impl Harness {
             .route("/{*path}", any(provider))
             .with_state(provider_state.clone());
         tokio::spawn(async move { axum::serve(socket, mock).await });
-        let routes = routes(&base);
-        let names: Vec<&String> = routes.as_object().unwrap().keys().collect();
+        let mut routes = routes(&base);
+        for (name, settings) in changes.as_object().unwrap() {
+            let mut route = routes["text"].clone();
+            for (field, value) in settings.as_object().unwrap() {
+                route[field] = value.clone();
+            }
+            routes[name] = route;
+        }
+        let mut names: Vec<&String> = routes.as_object().unwrap().keys().collect();
+        names.extend(
+            extra["pools"]
+                .as_object()
+                .into_iter()
+                .flat_map(|all| all.keys()),
+        );
         let app = |key: &str, budget: i64| {
             json!({"key_env":key,"requests_per_minute":100,"budget_micros":budget,
                 "allowed_routes":names})
         };
         let config = dir.path().join("relayorb.json");
-        let settings = json!({"apps":{"app":app("APP", budget),"other":app("OTHER", 1_000_000)},"routes":routes,
+        let mut settings = json!({"apps":{"app":app("APP", budget),"other":app("OTHER", 1_000_000)},"routes":routes,
             "logging":{"prometheus":{"token_env":METRICS_TOKEN}}});
+        for (field, value) in extra.as_object().unwrap() {
+            settings[field] = value.clone();
+        }
         std::fs::write(&config, settings.to_string()).unwrap();
         let (url, gateway) = serve(&config, &ledger).await;
         Self {
@@ -588,7 +615,7 @@ async fn a_batch_file_is_checked_line_by_line() {
     }
     assert_eq!(gateway.upload(&[unknown]).await.0, StatusCode::BAD_REQUEST);
     let other = Form::new()
-        .text("purpose", "assistants")
+        .text("purpose", "vision")
         .part("file", Part::text("x").file_name("x"));
     let (status, body) = gateway.form("/v1/files", other).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -794,4 +821,165 @@ async fn message_batches_settle_to_their_results() {
         gateway.get("/v1/batches", "app-key").await.1["data"],
         json!([])
     );
+}
+
+#[tokio::test]
+async fn guardrails_check_batches_and_their_results() {
+    let rails = json!({"privacy":{"type":"personal_data"},
+        "words":{"type":"words","check":["answers"],"words":["classified"]}});
+    let gateway = Harness::guarded(1_000_000, rails).await;
+    let (status, _) = gateway
+        .upload(&[
+            chat_line("1", "I am jane@example.com"),
+            chat_line("2", "hi"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let sent = String::from_utf8_lossy(&gateway.provider.lock().unwrap().file).into_owned();
+    assert!(
+        sent.contains("[EMAIL_") && !sent.contains("jane@"),
+        "{sent}"
+    );
+    gateway.submit().await;
+    let result = |id: &str, text: &str| {
+        let mut line = chat_result(id, 200);
+        line["response"]["body"]["choices"] =
+            json!([{"index":0,"message":{"role":"assistant","content":text}}]);
+        line
+    };
+    gateway.end(
+        "completed",
+        &[result("1", "It is classified."), result("2", "It is fine.")],
+    );
+    gateway.get("/v1/batches/batch_1", "app-key").await;
+    let (status, body) = gateway
+        .call(
+            Method::GET,
+            "/v1/files/file-out/content",
+            "app-key",
+            |get| get,
+        )
+        .await;
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.lines().count(), 2, "{body}");
+    assert!(body.contains("guardrail_blocked") && !body.contains("classified."));
+    assert!(body.contains("It is fine."));
+
+    let rails = json!({"privacy":{"type":"personal_data","action":"block"}});
+    let gateway = Harness::guarded(1_000_000, rails).await;
+    let (status, body) = gateway
+        .upload(&[
+            chat_line("1", "hi"),
+            chat_line("2", "I am jane@example.com"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body = body.to_string();
+    assert!(
+        body.contains("line 2") && body.contains("privacy") && !body.contains("jane"),
+        "{body}"
+    );
+}
+
+/// A line for a customer, with a tag.
+fn line_for(id: &str, model: &str, user: &str, tag: &str) -> Value {
+    let mut line = chat_line(id, "hi");
+    line["body"]["model"] = json!(model);
+    line["body"]["user"] = json!(user);
+    if !tag.is_empty() {
+        line["body"]["metadata"] = json!({"tags":[tag]});
+    }
+    line
+}
+
+#[tokio::test]
+async fn a_batch_counts_for_the_customer_and_the_tags_of_its_requests() {
+    let gateway = Harness::start(1_000_000).await;
+    let spent = |scope: Scope| gateway.ledger.all_totals(vec![scope]).unwrap()[0].spent_micros;
+    let lines = [
+        line_for("1", "text", "ada", "web"),
+        line_for("2", "text", "ada", "app"),
+    ];
+    assert_eq!(gateway.upload(&lines).await.0, StatusCode::OK);
+    // Tags are RelayOrb's, so the provider doesn't get them.
+    let sent = String::from_utf8_lossy(&gateway.provider.lock().unwrap().file).into_owned();
+    assert!(sent.contains("ada") && !sent.contains("tags"), "{sent}");
+    assert_eq!(gateway.submit().await.0, StatusCode::OK);
+    gateway.end("completed", &[chat_result("1", 200), chat_result("2", 200)]);
+    gateway.get("/v1/batches/batch_1", "app-key").await;
+    let whole = gateway.ledger.totals("app").unwrap().spent_micros;
+    assert!(whole > 0);
+    for scope in [
+        Scope::Customer("ada".to_owned()),
+        Scope::Tag("web".to_owned()),
+        Scope::Tag("app".to_owned()),
+    ] {
+        assert_eq!(spent(scope), whole);
+    }
+
+    // Someone who is blocked can't come in with a batch.
+    let config = Config::read(&gateway.config).unwrap();
+    let blocked: Customer = serde_json::from_value(json!({"blocked":true})).unwrap();
+    gateway
+        .ledger
+        .save_group(&TERMINAL, &config, "eve", move |_| Ok(blocked))
+        .unwrap();
+    let eve = line_for("1", "text", "eve", "");
+    assert_eq!(gateway.upload(&[eve]).await.0, StatusCode::FORBIDDEN);
+    let message = |user: &str| {
+        json!({"custom_id":user,"params":{"model":"claude","max_tokens":50,
+            "metadata":{"user_id":user},"messages":[{"role":"user","content":"hi"}]}})
+    };
+    let one = json!({"requests":[message("eve")]});
+    let (status, _) = gateway.post("/v1/messages/batches", one).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_batch_for_several_customers_works_until_customers_have_limits() {
+    let gateway = Harness::start(1_000_000).await;
+    let lines = [
+        line_for("1", "text", "ada", ""),
+        line_for("2", "text", "bob", ""),
+    ];
+    assert_eq!(gateway.upload(&lines).await.0, StatusCode::OK);
+    let config = Config::read(&gateway.config).unwrap();
+    let whole: Whole =
+        serde_json::from_value(json!({"per_customer":{"budget_micros":500_000}})).unwrap();
+    gateway
+        .ledger
+        .save_group(&TERMINAL, &config, "", move |_| Ok(whole))
+        .unwrap();
+    // The limits came after the file.
+    let (status, body) = gateway.submit().await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("several customers"), "{body}");
+    let (status, body) = gateway.upload(&lines).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(gateway.upload(&lines[..1]).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn batches_go_where_their_tags_say() {
+    let gateway = Harness::with(
+        1_000_000,
+        json!({"pools":{"any":{"routes":{"free":1,"paid":1}}}}),
+        json!({"free":{"model":"free-model"},
+            "paid":{"model":"paid-model","tags":["paid"]}}),
+    )
+    .await;
+    for (tag, model) in [("paid", "paid-model"), ("", "free-model")] {
+        let (status, body) = gateway.upload(&[line_for("1", "any", "ada", tag)]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = String::from_utf8_lossy(&gateway.provider.lock().unwrap().file).into_owned();
+        assert!(sent.contains(model), "{sent}");
+    }
+    let both = [
+        line_for("1", "any", "ada", "paid"),
+        line_for("2", "any", "ada", ""),
+    ];
+    let (status, body) = gateway.upload(&both).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("different routes"), "{body}");
 }

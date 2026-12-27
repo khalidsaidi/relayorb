@@ -124,6 +124,16 @@ jobs:
             --label "org.opencontainers.image.licenses=Apache-2.0" \
             "${tags[@]}"
 
+      - name: Push the Helm chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ -d deploy/helm ]] || exit 0 # Versions before 1.1 have no chart.
+          helm package deploy/helm/relayorb --version "${TAG#v}" --app-version "${TAG#v}"
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          helm push "relayorb-${TAG#v}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+
   npm:
     needs: build
     runs-on: ubuntu-latest

@@ -62,6 +62,9 @@ pub struct MediaUnits {
     /// The price of each image, on routes that charge for whole images.
     #[serde(skip)]
     pub image_micros: u64,
+    /// Searches of vector stores by a model, which have a fee of their own.
+    #[serde(skip)]
+    pub file_searches: u64,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -92,6 +95,7 @@ impl MediaUnits {
             audio_seconds: add(self.audio_seconds, other.audio_seconds),
             reranks: add(self.reranks, other.reranks),
             image_micros: self.image_micros.max(other.image_micros),
+            file_searches: add(self.file_searches, other.file_searches),
         }
     }
 }

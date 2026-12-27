@@ -1,7 +1,5 @@
 //! Providers that speak OpenAI's format and need nothing in a config but their name.
 
-use std::env;
-
 use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
 
 use super::config::Provider;
@@ -472,7 +470,7 @@ fn edits(from: &str, to: &str) -> usize {
 
 /// Prints every provider with its key variable and whether that is set.
 pub fn show() {
-    let set = |variable: &str| env::var_os(variable).is_some_and(|value| !value.is_empty());
+    let set = |variable: &str| super::config::variable(variable).is_some();
     let line = |name: &str, title: &str, key: &str, state: &str| {
         println!("{name:<12} {title:<33} {key:<31} {state}");
     };

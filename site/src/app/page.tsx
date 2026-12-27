@@ -20,6 +20,31 @@ export const metadata: Metadata = {
   alternates: { canonical: "/" },
 };
 
+const toolCommands = `claude mcp add --transport http tools http://127.0.0.1:8787/mcp \\
+  --header "Authorization: Bearer $RELAYORB_KEY"`;
+
+/** What the guardrails do with a prompt, as `relayorb gateway guardrail try` prints it. */
+const guarded: [who: string, text: string][] = [
+  ["Your app sends", "Refund ana@example.com to card 4111 1111 1111 1111."],
+  ["The model gets", "Refund [EMAIL_KVVW] to card [CARD_NFSK]."],
+  ["The model answers", "I'll refund the card and write to [EMAIL_KVVW]."],
+  ["Your app gets", "I'll refund the card and write to ana@example.com."],
+];
+
+/** Sets the stand-ins and what they stand for apart from the rest of a text. */
+function Marked({ text }: { text: string }) {
+  return text.split(/(\[[A-Z_]+\]|ana@example\.com|4111 1111 1111 1111)/).map((part, i) =>
+    i % 2 ? <mark key={i} className="rounded bg-cyan-400/15 px-1 text-cyan-100">{part}</mark> : part,
+  );
+}
+
+const tools: [title: string, text: string, href: string][] = [
+  ["Access for each key, user and team", "A whole server, or only some of its tools.", "/docs/tools#add"],
+  ["Sign-in for each person", "People use their own accounts, through OAuth or a token that RelayOrb encrypts.", "/docs/tools#own"],
+  ["REST APIs become tools", "Any API with an OpenAPI file works like an MCP server.", "/docs/tools#openapi"],
+  ["Any model can use them", "RelayOrb runs the tools itself for clients without MCP.", "/docs/tools#models"],
+];
+
 const link = "text-cyan-200 underline underline-offset-4";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -49,7 +74,7 @@ export default function HomePage() {
       <JsonLd data={website} />
       <section>
         <h1 className="max-w-4xl text-4xl leading-[1.08] font-semibold tracking-tight text-balance text-white sm:text-6xl">
-          One gateway for all your AI models, with budgets that hold
+          One gateway for your AI models and tools, with budgets that hold
         </h1>
         <p className="mt-6 max-w-2xl text-lg leading-relaxed text-slate-300">
           Give each person, app and team a key with a spending limit. It works with Claude Code, Codex and the OpenAI and
@@ -90,6 +115,42 @@ export default function HomePage() {
           <Link className={link} href="/docs/budgets">How it works</Link>.
         </p>
         <LlmGateway />
+      </Section>
+
+      <Section id="tools" title="One address for all your tools">
+        <p className="mt-4 max-w-2xl text-slate-300">
+          Put your MCP servers behind the same key as your models, with the same limits and log.{" "}
+          <Link className={link} href="/docs/tools">Set up the MCP gateway</Link>.
+        </p>
+        <div className="mt-8 grid gap-x-12 gap-y-8 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+          <div className="min-w-0">
+            <CodeBlock title="Give Claude Code every tool" code={toolCommands} snippetId="mcp_gateway" />
+          </div>
+          <dl className="grid gap-5">
+            {tools.map(([title, text, href]) => (
+              <div key={title}>
+                <dt className="font-semibold text-white"><Link className="hover:text-cyan-200" href={href}>{title}</Link></dt>
+                <dd className="mt-0.5 text-slate-300">{text}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </Section>
+
+      <Section id="guardrails" title="Hide personal data and secrets from models">
+        <p className="mt-4 max-w-2xl text-slate-300">
+          Guardrails replace personal data and secrets before a request leaves, and put them back in the answer, also while it
+          streams. They stop prompt attacks too. These checks run inside RelayOrb, so no other service sees the text.{" "}
+          <Link className={link} href="/docs/guardrails#measured">How much they find</Link>.
+        </p>
+        <dl className="mt-8 max-w-3xl divide-y divide-slate-800 border-y border-slate-800">
+          {guarded.map(([who, text]) => (
+            <div key={who} className="grid gap-1 py-3 sm:grid-cols-[11rem_minmax(0,1fr)]">
+              <dt className="text-slate-400">{who}</dt>
+              <dd className="break-words text-slate-100"><Marked text={text} /></dd>
+            </div>
+          ))}
+        </dl>
       </Section>
 
       <Section id="measured" title="Small and fast">

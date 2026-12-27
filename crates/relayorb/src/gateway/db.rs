@@ -57,6 +57,12 @@ impl From<&String> for Value {
         Self::Text(value.clone())
     }
 }
+impl From<Vec<u8>> for Value {
+    fn from(value: Vec<u8>) -> Self {
+        Self::Blob(value)
+    }
+}
+
 impl From<&[u8; 32]> for Value {
     fn from(value: &[u8; 32]) -> Self {
         Self::Blob(value.to_vec())
@@ -481,24 +487,30 @@ impl Postgres {
 }
 
 /// Public certificate authorities, plus the ones in `RELAYORB_DB_CA` for a database with its own.
+fn tls() -> Result<tokio_postgres_rustls::MakeRustlsConnect> {
+    let own = std::env::var_os("RELAYORB_DB_CA");
+    let config = tls_config(own.as_deref())?;
+    Ok(tokio_postgres_rustls::MakeRustlsConnect::new(config))
+}
+
+/// Trusts the public certificate authorities, and those in a file.
 // The only alternative with post-quantum key exchange needs a C toolchain on every platform.
 #[allow(deprecated)]
-fn tls() -> Result<tokio_postgres_rustls::MakeRustlsConnect> {
+pub fn tls_config(own: Option<&std::ffi::OsStr>) -> Result<rustls::ClientConfig> {
     let mut roots =
         rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(path) = std::env::var_os("RELAYORB_DB_CA") {
+    if let Some(path) = own {
         use rustls::pki_types::{pem::PemObject, CertificateDer};
-        for certificate in CertificateDer::pem_file_iter(&path)
-            .with_context(|| format!("read RELAYORB_DB_CA {}", path.to_string_lossy()))?
+        for certificate in CertificateDer::pem_file_iter(path)
+            .with_context(|| format!("read the certificates in {}", path.to_string_lossy()))?
         {
             roots.add(certificate?)?;
         }
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
     .with_safe_default_protocol_versions()?
     .with_root_certificates(roots)
-    .with_no_client_auth();
-    Ok(tokio_postgres_rustls::MakeRustlsConnect::new(config))
+    .with_no_client_auth())
 }

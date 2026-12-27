@@ -42,13 +42,13 @@ impl Harness {
         (response.status(), response.json().await.unwrap())
     }
 
-    async fn ok(&self, method: &str, path: &str, body: Value) -> Value {
+    pub(super) async fn ok(&self, method: &str, path: &str, body: Value) -> Value {
         let (status, body) = self.admin(method, path, body).await;
         assert!(status.is_success(), "{method} {path}: {status} {body}");
         body
     }
 
-    async fn key(&self, name: &str, extra: Value) -> String {
+    pub(super) async fn key(&self, name: &str, extra: Value) -> String {
         let mut settings = json!({"allowed_routes":["main","other"],"requests_per_minute":1000});
         for (field, value) in extra.as_object().unwrap() {
             settings[field] = value.clone();
@@ -60,7 +60,7 @@ impl Harness {
     }
 
     /// Signs a user in with a link, and returns the cookie.
-    async fn sign_in(&self, user: &str) -> String {
+    pub(super) async fn sign_in(&self, user: &str) -> String {
         let path = self
             .ok("POST", &format!("users/{user}/link"), json!({}))
             .await;
@@ -82,7 +82,7 @@ impl Harness {
             .unwrap()
     }
 
-    async fn as_user(
+    pub(super) async fn as_user(
         &self,
         cookie: &str,
         method: &str,
@@ -720,7 +720,7 @@ async fn a_change_needs_the_access_that_its_sender_has_now() {
         refused.to_string().contains("access has changed"),
         "{refused}"
     );
-    assert!(gateway.ledger.rotate_key(&lee, "k").is_err());
+    assert!(gateway.ledger.rotate_key(&lee, "k", None).is_err());
     assert!(gateway.ledger.revoke_key(&lee, "k").is_err());
     assert_eq!(gateway.chat_as(&key, "main").await.0, StatusCode::OK);
 
@@ -829,7 +829,7 @@ async fn a_moved_key_is_paid_for_by_the_team_that_was_checked() {
     let claim = |route: &super::config::RouteSettings| Claim {
         retry_of: None,
         alias: "main".to_owned(),
-        route: route.clone(),
+        served: route.into(),
         reserve: 700_000,
         record_shortfall: true,
     };
@@ -857,7 +857,7 @@ async fn money_held_for_someone_who_left_comes_back() {
         let claim = Claim {
             retry_of: None,
             alias: "main".to_owned(),
-            route: route.clone(),
+            served: (&route).into(),
             reserve: 700_000,
             record_shortfall: true,
         };
@@ -882,6 +882,8 @@ async fn an_odd_model_name_stops_nobody() {
         name: "a\u{0}".to_owned(),
         app: super::config::App::default(),
         stored: false,
+        tools: Default::default(),
+        ..Caller::default()
     };
     gateway
         .ledger
@@ -951,6 +953,8 @@ async fn postgres_settings_and_backups_do_no_harm() {
         name: "app".to_owned(),
         app: serde_json::from_value(json!({"allowed_routes":["*"],"budget_micros":100})).unwrap(),
         stored: false,
+        tools: Default::default(),
+        ..Caller::default()
     };
     let route: super::config::RouteSettings =
         serde_json::from_value(json!({"provider":"openai","model":"m"})).unwrap();
@@ -958,7 +962,7 @@ async fn postgres_settings_and_backups_do_no_harm() {
         let claim = Claim {
             retry_of: None,
             alias: "main".to_owned(),
-            route: route.clone(),
+            served: (&route).into(),
             reserve: 10,
             record_shortfall: false,
         };
@@ -970,4 +974,56 @@ async fn postgres_settings_and_backups_do_no_harm() {
         .filter(|answer| matches!(answer, Ok(Admission::Accepted(_))))
         .count();
     assert_eq!(accepted, 10);
+}
+
+#[tokio::test]
+async fn a_key_keeps_only_the_tools_that_someone_still_bounds() {
+    use super::{
+        config::App,
+        people::{check_grant, Actor, User},
+    };
+    let gateway = start(json!({"mcp_servers":{"files":{"url":"http://127.0.0.1:1/mcp"}}})).await;
+    let limits = json!({"budget_micros":1_000});
+    let put = async |path: &str, tools: Value| {
+        let body = json!({"limits":limits,"allowed_mcp":tools});
+        gateway.ok("PUT", path, body).await;
+    };
+    put("teams/crew", json!(["*"])).await;
+    let ann = json!({"limits":limits,"allowed_mcp":["*"],"teams":{"crew":"member"}});
+    gateway.ok("PUT", "users/ann", ann.clone()).await;
+    let settings = json!({"user":"ann","team":"crew","allowed_mcp":["files/read"]});
+    gateway.key("k", settings).await;
+    let list = || {
+        let keys = gateway.ledger.read(super::keys::list).unwrap();
+        keys.into_iter()
+            .find(|key| key.name == "k")
+            .unwrap()
+            .settings
+            .allowed_mcp
+    };
+    // The user has a list yet, and without its own the key could use all of that.
+    put("teams/crew", Value::Null).await;
+    assert_eq!(list(), Some(vec!["files/read".to_owned()]));
+    let mut without = ann;
+    without["allowed_mcp"] = Value::Null;
+    gateway.ok("PUT", "users/ann", without.clone()).await;
+    assert_eq!(list(), None);
+
+    // A list that an admin gave stays with the team and user that it was for.
+    let user: User = serde_json::from_value(without).unwrap();
+    let ann = Actor::User("ann".into(), user);
+    let app = |team: Value| -> App {
+        let app = json!({"user":"ann","team":team,"allowed_routes":["*"],"allowed_mcp":["*"]});
+        serde_json::from_value(app).unwrap()
+    };
+    let (given, moved) = (app(json!("crew")), app(Value::Null));
+    let grant = |after: &App| {
+        let (ann, before, after) = (ann.clone(), given.clone(), after.clone());
+        gateway
+            .ledger
+            .write(move |db| check_grant(db, &ann, Some(&before), &after))
+    };
+    grant(&given).unwrap();
+    let refused = grant(&moved).unwrap_err().to_string();
+    assert!(refused.contains("MCP"), "{refused}");
 }

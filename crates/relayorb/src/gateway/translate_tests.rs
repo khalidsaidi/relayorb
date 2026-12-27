@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use super::{
     config::{Api, CacheWrites, Route},
     provider,
-    routing_tests::Harness,
+    routing_tests::{without_cost, Harness},
     translate,
 };
 
@@ -486,7 +486,7 @@ async fn cached_answers_keep_the_clients_format() {
         let first = post(&gateway, path, &body).await.text().await.unwrap();
         let again = post(&gateway, path, &body).await;
         assert_eq!(again.headers()["x-relayorb-cache"], "hit");
-        assert_eq!(again.text().await.unwrap(), first);
+        assert_eq!(again.text().await.unwrap(), without_cost(&first));
         read(&first);
     }
     assert_eq!(gateway.servers().len(), 2);

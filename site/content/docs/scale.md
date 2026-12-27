@@ -13,7 +13,7 @@ export RELAYORB_DB=postgres://relayorb:PASSWORD@db.example.com/relayorb
 relayorb gateway serve --config relayorb.json --listen 0.0.0.0:8787 --allow-remote
 ```
 
-RelayOrb creates its tables. Put any load balancer in front, and use `/health` to check each gateway. Redis isn't needed.
+RelayOrb creates its tables. Put any load balancer in front, and use `/health/ready` to check [each gateway](#health). Redis isn't needed. Gateways can also [share a cache](/docs/cache#store).
 
 All gateways check the same budgets in one place, so together they can't exceed them. If the database can't be reached, requests are refused rather than sent without a check. A change to a key, user, team or limit works everywhere at once. A change to the configuration file needs a restart of each gateway.
 
@@ -39,6 +39,35 @@ services:
     healthcheck: { test: ["CMD", "pg_isready", "-U", "postgres"], interval: 2s, retries: 30 }
 volumes: { db: {} }
 ```
+
+On Kubernetes or Google Cloud Run, use the [chart or the module](/docs/deploy).
+
+## Health {#health}
+
+| Address | What it says |
+|---|---|
+| `/health/live` | `ok` for as long as the process runs. `/health` says the same |
+| `/health/ready` | 200 if the database answers, and 503 if it doesn't. No request is served without the database, so take a gateway that isn't ready out of the load balancer |
+| `/health/models` | For a RelayOrb key: the models that it can use, and whether each worked when it was last checked |
+
+The first two need no key. `/health/liveliness` and `/health/readiness` work too.
+
+To check whether each model works, press **Check models** in the dashboard, or run:
+
+```sh
+relayorb gateway check
+relayorb gateway check claude-haiku-5-5 fast --json
+```
+
+Each model gets the smallest request that it can answer, so a check costs almost nothing: one token of text, one short text for embeddings and reranking, the word “Hi” for speech, and a second of silence for transcription. The command ends with an error if a model doesn't work, so it fits in a deployment script. Models that make images aren't checked, because even one small image costs real money. Realtime models aren't either. The dashboard and the command say so for each. Of a route such as `openai/*`, which stands for many models, check the ones you use by name.
+
+The gateway can also check by itself:
+
+```json
+"health_checks": { "every_seconds": 300, "routes": ["*"], "daily_budget_micros": 1000000 }
+```
+
+A model that fails a check is tried last until it works again, and failing repeatedly sends an [alert](/docs/logging#alerts). A model that answered a request in the meantime isn't asked again. Checks are recorded under the key `health checks`, and `daily_budget_micros` is the most that they can spend each day, which is $1 if you don't set it.
 
 ## Backups {#backup}
 
