@@ -245,6 +245,26 @@ async fn agent(
                 false => answer(json!({"task":whole})),
             }
         }
+        "redo" => {
+            let id = fresh();
+            let piece = |text: &str| {
+                json!({"artifactUpdate":{"taskId":id,"contextId":"c","append":false,
+                    "artifact":{"artifactId":"a","parts":[{"text":text}]}}})
+            };
+            let events = [
+                json!({"task":task(false, &id, "working")}),
+                piece("draft"),
+                piece("final"),
+                json!({"statusUpdate":{"taskId":id,"contextId":"c",
+                    "status":{"state":"TASK_STATE_COMPLETED"}}}),
+            ];
+            let lines = events.iter().map(|event| {
+                let event = json!({"jsonrpc":"2.0","id":asked["id"],"result":event});
+                format!("data: {event}\r\n\r\n")
+            });
+            let all = lines.collect::<String>();
+            ([("content-type", "text/event-stream")], all).into_response()
+        }
         "stuck" => {
             let mut world = world.lock().unwrap();
             let id = "stuck".to_owned();
@@ -803,6 +823,22 @@ fn a_list_of_an_agent_opens_nothing() {
     assert!(!access.allows("crm", &server, "find"));
     access.within(&["crm".to_owned()]);
     assert!(!access.allows("crm", &server, "find"));
+}
+
+#[tokio::test]
+async fn a_chat_gets_what_an_agent_wrote_last() {
+    let setup = start(json!({"beta":{}}), json!({})).await;
+    for (streams, expected) in [(false, "\"final\""), (true, "\"\\nfinal\"")] {
+        let body = json!({"model":"a2a/beta","stream":streams,
+            "messages":[{"role":"user","content":"redo"}]});
+        let answer = reqwest::Client::new()
+            .post(format!("{}/v1/chat/completions", setup.gateway.url))
+            .bearer_auth("app-key")
+            .json(&body)
+            .send();
+        let answer = answer.await.unwrap().text().await.unwrap();
+        assert!(answer.contains(expected), "{answer}");
+    }
 }
 
 #[tokio::test]

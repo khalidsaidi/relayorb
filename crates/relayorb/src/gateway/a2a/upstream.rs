@@ -87,6 +87,52 @@ pub fn account_name(agent: &str) -> String {
     format!("{}{agent}", mcp::AGENT)
 }
 
+async fn body_within(answer: reqwest::Response, limit: Duration) -> Result<Vec<u8>, Failure> {
+    let read = tokio::time::timeout(limit, body(answer)).await;
+    read.map_err(|_| Failure::TimedOut(limit.as_secs()))?
+}
+
+/// Counts the bytes of the event that a stream is in. An empty line ends an event.
+struct EventSize {
+    size: usize,
+    is_line_empty: bool,
+    last: u8,
+}
+
+impl Default for EventSize {
+    fn default() -> Self {
+        Self {
+            size: 0,
+            is_line_empty: true,
+            last: 0,
+        }
+    }
+}
+
+impl EventSize {
+    /// The size of the longest event that these bytes are in, as far as it's known.
+    fn longest_with(&mut self, bytes: &[u8]) -> usize {
+        let mut longest = self.size;
+        for byte in bytes {
+            self.size += 1;
+            longest = longest.max(self.size);
+            match byte {
+                // The second half of a line's end.
+                b'\n' if self.last == b'\r' => {}
+                b'\n' | b'\r' => {
+                    if self.is_line_empty {
+                        self.size = 0;
+                    }
+                    self.is_line_empty = true;
+                }
+                _ => self.is_line_empty = false,
+            }
+            self.last = *byte;
+        }
+        longest
+    }
+}
+
 /// Reads an answer, unless it's too long.
 async fn body(mut answer: reqwest::Response) -> Result<Vec<u8>, Failure> {
     let mut all = Vec::new();
@@ -431,7 +477,8 @@ impl Contact<'_> {
                 failure.get_or_insert(unusable(why));
                 continue;
             }
-            let read = serde_json::from_slice::<Value>(&body(answer).await?).ok();
+            let read =
+                serde_json::from_slice::<Value>(&body_within(answer, CARD_PATIENCE).await?).ok();
             match read.filter(|card| card["name"].is_string()) {
                 Some(card) => return Ok(card),
                 None => {
@@ -563,9 +610,7 @@ impl Contact<'_> {
         let at = &card.interface;
         let answer = self.request(at, method, params).await?;
         let status = answer.status();
-        let content = tokio::time::timeout(self.silence(), body(answer))
-            .await
-            .map_err(|_| Failure::TimedOut(self.silence().as_secs()))??;
+        let content = body_within(answer, self.silence()).await?;
         Self::understand(at, method, status, &content)
     }
 
@@ -580,25 +625,17 @@ impl Contact<'_> {
         let answer = self.request(&at, method, params).await?;
         let status = answer.status();
         if !status.is_success() || !is_events(&answer) {
-            let content = body(answer).await?;
+            let content = body_within(answer, self.silence()).await?;
             return Ok(match Self::understand(&at, method, status, &content)? {
                 Ok(event) => Ok(futures_util::stream::iter([Ok(Ok(event))]).boxed()),
                 Err(problem) => Err(problem),
             });
         }
         let silence = self.silence();
-        let mut size = 0;
+        let mut size = EventSize::default();
         let bytes = answer.bytes_stream().map(move |chunk| {
             let chunk = chunk.map_err(send_failure)?;
-            // An event ends with an empty line.
-            size = match chunk
-                .windows(2)
-                .any(|pair| pair == b"\n\n" || pair == b"\r\n")
-            {
-                true => 0,
-                false => size + chunk.len(),
-            };
-            match size > LONGEST {
+            match size.longest_with(&chunk) > LONGEST {
                 true => Err(unusable("one of its events is too long")),
                 false => Ok(chunk),
             }
@@ -651,6 +688,26 @@ pub fn forwarded(name: &str, agent: &Agent, sent: &HeaderMap) -> HeaderMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_empty_line_ends_an_event() {
+        for (end, longest) in [("\n", 25), ("\r\n", 29), ("\r", 25)] {
+            let event = format!("data: 12345{end}data: 12345{end}{end}");
+            let all = event.repeat(5);
+            for piece in [1, 2, 3, 7, all.len()] {
+                let mut size = EventSize::default();
+                let found = all
+                    .as_bytes()
+                    .chunks(piece)
+                    .map(|part| size.longest_with(part));
+                let found = found.max().unwrap();
+                assert!(
+                    (longest - 1..=longest + 1).contains(&found),
+                    "{end:?} {found}"
+                );
+            }
+        }
+    }
 
     fn at(settings: Value, card: Value) -> Result<Interface, Failure> {
         interface(&serde_json::from_value(settings).unwrap(), &card)

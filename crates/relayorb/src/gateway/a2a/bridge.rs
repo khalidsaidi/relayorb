@@ -156,7 +156,7 @@ pub async fn complete(
     let id = flow.id.clone().unwrap_or_default();
     let model = format!("{AGENT_PREFIX}{name}");
     let (send, receive) = mpsc::channel(32);
-    tokio::spawn(write(visit, flow, send));
+    tokio::spawn(write(visit, flow, send, streams));
     let mut texts = ReceiverStream::new(receive);
     let base = json!({"id":format!("chatcmpl-{id}"),"created":now_ms() / 1_000,"model":model});
     let usage = move |output: usize| {
@@ -247,6 +247,13 @@ impl Told {
         }
     }
 
+    /// Notes that the agent writes an artifact anew.
+    fn replace(&mut self, id: &str) {
+        if self.artifacts.remove(id).is_some() {
+            self.last = Some(String::new());
+        }
+    }
+
     /// What of a whole artifact is still missing.
     fn rest(&self, id: &str, whole: &str) -> String {
         let Some(known) = self.artifacts.get(id) else {
@@ -296,7 +303,12 @@ impl Told {
 }
 
 /// Turns the events of an agent into the text that a model would write.
-async fn write(visit: Visit, mut flow: Flow, out: mpsc::Sender<Result<String, Problem>>) {
+async fn write(
+    visit: Visit,
+    mut flow: Flow,
+    out: mpsc::Sender<Result<String, Problem>>,
+    streams: bool,
+) {
     let mut tally = Tally::default();
     let mut told = Told::default();
     while let Some(answer) = tokio::select! {
@@ -311,10 +323,18 @@ async fn write(visit: Visit, mut flow: Flow, out: mpsc::Sender<Result<String, Pr
             }
         };
         tally.add(&event);
+        if !streams {
+            // The agent can still replace what it wrote, so this takes it all from the end.
+            continue;
+        }
         let artifact = &event["artifactUpdate"]["artifact"];
         let text = wire::text(artifact);
         if !text.is_empty() {
-            let text = told.say(&artifact["artifactId"].to_string(), &text);
+            let id = artifact["artifactId"].to_string();
+            if event["artifactUpdate"]["append"] != true {
+                told.replace(&id);
+            }
+            let text = told.say(&id, &text);
             let _ = out.send(Ok(text)).await;
         }
     }
