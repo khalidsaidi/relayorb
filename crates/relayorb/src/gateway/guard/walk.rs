@@ -540,14 +540,16 @@ fn parts(holder: &mut Value, spot: Spot, visit: Visit) {
 
 /// Visits what a part has besides a text or a file.
 fn about_part(part: &mut Value, spot: Spot, visit: Visit) {
-    for name in ["data", "metadata"] {
-        if let Some(value) = part.get_mut(name) {
+    for (name, value) in part.as_object_mut().into_iter().flatten() {
+        let is_done = match name.as_str() {
+            PIECES | WHOLE => true,
+            "text" => value.is_string(),
+            "raw" => value.is_string() || !value[WHOLE].is_null(),
+            _ => false,
+        };
+        // Also what the protocol doesn't know, because clients get that as well.
+        if !is_done {
             data(value, spot, visit);
-        }
-    }
-    for name in ["filename", "url"] {
-        if let Some(Value::String(text)) = part.get_mut(name) {
-            visit(spot, text);
         }
     }
 }
@@ -761,16 +763,33 @@ pub fn unjoined(event: &mut Value) {
     }
 }
 
-/// The pieces that a part stands for, and whether it still says what they did.
+/// The pieces that a part stands for, and whether it still says what they did. If it's a text that
+/// was cut, they are cut too.
 pub fn pieces(part: &mut Value) -> Option<(Vec<Value>, bool)> {
     let fields = part.as_object_mut()?;
-    let pieces = fields.shift_remove(PIECES)?;
+    let Value::Array(mut pieces) = fields.shift_remove(PIECES)? else {
+        return None;
+    };
     let whole = fields.shift_remove(WHOLE)?;
-    let is_same = fields.get("text") == Some(&whole) || fields.get("raw") == Some(&whole);
-    match pieces {
-        Value::Array(pieces) => Some((pieces, is_same)),
-        _ => None,
+    if fields.get("raw") == Some(&whole) || fields.get("text") == Some(&whole) {
+        return Some((pieces, true));
     }
+    let (Some(text), Some(whole)) = (fields.get("text").and_then(Value::as_str), whole.as_str())
+    else {
+        return Some((pieces, false));
+    };
+    if !whole.starts_with(text) {
+        return Some((pieces, false));
+    }
+    let mut left = text;
+    pieces.retain_mut(|piece| {
+        let own = piece["text"].as_str().unwrap_or_default();
+        let (now, later) = left.split_at(own.len().min(left.len()));
+        left = later;
+        piece["text"] = now.into();
+        !now.is_empty()
+    });
+    Some((pieces, true))
 }
 
 /// The last text of each artifact of a task, if nothing comes after it, with the artifact's ID.

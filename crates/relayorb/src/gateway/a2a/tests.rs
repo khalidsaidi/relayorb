@@ -273,7 +273,8 @@ async fn agent(
                 "clean" => json!([{"text":"One."},{"text":"Two."}]),
                 "named" => json!([{"raw":"YQ==","filename":"jane.doe@example.com"},
                     {"raw":"Yg==","filename":"jane.doe@example.com"},
-                    {"text":"a"},{"text":"b","data":{"by":"jane.doe@example.com"}}]),
+                    {"text":{"it":"jane.doe@example.com"}},
+                    {"text":"b","x":["jane.doe@example.com"]},{"text":"a"},{"text":"b","data":{"by":"jane.doe@example.com"}}]),
                 "marked" => json!([{"text":"One.","\0whole":"One.",
                     "\0pieces":[{"text":"jane.doe@example.com"}]}]),
                 _ => {
@@ -291,8 +292,8 @@ async fn agent(
                 "text" => vec![json!([raw(b"Ask jane.doe@exa"), raw(b"mple.com now")])],
                 "lines" => vec![json!([{"raw":"amFuZS5k\nb2VAZXhhbXBsZS5jb20="}])],
                 "broken" => vec![json!([{"raw":"amFuZ"}])],
-                "notes" => vec![json!([{"text":"alpha ","metadata":{"k":1}},
-                    {"text":"beta","metadata":{"k":2}}])],
+                "notes" => vec![json!([{"text":"Hello Ana","metadata":{"k":1}},
+                    {"text":" and Bob","metadata":{"k":2}}])],
                 _ => pieces.iter().map(|piece| json!([raw(piece)])).collect(),
             };
             let events = lists.into_iter().enumerate().map(|(at, parts)| {
@@ -898,7 +899,7 @@ async fn guardrails_read_over_the_ends_of_parts() {
     assert_eq!(ask("clean").await, expected);
     assert_eq!(ask("marked").await, json!([{"text":"One."}]));
     let named = ask("named").await;
-    assert_eq!(named.as_array().unwrap().len(), 4);
+    assert_eq!(named.as_array().unwrap().len(), 6);
     assert!(!named.to_string().contains("jane"), "{named}");
     // A text and a PDF, neither with a name.
     let parts = ask("mixed").await;
@@ -974,11 +975,16 @@ async fn a_pdf_in_pieces_stays_as_it_is() {
         "{all}"
     );
     let all = ask("notes").await;
-    let (one, two) = (
-        all.find(r#"{"k":1}"#).unwrap(),
-        all.find(r#"{"k":2}"#).unwrap(),
-    );
-    assert!(one < two && all.matches(r#"{"k":"#).count() == 2, "{all}");
+    let mut texts = [String::new(), String::new(), String::new()];
+    for line in all.lines().filter_map(|line| line.strip_prefix("data:")) {
+        let event: Value = serde_json::from_str(line).unwrap();
+        let parts = event["result"]["artifactUpdate"]["artifact"]["parts"].as_array();
+        for part in parts.into_iter().flatten() {
+            let at = part["metadata"]["k"].as_u64().unwrap_or(0) as usize;
+            texts[at] += part["text"].as_str().unwrap();
+        }
+    }
+    assert_eq!(texts, ["", "Hello Ana", " and Bob"], "{all}");
 }
 
 #[tokio::test]

@@ -28,7 +28,7 @@ use crate::{
 
 /// How long a card is used before it's read again.
 const FRESH: Duration = Duration::from_secs(300);
-/// How long an agent whose card couldn't be read is left alone.
+/// How long an agent whose card couldn't be read is left alone, if it took long to find out.
 const PAUSE: Duration = Duration::from_secs(5);
 const CARD_PATIENCE: Duration = Duration::from_secs(20);
 pub const DEFAULT_SILENCE: u32 = 600;
@@ -390,12 +390,17 @@ impl Contact<'_> {
             Some((_, Ok(card))) => Some(card),
             _ => None,
         };
+        let begun = Instant::now();
         let read = match (self.read_card().await, old) {
             (Ok(card), _) => Ok(Arc::new(card)),
             // An old card is better than none.
             (Err(_), Some(old)) => Ok(old),
             (Err(failure), None) => Err(failure),
         };
+        if read.is_err() && begun.elapsed() < Duration::from_secs(1) {
+            // An agent that is just starting can be there for the next request.
+            return read;
+        }
         let mut cards = lock(&self.hub.cards);
         cards.retain(|_, (read, _)| read.elapsed() < 4 * FRESH);
         cards.insert(key, (Instant::now(), read.clone()));

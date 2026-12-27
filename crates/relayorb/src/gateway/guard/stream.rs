@@ -40,6 +40,51 @@ struct Channel {
     template: Value,
     /// Where the text is in the event.
     field: Field,
+    /// The parts of an artifact whose text isn't sent yet, or not all of it.
+    owed: Vec<Owed>,
+}
+
+/// A part of an artifact, and how much of its text is still to be sent.
+#[derive(Debug)]
+struct Owed {
+    part: Value,
+    left: usize,
+    has_begun: bool,
+}
+
+impl Owed {
+    fn new(part: Value, left: usize) -> Self {
+        Self {
+            part,
+            left,
+            has_begun: false,
+        }
+    }
+
+    /// The part with this much of its text. What isn't about the text goes with the first.
+    fn take(&mut self, text: &str) -> Value {
+        let mut part = self.part.clone();
+        part["text"] = json!(text);
+        self.has_begun = true;
+        if let Some(fields) = self.part.as_object_mut() {
+            fields
+                .retain(|name, _| ["text", "metadata", "filename", "mediaType"].contains(&&**name));
+        }
+        part
+    }
+}
+
+/// Adds parts to those that go on now. The first may continue the last one there.
+fn add_parts(all: &mut Vec<Value>, parts: Vec<Value>, is_same: bool) {
+    for (at, part) in parts.into_iter().enumerate() {
+        match all.last_mut() {
+            Some(last) if at == 0 && is_same && last["text"].is_string() => {
+                let own = last["text"].as_str().unwrap_or_default().to_owned();
+                last["text"] = json!(own + part["text"].as_str().unwrap_or_default());
+            }
+            _ => all.push(part),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +105,50 @@ enum Field {
 }
 
 impl Channel {
+    /// How much of the text is held.
+    fn held(&self) -> usize {
+        self.raw.len() - self.settled + self.waiting.len()
+    }
+
+    /// The parts that this text belongs to, if so much stays behind.
+    fn parts(&mut self, ready: &str, held: usize) -> Vec<Value> {
+        let all: usize = self.owed.iter().map(|owed| owed.left).sum();
+        let begin = self.raw.len().saturating_sub(all);
+        let is_unchanged = self
+            .raw
+            .get(begin..)
+            .is_some_and(|raw| raw.starts_with(ready));
+        let mut parts = Vec::new();
+        // What was changed can come from several parts, and goes with the first.
+        let mut text = ready;
+        let mut gone = match is_unchanged {
+            true => ready.len(),
+            false => all.saturating_sub(held),
+        };
+        while let Some(owed) = self.owed.first_mut() {
+            let size = owed.left.min(gone);
+            let own = match is_unchanged {
+                true => text.split_at(size).0,
+                false => text,
+            };
+            text = &text[own.len()..];
+            let is_done = size == owed.left;
+            if !own.is_empty() || (is_done && !owed.has_begun && has_more(&owed.part)) {
+                parts.push(owed.take(own));
+            }
+            gone -= size;
+            owed.left -= size;
+            if !is_done {
+                break;
+            }
+            self.owed.remove(0);
+        }
+        if !text.is_empty() {
+            parts.push(json!({"text":text}));
+        }
+        parts
+    }
+
     fn event(&self, text: String) -> Value {
         let mut event = self.template.clone();
         match self.field {
@@ -526,31 +615,16 @@ impl Stream {
                 if part.as_object().is_some_and(|fields| fields.len() > 1) {
                     part = self.checked_parts(vec![part]).await?.remove(0);
                 }
-                // If the last part waits as a whole, it had something of its own to say.
-                let waits = self.channels.iter().find(|(own, _)| *own == key);
-                let waits = waits.map(|(_, channel)| &channel.template);
-                let waits = waits.map(|it| &it["artifactUpdate"]["artifact"]["parts"][0]);
-                if let Some(last) = waits.filter(|last| has_more(last) && **last != part) {
-                    passed.push(last.clone());
-                }
                 template["artifactUpdate"]["artifact"]["parts"] = json!([{"text":""}]);
-                let ready = self
-                    .more(&key, &text, || {
-                        (Place::Answers, None, template, Field::Artifact)
-                    })
-                    .await?;
-                // What it has besides its text goes on once, with the first of the text.
-                let is_held = ready.is_empty() && !text.is_empty();
-                let mut rest = part.clone();
-                if let Some(fields) = rest.as_object_mut().filter(|_| !is_held) {
-                    fields.retain(|name, _| name == "text" || name == "mediaType");
-                }
+                let new = || (Place::Answers, None, template, Field::Artifact);
+                self.channel(&key, new)
+                    .owed
+                    .push(Owed::new(part, text.len()));
+                let ready = self.more(&key, &text, || unreachable!()).await?;
                 if let Some((_, channel)) = self.channels.iter_mut().find(|(own, _)| *own == key) {
-                    channel.template["artifactUpdate"]["artifact"]["parts"] = json!([rest]);
-                }
-                if !ready.is_empty() || (!is_held && has_more(&part)) {
-                    part["text"] = json!(ready);
-                    passed.push(part);
+                    let is_same = channel.owed.first().is_some_and(|owed| owed.has_begun);
+                    let parts = channel.parts(&ready, channel.held());
+                    add_parts(&mut passed, parts, is_same);
                 }
                 continue;
             }
@@ -613,22 +687,45 @@ impl Stream {
             file.pieces = pieces.unwrap_or_else(|| vec![part]);
             self.files.push(file);
         }
-        let ends: Vec<(Value, String)> = walk::ends(&mut event)
-            .into_iter()
-            .map(|(id, text)| (id, std::mem::take(text)))
-            .collect();
+        // More can come of the text that an artifact ends in.
+        let mut ends = Vec::new();
+        let artifacts = event["task"]["artifacts"].as_array_mut();
+        for (at, artifact) in artifacts.into_iter().flatten().enumerate() {
+            let id = artifact["artifactId"].clone();
+            let Some(parts) = artifact["parts"].as_array_mut() else {
+                continue;
+            };
+            if let Some(mut last) = parts.pop_if(|part| part["text"].is_string()) {
+                let text = last["text"].as_str().unwrap_or_default().to_owned();
+                let pieces = walk::pieces(&mut last).map(|(pieces, _)| pieces);
+                ends.push((at, id, text, pieces.unwrap_or_else(|| vec![last])));
+            }
+        }
         self.guard.agent_event(&mut event).await?;
-        let mut ready = Vec::new();
-        for (id, text) in ends {
+        for (at, id, text, lasts) in ends {
             let key = id.to_string();
             let template = json!({"artifactUpdate":{"taskId":event["task"]["id"],
                 "contextId":event["task"]["contextId"],"append":true,
                 "artifact":{"artifactId":id,"parts":[{"text":""}]}}});
+            let mut owed = Vec::new();
+            for mut last in lasts {
+                let size = last["text"].as_str().map_or(0, str::len);
+                last["text"] = json!("");
+                owed.push(Owed::new(
+                    self.checked_parts(vec![last]).await?.remove(0),
+                    size,
+                ));
+            }
             let new = || (Place::Answers, None, template, Field::Artifact);
-            ready.push(self.more(&key, &text, new).await?);
-        }
-        for ((_, text), ready) in walk::ends(&mut event).into_iter().zip(ready) {
-            *text = ready;
+            self.channel(&key, new).owed = owed;
+            let ready_text = self.more(&key, &text, || unreachable!()).await?;
+            let channel = self.channels.iter_mut().find(|(own, _)| *own == key);
+            let ready = channel.map_or_else(Vec::new, |(_, channel)| {
+                channel.parts(&ready_text, channel.held())
+            });
+            if let Some(parts) = event["task"]["artifacts"][at]["parts"].as_array_mut() {
+                parts.extend(ready);
+            }
         }
         out.push(Out::Event(event));
         Ok(())
@@ -671,6 +768,9 @@ impl Stream {
         key: &str,
         parts: &mut Vec<Value>,
     ) -> Result<Option<Value>, Stop> {
+        let channel = self.channels.iter().find(|(own, _)| own == key);
+        let owed = channel.and_then(|(_, channel)| channel.owed.first());
+        let mut is_same = owed.is_some_and(|owed| owed.has_begun);
         let mut held = Vec::new();
         self.finish_where(|(own, _)| own == key, &mut held).await?;
         self.finish_files(Some(key), &mut held).await?;
@@ -682,19 +782,7 @@ impl Stream {
             let Value::Array(more) = event["artifactUpdate"]["artifact"]["parts"].take() else {
                 continue;
             };
-            for part in more {
-                match parts.last_mut() {
-                    Some(last)
-                        if last["text"].is_string()
-                            && part["text"].is_string()
-                            && !has_more(&part) =>
-                    {
-                        let own = last["text"].as_str().unwrap_or_default().to_owned();
-                        last["text"] = json!(own + part["text"].as_str().unwrap_or_default());
-                    }
-                    _ => parts.push(part),
-                }
-            }
+            add_parts(parts, more, std::mem::take(&mut is_same));
             if event["artifactUpdate"]["append"] != true {
                 start = Some(event);
             }
@@ -908,6 +996,7 @@ impl Stream {
                         waiting: String::new(),
                         template,
                         field,
+                        owed: Vec::new(),
                     },
                 ));
                 self.channels.len() - 1
@@ -1038,7 +1127,14 @@ impl Stream {
             if channel.call.is_some() {
                 channel.sent.clone_from(&rest);
             }
-            if !rest.is_empty() {
+            if !channel.owed.is_empty() {
+                let parts = channel.parts(&rest, 0);
+                if !parts.is_empty() {
+                    let mut event = channel.template;
+                    event["artifactUpdate"]["artifact"]["parts"] = Value::Array(parts);
+                    out.push(Out::Event(event));
+                }
+            } else if !rest.is_empty() {
                 out.push(Out::Event(channel.event(rest)));
             }
             if !channel.raw.is_empty() {
