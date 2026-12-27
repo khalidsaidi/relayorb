@@ -3,7 +3,7 @@
   "canonical_base_url": "https://relayorb.com",
   "product": {
     "name": "RelayOrb",
-    "description": "Self-hosted LLM gateway with budgets that hold, per-user keys and a dashboard, plus MCP recording and replay.",
+    "description": "Self-hosted gateway for AI models, MCP tools and A2A agents, with fallbacks, budgets and a dashboard, plus MCP recording and replay.",
     "home_url": "https://relayorb.com"
   },
   "legal": {

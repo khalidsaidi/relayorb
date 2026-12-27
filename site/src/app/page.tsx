@@ -6,13 +6,14 @@ import { clsx } from "clsx";
 import { Check, X } from "lucide-react";
 import { BudgetDemo } from "@/components/BudgetDemo";
 import { Command } from "@/components/Command";
+import { GatewayDemo, type Target } from "@/components/GatewayDemo";
 import { JsonLd } from "@/components/JsonLd";
 import { Measures } from "@/components/Measures";
 import { TrackedLink } from "@/components/TrackedLink";
 import dashboard from "@/images/dashboard-dark.webp";
 import dashboardPhone from "@/images/dashboard-phone.webp";
 import { measured } from "@/lib/measured";
-import { modelCount } from "@/lib/prices";
+import { modelCount, priceList } from "@/lib/prices";
 import { providers } from "@/lib/providers";
 import { latestRelease } from "@/lib/release";
 import { softwareApplication, website } from "@/lib/seo";
@@ -51,6 +52,25 @@ function Feature({ title, text, href, more, className, children }: {
 const attempts: [model: string, answer: string, works: boolean][] = [
   ["claude-opus-5-6", "No answer from the provider", false],
   ["gpt-6.1-sol", "Answers instead", true],
+];
+
+const TOKENS_IN = 2_000;
+const TOKENS_OUT = 500;
+
+function costOf(provider: string, model: string) {
+  const prices = priceList.providers[provider]?.models[model]?.prices;
+  if (!prices?.input_micros_per_million || !prices.output_micros_per_million) throw new Error(`no price for ${provider} ${model}`);
+  const micros = (TOKENS_IN * prices.input_micros_per_million + TOKENS_OUT * prices.output_micros_per_million) / 1e6;
+  return `$${(micros / 1e6).toFixed(4)}`;
+}
+
+const targets: Target[] = [
+  { model: "claude-opus-5-6", label: "Claude", who: "Anthropic", how: "Translated to Anthropic's Messages API", cost: costOf("anthropic", "claude-opus-5-6") },
+  { model: "gpt-6.1-sol", label: "GPT", who: "OpenAI", how: "Sent with your OpenAI key, which your app never sees", cost: costOf("openai", "gpt-6.1-sol") },
+  { model: "gemini/gemini-4-neon", label: "Gemini", who: "Google", how: "Sent with your Gemini key, which your app never sees", cost: costOf("gemini", "gemini-4-neon") },
+  { model: "groq/openai/gpt-oss-120b", label: "gpt-oss on Groq", who: "Groq", how: "Sent with your Groq key, which your app never sees", cost: costOf("groq", "openai/gpt-oss-120b") },
+  { model: "ollama/llama3.3:70b", label: "Your own model", who: "Ollama, on your machine", how: "Never leaves your network", cost: "Nothing to pay a provider" },
+  { model: "a2a/research", label: "An agent", who: "Your research agent", how: "Sent as an A2A message", cost: "What the agent and its models charge" },
 ];
 
 const access: [tool: string, allowed: boolean][] = [
@@ -104,13 +124,13 @@ export default async function HomePage() {
       <section className="bg-[linear-gradient(var(--color-aqua)_calc(100%-14rem),transparent_0)] pt-12 sm:pt-16">
         <div className={wrap}>
           <h1 className="wide text-[clamp(2.9rem,8.1vw,6rem)] text-balance text-deep">
-            AI budgets that hold
+            One gateway for all your AI
           </h1>
           <div className="mt-7 grid gap-8 text-deep sm:mt-9 lg:grid-cols-2 lg:gap-16">
             <div>
               <p className="max-w-xl text-lg leading-relaxed sm:text-xl">
-                One gateway for your models, tools and agents. Give each person, app and team a spending limit. A request that
-                doesn&apos;t fit is never sent.
+                Reach every model, tool and agent through one address, with one key. RelayOrb looks after the provider keys,
+                fallbacks, access, costs and logs.
               </p>
               <p className="mt-4">Works with Claude Code, Codex, and the OpenAI and Anthropic SDKs.</p>
             </div>
@@ -131,9 +151,9 @@ export default async function HomePage() {
               </p>
             </div>
           </div>
-          <div className="mt-10"><BudgetDemo /></div>
+          <div className="mt-10"><GatewayDemo targets={targets} tokens="2,000 tokens in and 500 out" /></div>
           <p className="mt-3 text-sm text-faint">
-            A simulation of the rule that RelayOrb follows. <Link className={link} href="/docs/budgets">How budgets work</Link>
+            Works in any language with an OpenAI or Anthropic SDK. <Link className={link} href="/docs/clients">Clients and APIs</Link>
           </p>
         </div>
       </section>
@@ -149,7 +169,7 @@ export default async function HomePage() {
       </section>
 
       <section className={clsx(wrap, "mt-24 sm:mt-36")} aria-labelledby="features">
-        <Title id="features">One address and one key for everything your AI uses</Title>
+        <Title id="features">Models, tools and agents in one place</Title>
         <div className="mt-10 grid gap-4 sm:gap-5 lg:grid-cols-12">
           <Feature
             className="bg-tint lg:col-span-7"
@@ -192,7 +212,7 @@ export default async function HomePage() {
           <Feature
             className="bg-deep text-white lg:col-span-5"
             title="Agents"
-            text="When one agent calls others, it all counts toward the first caller’s budget. Loops are stopped."
+            text="Reach agents with any A2A client or OpenAI SDK. See every step of a chain and what it cost. Loops are stopped."
             href="/docs/agents"
             more="Set up agents"
           >
@@ -231,11 +251,22 @@ export default async function HomePage() {
         </div>
       </section>
 
+      <section className={clsx(wrap, "mt-24 sm:mt-36")} aria-labelledby="budgets">
+        <Title id="budgets">Budgets that hold</Title>
+        <p className="mt-5 max-w-2xl text-lg text-soft">
+          Give a person, app or team a spending limit. A request that doesn&apos;t fit is never sent, even with many at once.
+        </p>
+        <div className="mt-10"><BudgetDemo /></div>
+        <p className="mt-3 text-sm text-faint">
+          A simulation of the rule that RelayOrb follows. <Link className={link} href="/docs/budgets">How budgets work</Link>
+        </p>
+      </section>
+
       <section className="mt-24 bg-deep py-16 text-white sm:mt-36 sm:py-24" aria-labelledby="dashboard">
         <div className={wrap}>
-          <Title id="dashboard">See who spends what</Title>
+          <Title id="dashboard">See every request</Title>
           <p className="mt-5 max-w-xl text-lg text-white/80">
-            The dashboard comes with it. Keys, teams, budgets and every request, on a desktop or a phone.
+            The dashboard comes with it. Who sent it, which model answered and what it cost, on a desktop or a phone.
           </p>
           <figure className="relative mt-10 sm:mt-14 sm:pr-16 sm:pb-10">
             <Image
@@ -285,9 +316,9 @@ export default async function HomePage() {
       <section className="mt-24 bg-aqua py-16 text-deep sm:mt-36 sm:py-24" aria-labelledby="start">
         <div className={clsx(wrap, "grid items-end gap-10 lg:grid-cols-2 lg:gap-16")}>
           <div>
-            <Title id="start">Set your first limit today</Title>
+            <Title id="start">Try it with the keys you have</Title>
             <p className="mt-5 max-w-lg text-lg">
-              It finds the provider keys you already have, then gives you a dashboard and a first key with a daily limit.
+              It finds your provider keys, then gives you a dashboard and a first key for your apps.
             </p>
           </div>
           <div>

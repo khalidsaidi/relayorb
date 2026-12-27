@@ -26,9 +26,9 @@ const code = JetBrains_Mono({
   display: "swap",
 });
 
-const defaultTitle = "RelayOrb | LLM gateway with budgets that hold";
+const defaultTitle = "RelayOrb | One gateway for all your AI models, tools and agents";
 const defaultDescription =
-  "Free, self-hosted LLM gateway for Claude Code, Codex and your own apps. Give each person, app and team a budget it can't exceed, on models from 34 providers.";
+  "Free, self-hosted AI gateway. Reach models from 34 providers, MCP tools and A2A agents through one address, with fallbacks, budgets, access control and logs.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://relayorb.com"),
@@ -42,6 +42,8 @@ export const metadata: Metadata = {
     "LLM gateway",
     "AI gateway",
     "model routing",
+    "MCP gateway",
+    "A2A gateway",
     "LLM spending limits",
     "OpenAI",
     "Claude",

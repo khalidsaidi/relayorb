@@ -1,6 +1,6 @@
 [package]
 name = "relayorb"
-description = "Self-hosted LLM gateway for Claude Code, Codex and your apps, with per-user keys, hard budgets, fallbacks and a dashboard."
+description = "Self-hosted gateway for AI models, MCP tools and A2A agents, with fallbacks, budgets, teams, guardrails and a dashboard."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
