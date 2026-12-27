@@ -1,10 +1,13 @@
 ---
 name: relayorb
 description: >-
-  Set up and run RelayOrb, a local gateway that limits what AI tools can spend. Use when someone wants a daily or monthly dollar limit for Claude Code, Codex, an app, an agent or a teammate;
-  fears or got a surprise bill for model APIs, or has agents that loop;
-  wants to share a provider key without handing it out; wants one endpoint for several model providers with fallbacks and cost tracking;
-  or mentions RelayOrb, its keys, or a request it refused. Also covers MCP tools, A2A agents, guardrails and recording MCP servers.
+  Set up and run RelayOrb, a self-hosted gateway that puts AI models from any provider, MCP tools
+  and A2A agents behind one address and one key. Use when someone wants one endpoint for several
+  providers, fallbacks, load balancing, cost tracking or logs; wants to share provider keys with
+  teammates or apps without handing them out; wants a daily or monthly dollar limit for Claude Code,
+  Codex, an app or an agent; fears or got a surprise bill for model APIs, or has agents that loop;
+  wants to share MCP tools or agents, or to hide personal data from models; or mentions RelayOrb,
+  its keys, or a request it refused. Also covers recording MCP servers.
 ---
 
 # RelayOrb
