@@ -1,18 +1,21 @@
 import type { Metadata } from "next";
 import Script from "next/script";
-import { Instrument_Sans, JetBrains_Mono } from "next/font/google";
+import { Archivo, JetBrains_Mono } from "next/font/google";
 import { Suspense } from "react";
 import { AnalyticsScripts } from "@/components/AnalyticsScripts";
 import { ConsentBanner } from "@/components/ConsentBanner";
 import { EngagementAnalytics } from "@/components/EngagementAnalytics";
 import { Footer } from "@/components/Footer";
 import { RouteAnalytics } from "@/components/RouteAnalytics";
+import { Mark } from "@/components/Mark";
+import { ThemeSwitch } from "@/components/ThemeSwitch";
 import { TrackedLink } from "@/components/TrackedLink";
 import { links } from "@/lib/site";
 import "./globals.css";
 
-const text = Instrument_Sans({
+const text = Archivo({
   variable: "--font-text",
+  axes: ["wdth"],
   subsets: ["latin"],
   display: "swap",
 });
@@ -65,10 +68,13 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className="dark">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <Script id="auth-action-url-scrub" strategy="beforeInteractive">
           {`if (location.pathname === "/auth/action" && location.search) history.replaceState(null, "", location.pathname);`}
+        </Script>
+        <Script id="theme" strategy="beforeInteractive">
+          {`try { const theme = localStorage.getItem("theme"); if (theme) document.documentElement.dataset.theme = theme; } catch {}`}
         </Script>
       </head>
       <body className={`${text.variable} ${code.variable} antialiased`}>
@@ -78,22 +84,24 @@ export default function RootLayout({
           <EngagementAnalytics />
         </Suspense>
 
-        <header className="sticky top-0 z-40 border-b border-slate-800 bg-[#050812]/95">
+        <header className="sticky top-0 z-40 border-b border-line bg-paper">
           <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 py-4 sm:px-8">
             <TrackedLink
               href="/"
               variant="link"
-              className="text-base font-semibold !text-white"
+              className="flex items-center gap-2.5 text-lg !text-ink"
+              aria-label="RelayOrb home"
               eventName="cta_click"
               eventParams={{ cta: "nav_home", location: "header" }}
             >
-              RelayOrb
+              <Mark className="size-7" />
+              <span className="wide">RelayOrb</span>
             </TrackedLink>
             <nav aria-label="Main" className="flex items-center gap-4 text-sm sm:gap-6">
               <TrackedLink
                 href="/docs"
                 variant="link"
-                className="!text-slate-200 hover:!text-white"
+                className="!text-ink hover:!text-brand"
                 eventName="cta_click"
                 eventParams={{ cta: "nav_docs", location: "header" }}
               >
@@ -102,7 +110,7 @@ export default function RootLayout({
               <TrackedLink
                 href="/docs/providers"
                 variant="link"
-                className="!text-slate-200 hover:!text-white hidden sm:inline"
+                className="!text-ink hover:!text-brand hidden sm:inline"
                 eventName="cta_click"
                 eventParams={{ cta: "nav_providers", location: "header" }}
               >
@@ -111,7 +119,7 @@ export default function RootLayout({
               <TrackedLink
                 href="/prices"
                 variant="link"
-                className="!text-slate-200 hover:!text-white"
+                className="!text-ink hover:!text-brand"
                 eventName="cta_click"
                 eventParams={{ cta: "nav_prices", location: "header" }}
               >
@@ -120,12 +128,13 @@ export default function RootLayout({
               <TrackedLink
                 href={links.github}
                 variant="link"
-                className="!text-slate-200 hover:!text-white"
+                className="!text-ink hover:!text-brand"
                 eventName="cta_click"
                 eventParams={{ cta: "view_github", location: "header" }}
               >
                 GitHub
               </TrackedLink>
+              <ThemeSwitch />
             </nav>
           </div>
         </header>

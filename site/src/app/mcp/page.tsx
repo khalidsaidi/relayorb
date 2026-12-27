@@ -75,8 +75,8 @@ const audienceIcons = [ShieldCheck, FlaskConical, Bug];
 
 function FlowArrow({ label }: { label: string }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-1 py-1 text-slate-400 lg:pt-10 lg:pb-0">
-      <ArrowRight className="h-5 w-5 rotate-90 text-cyan-300 lg:rotate-0" aria-hidden />
+    <div className="flex flex-col items-center justify-center gap-1 py-1 text-faint lg:pt-10 lg:pb-0">
+      <ArrowRight className="h-5 w-5 rotate-90 text-brand lg:rotate-0" aria-hidden />
       <span className="text-xs">{label}</span>
     </div>
   );
@@ -84,17 +84,17 @@ function FlowArrow({ label }: { label: string }) {
 
 function FlowDiagram() {
   return (
-    <figure className="rounded-lg border border-slate-700 bg-slate-950/70 p-4 sm:p-6">
+    <figure className="rounded-lg border border-line bg-panel p-4 sm:p-6">
       <figcaption className="sr-only">
         An AI agent talks to relayorb over stdio, relayorb forwards each message
         to the MCP server, and every request and response is recorded to a local
         SQLite file.
       </figcaption>
       <div className="grid grid-cols-1 items-start gap-2 lg:grid-cols-[1fr_auto_1fr_auto_1fr] lg:gap-4">
-        <div className="rounded-lg border border-slate-700 bg-slate-900/60 p-4">
-          <p className="text-xs text-slate-400">Agent</p>
-          <p className="mt-1 font-medium text-slate-100">Your MCP client</p>
-          <p className="mt-1 text-sm text-slate-400">
+        <div className="rounded-lg border border-line bg-panel p-4">
+          <p className="text-xs text-faint">Agent</p>
+          <p className="mt-1 font-medium text-ink">Your MCP client</p>
+          <p className="mt-1 text-sm text-faint">
             Claude Desktop, Claude Code, Cursor, or any MCP client
           </p>
         </div>
@@ -102,19 +102,19 @@ function FlowDiagram() {
         <FlowArrow label="stdio" />
 
         <div className="flex flex-col items-stretch">
-          <div className="rounded-xl border border-cyan-300/50 bg-cyan-400/10 p-4">
-            <p className="text-xs text-cyan-300">Recorder</p>
-            <p className="mt-1 font-mono font-medium text-cyan-100">relayorb record</p>
-            <p className="mt-1 text-sm text-slate-300">
+          <div className="rounded-xl border border-edge bg-tint p-4">
+            <p className="text-xs text-brand">Recorder</p>
+            <p className="mt-1 font-mono font-medium text-brand">relayorb record</p>
+            <p className="mt-1 text-sm text-soft">
               Relays every JSON-RPC message unchanged and keeps a copy
             </p>
           </div>
-          <div className="mx-auto h-6 w-px bg-gradient-to-b from-cyan-300/70 to-indigo-300/60" aria-hidden />
-          <div className="flex items-start gap-3 rounded-xl border border-indigo-300/40 bg-indigo-400/10 p-4">
-            <Database className="mt-0.5 h-5 w-5 shrink-0 text-indigo-200" aria-hidden />
+          <div className="mx-auto h-6 w-px bg-gradient-to-b from-aqua to-indigo-300/60" aria-hidden />
+          <div className="flex items-start gap-3 rounded-xl border border-edge bg-tint p-4">
+            <Database className="mt-0.5 h-5 w-5 shrink-0 text-ink" aria-hidden />
             <div className="min-w-0">
-              <p className="font-medium text-indigo-100">Local SQLite file</p>
-              <p className="mt-1 text-sm break-words text-slate-300">
+              <p className="font-medium text-ink">Local SQLite file</p>
+              <p className="mt-1 text-sm break-words text-soft">
                 <code>~/.relayorb/recordings.db</code>
               </p>
             </div>
@@ -123,10 +123,10 @@ function FlowDiagram() {
 
         <FlowArrow label="stdio" />
 
-        <div className="rounded-lg border border-slate-700 bg-slate-900/60 p-4">
-          <p className="text-xs text-slate-400">Tools</p>
-          <p className="mt-1 font-medium text-slate-100">MCP server</p>
-          <p className="mt-1 text-sm text-slate-400">
+        <div className="rounded-lg border border-line bg-panel p-4">
+          <p className="text-xs text-faint">Tools</p>
+          <p className="mt-1 font-medium text-ink">MCP server</p>
+          <p className="mt-1 text-sm text-faint">
             Any MCP server that runs over stdio, unmodified
           </p>
         </div>
@@ -137,15 +137,15 @@ function FlowDiagram() {
 
 export default function HomePage() {
   return (
-    <div className="relative min-h-screen text-slate-100">
+    <div className="relative min-h-screen text-ink">
       <JsonLd data={faqPage(homeFaq)} />
       <main className="mx-auto w-full max-w-6xl px-4 pb-16 sm:px-8">
         <section className="pt-16 pb-10 sm:pt-24" data-analytics-section="home_hero">
           <div>
-            <h1 className="max-w-3xl text-4xl leading-tight font-semibold text-balance text-white sm:text-5xl">
+            <h1 className="max-w-3xl text-4xl leading-tight font-semibold text-balance text-ink sm:text-5xl">
               Turn real agent sessions into tests for MCP servers
             </h1>
-            <p className="mt-6 max-w-3xl text-base text-slate-300 sm:text-lg">
+            <p className="mt-6 max-w-3xl text-base text-soft sm:text-lg">
               RelayOrb records the messages between an AI agent (Claude Code,
               Cursor, Codex, Claude Desktop) and an MCP server. Save a
               recording, and RelayOrb can check every new build of the server
@@ -155,16 +155,16 @@ export default function HomePage() {
 
             <div className="mt-8 max-w-3xl min-w-0">
               <CodeBlock title="Install" code={installCommand} snippetId="copy_install" />
-              <ul className="mt-3 space-y-1.5 text-sm text-slate-400">
+              <ul className="mt-3 space-y-1.5 text-sm text-faint">
                 <li>
                   macOS and Linux: the script above downloads the prebuilt
-                  binary to <code className="text-slate-200">~/.local/bin</code>.
+                  binary to <code className="text-ink">~/.local/bin</code>.
                 </li>
                 <li className="break-words">
                   npm (any OS):{" "}
-                  <code className="text-slate-200">npm install -g @khalidsaidi/relayorb</code>, or
+                  <code className="text-ink">npm install -g @khalidsaidi/relayorb</code>, or
                   run it without installing via{" "}
-                  <code className="text-slate-200">npx @khalidsaidi/relayorb</code>.
+                  <code className="text-ink">npx @khalidsaidi/relayorb</code>.
                 </li>
                 <li>
                   Windows: download the zip from{" "}
@@ -181,7 +181,7 @@ export default function HomePage() {
                 </li>
                 <li className="break-words">
                   From source:{" "}
-                  <code className="text-slate-200">{cargoInstallCommand}</code>
+                  <code className="text-ink">{cargoInstallCommand}</code>
                 </li>
               </ul>
             </div>
@@ -204,8 +204,8 @@ export default function HomePage() {
                 Quickstart
               </TrackedLink>
             </div>
-            <p className="mt-4 text-sm text-slate-400">
-              <Link className="text-cyan-200 underline underline-offset-4" href="/docs/mcp">Read the docs</Link>. Tested on Linux, macOS, and Windows against 7 real MCP servers and 10 stress tests.{" "}
+            <p className="mt-4 text-sm text-faint">
+              <Link className="text-brand underline underline-offset-4" href="/docs/mcp">Read the docs</Link>. Tested on Linux, macOS, and Windows against 7 real MCP servers and 10 stress tests.{" "}
               <TrackedLink
                 href="/testing"
                 variant="link"
@@ -228,18 +228,18 @@ export default function HomePage() {
               const Icon = audienceIcons[index] ?? Bug;
               return (
                 <div key={who}>
-                  <article className="flex h-full flex-col rounded-lg border border-slate-700 bg-slate-950/70 p-5">
-                    <Icon className="mb-3 h-5 w-5 text-cyan-300" aria-hidden />
+                  <article className="flex h-full flex-col rounded-lg border border-line bg-panel p-5">
+                    <Icon className="mb-3 h-5 w-5 text-brand" aria-hidden />
                     <h3 className="text-lg font-medium">{who}</h3>
-                    <p className="mt-3 text-sm text-slate-400">
-                      <span className="font-medium text-slate-300">The problem: </span>
+                    <p className="mt-3 text-sm text-faint">
+                      <span className="font-medium text-soft">The problem: </span>
                       {problem}
                     </p>
-                    <p className="mt-3 text-sm text-slate-300">
-                      <span className="font-medium text-cyan-200">RelayOrb: </span>
+                    <p className="mt-3 text-sm text-soft">
+                      <span className="font-medium text-brand">RelayOrb: </span>
                       {answer}
                     </p>
-                    <code className="mt-4 block rounded-lg bg-slate-900/80 px-3 py-2 text-xs break-words text-cyan-100">
+                    <code className="mt-4 block rounded-lg bg-panel px-3 py-2 text-xs break-words text-brand">
                       {command}
                     </code>
                   </article>
@@ -248,8 +248,8 @@ export default function HomePage() {
             })}
           </div>
           <div>
-            <div className="mt-6 rounded-lg border border-slate-700 bg-slate-900/40 p-5 text-sm text-slate-300">
-              <p className="font-medium text-slate-100">When you don&apos;t need it</p>
+            <div className="mt-6 rounded-lg border border-line bg-panel p-5 text-sm text-soft">
+              <p className="font-medium text-ink">When you don&apos;t need it</p>
               <ul className="mt-2 list-disc space-y-1.5 pl-5">
                 <li>
                   You just want to see what your agent did once. Claude Code, Cursor,
@@ -267,13 +267,13 @@ export default function HomePage() {
         <section className="py-8" data-analytics-section="home_how">
           <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">How it works</h2>
-            <ol className="mt-4 max-w-3xl list-decimal space-y-1.5 pl-6 text-slate-300">
-              <li><span className="text-slate-100">Record:</span> put <code className="text-cyan-200">relayorb record --</code> in front of the server command in your agent&apos;s config, and use the agent normally.</li>
-              <li><span className="text-slate-100">Save:</span> <code className="text-cyan-200">relayorb export</code> writes the session to a JSON file you can commit.</li>
-              <li><span className="text-slate-100">Use it:</span> <code className="text-cyan-200">relayorb check</code> tests a server build against it, <code className="text-cyan-200">relayorb replay</code> stands in for the server, and <code className="text-cyan-200">relayorb show</code> lets you read it.</li>
+            <ol className="mt-4 max-w-3xl list-decimal space-y-1.5 pl-6 text-soft">
+              <li><span className="text-ink">Record:</span> put <code className="text-brand">relayorb record --</code> in front of the server command in your agent&apos;s config, and use the agent normally.</li>
+              <li><span className="text-ink">Save:</span> <code className="text-brand">relayorb export</code> writes the session to a JSON file you can commit.</li>
+              <li><span className="text-ink">Use it:</span> <code className="text-brand">relayorb check</code> tests a server build against it, <code className="text-brand">relayorb replay</code> stands in for the server, and <code className="text-brand">relayorb show</code> lets you read it.</li>
             </ol>
-            <p className="mt-4 max-w-3xl text-slate-300">
-              Point your agent config at <code className="text-cyan-200">relayorb</code>{" "}
+            <p className="mt-4 max-w-3xl text-soft">
+              Point your agent config at <code className="text-brand">relayorb</code>{" "}
               instead of the MCP server. RelayOrb starts the real server, relays
               traffic both ways, and records each request and response with
               its timing.
@@ -291,9 +291,9 @@ export default function HomePage() {
         <section id="quickstart" className="scroll-mt-20 py-8" data-analytics-section="home_quickstart">
           <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">Record your agent</h2>
-            <p className="mt-3 max-w-3xl text-slate-300">
+            <p className="mt-3 max-w-3xl text-soft">
               Wrap any stdio MCP server by putting{" "}
-              <code className="text-cyan-200">relayorb record --</code> in front of
+              <code className="text-brand">relayorb record --</code> in front of
               its command. This works in Claude Desktop, Claude Code, Cursor, and
               any other MCP client config.
             </p>
@@ -308,10 +308,10 @@ export default function HomePage() {
             </div>
           </div>
           <div>
-            <p className="mt-3 text-sm text-slate-400">
+            <p className="mt-3 text-sm text-faint">
               Then use the agent as usual and run{" "}
-              <code className="text-slate-200">relayorb list</code> and{" "}
-              <code className="text-slate-200">relayorb show fs</code> to see what
+              <code className="text-ink">relayorb list</code> and{" "}
+              <code className="text-ink">relayorb show fs</code> to see what
               happened.
             </p>
           </div>
@@ -321,22 +321,22 @@ export default function HomePage() {
           <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">Commands</h2>
           </div>
-          <div className="mt-6 overflow-hidden rounded-lg border border-slate-700 bg-slate-950/70">
-            <ul className="divide-y divide-slate-800">
+          <div className="mt-6 overflow-hidden rounded-lg border border-line bg-panel">
+            <ul className="divide-y divide-line">
               {commands.map(command => (
                 <li key={command.usage} className="grid gap-2 p-4 sm:p-5 lg:grid-cols-[minmax(0,26rem)_1fr] lg:gap-6">
-                  <code className="min-w-0 text-sm break-words text-cyan-100">
+                  <code className="min-w-0 text-sm break-words text-brand">
                     {command.usage}
                   </code>
-                  <p className="text-sm text-slate-300">{command.summary}</p>
+                  <p className="text-sm text-soft">{command.summary}</p>
                 </li>
               ))}
             </ul>
           </div>
           <div>
-            <p className="mt-3 text-sm text-slate-400">
-              Recordings live in <code className="text-slate-200">~/.relayorb/recordings.db</code>.
-              Set <code className="text-slate-200">RELAYORB_DB</code> to use a different file.
+            <p className="mt-3 text-sm text-faint">
+              Recordings live in <code className="text-ink">~/.relayorb/recordings.db</code>.
+              Set <code className="text-ink">RELAYORB_DB</code> to use a different file.
             </p>
           </div>
         </section>
@@ -344,9 +344,9 @@ export default function HomePage() {
         <section id="ci" className="scroll-mt-20 py-8" data-analytics-section="home_ci">
           <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">Regression-test MCP servers in CI</h2>
-            <p className="mt-3 max-w-3xl text-slate-300">
+            <p className="mt-3 max-w-3xl text-soft">
               Export a known-good session as a fixture and commit it. In CI,{" "}
-              <code className="text-cyan-200">relayorb check</code> re-sends the
+              <code className="text-brand">relayorb check</code> re-sends the
               recorded tool calls to the live server, diffs the answers, and
               exits non-zero on a mismatch.
             </p>
@@ -357,8 +357,8 @@ export default function HomePage() {
             </div>
           </div>
           <div>
-            <p className="mt-3 max-w-3xl text-sm text-slate-400">
-              Need the opposite? <code className="text-slate-200">relayorb replay fixtures/fs-session.json</code>{" "}
+            <p className="mt-3 max-w-3xl text-sm text-faint">
+              Need the opposite? <code className="text-ink">relayorb replay fixtures/fs-session.json</code>{" "}
               stands in for the real server so agent tests run offline with the
               same answers every time.
             </p>
@@ -367,7 +367,7 @@ export default function HomePage() {
         <section id="guides" className="scroll-mt-20 py-8" data-analytics-section="home_guides">
           <div>
             <h2 className="text-2xl font-semibold sm:text-3xl">Guides</h2>
-            <p className="mt-3 max-w-3xl text-slate-300">
+            <p className="mt-3 max-w-3xl text-soft">
               Set up MCP servers in your agent and see exactly what they do.
             </p>
           </div>
@@ -376,9 +376,9 @@ export default function HomePage() {
               <li key={guide.slug}>
                 <Link
                   href={`/guides/${guide.slug}`}
-                  className="block h-full rounded-lg border border-slate-700 bg-slate-950/70 p-4 transition hover:border-cyan-300/60"
+                  className="block h-full rounded-lg border border-line bg-panel p-4 transition hover:border-edge"
                 >
-                  <span className="font-medium text-slate-100">{guide.h1}</span>
+                  <span className="font-medium text-ink">{guide.h1}</span>
                 </Link>
               </li>
             ))}
@@ -391,9 +391,9 @@ export default function HomePage() {
           </div>
           <dl className="mt-6 grid gap-5 sm:grid-cols-2">
             {homeFaq.map(({ q, a }) => (
-              <div key={q} className="rounded-lg border border-slate-700 bg-slate-950/70 p-5">
-                <dt className="font-medium text-slate-100">{q}</dt>
-                <dd className="mt-2 text-sm text-slate-300">{a}</dd>
+              <div key={q} className="rounded-lg border border-line bg-panel p-5">
+                <dt className="font-medium text-ink">{q}</dt>
+                <dd className="mt-2 text-sm text-soft">{a}</dd>
               </div>
             ))}
           </dl>

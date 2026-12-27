@@ -50,7 +50,7 @@ export function PriceSearch({ names }: { names: Record<string, string> }) {
 
   return (
     <div className="mt-8">
-      <label htmlFor="model" className="font-semibold text-white">Find a model</label>
+      <label htmlFor="model" className="font-semibold text-ink">Find a model</label>
       <input
         id="model"
         type="search"
@@ -63,9 +63,9 @@ export function PriceSearch({ names }: { names: Record<string, string> }) {
         placeholder="kimi k3"
         autoComplete="off"
         spellCheck={false}
-        className="mt-2 block w-full max-w-md rounded-lg border border-slate-600 bg-[#0a1120] px-3.5 py-2.5 text-white placeholder:text-slate-500"
+        className="mt-2 block w-full max-w-md rounded-lg border border-edge bg-panel px-3.5 py-2.5 text-ink placeholder:text-faint"
       />
-      <p className="mt-2 text-sm text-slate-400" role="status">
+      <p className="mt-2 text-sm text-faint" role="status">
         {failed
           ? "The price list didn’t load. Type again to retry."
           : words.length > 0 && rows
@@ -76,8 +76,8 @@ export function PriceSearch({ names }: { names: Record<string, string> }) {
       </p>
       {found.length > 0 && (
         <div className="mt-4 overflow-x-auto" tabIndex={0} role="region" aria-label="Models found">
-          <table className="w-full text-left text-sm text-slate-300">
-            <thead className="border-b border-slate-700 text-white">
+          <table className="w-full text-left text-sm text-soft">
+            <thead className="border-b border-line text-ink">
               <tr>
                 <th scope="col" className="py-2 pr-4 font-semibold">Model</th>
                 <th scope="col" className="py-2 pr-4 font-semibold">Provider</th>
@@ -85,10 +85,10 @@ export function PriceSearch({ names }: { names: Record<string, string> }) {
                 <th scope="col" className="py-2 text-right font-semibold">Output</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800">
+            <tbody className="divide-y divide-line">
               {found.slice(0, shown).map(({ provider, model, prices }) => (
                 <tr key={`${provider} ${model}`}>
-                  <td className="py-2 pr-4 text-slate-100"><code className="break-all">{model}</code></td>
+                  <td className="py-2 pr-4 text-ink"><code className="break-all">{model}</code></td>
                   <td className="py-2 pr-4">
                     <Link className="underline underline-offset-4" href={`/docs/providers/${provider}#prices`}>{names[provider]}</Link>
                   </td>
