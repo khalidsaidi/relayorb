@@ -18,20 +18,20 @@ export const metadata: Metadata = {
 
 export default function GuidesIndex() {
   return (
-    <div className="relative min-h-screen text-slate-100">
+    <div className="relative min-h-screen text-ink">
       <JsonLd data={breadcrumbs([{ name: "Home", path: "/" }, { name: "Guides", path: "/guides" }])} />
       <main className="mx-auto w-full max-w-4xl px-4 pt-10 pb-16 sm:px-8 sm:pt-16">
         <h1 className="text-3xl font-semibold sm:text-5xl">Guides</h1>
-        <p className="mt-4 max-w-2xl text-lg text-slate-300">{description}</p>
+        <p className="mt-4 max-w-2xl text-lg text-soft">{description}</p>
         <ul className="mt-10 grid gap-4 sm:grid-cols-2">
           {guides.map(guide => (
             <li key={guide.slug}>
               <Link
                 href={`/guides/${guide.slug}`}
-                className="block h-full rounded-lg border border-slate-700 bg-slate-950/70 p-5 transition hover:border-cyan-300/60"
+                className="block h-full rounded-lg border border-line bg-panel p-5 transition hover:border-edge"
               >
-                <h2 className="text-lg font-medium text-slate-100">{guide.h1}</h2>
-                <p className="mt-2 text-sm text-slate-400">{guide.description}</p>
+                <h2 className="text-lg font-medium text-ink">{guide.h1}</h2>
+                <p className="mt-2 text-sm text-faint">{guide.description}</p>
               </Link>
             </li>
           ))}

@@ -18,7 +18,7 @@ function Pages({ pages, now }: { pages: Page[]; now: string }) {
               aria-current={href === now ? "page" : undefined}
               className={clsx(
                 "block rounded-md px-3 py-1.5",
-                isOpen ? "bg-slate-800 text-white" : "text-slate-300 hover:text-white",
+                isOpen ? "bg-panel text-ink" : "text-soft hover:text-brand",
               )}
             >
               {title}
@@ -38,9 +38,9 @@ export function DocsMenu({ pages }: { pages: Page[] }) {
         <Pages pages={pages} now={now} />
       </nav>
       {/* The key closes it after a page is chosen. */}
-      <details key={now} className="mt-6 rounded-lg border border-slate-700 lg:hidden">
+      <details key={now} className="mt-6 rounded-lg border border-line lg:hidden">
         <summary className="cursor-pointer px-3 py-2.5 text-sm">All docs pages</summary>
-        <nav aria-label="Docs" className="border-t border-slate-800 p-2">
+        <nav aria-label="Docs" className="border-t border-line p-2">
           <Pages pages={pages} now={now} />
         </nav>
       </details>

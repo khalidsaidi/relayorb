@@ -42,13 +42,13 @@ export function DocPage({ doc }: { doc: Doc }) {
   const next = docs[docs.indexOf(doc) + 1];
   return (
     <Article path={path} title={doc.title} description={doc.description} trail={doc.slug ? [{ name: doc.title, path }] : []}>
-      <h1 className="text-3xl font-semibold text-white sm:text-4xl">{doc.title}</h1>
+      <h1 className="text-3xl font-semibold text-ink sm:text-4xl">{doc.title}</h1>
       <Markdown source={doc.body} id={doc.slug || "start"} />
-      <p className="mt-14 flex flex-wrap justify-between gap-4 border-t border-slate-800 pt-5 text-sm text-slate-400">
+      <p className="mt-14 flex flex-wrap justify-between gap-4 border-t border-line pt-5 text-sm text-faint">
         <a className="underline underline-offset-4" href={doc.slug ? `/docs/md/${doc.slug}.md` : "/docs.md"}>
           {doc.slug ? "This page as Markdown" : "All docs as Markdown"}
         </a>
-        {next && <Link className="text-cyan-200 underline underline-offset-4" href={docPath(next.slug)}>Next: {next.title}</Link>}
+        {next && <Link className="text-brand underline underline-offset-4" href={docPath(next.slug)}>Next: {next.title}</Link>}
       </p>
     </Article>
   );

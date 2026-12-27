@@ -21,18 +21,18 @@ export default async function Image({ params }: { params: Promise<{ slug: string
           flexDirection: "column",
           justifyContent: "space-between",
           padding: 72,
-          background: "#050812",
-          color: "#e2e8f0",
+          background: "#19d3c0",
+          color: "#04211e",
           fontFamily: "sans-serif",
         }}
       >
-        <div style={{ fontSize: 28, color: "#67e8f9" }}>
+        <div style={{ fontSize: 28, color: "#04211e" }}>
           RelayOrb guide
         </div>
         <div style={{ fontSize: 64, fontWeight: 700, lineHeight: 1.15, maxWidth: 1000 }}>
           {guide?.h1 ?? "RelayOrb guides"}
         </div>
-        <div style={{ fontSize: 30, color: "#94a3b8" }}>relayorb.com · Open source</div>
+        <div style={{ fontSize: 30, color: "#04211e" }}>relayorb.com · Open source</div>
       </div>
     ),
     size,
