@@ -36,6 +36,12 @@ pub struct MediaPrices {
     pub minimum_audio_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerank_micros_per_search: Option<i64>,
+    /// Prices of a second of video by resolution, such as `720p`. `any` fits every video.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub micros_per_video_second: BTreeMap<String, i64>,
+    /// What a picture costs that a video starts with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub micros_per_video_picture: Option<i64>,
 }
 
 /// How much of everything but text a request can use, or did use.
@@ -59,6 +65,14 @@ pub struct MediaUnits {
     /// Units that rerank models bill, each a query with up to 100 documents.
     #[serde(skip_serializing_if = "is_zero")]
     pub reranks: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub video_seconds: u64,
+    /// Pictures that videos start with.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pictures: u64,
+    /// The price of each second of video.
+    #[serde(skip)]
+    pub video_micros: u64,
     /// The price of each image, on routes that charge for whole images.
     #[serde(skip)]
     pub image_micros: u64,
@@ -94,6 +108,9 @@ impl MediaUnits {
             characters: add(self.characters, other.characters),
             audio_seconds: add(self.audio_seconds, other.audio_seconds),
             reranks: add(self.reranks, other.reranks),
+            video_seconds: add(self.video_seconds, other.video_seconds),
+            pictures: add(self.pictures, other.pictures),
+            video_micros: self.video_micros.max(other.video_micros),
             image_micros: self.image_micros.max(other.image_micros),
             file_searches: add(self.file_searches, other.file_searches),
         }
@@ -112,6 +129,7 @@ impl std::fmt::Display for MediaUnits {
             (self.audio_output_tokens, "audio output tokens"),
             (self.characters, "characters"),
             (self.reranks, "rerank searches"),
+            (self.video_seconds, "seconds of video"),
         ]
         .iter()
         .filter(|(amount, _)| *amount > 0)
@@ -182,6 +200,34 @@ impl MediaPrices {
         u64::try_from(price).context("invalid image price")
     }
 
+    pub fn makes_videos(&self) -> bool {
+        !self.micros_per_video_second.is_empty()
+    }
+
+    /// The resolution to ask a provider for, if it has a choice, and the price of a second.
+    pub fn video_price(&self, asked: Option<&str>) -> Result<(Option<String>, u64)> {
+        const USUAL: &str = "720p";
+        let prices = &self.micros_per_video_second;
+        let any = prices.get("any");
+        let cheapest = || prices.iter().min_by_key(|(_, price)| **price);
+        let resolution = match asked {
+            Some(asked) => Some(asked),
+            None if prices.contains_key(USUAL) => Some(USUAL),
+            // The provider's own choice could be one with a higher price.
+            None if any.is_some() => (prices.len() > 1).then_some(USUAL),
+            None => cheapest().map(|(name, _)| name.as_str()),
+        };
+        let own = resolution.and_then(|resolution| prices.get(resolution));
+        let price = own.or(any).with_context(|| {
+            let known: Vec<&str> = prices.keys().map(String::as_str).collect();
+            let known = known.join(", ");
+            let resolution = resolution.unwrap_or("videos");
+            format!("this model has no price for {resolution}. It has prices for {known}")
+        })?;
+        let price = u64::try_from(*price).context("invalid video price")?;
+        Ok((resolution.map(str::to_owned), price))
+    }
+
     fn rates(&self) -> BTreeMap<String, i64> {
         let mut rates: BTreeMap<String, i64> = [
             (
@@ -203,12 +249,23 @@ impl MediaPrices {
             ("per million characters", self.characters_micros_per_million),
             ("per hour of audio", self.audio_micros_per_hour),
             ("per rerank search", self.rerank_micros_per_search),
+            (
+                "per picture a video starts with",
+                self.micros_per_video_picture,
+            ),
         ]
         .into_iter()
         .filter_map(|(label, rate)| Some((label.to_owned(), rate?)))
         .collect();
         for (entry, price) in &self.micros_per_image {
             rates.insert(format!("per {entry} image"), *price);
+        }
+        for (entry, price) in &self.micros_per_video_second {
+            let kind = if entry == "any" { "" } else { entry };
+            rates.insert(
+                format!("per second of {kind} video").replace("  ", " "),
+                *price,
+            );
         }
         rates
     }
@@ -280,6 +337,11 @@ impl MediaPrices {
             audio_micros_per_hour: rate(|prices| prices.audio_micros_per_hour),
             minimum_audio_seconds: self.minimum_audio_seconds.max(other.minimum_audio_seconds),
             rerank_micros_per_search: rate(|prices| prices.rerank_micros_per_search),
+            micros_per_video_second: merged(
+                &self.micros_per_video_second,
+                &other.micros_per_video_second,
+            ),
+            micros_per_video_picture: rate(|prices| prices.micros_per_video_picture),
         }
     }
 
@@ -350,6 +412,10 @@ impl MediaPrices {
                 .context("this route has no price for reranking")?;
             total += i128::from(units.reranks) * i128::from(rate) * 1_000_000;
         }
+        // Not every provider takes something for these.
+        let picture = self.micros_per_video_picture.unwrap_or(0);
+        total += i128::from(units.pictures) * i128::from(picture) * 1_000_000;
+        total += i128::from(units.video_seconds) * i128::from(units.video_micros) * 1_000_000;
         Ok(total + i128::from(units.images) * i128::from(units.image_micros) * 1_000_000)
     }
 }

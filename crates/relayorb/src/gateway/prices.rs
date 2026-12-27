@@ -15,9 +15,9 @@ use super::{
 use crate::store::now_ms;
 
 const SHIPPED: &str = include_str!("prices.json");
-pub const LIST_URL: &str = "https://relayorb.com/prices/v2.json";
+pub const LIST_URL: &str = "https://relayorb.com/prices/v3.json";
 /// Format 2 added media and batch prices, which versions before 0.7 refuse to read.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;

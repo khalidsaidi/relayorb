@@ -506,6 +506,7 @@ fn operation(api: Api) -> &'static str {
         Api::Embeddings => "embeddings",
         Api::Search => "web_search",
         Api::Images | Api::ImageEdits => "image_generation",
+        Api::Videos => "video_generation",
         Api::Speech => "text_to_speech",
         Api::Transcriptions | Api::Translations => "speech_to_text",
         Api::Rerank | Api::RerankV2 => "rerank",

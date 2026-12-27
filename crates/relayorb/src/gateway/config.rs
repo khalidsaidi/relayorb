@@ -76,6 +76,7 @@ pub enum Api {
     Search,
     Images,
     ImageEdits,
+    Videos,
     Speech,
     Transcriptions,
     Translations,
@@ -110,6 +111,7 @@ impl Api {
             Self::Realtime
             | Self::Images
             | Self::ImageEdits
+            | Self::Videos
             | Self::Speech
             | Self::Transcriptions
             | Self::Translations
@@ -132,6 +134,7 @@ impl Api {
             Self::Search => "search",
             Self::Images => "images",
             Self::ImageEdits => "image_edits",
+            Self::Videos => "videos",
             Self::Speech => "speech",
             Self::Tool => "tool",
             Self::Agent => "agent",
@@ -800,6 +803,8 @@ impl RouteSettings {
             Api::Realtime => matches!(self.provider, Provider::Openai | Provider::Azure),
             // These are at other servers.
             Api::Tool | Api::Agent | Api::PassThrough => false,
+            // The price decides, which isn't known here.
+            Api::Videos => false,
         }
     }
 
@@ -854,6 +859,7 @@ impl RouteSettings {
             | Api::Messages
             | Api::Tool
             | Api::Agent
+            | Api::Videos
             | Api::PassThrough => "/chat/completions",
         };
         let region = self.region.as_deref().unwrap_or("global");

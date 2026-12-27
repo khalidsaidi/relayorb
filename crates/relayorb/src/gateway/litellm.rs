@@ -717,6 +717,8 @@ impl<'a> Converter<'a> {
         }
         route["model"] = json!(model);
 
+        let mode = info.get("mode").and_then(Value::as_str);
+        let is_video = mode == Some("video_generation") || model.contains("video");
         for (index, source) in [&mut params, info].into_iter().enumerate() {
             if let Some(tokens) = whole(source, "max_input_tokens") {
                 route["context_tokens"] = json!(tokens);
@@ -773,6 +775,27 @@ impl<'a> Converter<'a> {
                     prices["priority"] = rates(input, output, read, None);
                 }
                 route["prices"] = prices;
+            }
+            // `output_cost_per_second`, and `output_cost_per_second_1080p` for some resolutions.
+            if is_video && matches!(provider, "xai" | "fal" | "gemini") {
+                let mut seconds = serde_json::Map::new();
+                let names: Vec<String> = source.keys().cloned().collect();
+                for name in names {
+                    let rest = name
+                        .strip_prefix("output_cost_per_second")
+                        .or(name.strip_prefix("output_cost_per_video_per_second"));
+                    let resolution = match rest {
+                        Some("") => "any",
+                        Some(rest) => rest.trim_start_matches('_'),
+                        None => continue,
+                    };
+                    if let Some(cost) = number(source, &name) {
+                        seconds.insert(resolution.to_owned(), json!(micros(cost)));
+                    }
+                }
+                if !seconds.is_empty() {
+                    route["prices"] = json!({"media":{"micros_per_video_second":seconds}});
+                }
             }
             let costs: Vec<String> = source
                 .iter()
@@ -4407,7 +4430,9 @@ litellm_settings:
                model_info: {input_cost_per_token: 0.000001, output_cost_per_token: 0.000002, \
                input_cost_per_token_above_200k_tokens: 0.000003, output_cost_per_token_above_200k_tokens: 0.000004, \
                input_cost_per_audio_token: 0.1}}\n\
-            - {model_name: vectors, litellm_params: {model: openai/e, api_base: 'https://h.example/v1', api_key: sk-3, input_cost_per_token: 0.000001}}\n";
+            - {model_name: vectors, litellm_params: {model: openai/e, api_base: 'https://h.example/v1', api_key: sk-3, input_cost_per_token: 0.000001}}\n\
+            - {model_name: film, litellm_params: {model: fal_ai/fal-ai/a/video, api_key: sk-4}, \
+               model_info: {mode: video_generation, output_cost_per_second: 0.1, output_cost_per_second_1080p: 0.15}}\n";
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
         fs::write(&path, yaml).unwrap();
@@ -4433,8 +4458,11 @@ litellm_settings:
         let refused = refused.err().unwrap().to_string();
         assert!(refused.contains("LM_STUDIO_API_BASE"), "{refused}");
         let names: Vec<_> = config.routes.keys().map(String::as_str).collect();
-        assert_eq!(names, ["good", "tiers", "vectors"]);
+        assert_eq!(names, ["film", "good", "tiers", "vectors"]);
         assert!(notes.open["inside"].0.contains("https"));
+        let film = config.routes["film"].prices.as_ref().unwrap();
+        let film = &film.media.as_ref().unwrap().micros_per_video_second;
+        assert_eq!((film["any"], film["1080p"]), (100_000, 150_000));
         let long = config.routes["tiers"].prices.as_ref().unwrap();
         let long = long.long_context.as_ref().unwrap();
         assert_eq!(

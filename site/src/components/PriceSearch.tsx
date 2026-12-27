@@ -25,7 +25,7 @@ export function PriceSearch({ names }: { names: Record<string, string> }) {
   async function load() {
     if (rows) return;
     try {
-      const response = await fetch("/prices/v2.json");
+      const response = await fetch("/prices/v3.json");
       const list: List = await response.json();
       setRows(
         Object.entries(list.providers).flatMap(([provider, { models }]) =>

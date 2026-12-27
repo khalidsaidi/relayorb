@@ -217,6 +217,11 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("POST /v1/alpha/search", Key, "OpenAI's web search, as Codex uses it", "any", "any"),
             ("POST /v1/images/generations", Key, "OpenAI's images", "any", "any"),
             ("POST /v1/images/edits", Key, "OpenAI's image edits, as a form or JSON", "any", "any"),
+            ("GET /v1/videos", Key, "Lists the key's videos", "", "any"),
+            ("POST /v1/videos", Key, "Begins a video, as a form or JSON", "any", "any"),
+            ("GET /v1/videos/{id}", Key, "Says how a video is coming along", "", "any"),
+            ("DELETE /v1/videos/{id}", Key, "Forgets a finished video", "", "any"),
+            ("GET /v1/videos/{id}/content", Key, "Downloads a finished video", "", ""),
             ("POST /v1/audio/speech", Key, "OpenAI's text to speech", "any", ""),
             ("POST /v1/audio/transcriptions", Key, "OpenAI's transcriptions, as a form", "any", "any"),
             ("POST /v1/audio/translations", Key, "OpenAI's translations, as a form", "any", "any"),
@@ -881,7 +886,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
                     "LongContext",
                     "Other prices for long prompts",
                 ),
-                ("media", "any", "Prices of images, audio and searches"),
+                ("media", "any", "Prices of images, videos, audio and searches"),
                 ("batch", "Prices", "Other prices in batches"),
                 ("priority", "Prices", "Other prices for priority processing"),
             ],
@@ -1695,8 +1700,14 @@ mod tests {
             let text = fs::read_to_string(&path).unwrap();
             let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
             // Batches and files are for clients too, and join the others in http.rs.
-            let api =
-                ["http.rs", "batches.rs", "files.rs", "vector_stores.rs"].contains(&name.as_str());
+            let shared = [
+                "http.rs",
+                "batches.rs",
+                "files.rs",
+                "vector_stores.rs",
+                "videos.rs",
+            ];
+            let api = shared.contains(&name.as_str());
             for route in text.split(".route(").skip(1) {
                 let Some((path, methods)) = inside(route).split_once(',') else {
                     continue;

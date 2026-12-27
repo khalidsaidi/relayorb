@@ -383,6 +383,10 @@ fn smallest(name: &str, route: &Route, named: bool) -> Result<(Api, Value, Vec<U
         let body = json!({"model":name,"input":"Hi","voice":voice,"response_format":"wav"});
         return Ok((Api::Speech, body, Vec::new()));
     }
+    ensure!(
+        !media.makes_videos(),
+        "Even the shortest video costs real money and takes minutes, so this isn't checked."
+    );
     if media.rerank_micros_per_search.is_some() || is(&["rerank"]) {
         let body = json!({"model":name,"query":"Hi","documents":["Hi"],"top_n":1});
         return Ok((Api::Rerank, body, Vec::new()));

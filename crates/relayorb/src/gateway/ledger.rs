@@ -665,7 +665,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
     );";
 
 /// Columns introduced after v0.4.0. Existing ledgers gain them on open.
-const ADDED_COLUMNS: [(&str, &str); 24] = [
+const ADDED_COLUMNS: [(&str, &str); 25] = [
     ("cache_write_1h_tokens", "INTEGER"),
     ("web_searches", "INTEGER"),
     ("retry_of", "TEXT"),
@@ -695,6 +695,7 @@ const ADDED_COLUMNS: [(&str, &str); 24] = [
     ("ended_ms", "INTEGER"),
     // The one that the team was in at the time.
     ("organization", "TEXT"),
+    ("video_seconds", "INTEGER"),
 ];
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
@@ -786,6 +787,24 @@ const SCHEMA_V2: &str = "CREATE TABLE IF NOT EXISTS gateway_scope_spend (
         spent_micros INTEGER NOT NULL,
         PRIMARY KEY (scope, route, day)
     );
+    CREATE TABLE IF NOT EXISTS gateway_videos (
+        id TEXT PRIMARY KEY,
+        app TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        route TEXT NOT NULL,
+        settings TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        reserved_micros INTEGER NOT NULL,
+        provider_id TEXT NOT NULL,
+        units TEXT NOT NULL,
+        url TEXT,
+        object TEXT NOT NULL,
+        checked_ms INTEGER NOT NULL,
+        settled_ms INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS gateway_videos_app ON gateway_videos(app, created_ms DESC);
+    CREATE INDEX IF NOT EXISTS gateway_videos_open ON gateway_videos(checked_ms)
+        WHERE settled_ms IS NULL;
     CREATE TABLE IF NOT EXISTS gateway_label_usage (
         label TEXT NOT NULL,
         day INTEGER NOT NULL,
@@ -2263,7 +2282,7 @@ const FINISH: &str = "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, in
         cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7, cache_write_1h_tokens=?8,
         web_searches=?9, instance=NULL, image_input_tokens=?11, image_output_tokens=?12,
         audio_input_tokens=?13, audio_output_tokens=?14, images=?15, characters=?16,
-        audio_seconds=?17, reranks=?18, ended_ms=?19
+        audio_seconds=?17, reranks=?18, ended_ms=?19, video_seconds=?20
     WHERE id=?1 AND (outcome='pending' OR instance=?10)";
 
 fn finish_args(finish: &Finish, open_as: &str) -> Args {
@@ -2292,6 +2311,7 @@ fn finish_args(finish: &Finish, open_as: &str) -> Args {
         media.map(|media| media.audio_seconds),
         media.map(|media| media.reranks),
         now_ms(),
+        media.map(|media| media.video_seconds),
     ]
 }
 
@@ -3693,8 +3713,8 @@ fn request_row(row: &Row) -> Result<RequestRow> {
                 characters: amount(26)?,
                 audio_seconds: amount(27)?,
                 reranks: amount(28)?,
-                image_micros: 0,
-                file_searches: 0,
+                video_seconds: amount(39)?,
+                ..MediaUnits::default()
             },
         }),
         None => None,

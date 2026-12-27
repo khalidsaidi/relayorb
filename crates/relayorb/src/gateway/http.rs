@@ -340,7 +340,8 @@ impl Gateway {
             .merge(own_key::router())
             .merge(files::router())
             .merge(vector_stores::router())
-            .merge(batches::router());
+            .merge(batches::router())
+            .merge(super::videos::router());
         // Clients of LiteLLM often leave /v1 out of their base URL.
         let router = Router::new()
             .merge(health::router())
@@ -855,23 +856,28 @@ async fn serve_upload(state: Arc<Gateway>, request: Request, api: Api, limit: us
         Err(_) => return internal(api),
     };
     let mut held = state.uploads.hold(&caller.name);
-    let read = async {
-        if !is_form(&headers) {
-            let body = uploads::read_body(request.into_body(), limit, &mut held).await?;
-            let value = serde_json::from_slice(&body)
-                .map_err(|_| Refusal::invalid("Expected a form or a JSON request body."))?;
-            return Ok((value, Vec::new()));
-        }
-        let form = Multipart::from_request(request, &())
-            .await
-            .map_err(|err| Refusal::invalid(err.body_text()))?;
-        let form = uploads::read_form(form, limit, &mut held).await?;
-        Ok(form.joined())
-    };
-    match read.await {
+    match read_input(request, limit, &mut held).await {
         Ok((fields, files)) => serve(state, headers, Input::Form(fields, files, held), api).await,
         Err(refusal) => refuse(&state, api, &caller, refusal),
     }
+}
+
+/// Reads a form or JSON.
+pub(super) async fn read_input(
+    request: Request,
+    limit: usize,
+    held: &mut Held,
+) -> Result<(Value, Vec<Upload>), Refusal> {
+    if !is_form(request.headers()) {
+        let body = uploads::read_body(request.into_body(), limit, held).await?;
+        let value = serde_json::from_slice(&body)
+            .map_err(|_| Refusal::invalid("Expected a form or a JSON request body."))?;
+        return Ok((value, Vec::new()));
+    }
+    let form = Multipart::from_request(request, &())
+        .await
+        .map_err(|err| Refusal::invalid(err.body_text()))?;
+    Ok(uploads::read_form(form, limit, held).await?.joined())
 }
 
 pub(super) fn is_form(headers: &HeaderMap) -> bool {

@@ -16,6 +16,7 @@ RelayOrb serves the OpenAI, Anthropic and Gemini APIs on the same address. A cli
 | `/v1/moderations` | OpenAI's check of a text, which is free |
 | `/v1/vector_stores` | [Vector stores](#vector-stores) for file search |
 | `/v1/images/generations`, `/v1/images/edits` | Making and changing images |
+| `/v1/videos` | [Making videos](#videos) |
 | `/v1/audio/speech` | Text to speech |
 | `/v1/audio/transcriptions`, `/v1/audio/translations` | Speech to text |
 | `/v1/rerank`, `/v2/rerank` | Cohere's reranking API |
@@ -33,6 +34,7 @@ The endpoints for these are OpenAI's, whichever provider answers. OpenAI's SDKs 
 | For | Providers |
 |---|---|
 | Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft) |
+| [Videos](#videos) | [xAI](/docs/providers/xai), [fal](/docs/providers/fal), [Google](/docs/providers/gemini) |
 | Text to speech | OpenAI, Azure, [ElevenLabs](/docs/providers/elevenlabs), [Deepgram](/docs/providers/deepgram), [Groq](/docs/providers/groq) |
 | Transcription, also as SRT and VTT subtitles | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [Groq](/docs/providers/groq) |
 | Embeddings | OpenAI, Azure, [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [Mistral](/docs/providers/mistral) and [others](/docs/providers) |
@@ -126,6 +128,36 @@ text = client.audio.transcriptions.create(model="gpt-4o-transcribe", file=open("
 ```
 
 Limits: 25 MB of audio, 50 MB of images. A streamed image request makes one image. Links to audio files are refused, because their length can't be known in advance.
+
+## Videos {#videos}
+
+`/v1/videos` is OpenAI's API for videos. OpenAI turned its own video models off, and here the same SDK calls work with those of xAI, fal and Google:
+
+```python
+video = client.videos.create_and_poll(
+    model="xai/grok-imagine-video-1.5", prompt="A lighthouse at dawn", seconds="4", size="1280x720"
+)
+client.videos.download_content(video.id).write_to_file("lighthouse.mp4")
+```
+
+| Field | Meaning |
+|---|---|
+| `seconds` | How long it is. 4 if you leave it out |
+| `size` | Such as `1280x720`, `720x1280` or `1920x1080`. You can send `resolution` and `aspect_ratio` instead, such as `720p` and `9:16` |
+| `input_reference` | A picture to begin with, as a file or as `{"image_url": "https://…"}` |
+
+- The price of the whole video is held from the budget until it's done, also when the gateway restarts in between. A video that fails is free, unless the provider charges for it.
+- Download it soon. Providers keep videos only for a while, and `/content` gets them from there.
+- Only the key that began a video can see it. The prompt isn't kept.
+- fal and Google are beta: they're tested against stand-ins, not with paid accounts. A model that isn't in the [price list](/prices) needs `micros_per_video_second` on its route, by resolution or as `any`:
+
+```json
+"kling": {
+  "provider": "fal",
+  "model": "fal-ai/kling-video/v3/standard/text-to-video",
+  "prices": { "media": { "micros_per_video_second": { "any": 126000 } } }
+}
+```
 
 ## Voice conversations {#realtime}
 

@@ -18,6 +18,8 @@ export type Media = {
   characters_micros_per_million?: number;
   audio_micros_per_hour?: number;
   rerank_micros_per_search?: number;
+  micros_per_video_second?: Record<string, number>;
+  micros_per_video_picture?: number;
 };
 export type Prices = Rates & {
   web_search_micros_per_call?: number;
@@ -35,7 +37,7 @@ export type Model = {
 export type PriceSource = { source: string; checked: string; models: Record<string, Model> };
 
 export const priceList: { published: string; providers: Record<string, PriceSource> } = JSON.parse(
-  readFileSync(join(process.cwd(), "public/prices/v2.json"), "utf8"),
+  readFileSync(join(process.cwd(), "public/prices/v3.json"), "utf8"),
 );
 
 const published = priceList.published.slice(0, 10);
@@ -77,6 +79,13 @@ export function otherPrices({ media, web_search_micros_per_call }: Prices): stri
   add(media?.audio_output_micros_per_million, "per million audio tokens out");
   add(media?.characters_micros_per_million, "per million characters");
   add(media?.audio_micros_per_hour, "an hour of audio");
+  const video = Object.values(media?.micros_per_video_second ?? {});
+  if (video.length > 1) {
+    all.push(`${usd(Math.min(...video))} to ${usd(Math.max(...video))} a second of video`);
+  } else {
+    add(video[0], "a second of video");
+  }
+  add(media?.micros_per_video_picture, "for a picture that a video starts with");
   add(media?.rerank_micros_per_search, "a search");
   add(web_search_micros_per_call, "a web search");
   return all;

@@ -69,7 +69,9 @@ async fn model_info(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Re
                 let mode = mode
                     .iter()
                     .find(|(api, _)| priced.supports(*api) && suits(*api));
-                info["mode"] = json!(mode.map(|(_, name)| name));
+                let mode = mode.map(|(_, name)| *name);
+                let makes_videos = super::videos::offers(priced);
+                info["mode"] = json!(makes_videos.then_some("video_generation").or(mode));
                 let tokens = |count: u32| (count > 0).then_some(count);
                 info["max_input_tokens"] = json!(tokens(priced.context_tokens));
                 info["max_output_tokens"] = json!(tokens(priced.max_output_tokens));

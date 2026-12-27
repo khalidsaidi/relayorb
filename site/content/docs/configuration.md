@@ -152,7 +152,7 @@ Your own `prices` on a route win. Use them for negotiated rates and models that 
 | `long_context` | Other rates once the input passes `above_input_tokens` |
 | `batch` | A whole price table for batches, which `service_tier: "flex"` uses too |
 | `priority` | A whole price table for `service_tier: "priority"`. Without it, OpenAI is asked for its default tier |
-| `media` | `micros_per_image`, `image_input_micros_per_million`, `image_output_micros_per_million`, `image_output_tokens`, `audio_input_micros_per_million`, `audio_output_micros_per_million`, `characters_micros_per_million`, `audio_micros_per_hour`, `minimum_audio_seconds`, `rerank_micros_per_search` |
+| `media` | `micros_per_image`, `image_input_micros_per_million`, `image_output_micros_per_million`, `image_output_tokens`, `audio_input_micros_per_million`, `audio_output_micros_per_million`, `characters_micros_per_million`, `audio_micros_per_hour`, `minimum_audio_seconds`, `rerank_micros_per_search`, `micros_per_video_second`, `micros_per_video_picture` |
 
 On Azure, `price_as` names the model that a deployment runs, such as `gpt-6-luna`, or `gpt-6-luna:data-zone-us`.
 

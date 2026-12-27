@@ -66,7 +66,7 @@ export default function PricesPage() {
       <p className="mt-3 max-w-2xl">
         RelayOrb fetches the list every day, so you don&apos;t type prices into a configuration.{" "}
         <Link className={link} href="/docs/configuration#prices">How prices work</Link>. Anything else can use it too:{" "}
-        <a className={`${link} break-all`} href="/prices/v2.json">{priceListUrl}</a>. Amounts are in millionths of a dollar.
+        <a className={`${link} break-all`} href="/prices/v3.json">{priceListUrl}</a>. Amounts are in millionths of a dollar.
       </p>
       <div className="mt-4 max-w-2xl">
         <CodeBlock title="What each of your models costs" code={priceCommands} snippetId="prices_commands" />

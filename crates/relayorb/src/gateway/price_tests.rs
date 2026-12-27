@@ -430,7 +430,7 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         (StatusCode::OK, " ".repeat(9 * 1024 * 1024), "too large"),
         (
             StatusCode::OK,
-            edited(|list| list["format"] = json!(3)),
+            edited(|list| list["format"] = json!(4)),
             "can't read",
         ),
         (

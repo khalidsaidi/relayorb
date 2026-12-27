@@ -1,7 +1,7 @@
 {
- "format": 2,
- "published": "2026-12-26T11:42:01Z",
- "revised": "2026-12-26T11:42:01Z",
+ "format": 3,
+ "published": "2026-12-27T21:31:53Z",
+ "revised": "2026-12-27T21:31:53Z",
  "providers": {
   "openai": {
    "source": "https://developers.openai.com/api/docs/pricing",
@@ -18816,6 +18816,70 @@
        "cache_read_micros_per_million": 600000
       }
      }
+    },
+    "grok-imagine-video": {
+     "prices": {
+      "media": {
+       "micros_per_video_second": {
+        "480p": 50000,
+        "720p": 70000
+       },
+       "micros_per_video_picture": 2000
+      }
+     },
+     "checked": "2026-12-27"
+    },
+    "grok-imagine-video-1.5": {
+     "prices": {
+      "media": {
+       "micros_per_video_second": {
+        "480p": 80000,
+        "720p": 140000,
+        "1080p": 250000
+       },
+       "micros_per_video_picture": 10000
+      }
+     },
+     "checked": "2026-12-27"
+    },
+    "grok-imagine-video-1.5-2026-05-30": {
+     "prices": {
+      "media": {
+       "micros_per_video_second": {
+        "480p": 80000,
+        "720p": 140000,
+        "1080p": 250000
+       },
+       "micros_per_video_picture": 10000
+      }
+     },
+     "checked": "2026-12-27"
+    },
+    "grok-imagine-video-1.5-lite": {
+     "prices": {
+      "media": {
+       "micros_per_video_second": {
+        "480p": 20000,
+        "720p": 30000,
+        "1080p": 140000
+       },
+       "micros_per_video_picture": 10000
+      }
+     },
+     "checked": "2026-12-27"
+    },
+    "grok-imagine-video-1.5-preview": {
+     "prices": {
+      "media": {
+       "micros_per_video_second": {
+        "480p": 80000,
+        "720p": 140000,
+        "1080p": 250000
+       },
+       "micros_per_video_picture": 10000
+      }
+     },
+     "checked": "2026-12-27"
     }
    }
   },

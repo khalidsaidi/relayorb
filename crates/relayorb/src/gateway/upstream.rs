@@ -133,6 +133,11 @@ impl Credentials {
             headers.insert(name, value);
             return extras::add_headers(&route.headers, headers);
         }
+        if let Some(key) = key.filter(|_| url.path().contains("/v1beta/interactions")) {
+            // The part of Google's API that isn't in OpenAI's format.
+            headers.insert("x-goog-api-key", key.clone());
+            return extras::add_headers(&route.headers, headers);
+        }
         match (route.provider, key) {
             (Provider::Openai | Provider::Bedrock | Provider::Named(_), Some(key)) => {
                 headers.insert(header::AUTHORIZATION, bearer(key)?);

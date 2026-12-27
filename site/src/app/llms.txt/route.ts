@@ -28,7 +28,7 @@ ${pages.join("\n")}
 
 ## Facts
 
-- [Prices of ${modelCount} models as JSON](${siteUrl}/prices/v2.json), compared with the providers' pages daily
+- [Prices of ${modelCount} models as JSON](${siteUrl}/prices/v3.json), compared with the providers' pages daily
 - [Test results](${siteUrl}/testing), with what isn't tested
 - [Source code](${links.github}), Apache-2.0
 - [Releases](${links.releases})

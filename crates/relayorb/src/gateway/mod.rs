@@ -50,6 +50,7 @@ mod translate;
 mod uploads;
 mod upstream;
 mod vector_stores;
+mod videos;
 
 use std::{
     fs,
@@ -552,6 +553,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "unresolved" => "This is a batch that the provider hasn't finished. Its reservation is held until RelayOrb settles it to the usage in the results.",
         "pending" => "The request is awaiting settlement and its reservation is held.",
         "batch_file" => "RelayOrb checked a batch file against the budget before it uploaded it. Nothing was charged.",
+        "video_failed" => "The provider couldn't make the video.",
         "batch_failed" | "batch_cancelled" | "batch_expired" => "The batch ended early. RelayOrb charged the requests that had finished.",
         "completed" => "RelayOrb recorded this request as completed and settled its usage.",
         "over_reservation" => "The estimated charge exceeded the reservation. RelayOrb recorded the reported usage.",
@@ -678,6 +680,7 @@ async fn serve(
     tokio::spawn(async move { sso::check(&signing_in).await });
     tokio::spawn(observe::run(server.clone()));
     tokio::spawn(batches::follow(server.clone()));
+    tokio::spawn(videos::follow(server.clone()));
     tokio::spawn(a2a::push::run(server.clone()));
     tokio::spawn(health::run(server.clone()));
     tokio::spawn(secrets::follow(server.clone()));
@@ -1012,7 +1015,12 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                         println!("  Reserved  {}", usd(reserve));
                     }
                     if let Some(batch) = request.batch {
-                        println!("  Batch  {batch}");
+                        let kind = if batch.starts_with("video_") {
+                            "Video"
+                        } else {
+                            "Batch"
+                        };
+                        println!("  {kind}  {batch}");
                     }
                     if let Some(first) = request.retry_of {
                         println!("  Retry of  {first}");
@@ -1103,3 +1111,5 @@ mod tests;
 mod translate_tests;
 #[cfg(test)]
 mod vector_store_tests;
+#[cfg(test)]
+mod video_tests;

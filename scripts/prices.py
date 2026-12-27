@@ -4,7 +4,7 @@
   prices.py update [--summary FILE]   rewrite the committed list where a source changed
   prices.py stamp OUT                 write the committed list to OUT, dating the entries that
                                       still match their source today. OUT ends in v1.json and gets
-                                      what gateways before 0.7 can read. All of it goes to v2.json
+                                      what gateways before 0.7 can read. Those before 1.4 read v2.json, and all of it goes to v3.json
                                       in the same folder.
 
 Neither command publishes a price that isn't in the committed list. Uses only the standard library.
@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 LIST = pathlib.Path(__file__).parent.parent / "crates/relayorb/src/gateway/prices.json"
-FORMAT = 2
+FORMAT = 3
 
 OPENAI = "https://developers.openai.com/api/docs/"
 ANTHROPIC = "https://platform.claude.com/docs/en/"
@@ -138,7 +138,7 @@ SOURCES = {
     "xai": XAI + "models",
     "zai": ZAI + "overview/pricing.md",
 }
-PUBLISHED = "https://relayorb.com/prices/v2.json"
+PUBLISHED = "https://relayorb.com/prices/v3.json"
 WEB_SEARCH = "web_search_micros_per_call"
 MONTHS = "January February March April May June July August September October November December".split()
 
@@ -2117,6 +2117,19 @@ def content(providers):
     }
 
 
+def for_format_2(data):
+    """What gateways before 1.4 can read: everything but videos."""
+    data = {**copy.deepcopy(data), "format": 2}
+    for provider, entry in list(data["providers"].items()):
+        entry["models"] = {
+            name: listed for name, listed in entry["models"].items()
+            if "micros_per_video_second" not in listed["prices"].get("media", {})
+        }
+        if not entry["models"]:
+            del data["providers"][provider]
+    return data
+
+
 def for_format_1(data):
     """What gateways before 0.7 can read: text models, without the prices of batches."""
     data = {**copy.deepcopy(data), "format": 1}
@@ -2163,7 +2176,8 @@ def stamp(out):
             if date != entry["checked"]:
                 entry["models"][name]["checked"] = date
     data["published"] = moment
-    write(out.with_name("v2.json"), data)
+    write(out.with_name("v3.json"), data)
+    write(out.with_name("v2.json"), for_format_2(data))
     write(out, for_format_1(data))
     return 0
 
