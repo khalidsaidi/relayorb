@@ -967,11 +967,20 @@ impl Converter<'_> {
                     _ => HARMS.map(str::to_owned).into(),
                 };
                 if !shields {
+                    let read = |value: &Value| match value {
+                        Value::String(text) => text.trim().parse().ok(),
+                        value => value.as_f64(),
+                    };
+                    let all = all.as_ref().and_then(read);
+                    let each: BTreeMap<&String, f64> = each
+                        .iter()
+                        .filter_map(|(name, value)| Some((name, read(value)?)))
+                        .collect();
                     // Without any, everything that isn't harmless counts there.
-                    let usual = (all.is_none() && each.is_empty()).then(|| json!(2));
+                    let usual = (all.is_none() && each.is_empty()).then_some(2.0);
                     let limit = |name: &String| {
-                        let limit = each.get(name).or(all.as_ref()).or(usual.as_ref())?;
-                        Some((name.clone(), json!(limit.as_f64()?.clamp(1.0, 7.0))))
+                        let limit = each.get(name).copied().or(all).or(usual)?;
+                        Some((name.clone(), json!(limit.clamp(1.0, 7.0))))
                     };
                     rail.insert(
                         "thresholds".into(),
@@ -1018,20 +1027,38 @@ impl Converter<'_> {
                 }
                 // Without these, sensitive data is refused there and not hidden.
                 let hides = [
-                    ("prompts", is_on(&mut params, "mask_request_content")),
-                    ("answers", is_on(&mut params, "mask_response_content")),
+                    is_on(&mut params, "mask_request_content"),
+                    is_on(&mut params, "mask_response_content"),
                 ];
-                let checks = rail.get("check").and_then(Value::as_array).cloned();
-                let reads = |place| {
-                    checks
-                        .as_ref()
-                        .is_none_or(|all| all.contains(&json!(place)))
-                };
-                if !only_logs && hides.iter().any(|(place, on)| reads(place) && !on) {
-                    rail.insert("action".into(), json!("block"));
-                }
                 params.shift_remove("sanitize_error_detail");
-                parts.push(("", rail));
+                let asked = |place: &&str| places.is_empty() || places.contains(place);
+                let sides = [["prompts", "tool_results"], ["answers", "tool_calls"]];
+                let sides = sides.map(|side| side.into_iter().filter(asked).collect::<Vec<_>>());
+                let is_split =
+                    !only_logs && hides[0] != hides[1] && sides.iter().all(|it| !it.is_empty());
+                if is_split {
+                    for (side, hides) in sides.into_iter().zip(hides) {
+                        let mut rail = rail.clone();
+                        rail.insert("check".into(), json!(side));
+                        if !hides {
+                            rail.insert("action".into(), json!("block"));
+                        }
+                        parts.push((
+                            if side.contains(&"prompts") {
+                                ""
+                            } else {
+                                "answers"
+                            },
+                            rail,
+                        ));
+                    }
+                } else {
+                    let hides = hides[usize::from(sides[0].is_empty())];
+                    if !only_logs && !hides {
+                        rail.insert("action".into(), json!("block"));
+                    }
+                    parts.push(("", rail));
+                }
             }
             "generic_guardrail_api" => {
                 let mut rail = base("service");
@@ -1489,6 +1516,15 @@ guardrails:
             rails["armor"],
             json!({"type":"model_armor","optional":true,"check":["prompts","tool_results"],
                 "action":"block","guardrail_id":"t1","project":"p1","region":"europe-west4"})
+        );
+        assert_eq!(rails["azure-quoted"]["thresholds"], json!({"Hate":3.0}));
+        // Hidden in prompts, but refused in answers.
+        let (asks, answers) = (&rails["armor-both"], &rails["armor-both-answers"]);
+        assert_eq!(asks["check"], json!(["prompts", "tool_results"]));
+        assert_eq!(answers["check"], json!(["answers", "tool_calls"]));
+        assert_eq!(
+            (&asks["action"], &answers["action"]),
+            (&Value::Null, &json!("block"))
         );
         assert_eq!(
             rails["bedrock-guard"],

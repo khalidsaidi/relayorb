@@ -785,6 +785,14 @@ async fn member(
     // Someone who runs the team's organization can also bring people in.
     let brings = role.is_some() && !actor.is_admin() && actor.runs_team(&team);
     change(StatusCode::OK, move || {
+        // The directory may know them by an earlier address.
+        let name = match role.is_some() && !state.ledger.has_group::<User>(&name)? {
+            true => {
+                let ledger = &state.ledger;
+                ledger.read(move |db| Ok(super::scim::who(db, &name)?.0))?
+            }
+            false => name,
+        };
         let changed = name.clone();
         if brings && !state.ledger.has_group::<User>(&name)? {
             state.ledger.bring_in(&actor, &state.config(), &name)?;

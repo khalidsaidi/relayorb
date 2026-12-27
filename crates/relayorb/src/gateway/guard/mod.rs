@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use super::mcp::settings::glob;
 use find::{Entry, Finder, Hit};
 pub use outside::Who;
-use outside::{Outside, Verdict};
+use outside::{Outside, Side, Verdict};
 use patterns::{Pattern, PERSONAL, SECRETS};
 use settings::{Action, Guardrail, IfDown, Kind, Sensitivity};
 pub use stream::Stream;
@@ -704,10 +704,16 @@ impl Guard {
         to_model: bool,
         before: &str,
     ) -> Result<(), Stop> {
-        for rail in &self.rails {
+        // The operator's own words are apart, because only data is hidden in them.
+        for (rail, own) in self
+            .rails
+            .iter()
+            .flat_map(|rail| [(rail, false), (rail, true)])
+        {
             let Some(outside) = &rail.outside else {
                 continue;
             };
+            let splits = rail.settings.only_hides_in_system();
             let kind = rail.settings.kind;
             let wanted: Vec<usize> = (0..texts.len())
                 .filter(|index| {
@@ -718,6 +724,7 @@ impl Guard {
                         && (kind == Kind::Presidio || spot.by != By::Program)
                         // The operator's own words aren't up for moderation.
                         && (!rail.settings.only_judges() || spot.by != By::System)
+                        && own == (splits && spot.by == By::System)
                 })
                 .collect();
             let picked: Vec<String> = wanted.iter().map(|index| texts[*index].clone()).collect();
@@ -725,9 +732,14 @@ impl Guard {
                 continue;
             }
             let answer = matches!(spots[wanted[0]].place, Place::Answers | Place::ToolCalls);
+            let side = match (own, answer) {
+                (true, _) => Side::Operator,
+                (_, true) => Side::Answer,
+                _ => Side::Prompt,
+            };
             let logs = rail.settings.main_action() == Action::Log;
             match outside
-                .check(&self.client, &self.who, answer, &picked, before)
+                .check(&self.client, &self.who, side, &picked, before)
                 .await
             {
                 Verdict::Fine => {}

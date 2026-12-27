@@ -7,7 +7,7 @@ use futures_util::{future::BoxFuture, stream, FutureExt, StreamExt, TryStreamExt
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{parts, Found, Outside, Verdict, MOST_AT_ONCE};
+use super::{parts, Found, Outside, Side, Verdict, MOST_AT_ONCE};
 use crate::gateway::guard::settings::{Action, Guardrail, Kind};
 
 /// Azure takes 10,000 characters at a time.
@@ -107,9 +107,10 @@ impl Outside {
     pub(super) async fn hosted(
         &self,
         client: &reqwest::Client,
-        answer: bool,
+        side: Side,
         texts: &[&String],
     ) -> Result<Verdict> {
+        let answer = side == Side::Answer;
         let most = match self.settings.kind {
             Kind::Lakera => LAKERA_PART,
             Kind::ModelArmor => ARMOR_PART,
@@ -120,8 +121,8 @@ impl Outside {
             for (offset, part) in parts(text, most) {
                 places.push((place, offset, part));
                 asked.push(match self.settings.kind {
-                    Kind::Lakera => self.lakera(client, answer, part).boxed(),
-                    Kind::ModelArmor => self.armor(client, answer, part).boxed(),
+                    Kind::Lakera => self.lakera(client, side, part).boxed(),
+                    Kind::ModelArmor => self.armor(client, side, part).boxed(),
                     _ => self.azure(client, answer, part).boxed(),
                 });
             }
@@ -161,7 +162,7 @@ impl Outside {
         })
     }
 
-    async fn lakera(&self, client: &reqwest::Client, answer: bool, part: &str) -> Result<Verdict> {
+    async fn lakera(&self, client: &reqwest::Client, side: Side, part: &str) -> Result<Verdict> {
         #[derive(Deserialize)]
         struct Reply {
             flagged: bool,
@@ -186,7 +187,11 @@ impl Outside {
             detector_type: String,
         }
         let hides = self.settings.main_action() == Action::Mask;
-        let role = if answer { "assistant" } else { "user" };
+        let role = if side == Side::Answer {
+            "assistant"
+        } else {
+            "user"
+        };
         let mut body = json!({"messages":[{"role":role,"content":part}],"breakdown":true,
             "payload":hides});
         if let Some(project) = &self.settings.project {
@@ -216,8 +221,11 @@ impl Outside {
             }
             hidden.insert(place.detector_type);
         }
-        let mut detected = reply.breakdown.iter().filter(|one| one.detected).peekable();
-        if detected.peek().is_none() {
+        let matters =
+            |one: &&Detector| side != Side::Operator || one.detector_type.starts_with("pii");
+        let detected = reply.breakdown.iter().filter(|one| one.detected);
+        let mut detected = detected.filter(matters).peekable();
+        if side != Side::Operator && detected.peek().is_none() {
             wrong.insert("something".to_owned());
         }
         for one in detected {
@@ -305,8 +313,8 @@ impl Outside {
         Ok(verdict("Azure Content Safety", wrong))
     }
 
-    async fn armor(&self, client: &reqwest::Client, answer: bool, part: &str) -> Result<Verdict> {
-        let (call, field) = match answer {
+    async fn armor(&self, client: &reqwest::Client, side: Side, part: &str) -> Result<Verdict> {
+        let (call, field) = match side == Side::Answer {
             true => ("sanitizeModelResponse", "modelResponseData"),
             false => ("sanitizeUserPrompt", "userPromptData"),
         };
@@ -328,7 +336,7 @@ impl Outside {
                 wrong.insert("something".to_owned());
             }
         }
-        if !wrong.is_empty() {
+        if side != Side::Operator && !wrong.is_empty() {
             return Ok(verdict("Model Armor", wrong));
         }
         // A filter that didn't run found nothing either.

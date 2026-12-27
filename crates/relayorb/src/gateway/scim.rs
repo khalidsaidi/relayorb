@@ -603,7 +603,9 @@ fn settle_one(
             let mut now = known.unwrap_or_default();
             // Single sign-on gave them some before the directory did.
             let from_sso = config.sso.iter().flat_map(|sso| sso.team_groups.values());
-            let from_sso: BTreeSet<&String> = from_sso.collect();
+            // The directory may send the others later.
+            let sent: BTreeSet<&String> = links.teams.values().collect();
+            let from_sso: BTreeSet<&String> = from_sso.filter(|team| sent.contains(team)).collect();
             now.teams.retain(|team, _| {
                 teams.contains(team) || !(user.teams.contains(team) || from_sso.contains(team))
             });

@@ -69,6 +69,25 @@ pub struct Outside {
     passed: Mutex<HashMap<[u8; 32], Instant>>,
 }
 
+/// Whose words a text has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Prompt,
+    /// Instructions of whoever runs the app, in which data is hidden and nothing else matters.
+    Operator,
+    Answer,
+}
+
+impl Side {
+    fn letter(self) -> &'static str {
+        match self {
+            Self::Prompt => "q",
+            Self::Operator => "o",
+            Self::Answer => "a",
+        }
+    }
+}
+
 impl Outside {
     /// Whether what its variables hold has changed. What can't be read any more stays as it was.
     pub fn has_new_key(&self) -> bool {
@@ -153,7 +172,7 @@ impl Outside {
         })
     }
 
-    fn mark(&self, who: &Who, answer: bool, text: &str) -> [u8; 32] {
+    fn mark(&self, who: &Who, side: Side, text: &str) -> [u8; 32] {
         let mut hash = Sha256::new();
         // A service may treat keys differently.
         let key = if self.settings.kind == Kind::Service {
@@ -161,7 +180,7 @@ impl Outside {
         } else {
             ""
         };
-        for part in [key, if answer { "a" } else { "q" }, text] {
+        for part in [key, side.letter(), text] {
             hash.update((part.len() as u64).to_be_bytes());
             hash.update(part);
         }
@@ -173,13 +192,13 @@ impl Outside {
         &self,
         client: &reqwest::Client,
         who: &Who,
-        answer: bool,
+        side: Side,
         texts: &[String],
         before: &str,
     ) -> Verdict {
         let marks: Vec<[u8; 32]> = texts
             .iter()
-            .map(|text| self.mark(who, answer, text))
+            .map(|text| self.mark(who, side, text))
             .collect();
         let is_new = {
             let passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -201,7 +220,7 @@ impl Outside {
             return Verdict::Fine;
         }
         let limit = Duration::from_secs(self.settings.timeout_seconds.unwrap_or(10).into());
-        let asked = tokio::time::timeout(limit, self.ask(client, who, answer, &new, before));
+        let asked = tokio::time::timeout(limit, self.ask(client, who, side, &new, before));
         let verdict = match asked
             .await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long")))
@@ -263,14 +282,15 @@ impl Outside {
         &self,
         client: &reqwest::Client,
         who: &Who,
-        answer: bool,
+        side: Side,
         texts: &[&String],
         before: &str,
     ) -> Result<Verdict> {
+        let answer = side == Side::Answer;
         match self.settings.kind {
             Kind::Moderation => self.moderate(client, texts).await,
             Kind::Lakera | Kind::AzureContentSafety | Kind::ModelArmor => {
-                self.hosted(client, answer, texts).await
+                self.hosted(client, side, texts).await
             }
             Kind::Presidio => {
                 let mut asked: Vec<BoxFuture<Result<Vec<Found>>>> = Vec::new();

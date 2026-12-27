@@ -224,6 +224,11 @@ impl Guardrail {
         }
     }
 
+    /// Whether it hides data in the operator's instructions, and doesn't judge them.
+    pub fn only_hides_in_system(&self) -> bool {
+        matches!(self.kind, Kind::Lakera | Kind::ModelArmor) && !self.only_judges()
+    }
+
     /// What to do about one kind of data.
     pub fn action_for(&self, kind: &str) -> Action {
         if let Some(action) = self.actions.get(kind) {

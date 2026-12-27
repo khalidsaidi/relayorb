@@ -295,9 +295,30 @@ impl Group for Team {
         if let Some(organization) = &self.organization {
             ensure!(above.is_some(), "no organization is named {organization}");
         }
+        let has = above.as_ref().map_or([false; 2], Group::lists);
         if actor.is_admin() {
+            // Those who run the old one may have chosen the team's lists within its own.
+            let old = before.map_or(Ok(None), |before| before.above(db))?;
+            let lost = lost(old.map(|old| old.lists()), has);
+            let was = before.cloned().unwrap_or_default();
+            for (lost, same, what) in [
+                (lost[0], was.allowed_mcp == self.allowed_mcp, "MCP servers"),
+                (lost[1], was.allowed_agents == self.allowed_agents, "agents"),
+            ] {
+                ensure!(
+                    !(lost && same && self.lists()[usize::from(what == "agents")]),
+                    "the organization of team {name} held its own list of {what} within bounds; \
+                     take that list off or choose another one to move the team"
+                );
+            }
             return Ok(());
         }
+        // One that was removed goes on as it was.
+        let removed = match before {
+            Some(_) => None,
+            None => removed::<Self>(db, name)?,
+        };
+        let before = before.or(removed.as_ref());
         // Whoever runs an organization divides what it has, and can't give more than that.
         let is_theirs =
             |team: &Self| (team.organization.as_ref()).is_some_and(|name| actor.runs(name));
@@ -311,7 +332,11 @@ impl Group for Team {
         );
         let nothing = Self::default();
         let was = before.unwrap_or(&nothing);
-        let has = above.unwrap_or_default().lists();
+        let has_budget = above.is_some_and(|above| above.limits.has_budget());
+        ensure!(
+            has_budget || !self.limits.may_spend_more(&was.limits),
+            "only an admin can give this team a budget, because its organization has none"
+        );
         let stays = was.organization == self.organization;
         for (has, list, same, what) in [
             (
@@ -593,6 +618,17 @@ pub fn record(
 pub fn group<G: Group>(db: &mut Db, name: &str) -> Result<Option<G>> {
     db.query(
         "SELECT settings FROM gateway_groups WHERE kind=?1 AND name=?2 AND removed_ms IS NULL",
+        args![G::KIND, name],
+    )?
+    .first()
+    .map(|row| Ok(serde_json::from_str(&row.get::<String>(0)?)?))
+    .transpose()
+}
+
+/// The last settings of one that was removed.
+fn removed<G: Group>(db: &mut Db, name: &str) -> Result<Option<G>> {
+    db.query(
+        "SELECT settings FROM gateway_groups WHERE kind=?1 AND name=?2 AND removed_ms IS NOT NULL",
         args![G::KIND, name],
     )?
     .first()

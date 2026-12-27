@@ -274,3 +274,71 @@ async fn lists_of_an_organization_bound_those_of_its_teams() {
     let caller = gateway.ledger.authenticate(&digest).unwrap().unwrap();
     assert_eq!(caller.app.allowed_mcp, None);
 }
+
+#[tokio::test]
+async fn nobody_gets_around_what_an_admin_decided() {
+    let gateway = start(json!({
+        "mcp_servers":{"files":{"command":"true"},"mail":{"command":"true"}},
+        "guardrails":{"pii":{"type":"personal_data","optional":true}}
+    }))
+    .await;
+    let acme = json!({"limits":{"requests_per_minute":100},"allowed_mcp":["files"]});
+    gateway.ok("PUT", "organizations/acme", acme.clone()).await;
+    gateway.ok("PUT", "organizations/rival", json!({})).await;
+    let ada = json!({"organizations":["acme"]});
+    gateway.ok("PUT", "users/ada", ada).await;
+    let of = |name: &str| json!({"organization":name});
+    gateway.ok("PUT", "teams/legal", of("rival")).await;
+    gateway.ok("DELETE", "teams/legal", json!({})).await;
+    let mut web = of("acme");
+    web["guardrails"] = json!(["pii"]);
+    web["limits"] = json!({"daily_budget_micros":1_000_000});
+    gateway.ok("PUT", "teams/web", web.clone()).await;
+    let ada = gateway.sign_in("ada").await;
+    let put = |path: &'static str, body: Value| {
+        let (gateway, ada) = (&gateway, &ada);
+        async move { gateway.as_user(ada, "PUT", path, body).await.0 }
+    };
+
+    // The name of someone else's old team, which would show what it did.
+    assert_eq!(
+        put("teams/legal", of("acme")).await,
+        StatusCode::BAD_REQUEST
+    );
+    // Money that no admin gave.
+    let mut rich = web.clone();
+    rich["limits"] = json!({"daily_budget_micros":2_000_000});
+    assert_eq!(
+        put("teams/web", rich.clone()).await,
+        StatusCode::BAD_REQUEST
+    );
+    rich["limits"] = json!({"monthly_budget_micros":1});
+    assert_eq!(
+        put("teams/web", rich.clone()).await,
+        StatusCode::BAD_REQUEST
+    );
+    let mut new = of("acme");
+    new["limits"] = json!({"budget_micros":1});
+    assert_eq!(put("teams/new", new.clone()).await, StatusCode::BAD_REQUEST);
+    web["limits"] = json!({"daily_budget_micros":500_000});
+    assert_eq!(put("teams/web", web.clone()).await, StatusCode::OK);
+    let mut paid = acme.clone();
+    paid["limits"] = json!({"budget_micros":5_000_000});
+    gateway.ok("PUT", "organizations/acme", paid).await;
+    assert_eq!(put("teams/new", new).await, StatusCode::OK);
+    // A guardrail doesn't go away with the team.
+    let (status, _) = gateway
+        .as_user(&ada, "DELETE", "teams/web", json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(put("teams/web", of("acme")).await, StatusCode::BAD_REQUEST);
+    web["allowed_mcp"] = json!(["*"]);
+    assert_eq!(put("teams/web", web.clone()).await, StatusCode::OK);
+
+    // Outside of the organization, her list would give everything.
+    web["organization"] = json!("rival");
+    let (status, body) = gateway.admin("PUT", "teams/web", web.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    web["allowed_mcp"] = json!(["mail"]);
+    gateway.ok("PUT", "teams/web", web).await;
+}

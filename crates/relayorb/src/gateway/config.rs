@@ -1203,6 +1203,18 @@ impl Limits {
         *self != Self::default()
     }
 
+    pub fn has_budget(&self) -> bool {
+        self.budgets().iter().any(Option::is_some)
+    }
+
+    /// Whether these budgets allow anything that the others didn't.
+    pub fn may_spend_more(&self, than: &Self) -> bool {
+        let mut each = self.budgets().into_iter().zip(than.budgets());
+        self.has_budget() && !than.has_budget()
+            || each.any(|(now, was)| was.is_some_and(|was| now.is_none_or(|now| now > was)))
+            || self.temporary_budget.is_some() && self.temporary_budget != than.temporary_budget
+    }
+
     /// The lower of each limit.
     pub fn tighter(&self, other: &Self) -> Self {
         fn low<T: Ord>(one: Option<T>, other: Option<T>) -> Option<T> {

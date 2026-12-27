@@ -2553,10 +2553,24 @@ fn budgets_a_month(people: &People) -> i64 {
         ];
         all.into_iter().flatten().min().unwrap_or(0)
     };
-    let teams = people
-        .teams
-        .iter()
-        .map(|(_, team, _)| month(team.limits.clone()));
+    let of = |organization: Option<&String>| {
+        let teams = people.teams.iter();
+        let teams = teams.filter(move |(_, team, _)| team.organization.as_ref() == organization);
+        teams
+            .map(|(_, team, _)| month(team.limits.clone()))
+            .collect::<Vec<_>>()
+    };
+    let organizations = people.organizations.iter().map(|(name, one, _)| {
+        let (whole, teams) = (month(one.limits.clone()), of(Some(name)));
+        let sum = teams.iter().copied().fold(0, i64::saturating_add);
+        // A team without a budget can use all that the organization has.
+        match whole {
+            0 => sum,
+            whole if teams.contains(&0) || teams.is_empty() => whole,
+            whole => whole.min(sum),
+        }
+    });
+    let teams = of(None).into_iter().chain(organizations);
     let users = people
         .users
         .iter()
@@ -4245,6 +4259,21 @@ router_settings:
             ..People::default()
         };
         assert_eq!(budgets_a_month(&people), 610);
+        // Teams of an organization share its budget, whatever they have themselves.
+        let mut people = people;
+        for (_, team, _) in &mut people.teams {
+            team.organization = Some("o".to_owned());
+        }
+        let one = |limits: Value| {
+            let one: Organization = serde_json::from_value(json!({"limits":limits})).unwrap();
+            vec![("o".to_owned(), one, 0)]
+        };
+        people.organizations = one(json!({"monthly_budget_micros":5_000}));
+        assert_eq!(budgets_a_month(&people), 5_000);
+        people.teams.pop();
+        assert_eq!(budgets_a_month(&people), 610);
+        people.organizations = one(json!({"monthly_budget_micros":500}));
+        assert_eq!(budgets_a_month(&people), 500);
     }
 
     #[test]

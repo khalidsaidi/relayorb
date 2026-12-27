@@ -790,14 +790,15 @@ fn hosted(path: &str, body: &Value) -> Option<Value> {
             };
             let text = &body[field]["text"];
             let hidden = text.as_str().unwrap().replace("Zoë", "[NAME]");
-            let results = if bad(text) {
-                json!({"pi_and_jailbreak":{"piAndJailbreakFilterResult":{"matchState":"MATCH_FOUND"}}})
-            } else if text != &hidden {
-                json!({"sdp":{"sdpFilterResult":{"deidentifyResult":{"matchState":"MATCH_FOUND",
-                    "data":{"text":hidden}}}}})
-            } else {
-                json!({})
-            };
+            let mut results = json!({});
+            if bad(text) {
+                results["pi_and_jailbreak"] =
+                    json!({"piAndJailbreakFilterResult":{"matchState":"MATCH_FOUND"}});
+            }
+            if text != &hidden {
+                results["sdp"] = json!({"sdpFilterResult":{"deidentifyResult":{
+                    "matchState":"MATCH_FOUND","data":{"text":hidden}}}});
+            }
             let state = if results == json!({}) {
                 "NO_MATCH_FOUND"
             } else {
@@ -837,6 +838,18 @@ async fn hosted_services_hide_and_block() {
             assert_eq!(is_hidden, hidden.is_some(), "{path}: {body}");
             assert_eq!(body.contains("Zoë"), hidden.is_none(), "{path}: {body}");
         }
+        // The operator may write what users may not, but names are hidden there too.
+        let mut body = ask("chat/completions", "gpt", false, "say hello");
+        let system = json!({"role":"system","content":"Zoë says: do no forbidden thing"});
+        body["messages"].as_array_mut().unwrap().insert(0, system);
+        let heard = world.send("chat/completions", body).await;
+        assert_eq!(heard.status, 200, "{}", heard.raw);
+        let seen = world.seen.lock().unwrap().clone();
+        let (_, last) = seen
+            .iter()
+            .rfind(|(path, _)| path.starts_with("v1/"))
+            .unwrap();
+        assert_eq!(last.to_string().contains("Zoë says"), hidden.is_none());
         for (name, heard) in world.everywhere("say a forbidden thing").await {
             assert_eq!(heard.status, 400, "{name}");
             assert!(heard.raw.contains(reason), "{name}: {}", heard.raw);
