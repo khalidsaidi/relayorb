@@ -6,6 +6,7 @@
 
 - User sync with SCIM 2.0. Okta, Microsoft Entra, authentik and other directories add people, turn them off and remove them, and their groups become teams and roles.
 - Organizations above teams, with budgets, limits and access that their teams share, and admins who manage those teams. An import takes them as well.
+- A playground in the dashboard: chat with up to four models side by side, and make images, speech, transcripts and videos, with the cost of each and the code for it.
 - Alerts by email, and in Microsoft Teams and PagerDuty (beta). People can hear about their own budgets.
 - `/v1/videos` makes videos with xAI, and with fal and Google in beta. The price is held from the budget until a video is done.
 - Guardrails from Lakera Guard, Azure AI Content Safety and Google Model Armor, in beta. An import takes them as well.

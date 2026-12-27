@@ -28,7 +28,7 @@ use super::{
 use crate::store::now_ms;
 
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
-    style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; \
+    style-src 'self'; img-src data: blob:; media-src blob:; connect-src 'self'; base-uri 'none'; \
     form-action 'none'; frame-ancestors 'none'";
 /// Browsers send a page's own headers across sites only after asking, which this server refuses.
 const SAME_SITE_PROOF: &str = "x-relayorb-request";

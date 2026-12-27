@@ -1982,8 +1982,285 @@ async function auditPage() {
 
 // ---------------------------------------------------------------- moving around
 
+// ---------------------------------------------------------------- playground
+
+// It asks the gateway as any client does, with a key of its own, so limits, guardrails and the
+// list of requests see it. The page is made once and stays as it is while others are open.
+const play = { page: null, key: null, models: [], kind: "chat", columns: [], running: null, picture: null, last: null };
+const PLAY_KINDS = {
+  chat: ["Chat", "chat", "Ask anything"],
+  image: ["Image", "image_generation", "Describe the image"],
+  speech: ["Speech", "audio_speech", "Text to read out"],
+  transcription: ["Transcription", "audio_transcription", ""],
+  video: ["Video", "video_generation", "Describe the video"],
+};
+const PLAY_BUDGET = 5e6;
+/** The secret of the key for this tab, which is made or renewed when it's first needed. */
+async function playKey(renew = false) {
+  const kept = `relayorb-playground ${me.operator ? "" : me.name}`;
+  if (!renew && sessionStorage.getItem(kept)) return sessionStorage.getItem(kept);
+  const start = `playground-${(me.operator ? "admin" : me.name).replace(/[^A-Za-z0-9._-]/g, "-")}`.slice(0, 56);
+  const own = data.apps.filter((key) => key.source === "key" && (key.app === start || key.app.startsWith(`${start}-`)));
+  const usable = own.find((key) => active(key) && !key.blocked && key.user === (me.operator ? null : me.name));
+  let made;
+  if (usable) {
+    made = await api(`keys/${path(usable.app)}/rotate`, "POST");
+  } else {
+    const taken = new Set(data.apps.map((key) => key.app));
+    const name = [start, ...Array.from({ length: 99 }, (_, index) => `${start}-${index + 2}`)].find((one) => !taken.has(one));
+    const teams = Object.keys(me.teams || {});
+    made = await api("keys", "POST", { name, settings: { allowed_routes: ["*"], allowed_mcp: [], daily_budget_micros: PLAY_BUDGET, note: "For the playground in the dashboard",
+      user: me.operator ? null : me.name, team: teams.length === 1 ? teams[0] : null } });
+  }
+  sessionStorage.setItem(kept, made.key);
+  data = await api("overview");
+  play.key = made.name;
+  return made.key;
+}
+async function playCall(route, options = {}, again = true) {
+  const key = await playKey();
+  let response;
+  try {
+    response = await fetch(`/v1/${route}`, { ...options, credentials: "omit", headers: { ...options.headers, authorization: `Bearer ${key}` } });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new Error("The gateway doesn't answer. Check that it's running.");
+  }
+  if (response.status === 401 && again) {
+    await playKey(true);
+    return playCall(route, options, false);
+  }
+  if (!response.ok) {
+    const answer = await response.json().catch(() => ({}));
+    throw new Error(answer.error?.message || answer.message || `The gateway answered with status ${response.status}.`);
+  }
+  return response;
+}
+const playJson = (route, body, signal) => playCall(route, { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+/** Reads server-sent events and hands over the data of each, and comments under `comment`. */
+async function readEvents(response, take) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    rest += value;
+    const lines = rest.split(/\r?\n/);
+    rest = lines.pop();
+    for (const line of lines) {
+      if (line.startsWith("data:") && line.slice(5).trim() !== "[DONE]") take(JSON.parse(line.slice(5)));
+    }
+  }
+}
+const seconds = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+
+function playModels() {
+  const mode = PLAY_KINDS[play.kind][1];
+  return play.models.filter((model) => model.mode === mode || (!model.mode && play.kind === "chat")).map((model) => model.name);
+}
+function playColumn(model) {
+  const column = { messages: [], list: el("ol", { className: "talk" }) };
+  const names = playModels();
+  column.model = el("select", { "aria-label": "Model" }, names.map((name) => el("option", { value: name, textContent: name })));
+  column.model.value = names.includes(model) ? model : names[0] ?? "";
+  column.node = el("section", { className: "panel column", "aria-label": "Answers" }, el("div", { className: "head" }, column.model,
+    button("Remove", () => { play.columns = play.columns.filter((one) => one !== column); playDraw(); }, "plain")), column.list);
+  return column;
+}
+/** Keeps the end of the answers in view, unless someone has scrolled up to read. */
+function playFollow(always = false) {
+  const page = document.documentElement;
+  if (current() === "playground" && (always || page.scrollHeight - page.scrollTop - page.clientHeight < 120)) scrollTo(0, page.scrollHeight);
+}
+function playSaid(column, who, className = "") {
+  const body = el("div", { className: "said" }), foot = text("small", "", "muted");
+  column.list.append(el("li", { className }, text("h4", who), body, foot));
+  playFollow(true);
+  return { body, foot };
+}
+/** What an answer took and cost, as far as it's known. */
+const playFoot = ({ began, first, input, output, cost }) => [seconds(performance.now() - began), first ? `${seconds(first - began)} to the first word` : null,
+  input !== undefined ? `${count(input)} tokens in, ${count(output || 0)} out` : null, cost !== undefined && cost !== null ? usd(cost) : null].filter(Boolean).join(", ");
+const costOf = (response) => { const cost = response.headers.get("x-relayorb-cost-micros"); return cost === null ? undefined : Number(cost); };
+
+async function playChat(column, fields, signal) {
+  const words = fields.prompt.value.trim();
+  const content = play.picture ? [{ type: "text", text: words }, { type: "image_url", image_url: { url: play.picture } }] : words;
+  const asked = playSaid(column, "You");
+  asked.body.append(text("p", words));
+  if (play.picture) asked.body.append(el("img", { src: play.picture, alt: "The picture you added" }));
+  const messages = [...column.messages, { role: "user", content }];
+  const system = fields.system.value.trim();
+  const body = { model: column.model.value, messages: [...(system ? [{ role: "system", content: system }] : []), ...messages], stream: true, stream_options: { include_usage: true },
+    ...(fields.temperature.value ? { temperature: Number(fields.temperature.value) } : {}), ...(whole(fields.longest) ? { max_completion_tokens: whole(fields.longest) } : {}),
+    ...(fields.effort.value ? { reasoning_effort: fields.effort.value } : {}), ...(fields.search.checked ? { web_search_options: {} } : {}) };
+  play.last = ["chat/completions", { ...body, stream: undefined, stream_options: undefined }];
+  const answer = playSaid(column, column.model.value, "answer"), said = text("p", ""), thought = text("p", "", "muted");
+  answer.body.append(said);
+  const facts = { began: performance.now() };
+  try {
+    const response = await playJson("chat/completions", body, signal);
+    await readEvents(response, (event) => {
+      if (event.error) throw new Error(event.error.message || "The answer broke off.");
+      const delta = event.choices?.[0]?.delta || {};
+      const thinking = delta.reasoning_content ?? delta.reasoning;
+      if (typeof thinking === "string" && thinking) {
+        if (!thought.isConnected) answer.body.prepend(el("details", {}, text("summary", "Thinking"), thought));
+        thought.append(thinking);
+      }
+      if (delta.content) { facts.first ??= performance.now(); said.append(delta.content); playFollow(); }
+      if (event.usage) Object.assign(facts, { input: event.usage.prompt_tokens, output: event.usage.completion_tokens, cost: event.usage.cost === undefined ? undefined : event.usage.cost * 1e6 });
+    });
+    if (!said.textContent) said.replaceChildren(text("em", "The model answered without text.", "muted"));
+    column.messages = [...messages, { role: "assistant", content: said.textContent }];
+  } finally {
+    answer.foot.textContent = playFoot(facts);
+  }
+}
+async function playMake(column, fields, signal) {
+  const model = column.model.value, prompt = fields.prompt.value.trim(), facts = { began: performance.now() };
+  if (prompt) playSaid(column, "You").body.append(text("p", prompt));
+  const answer = playSaid(column, model, "answer");
+  const file = (blob, kind) => {
+    const url = URL.createObjectURL(blob);
+    answer.body.replaceChildren(kind === "image" ? el("img", { src: url, alt: prompt }) : el(kind, { src: url, controls: true }), el("a", { href: url, download: `relayorb.${blob.type.split("/")[1]?.split("+")[0] || "bin"}`, textContent: "Save" }));
+  };
+  answer.body.append(text("p", "Working…", "muted"));
+  if (play.kind === "image") {
+    const body = { model, prompt, ...(fields.size.value ? { size: fields.size.value } : {}) };
+    play.last = ["images/generations", body];
+    const response = await playJson("images/generations", body, signal);
+    const made = (await response.json()).data[0];
+    if (made.b64_json) {
+      const kind = { "/9j/": "jpeg", UklG: "webp", PHN2: "svg+xml" }[made.b64_json.slice(0, 4)] || "png";
+      file(new Blob([Uint8Array.from(atob(made.b64_json), (letter) => letter.charCodeAt(0))], { type: `image/${kind}` }), "image");
+    } else {
+      answer.body.replaceChildren(el("a", { href: made.url, target: "_blank", rel: "noreferrer", textContent: "Open the image" }));
+    }
+    facts.cost = costOf(response);
+  } else if (play.kind === "speech") {
+    const body = { model, input: prompt, voice: fields.voice.value.trim() || "alloy" };
+    play.last = ["audio/speech", body];
+    const response = await playJson("audio/speech", body, signal);
+    file(await response.blob(), "audio");
+    facts.cost = costOf(response);
+  } else if (play.kind === "transcription") {
+    const sound = fields.sound.files[0];
+    if (!sound) throw new Error("Choose a recording first.");
+    const body = new FormData();
+    body.append("model", model);
+    body.append("file", sound);
+    play.last = ["audio/transcriptions", null, model];
+    const response = await playCall("audio/transcriptions", { method: "POST", signal, body });
+    answer.body.replaceChildren(text("p", (await response.json()).text));
+    facts.cost = costOf(response);
+  } else {
+    const body = { model, prompt, seconds: fields.seconds.value || "4", ...(fields.shape.value ? { size: fields.shape.value } : {}) };
+    play.last = ["videos", body];
+    let video = await (await playJson("videos", body, signal)).json();
+    while (!["completed", "failed"].includes(video.status)) {
+      answer.body.replaceChildren(text("p", video.progress ? `Working, ${video.progress}%…` : "Working…", "muted"));
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      video = await (await playCall(`videos/${path(video.id)}`, { signal })).json();
+    }
+    if (video.status === "failed") throw new Error(video.error?.message || "The provider couldn't make the video.");
+    file(await (await playCall(`videos/${path(video.id)}/content`, { signal })).blob(), "video");
+  }
+  answer.foot.textContent = playFoot(facts);
+}
+async function playSend(event) {
+  event.preventDefault();
+  const fields = event.target.elements;
+  if (play.running) return play.running.abort();
+  if (!play.columns.length || (play.kind !== "transcription" && !fields.prompt.value.trim())) return null;
+  play.running = new AbortController();
+  fields.send.textContent = "Stop";
+  const { signal } = play.running;
+  const all = play.columns.map((column) => (play.kind === "chat" ? playChat : playMake)(column, fields, signal).catch((error) => {
+    const last = column.list.lastElementChild;
+    $(".said", last).querySelectorAll("p.muted").forEach((line) => line.textContent.startsWith("Working") && line.remove());
+    $(".said", last).append(text("p", error.name === "AbortError" ? "Stopped." : error.message, error.name === "AbortError" ? "muted" : "bad"));
+  }));
+  if (play.kind === "chat") { fields.prompt.value = ""; play.picture = null; $("#play-picture", play.page).textContent = "Add a picture"; }
+  await Promise.all(all);
+  play.running = null;
+  fields.send.textContent = "Send";
+  fields.prompt.focus();
+  return null;
+}
+function playCode() {
+  if (!play.last) return problem("Send something first. Then this shows the code for it.");
+  const [route, body, model] = play.last, base = location.origin;
+  const plain = body && JSON.parse(JSON.stringify(body));
+  const python = (value) => JSON.stringify(value, null, 4).replace(/^( *"[^"]+": )(true|false|null)(,?)$/gm, (_, name, word, end) => name + { true: "True", false: "False", null: "None" }[word] + end);
+  const call = { "chat/completions": "chat.completions.create", "images/generations": "images.generate", "audio/speech": "audio.speech.create", videos: "videos.create_and_poll" }[route];
+  const box = dialog("Code for the last request", text("p", "Put one of your keys in place of KEY."),
+    copyable("curl", plain ? `curl ${base}/v1/${route} \\\n  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(plain, null, 2).replaceAll("'", "'\\''")}'` : `curl ${base}/v1/${route} -H "Authorization: Bearer $KEY" \\\n  -F model=${model} -F file=@recording.mp3`),
+    copyable("Python", `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}/v1", api_key="KEY")\n` + (plain ? `answer = client.${call}(**${python(plain)})` : `answer = client.audio.transcriptions.create(model=${JSON.stringify(model)}, file=open("recording.mp3", "rb"))`)),
+    copyable("JavaScript", `import OpenAI from "openai";\n\nconst client = new OpenAI({ baseURL: "${base}/v1", apiKey: "KEY" });\n` + (plain ? `const answer = await client.${call.replace("create_and_poll", "createAndPoll")}(${JSON.stringify(plain, null, 2)});` : `const answer = await client.audio.transcriptions.create({ model: ${JSON.stringify(model)}, file: fs.createReadStream("recording.mp3") });`)),
+    el("div", { className: "end" }, button("Done", () => box.close(), "primary")));
+  return null;
+}
+/** Shows what belongs to the chosen kind. */
+function playDraw() {
+  const kind = play.kind, names = playModels();
+  play.columns.forEach((column) => { $("button", column.node).hidden = play.columns.length === 1; });
+  $("#play-columns", play.page).replaceChildren(...(names.length ? play.columns.map((column) => column.node) : [text("p", kind === "chat" ? "This key can't use any model for chat." : `None of the models that you may use is for this. Admins add them under Models.`, "nothing")]));
+  play.page.querySelectorAll("[data-for]").forEach((part) => { part.hidden = !part.dataset.for.split(" ").includes(kind); });
+  $("#play-more", play.page).hidden = play.columns.length >= 4 || names.length < 2;
+  $("[name=prompt]", play.page).placeholder = PLAY_KINDS[kind][2];
+  $("#play-key", play.page).replaceChildren(play.key ? `Counts for the key ${play.key}. ` : "", play.key ? el("a", { href: "#/keys", textContent: "Change its limits" }) : "");
+}
+function playReset() {
+  play.running?.abort();
+  play.columns = [playColumn(play.columns[0]?.model.value)];
+  play.last = null;
+  playDraw();
+}
+async function playgroundPage() {
+  if (play.page && play.owner === me.name) return [play.page];
+  const problems = await playCall("model/info").then((response) => response.json()).then(({ data: models }) => {
+    play.models = models.map((model) => ({ name: model.model_name, mode: model.model_info.mode })).filter((model) => !model.name.includes("*"));
+  }).catch((error) => error);
+  if (problems) throw problems;
+  play.key ??= data.apps.filter((key) => key.app.startsWith("playground-") && active(key) && (me.operator || key.user === me.name)).at(-1)?.app;
+  play.owner = me.name;
+  const picture = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true, onchange: (event) => {
+    const [chosen] = event.target.files;
+    event.target.value = "";
+    if (!chosen) return;
+    const reader = new FileReader();
+    reader.onload = () => { play.picture = reader.result; $("#play-picture", play.page).textContent = `Without ${chosen.name}`; };
+    reader.readAsDataURL(chosen);
+  } });
+  const some = (kinds, ...parts) => el("div", { className: "fields", "data-for": kinds }, parts);
+  const controls = el("form", { className: "panel", onsubmit: playSend },
+    el("div", { className: "field", "data-for": "chat image speech video" }, el("textarea", { name: "prompt", rows: 2, "aria-label": "Your message", onkeydown: (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!play.running) event.target.form.requestSubmit(); }
+    } })),
+    some("transcription", field("Recording", "sound", { type: "file", accept: "audio/*,video/mp4,video/webm" })),
+    some("image", field("Size", "size", { options: [["", "The model's own"], ["1024x1024", "Square"], ["1536x1024", "Wide"], ["1024x1536", "Tall"]] })),
+    some("speech", field("Voice", "voice", { value: "alloy", autocomplete: "off" }, "Names differ by provider")),
+    some("video", field("Seconds", "seconds", { type: "number", min: 1, max: 60, value: 4 }), field("Size", "shape", { options: [["", "720p"], ["1280x720", "Wide, 720p"], ["720x1280", "Tall, 720p"], ["1920x1080", "Wide, 1080p"], ["1080x1920", "Tall, 1080p"]] })),
+    el("details", { "data-for": "chat" }, text("summary", "Settings"), el("div", { className: "fields one" }, field("Instructions", "system", { rows: 2 }, "Go before the conversation, as a system message")),
+      el("div", { className: "fields" }, field("Temperature", "temperature", { type: "number", min: 0, max: 2, step: "any", placeholder: "The model's own" }), field("Longest answer, tokens", "longest", { type: "number", min: 1, placeholder: "The model's own" }),
+        field("Thinking", "effort", { options: [["", "The model's own"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]] })), check("Search the web", "search", false)),
+    el("div", { className: "end" }, el("small", { id: "play-key", className: "muted" }), picture,
+      el("button", { type: "button", id: "play-picture", className: "plain", "data-for": "chat", textContent: "Add a picture", onclick: (event) => {
+        if (play.picture) { play.picture = null; event.target.textContent = "Add a picture"; } else picture.click();
+      } }), el("button", { name: "send", className: "primary", textContent: "Send" })));
+  const kind = field("For", "kind", { options: Object.entries(PLAY_KINDS).map(([value, [label]]) => [value, label]), value: play.kind, onchange: (event) => { play.kind = event.target.value; playReset(); } });
+  play.page = el("div", { className: "play" }, top("Playground", kind, el("button", { type: "button", id: "play-more", textContent: "Compare with another", onclick: () => {
+    const used = play.columns.map((column) => column.model.value);
+    play.columns.push(playColumn(playModels().find((name) => !used.includes(name))));
+    playDraw();
+  } }), button("Code", playCode), button("Start over", playReset)), el("div", { id: "play-columns" }), controls);
+  playReset();
+  return [play.page];
+}
+
 const PAGES = {
-  overview: ["Overview", overviewPage], usage: ["Usage", usagePage], requests: ["Requests", requestsPage], keys: ["Keys", keysPage],
+  overview: ["Overview", overviewPage], usage: ["Usage", usagePage], requests: ["Requests", requestsPage], playground: ["Playground", playgroundPage, () => canMakeKeys()], keys: ["Keys", keysPage],
   organizations: ["Organizations", organizationsPage, () => seesAll() || !!me.organizations?.length], teams: ["Teams", teamsPage], users: ["Users", usersPage, seesAll], customers: ["Customers", customersPage, seesAll], models: ["Models", modelsPage], prompts: ["Prompts", promptsPage], mcp: ["MCP servers", toolsPage], agents: ["Agents", agentsPage], guardrails: ["Guardrails", railsPage],
   settings: ["Settings", settingsPage, seesAll], audit: ["Audit log", auditPage, seesAll],
 };
@@ -2024,6 +2301,9 @@ async function show() {
 async function signedOut(message = "") {
   me = null;
   adminKey = "";
+  play.running?.abort();
+  Object.assign(play, { page: null, key: null, columns: [], picture: null, last: null });
+  Object.keys(sessionStorage).filter((name) => name.startsWith("relayorb-playground")).forEach((name) => sessionStorage.removeItem(name));
   sessionStorage.removeItem("relayorb-admin");
   document.querySelectorAll("dialog").forEach((box) => box.remove());
   $("#app").hidden = true;
@@ -2085,7 +2365,7 @@ addEventListener("hashchange", () => {
 // Stays current by itself, except while someone is filling something in.
 setInterval(() => {
   const busy = document.querySelector("dialog[open], details[open]") || $("#view").contains(document.activeElement);
-  if (me && !document.hidden && !busy) show();
+  if (me && !document.hidden && !busy && current() !== "playground") show();
 }, 15000);
 
 async function start() {

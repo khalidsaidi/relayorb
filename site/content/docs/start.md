@@ -118,6 +118,8 @@ The first command prints a key for Alice. The second shows what each key has spe
 
 The dashboard at [127.0.0.1:8787/admin](http://127.0.0.1:8787/admin) does all of this too. Sign in with the admin key that `relayorb start` printed. It is also in `~/.relayorb/relayorb.env`.
 
+Its **Playground** tries your models without code: chat with up to four side by side, or make images, speech, transcripts and videos. Each answer says what it took and cost, and **Code** shows the same request for curl, Python and JavaScript. It has a key of its own with $5 a day, so budgets and guardrails count there too.
+
 ## Docker {#docker}
 
 ```sh
