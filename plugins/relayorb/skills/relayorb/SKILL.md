@@ -1,6 +1,10 @@
 ---
 name: relayorb
-description: Set up the RelayOrb LLM gateway for Claude Code, Codex or an app, manage keys, budgets, providers and fallbacks, share MCP tools and A2A agents, diagnose refused requests, and record or replay a local stdio MCP server.
+description: >-
+  Set up and run RelayOrb, a local gateway that limits what AI tools can spend. Use when someone wants a daily or monthly dollar limit for Claude Code, Codex, an app, an agent or a teammate;
+  fears or got a surprise bill for model APIs, or has agents that loop;
+  wants to share a provider key without handing it out; wants one endpoint for several model providers with fallbacks and cost tracking;
+  or mentions RelayOrb, its keys, or a request it refused. Also covers MCP tools, A2A agents, guardrails and recording MCP servers.
 ---
 
 # RelayOrb
@@ -23,7 +27,9 @@ recordings out of hosted tool inputs.
 2. For Claude Code or Codex, run `relayorb claude` or `relayorb codex`. It finds the
    user's provider keys, starts a gateway in the background and gives the tool a key with
    its own budget. `--daily-usd 10` sets the budget, and `--model NAME` picks a model.
-   The tool's own settings aren't changed.
+   The tool's own settings aren't changed, so only sessions started this way are limited.
+   This needs an API key from a provider. Someone signed in with a Claude or ChatGPT plan
+   pays through the plan, which RelayOrb doesn't limit.
 3. For everything else, run `relayorb start`. It prints the dashboard address, the admin key
    and a first key with $20 a day once, and serves on `127.0.0.1:8787`. The configuration
    is `~/.relayorb/relayorb.json`, and `relayorb stop` stops the gateway.
