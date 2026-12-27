@@ -20,7 +20,7 @@ rule with `400 unsupported_request`, before anything is sent to a provider.
 
 Vector stores and `/v1/realtime` are in beta and work only on OpenAI, and realtime on Azure too.
 Fine-tuning, assistants and video do not fit. The
-[provider pages](https://relayorb.com/docs/providers) say what each of the 49 providers has.
+[provider pages](https://relayorb.com/docs/providers) say what each of the 54 providers has.
 A `base_url` on an `openai` or `anthropic` route reaches any other compatible server, with
 prices set by hand.
 

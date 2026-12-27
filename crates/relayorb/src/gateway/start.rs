@@ -272,11 +272,20 @@ async fn works(client: &reqwest::Client, found: &Found) -> Option<bool> {
             .bearer_auth(&found.key),
         name => {
             let named = NAMED.iter().find(|named| named.name == name)?;
+            let Some(format) = named.format else {
+                let url = format!("{}/models", named.base_url);
+                return answered(client.get(url).bearer_auth(&found.key)).await;
+            };
+            let (header, key) = format.key_header(&found.key.parse().ok()?).ok()?;
             client
-                .get(format!("{}/models", named.base_url))
-                .bearer_auth(&found.key)
+                .get(format!("{}{}", named.base_url, format.key_check()?))
+                .header(header, key)
         }
     };
+    answered(request).await
+}
+
+async fn answered(request: reqwest::RequestBuilder) -> Option<bool> {
     let response = request.send().await.ok()?;
     match response.status().as_u16() {
         // With 403 the key may only lack the right to list models.

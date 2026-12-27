@@ -154,7 +154,7 @@
         "result": "not live tested"
       },
       {
-        "test": "AIHubMix, Alibaba Cloud Model Studio, Baseten, Cerebras, Chutes, Cloudflare Workers AI, DeepInfra, Featherless, Fireworks AI, Friendli, Hugging Face Inference Providers, Inception, Inference.net, Jina AI, MiniMax, Moonshot AI (Kimi), Morph, NanoGPT, Nous Research, Novita AI, OVHcloud AI Endpoints, Perplexity, Poe, Public AI, Requesty, SambaNova, StepFun, Synthetic, Together AI, Venice, Vercel AI Gateway, Weights & Biases Inference, Z.ai",
+        "test": "AIHubMix, Alibaba Cloud Model Studio, Baseten, Cerebras, Chutes, Cloudflare Workers AI, Deepgram, DeepInfra, ElevenLabs, fal, Featherless, Fireworks AI, Friendli, Hugging Face Inference Providers, Inception, Inference.net, Jina AI, MiniMax, Moonshot AI (Kimi), Morph, NanoGPT, Nous Research, Novita AI, OVHcloud AI Endpoints, Perplexity, Poe, Public AI, Recraft, Requesty, SambaNova, StepFun, Synthetic, Together AI, Venice, Vercel AI Gateway, Voyage AI, Weights & Biases Inference, Z.ai",
         "detail": "no account was available. Its server was reached and refused a wrong key, as expected",
         "result": "not live tested"
       },

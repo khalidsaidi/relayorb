@@ -159,6 +159,28 @@
   ]
  },
  {
+  "name": "deepgram",
+  "title": "Deepgram",
+  "key": "DEEPGRAM_API_KEY",
+  "docs": "https://developers.deepgram.com/reference/deepgram-api-overview",
+  "base_url": "https://api.deepgram.com/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "nova-3",
+  "only": [
+   "Transcription",
+   "Text to speech"
+  ],
+  "ask": "transcription",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "`nova-3` is for one language in a recording, and finds out which one unless you name it. `nova-3:multilingual` follows several.",
+   "Its speech models are voices, such as `aura-2-thalia-en`. A request can name another voice of the same generation.",
+   "Extras such as `diarize` and `keyterm` cost more. Allow them on a route with `extra_fields`, and set its price."
+  ]
+ },
+ {
   "name": "deepinfra",
   "title": "DeepInfra",
   "key": "DEEPINFRA_API_KEY",
@@ -184,6 +206,46 @@
   "live": "2026-12-26",
   "notes": [
    "DeepSeek charges less at some hours. The listed price is the higher one, so costs can be shown too high but never too low."
+  ]
+ },
+ {
+  "name": "elevenlabs",
+  "title": "ElevenLabs",
+  "key": "ELEVENLABS_API_KEY",
+  "docs": "https://elevenlabs.io/docs/api-reference/introduction",
+  "base_url": "https://api.elevenlabs.io/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "eleven_v4",
+  "only": [
+   "Text to speech",
+   "Transcription"
+  ],
+  "ask": "speech",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "`voice` is the ID of a voice in your account, or an OpenAI name such as `alloy`, which gets a similar voice."
+  ]
+ },
+ {
+  "name": "fal",
+  "title": "fal",
+  "key": "FAL_KEY",
+  "docs": "https://fal.ai/docs",
+  "base_url": "https://fal.run",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "fal-ai/flux/dev",
+  "only": [
+   "Images"
+  ],
+  "ask": "image",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "Models that charge by the megapixel take the sizes in the table below. Without a `size`, an image is 1024x1024.",
+   "fal has many more models, whose prices depend on more. They work with a price of your own."
   ]
  },
  {
@@ -517,6 +579,25 @@
   "notes": []
  },
  {
+  "name": "recraft",
+  "title": "Recraft",
+  "key": "RECRAFT_API_TOKEN",
+  "docs": "https://www.recraft.ai/docs",
+  "base_url": "https://external.api.recraft.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "recraftv4_1",
+  "only": [
+   "Images"
+  ],
+  "ask": "image",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "Models whose name ends in `_vector` make SVG files."
+  ]
+ },
+ {
   "name": "requesty",
   "title": "Requesty",
   "key": "REQUESTY_API_KEY",
@@ -621,6 +702,26 @@
   "example": "Qwen/Qwen3.5-9B",
   "live": "2026-12-26",
   "notes": []
+ },
+ {
+  "name": "voyage",
+  "title": "Voyage AI",
+  "key": "VOYAGE_API_KEY",
+  "docs": "https://docs.voyageai.com/docs/introduction",
+  "base_url": "https://api.voyageai.com/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "voyage-4",
+  "only": [
+   "Embeddings",
+   "Reranking"
+  ],
+  "ask": "embedding",
+  "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
+  "notes": [
+   "`input_type`, `output_dtype` and `truncation` work too. Reranking models such as `rerank-3` work with /v1/rerank and /v2/rerank."
+  ]
  },
  {
   "name": "wandb",

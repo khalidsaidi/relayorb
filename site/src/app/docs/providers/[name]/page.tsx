@@ -6,7 +6,7 @@ import { Article, pageMetadata } from "@/components/DocPage";
 import { PriceTable } from "@/components/PriceTable";
 import { providerSteps } from "@/lib/docs";
 import { day, priceList } from "@/lib/prices";
-import { getProvider, providers, type Provider } from "@/lib/providers";
+import { exampleRequest, getProvider, providers, type Provider } from "@/lib/providers";
 
 export const dynamicParams = false;
 
@@ -16,8 +16,12 @@ export function generateStaticParams() {
   return providers.map(({ name }) => ({ name }));
 }
 
-const describe = ({ title, name, local }: Provider) => {
+const describe = ({ title, name, local, only }: Provider) => {
   const models = Object.keys(priceList.providers[name]?.models ?? {}).length;
+  if (only) {
+    const [first, ...others] = only;
+    return `${[first, ...others.map(what => what.toLowerCase())].join(" and ")} from ${title} through the OpenAI SDK and one key for all your AI, with a budget for each app. Prices of ${models} models.`;
+  }
   return local
     ? `Use models on your own ${title} server with Claude Code, Codex and any OpenAI or Anthropic SDK through RelayOrb.`
     : `Use ${title} with Claude Code, Codex and any OpenAI or Anthropic SDK, with a budget for each key.${models ? ` Prices of ${models} models.` : ""}`;
@@ -35,7 +39,7 @@ const Inline = ({ text }: { text: string }) => <p dangerouslySetInnerHTML={{ __h
 export default async function ProviderPage({ params }: Props) {
   const provider = getProvider((await params).name);
   if (!provider) notFound();
-  const { name, title, local, live, live_note, not_live, notes, responses, embeddings, docs } = provider;
+  const { name, title, local, live, live_note, not_live, notes, responses, embeddings, docs, only, ask } = provider;
   const { key, config, alias, byHand } = providerSteps(provider);
   const prices = priceList.providers[name];
   const path = `/docs/providers/${name}`;
@@ -80,10 +84,17 @@ export default async function ProviderPage({ params }: Props) {
           Clients then use <code>{alias}</code> as the model. See <Link href="/docs/configuration">configuration</Link> for load
           balancing and fallbacks, and <Link href="/docs/budgets">budgets</Link> for keys.
         </p>
+        {only && (
+          <>
+            <p>Requests and answers have OpenAI&apos;s format, so its SDKs work unchanged:</p>
+            <CodeBlock title="Terminal" code={exampleRequest(ask, alias)} snippetId={`provider_${name}_request`} />
+          </>
+        )}
         {notes.map(note => <Inline key={note} text={note} />)}
 
         <h2 id="apis">What works</h2>
-        <ul>
+        {only && <ul>{only.map(what => <li key={what}>{what}.</li>)}</ul>}
+        {!only && <ul>
           <li>
             Chat Completions, Responses and Messages, so OpenAI SDKs, Codex, Anthropic SDKs and Claude Code.{" "}
             {responses
@@ -94,7 +105,7 @@ export default async function ProviderPage({ params }: Props) {
             <Link href="/docs/clients#any-model">What can’t be translated</Link>.
           </li>
           <li>{embeddings ? "Embeddings." : "No embeddings."}</li>
-        </ul>
+        </ul>}
 
         <h2 id="tested">Tested</h2>
         <p>

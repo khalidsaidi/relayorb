@@ -1,8 +1,8 @@
-//! Providers that speak OpenAI's format and need nothing in a config but their name.
+//! Providers that need nothing in a config but their name. All but a few speak OpenAI's format.
 
 use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
 
-use super::config::Provider;
+use super::{config::Provider, specialists::Format};
 
 /// What sets a provider apart. Each fact comes from its own API reference, or from its own replies
 /// in December 2026.
@@ -23,6 +23,8 @@ pub struct Named {
     pub stream_options: bool,
     pub responses: bool,
     pub embeddings: bool,
+    /// Set when it doesn't speak OpenAI's format, and offers only some of the endpoints.
+    pub format: Option<Format>,
     pub docs: &'static str,
 }
 
@@ -36,6 +38,7 @@ const HOSTED: Named = Named {
     stream_options: true,
     responses: false,
     embeddings: false,
+    format: None,
     docs: "",
 };
 
@@ -115,6 +118,15 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "deepgram",
+        title: "Deepgram",
+        base_url: "https://api.deepgram.com/v1",
+        key: Some("DEEPGRAM_API_KEY"),
+        format: Some(Format::Deepgram),
+        docs: "https://developers.deepgram.com/reference/deepgram-api-overview",
+        ..HOSTED
+    },
+    Named {
         name: "deepinfra",
         title: "DeepInfra",
         base_url: "https://api.deepinfra.com/v1/openai",
@@ -130,6 +142,24 @@ pub static NAMED: &[Named] = &[
         key: Some("DEEPSEEK_API_KEY"),
         responses: true,
         docs: "https://api-docs.deepseek.com",
+        ..HOSTED
+    },
+    Named {
+        name: "elevenlabs",
+        title: "ElevenLabs",
+        base_url: "https://api.elevenlabs.io/v1",
+        key: Some("ELEVENLABS_API_KEY"),
+        format: Some(Format::Elevenlabs),
+        docs: "https://elevenlabs.io/docs/api-reference/introduction",
+        ..HOSTED
+    },
+    Named {
+        name: "fal",
+        title: "fal",
+        base_url: "https://fal.run",
+        key: Some("FAL_KEY"),
+        format: Some(Format::Fal),
+        docs: "https://fal.ai/docs",
         ..HOSTED
     },
     Named {
@@ -341,6 +371,15 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "recraft",
+        title: "Recraft",
+        base_url: "https://external.api.recraft.ai/v1",
+        key: Some("RECRAFT_API_TOKEN"),
+        format: Some(Format::Recraft),
+        docs: "https://www.recraft.ai/docs",
+        ..HOSTED
+    },
+    Named {
         name: "requesty",
         title: "Requesty",
         base_url: "https://router.requesty.ai/v1",
@@ -409,6 +448,16 @@ pub static NAMED: &[Named] = &[
         base_url: "http://localhost:8000/v1",
         docs: "https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html",
         ..LOCAL
+    },
+    Named {
+        name: "voyage",
+        title: "Voyage AI",
+        base_url: "https://api.voyageai.com/v1",
+        key: Some("VOYAGE_API_KEY"),
+        embeddings: true,
+        format: Some(Format::Voyage),
+        docs: "https://docs.voyageai.com/docs/introduction",
+        ..HOSTED
     },
     Named {
         name: "wandb",

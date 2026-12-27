@@ -25,6 +25,20 @@ RelayOrb serves the OpenAI, Anthropic and Gemini APIs on the same address. A cli
 
 Send the key as `Authorization: Bearer`, `x-api-key`, `api-key` or `x-goog-api-key`. Base URLs are `http://127.0.0.1:8787/v1` for OpenAI SDKs and `http://127.0.0.1:8787` for Anthropic SDKs.
 
+## Speech, images and embeddings {#media}
+
+The endpoints for these are OpenAI's, whichever provider answers. OpenAI's SDKs work with all of them:
+
+| For | Providers |
+|---|---|
+| Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft) |
+| Text to speech | OpenAI, Azure, [ElevenLabs](/docs/providers/elevenlabs), [Deepgram](/docs/providers/deepgram), [Groq](/docs/providers/groq) |
+| Transcription, also as SRT and VTT subtitles | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [Groq](/docs/providers/groq) |
+| Embeddings | OpenAI, Azure, [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [Mistral](/docs/providers/mistral) and [others](/docs/providers) |
+| Reranking | [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere) |
+
+A request for something that a provider can't do is refused with the reason, or goes to the route's fallback.
+
 ## Model names {#models}
 
 After `relayorb start`, OpenAI and Anthropic models have their usual names, such as `gpt-6-luna` and `claude-haiku-5-5`. Models from other providers have the provider in front, such as `groq/openai/gpt-oss-120b`. You can add [names of your own](/docs/configuration).

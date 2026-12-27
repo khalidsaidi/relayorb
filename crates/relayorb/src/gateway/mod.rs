@@ -42,6 +42,7 @@ mod realtime;
 mod routing;
 mod secrets;
 mod similar;
+mod specialists;
 mod sso;
 pub mod start;
 mod translate;

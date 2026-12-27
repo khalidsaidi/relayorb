@@ -26,6 +26,7 @@ use super::{
     prompts::Prompt,
     providers::{self, Named},
     secrets::Secrets,
+    specialists::Format,
     sso::Sso,
 };
 
@@ -713,6 +714,11 @@ impl RouteSettings {
         }
     }
 
+    /// The provider's own format, if that isn't OpenAI's or Anthropic's.
+    pub fn format(&self) -> Option<Format> {
+        self.named().and_then(|named| named.format)
+    }
+
     /// A server on the user's own hardware.
     pub fn is_local(&self) -> bool {
         self.named().is_some_and(Named::is_local)
@@ -752,6 +758,9 @@ impl RouteSettings {
     }
 
     pub fn supports(&self, api: Api) -> bool {
+        if let Some(format) = self.format() {
+            return format.offers(api);
+        }
         match api {
             Api::Chat => true,
             // Every route takes these as chat completions.

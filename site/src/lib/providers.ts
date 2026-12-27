@@ -7,10 +7,13 @@ export type Provider = {
   key: string | null;
   docs: string;
   base_url?: string;
-  /** Whether it has these APIs itself. Chat completions work with all of them. */
+  /** Whether it has these APIs itself. Chat completions work with all that have no `only`. */
   responses: boolean;
   embeddings: boolean;
   local?: boolean;
+  /** What it offers, if that isn't chat, and the request to show. */
+  only?: string[];
+  ask?: "embedding" | "image" | "speech" | "transcription";
   /** A model for the examples. */
   example: string;
   /** The day it last passed with a real account, or why it hasn't been tried. */
@@ -23,6 +26,20 @@ export type Provider = {
 export const providers = data as Provider[];
 
 export const getProvider = (name: string) => providers.find(provider => provider.name === name);
+
+/** A first request to a provider that has no chat. */
+export function exampleRequest(kind: Provider["ask"], model: string) {
+  const [path, body] = {
+    embedding: ["embeddings", { model, input: "Hello" }],
+    image: ["images/generations", { model, prompt: "A lighthouse at dawn" }],
+    speech: ["audio/speech", { model, input: "Hello", voice: "alloy" }],
+    transcription: ["audio/transcriptions", null],
+  }[kind ?? "embedding"] as [string, object | null];
+  const data = body
+    ? `  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(body)}'${kind === "speech" ? " -o hello.mp3" : ""}`
+    : `  -F model=${model} -F file=@recording.mp3`;
+  return `curl http://127.0.0.1:8787/v1/${path} \\\n  -H "Authorization: Bearer $RELAYORB_KEY" \\\n${data}`;
+}
 
 /** A route in relayorb.json for the provider's example model. */
 export function exampleRoute({ name, example, key, local }: Provider) {

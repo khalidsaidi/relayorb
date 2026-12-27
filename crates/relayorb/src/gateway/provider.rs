@@ -800,6 +800,7 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
         data.keys().all(
             |key| ["input", "model", "dimensions", "encoding_format", "user"]
                 .contains(&key.as_str())
+                || route.format().is_some()
         ),
         "unsupported request field for embeddings"
     );
@@ -1879,6 +1880,9 @@ pub fn error_message(reply: &Value) -> Option<&str> {
         "/message",
         "/Message",
         "/detail",
+        "/detail/message",
+        "/detail/0/msg",
+        "/err_msg",
         "/error",
     ]
     .iter()

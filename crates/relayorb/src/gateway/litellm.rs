@@ -171,6 +171,11 @@ const PROVIDERS: &[(&str, &str, &[&str])] = &[
     ("synthetic", "synthetic", &["SYNTHETIC_API_KEY"]),
     ("wandb", "wandb", &["WANDB_API_KEY"]),
     ("zai", "zai", &["ZAI_API_KEY"]),
+    ("deepgram", "deepgram", &["DEEPGRAM_API_KEY"]),
+    ("elevenlabs", "elevenlabs", &["ELEVENLABS_API_KEY"]),
+    ("fal_ai", "fal", &["FAL_AI_API_KEY", "FAL_KEY"]),
+    ("recraft", "recraft", &["RECRAFT_API_KEY"]),
+    ("voyage", "voyage", &["VOYAGE_API_KEY"]),
 ];
 
 /// Providers without a name here that speak OpenAI's format, with the address LiteLLM uses.

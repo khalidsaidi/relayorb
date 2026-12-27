@@ -76,10 +76,22 @@ LISTINGS = {
 WANDB = "https://wandb.ai/site/pricing/inference/"
 WANDB_MODELS = "https://docs.coreweave.com/products/inference/serverless/models.md"
 COHERE = "https://cohere.com/pricing"
+DEEPGRAM = "https://deepgram.com/pricing"
+DEEPGRAM_VOICES = "https://developers.deepgram.com/reference/text-to-speech/speak-request.md"
+ELEVENLABS = "https://elevenlabs.io/pricing/api"
+VOYAGE = "https://docs.voyageai.com/docs/"
+FAL = "https://fal.ai/models/"
+FAL_MODELS = "https://api.fal.ai/v1/models?category=text-to-image&status=active&limit=100"
+RECRAFT = "https://www.recraft.ai/docs/api-reference/"
 COHERE_MODELS = "https://docs.cohere.com/docs/rerank.md"
 
 # Where a person can check each provider's prices.
 SOURCES = {
+    "fal": "https://fal.ai/pricing",
+    "recraft": RECRAFT + "pricing",
+    "deepgram": DEEPGRAM,
+    "elevenlabs": ELEVENLABS,
+    "voyage": VOYAGE + "pricing",
     "openai": OPENAI + "pricing",
     "anthropic": ANTHROPIC + "about-claude/pricing",
     "azure": "https://azure.microsoft.com/en-us/pricing/details/azure-openai/",
@@ -184,7 +196,7 @@ def fetch_optional(url):
     try:
         return fetch(url)
     except urllib.error.HTTPError as error:
-        if error.code == 404:
+        if error.code in (308, 404):  # Gone, or at another address.
             return ""
         raise
 
@@ -997,6 +1009,126 @@ def cohere_rerank():
     return models
 
 
+# Speech, images and embeddings
+
+
+def deepgram():
+    """The page has its prices twice, and the one for search engines names each. They are for one language, or `:multilingual`."""
+    offers = dict(re.findall(r'"@type":"Offer","name":"([^"]+)","category":"Pay as you go","price":([0-9.]+)', fetch(DEEPGRAM)))
+    def price(name, unit):
+        found = [value for title, value in offers.items() if title.startswith(name) and title.endswith("Pay as you go")]
+        need(len(found) == 1, f"Deepgram's price for {name} moved")
+        return exact(found[0], unit)
+    models = {}
+    for name, kind in {"nova-3": "Monolingual", "nova-3:multilingual": "Multilingual"}.items():
+        hour = price(f"Speech-to-text: Nova-3 {kind} (Pre-recorded)", 60)
+        models[name] = media_model({"audio_micros_per_hour": hour})
+    # A model is a voice, and its name begins with its generation.
+    voices = set(re.findall(r"`(aura-[a-z0-9-]+-[a-z]{2})`", fetch(DEEPGRAM_VOICES)))
+    rates = {generation: price(f"Text-to-speech: {title}", 1_000) for generation, title in
+             {True: "Aura-2", False: "Aura-1"}.items()}
+    for voice in voices:
+        models[voice] = media_model({"characters_micros_per_million": rates[voice.startswith("aura-2-")]})
+    need(len(voices) >= 40, "Deepgram's voices moved")
+    return models, []
+
+
+ELEVENLABS_NAMES = {
+    "v4": ["eleven_v4"], "v4 Turbo": ["eleven_v4_turbo"], "v3": ["eleven_v3"],
+    "v3 Conversational": ["eleven_v3_conversational"], "v2 Multilingual": ["eleven_multilingual_v2"],
+    "Flash / Turbo": ["eleven_flash_v2_5", "eleven_flash_v2", "eleven_turbo_v2_5", "eleven_turbo_v2"],
+    "Scribe v3": ["scribe_v3"], "Scribe v2": ["scribe_v2"], "Scribe v2 Medical": ["scribe_v2_medical"],
+}
+
+
+def elevenlabs():
+    page = re.sub(r"\s*(?:<[^>]*>\s*)+", "|", re.sub(r"<(script|style).*?</\1>", "", fetch(ELEVENLABS), flags=re.S))
+    page = html.unescape(page)
+    models = {}
+    for title, names in ELEVENLABS_NAMES.items():
+        found = re.search(
+            rf"\|{re.escape(title)}\|(Text to Speech|Speech to Text)\|(?:New\|)?(\$[0-9.]+)\|Price per (1K characters|hour)\|", page)
+        need(found, f"ElevenLabs' price for {title} moved")
+        kind = {"1K characters": ("characters_micros_per_million", 1_000), "hour": ("audio_micros_per_hour", 1)}
+        unit, scale = kind[found[3]]
+        for name in names:
+            models[name] = media_model({unit: micros(found[2]) * scale})
+    return models, []
+
+
+# The sizes that clients of OpenAI's ask for, and those of common screens.
+IMAGE_SIZES = [
+    "512x512", "768x768", "1024x768", "768x1024", "1280x720", "720x1280", "1024x1024", "1536x1024", "1024x1536",
+    "1792x1024", "1024x1792", "1920x1080", "1080x1920", "2048x2048",
+]
+
+
+def fal():
+    """Models with one price for an image or a megapixel, and with a size that can be asked for. Many others say what they
+    cost only in sentences. The models that explain it count started megapixels of 1024x1024."""
+    names, cursor = [], ""
+    while cursor is not None:
+        page = json.loads(fetch(FAL_MODELS + cursor))
+        names += [item["endpoint_id"] for item in page["models"]]
+        cursor = f"&cursor={urllib.parse.quote(page['next_cursor'])}" if page.get("has_more") else None
+    models = {}
+    for name, page in zip(names, fetch_all([f"{FAL}{name}/llms.txt" for name in names], optional=True)):
+        # These need more than a prompt, or cost more with some files.
+        if re.search(r"lora|inpainting|stream|style", name):
+            continue
+        section = re.search(r"\n## Pricing[^\n]*\n(.*?)\n## ", page or "", re.S)
+        rows = section and re.findall(r"^\| (image|megapixel) \| (\$[0-9.]+) \|$", section[1], re.M)
+        if not rows or len(re.findall(r"^\|", section[1], re.M)) != 3 or "**`image_size`**" not in page:
+            continue
+        unit, price = rows[0][0], micros(rows[0][1])
+        table = {"any": price}
+        if unit == "megapixel":
+            table = {}
+            for shape in IMAGE_SIZES:
+                width, height = map(int, shape.split("x"))
+                table[shape] = price * -(-width * height // 1024 ** 2)
+        if price:
+            models[name] = media_model({"micros_per_image": table})
+    need(len(models) >= 30, "fal's pages of models changed")
+    return models, []
+
+
+def recraft():
+    page, known = fetch_all([RECRAFT + "pricing.md", RECRAFT + "agents.md"])
+    models = {}
+    for cells in markdown_rows(page):
+        # "V4.1 Pro Vector" is `recraftv4_1_pro_vector`.
+        title = re.sub(r"\[([^]]+)\]\([^)]*\)", r"\1", cells[0])
+        name = "recraft" + title.lower().replace(".", "_").replace(" ", "_")
+        if re.fullmatch(r"V[0-9].*", title) and len(cells) == 3 and re.search(rf"\b{name}\b", known):
+            models[name] = media_model({"micros_per_image": {"any": micros(cells[1].replace("\\", ""))}})
+    need(len(models) >= 10, "Recraft's price table changed")
+    return models, []
+
+
+def voyage():
+    limits = {}
+    for cells in markdown_rows(fetch(VOYAGE + "embeddings.md")):
+        context = len(cells) >= 3 and re.fullmatch(r"([0-9]+),?([0-9]{3})", cells[1])
+        if context:
+            limits[cells[0].strip("`")] = int(context[1] + context[2])
+    # "32,000 for `rerank-3` and `rerank-3-lite`, 16,000 for `rerank-2`"
+    sizes = re.search(r"number of tokens in any single document cannot exceed (.*)", fetch(VOYAGE + "reranker.md"))
+    need(sizes, "Voyage's limits for reranking moved")
+    for number_, names in re.findall(r"([0-9]+,000)((?:[ ,]|for|and|`rerank-[^`]+`)+)", sizes[1]):
+        for name in re.findall(r"`([^`]+)`", names):
+            limits.setdefault(name, int(number_.replace(",", "")))
+    models = {}
+    for cells in markdown_rows(fetch(VOYAGE + "pricing.md")):
+        price = len(cells) >= 3 and re.fullmatch(r"\$[0-9.]+", cells[2])
+        for name in re.findall(r"`([^`]+)`", cells[0]) if price else []:
+            # The others have endpoints of their own.
+            if name in limits:
+                embedding(models, name, limits[name], micros(cells[2]))
+    need({"voyage-4", "rerank-3"} <= models.keys(), "Voyage's price table changed")
+    return models, []
+
+
 # OpenRouter
 
 
@@ -1802,6 +1934,8 @@ def collect(today):
         "publicai": lambda: per_million_list("publicai", 3), "requesty": requesty,
         "synthetic": lambda: per_token_list("synthetic", 5, "max_output_length"),
         "venice": venice, "wandb": wandb,
+        "deepgram": deepgram, "elevenlabs": elevenlabs, "voyage": voyage,
+        "fal": fal, "recraft": recraft,
     }
     found, errors = {}, {}
     for provider, reader in readers.items():

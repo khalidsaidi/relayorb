@@ -43350,6 +43350,2247 @@
      }
     }
    }
+  },
+  "deepgram": {
+   "source": "https://deepgram.com/pricing",
+   "checked": "2026-12-27",
+   "models": {
+    "aura-2-agathe-fr": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-agustina-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-alvaro-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-ama-ja": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-amalthea-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-andromeda-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-antonia-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-apollo-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-aquila-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-arcas-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-aries-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-asteria-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-athena-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-atlas-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-aurelia-de": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-aurora-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-beatrix-nl": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-callista-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-carina-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-celeste-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-cesare-it": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-cinzia-it": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-cora-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-cordelia-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-cornelia-nl": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-daphne-nl": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-delia-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-demetra-it": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-diana-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-dionisio-it": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-draco-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-ebisu-ja": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-elara-de": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-electra-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-elio-it": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-estrella-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-fabian-de": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-flavio-it": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-fujin-ja": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-gloria-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-harmonia-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-hector-fr": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-helena-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-hera-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-hermes-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-hestia-nl": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-hyperion-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-iris-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-izanami-ja": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-janus-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-javier-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-julius-de": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-juno-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-jupiter-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-kara-de": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-lara-de": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-lars-nl": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-leda-nl": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-livia-it": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-luciano-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-luna-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-maia-it": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-mars-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-melia-it": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-minerva-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-neptune-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-nestor-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-odysseus-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-olivia-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-ophelia-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-orion-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-orpheus-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-pandora-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-phoebe-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-pluto-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-rhea-nl": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-roman-nl": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-sander-nl": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-saturn-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-selena-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-selene-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-silvia-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-sirio-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-thalia-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-theia-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-uzume-ja": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-valerio-es": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-vesta-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-viktoria-de": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-2-zeus-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 30000000
+      }
+     }
+    },
+    "aura-angus-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-arcas-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-asteria-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-athena-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-helios-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-hera-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-luna-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-orion-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-orpheus-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-perseus-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-stella-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "aura-zeus-en": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 15000000
+      }
+     }
+    },
+    "nova-3": {
+     "prices": {
+      "media": {
+       "audio_micros_per_hour": 258000
+      }
+     }
+    },
+    "nova-3:multilingual": {
+     "prices": {
+      "media": {
+       "audio_micros_per_hour": 312000
+      }
+     }
+    }
+   }
+  },
+  "elevenlabs": {
+   "source": "https://elevenlabs.io/pricing/api",
+   "checked": "2026-12-27",
+   "models": {
+    "eleven_flash_v2": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 40000000
+      }
+     }
+    },
+    "eleven_flash_v2_5": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 40000000
+      }
+     }
+    },
+    "eleven_multilingual_v2": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 80000000
+      }
+     }
+    },
+    "eleven_turbo_v2": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 40000000
+      }
+     }
+    },
+    "eleven_turbo_v2_5": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 40000000
+      }
+     }
+    },
+    "eleven_v3": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 80000000
+      }
+     }
+    },
+    "eleven_v3_conversational": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 40000000
+      }
+     }
+    },
+    "eleven_v4": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 80000000
+      }
+     }
+    },
+    "eleven_v4_turbo": {
+     "prices": {
+      "media": {
+       "characters_micros_per_million": 40000000
+      }
+     }
+    },
+    "scribe_v2": {
+     "prices": {
+      "media": {
+       "audio_micros_per_hour": 200000
+      }
+     }
+    },
+    "scribe_v2_medical": {
+     "prices": {
+      "media": {
+       "audio_micros_per_hour": 200000
+      }
+     }
+    },
+    "scribe_v3": {
+     "prices": {
+      "media": {
+       "audio_micros_per_hour": 200000
+      }
+     }
+    }
+   }
+  },
+  "voyage": {
+   "source": "https://docs.voyageai.com/docs/pricing",
+   "checked": "2026-12-27",
+   "models": {
+    "rerank-2": {
+     "context_tokens": 16000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "rerank-2-lite": {
+     "context_tokens": 8000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "rerank-2.5": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "rerank-2.5-lite": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "rerank-3": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "rerank-3-lite": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "voyage-01": {
+     "context_tokens": 4000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 100000
+     }
+    },
+    "voyage-02": {
+     "context_tokens": 4000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 100000
+     }
+    },
+    "voyage-2": {
+     "context_tokens": 4000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 100000
+     }
+    },
+    "voyage-3": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 60000,
+      "output_micros_per_million": 60000
+     }
+    },
+    "voyage-3-large": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 180000,
+      "output_micros_per_million": 180000
+     }
+    },
+    "voyage-3-lite": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "voyage-3.5": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 60000,
+      "output_micros_per_million": 60000
+     }
+    },
+    "voyage-3.5-lite": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "voyage-4": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 60000,
+      "output_micros_per_million": 60000
+     }
+    },
+    "voyage-4-large": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 120000
+     }
+    },
+    "voyage-4-lite": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "voyage-code-3": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 180000,
+      "output_micros_per_million": 180000
+     }
+    },
+    "voyage-code-4": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 120000
+     }
+    },
+    "voyage-finance-2": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 120000
+     }
+    },
+    "voyage-large-2": {
+     "context_tokens": 16000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 120000
+     }
+    },
+    "voyage-large-2-instruct": {
+     "context_tokens": 16000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 120000
+     }
+    },
+    "voyage-law-2": {
+     "context_tokens": 16000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 120000
+     }
+    },
+    "voyage-lite-01": {
+     "context_tokens": 4000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 100000
+     }
+    },
+    "voyage-lite-01-instruct": {
+     "context_tokens": 4000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 100000
+     }
+    },
+    "voyage-lite-02-instruct": {
+     "context_tokens": 4000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 100000
+     }
+    },
+    "voyage-multilingual-2": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 120000
+     }
+    }
+   }
+  },
+  "fal": {
+   "source": "https://fal.ai/pricing",
+   "checked": "2026-12-27",
+   "models": {
+    "bytedance/seedream/v5/flash/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 27000
+       }
+      }
+     }
+    },
+    "bytedance/seedream/v5/lite/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 35000
+       }
+      }
+     }
+    },
+    "fal-ai/bytedance/seedream/v4.5/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "fal-ai/bytedance/seedream/v4/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-1/dev": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 25000,
+        "768x768": 25000,
+        "1024x768": 25000,
+        "768x1024": 25000,
+        "1280x720": 25000,
+        "720x1280": 25000,
+        "1024x1024": 25000,
+        "1536x1024": 50000,
+        "1024x1536": 50000,
+        "1792x1024": 50000,
+        "1024x1792": 50000,
+        "1920x1080": 50000,
+        "1080x1920": 50000,
+        "2048x2048": 100000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-1/krea": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 25000,
+        "768x768": 25000,
+        "1024x768": 25000,
+        "768x1024": 25000,
+        "1280x720": 25000,
+        "720x1280": 25000,
+        "1024x1024": 25000,
+        "1536x1024": 50000,
+        "1024x1536": 50000,
+        "1792x1024": 50000,
+        "1024x1792": 50000,
+        "1920x1080": 50000,
+        "1080x1920": 50000,
+        "2048x2048": 100000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-1/schnell": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 3000,
+        "768x768": 3000,
+        "1024x768": 3000,
+        "768x1024": 3000,
+        "1280x720": 3000,
+        "720x1280": 3000,
+        "1024x1024": 3000,
+        "1536x1024": 6000,
+        "1024x1536": 6000,
+        "1792x1024": 6000,
+        "1024x1792": 6000,
+        "1920x1080": 6000,
+        "1080x1920": 6000,
+        "2048x2048": 12000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-1/srpo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 25000,
+        "768x768": 25000,
+        "1024x768": 25000,
+        "768x1024": 25000,
+        "1280x720": 25000,
+        "720x1280": 25000,
+        "1024x1024": 25000,
+        "1536x1024": 50000,
+        "1024x1536": 50000,
+        "1792x1024": 50000,
+        "1024x1792": 50000,
+        "1920x1080": 50000,
+        "1080x1920": 50000,
+        "2048x2048": 100000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-2": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 12000,
+        "768x768": 12000,
+        "1024x768": 12000,
+        "768x1024": 12000,
+        "1280x720": 12000,
+        "720x1280": 12000,
+        "1024x1024": 12000,
+        "1536x1024": 24000,
+        "1024x1536": 24000,
+        "1792x1024": 24000,
+        "1024x1792": 24000,
+        "1920x1080": 24000,
+        "1080x1920": 24000,
+        "2048x2048": 48000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-2/flash": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 5000,
+        "768x768": 5000,
+        "1024x768": 5000,
+        "768x1024": 5000,
+        "1280x720": 5000,
+        "720x1280": 5000,
+        "1024x1024": 5000,
+        "1536x1024": 10000,
+        "1024x1536": 10000,
+        "1792x1024": 10000,
+        "1024x1792": 10000,
+        "1920x1080": 10000,
+        "1080x1920": 10000,
+        "2048x2048": 20000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-2/klein/4b": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 5000,
+        "768x768": 5000,
+        "1024x768": 5000,
+        "768x1024": 5000,
+        "1280x720": 5000,
+        "720x1280": 5000,
+        "1024x1024": 5000,
+        "1536x1024": 10000,
+        "1024x1536": 10000,
+        "1792x1024": 10000,
+        "1024x1792": 10000,
+        "1920x1080": 10000,
+        "1080x1920": 10000,
+        "2048x2048": 20000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-2/klein/4b/base": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 9000,
+        "768x768": 9000,
+        "1024x768": 9000,
+        "768x1024": 9000,
+        "1280x720": 9000,
+        "720x1280": 9000,
+        "1024x1024": 9000,
+        "1536x1024": 18000,
+        "1024x1536": 18000,
+        "1792x1024": 18000,
+        "1024x1792": 18000,
+        "1920x1080": 18000,
+        "1080x1920": 18000,
+        "2048x2048": 36000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-2/klein/9b": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 6000,
+        "768x768": 6000,
+        "1024x768": 6000,
+        "768x1024": 6000,
+        "1280x720": 6000,
+        "720x1280": 6000,
+        "1024x1024": 6000,
+        "1536x1024": 12000,
+        "1024x1536": 12000,
+        "1792x1024": 12000,
+        "1024x1792": 12000,
+        "1920x1080": 12000,
+        "1080x1920": 12000,
+        "2048x2048": 24000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-2/klein/9b/base": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 11000,
+        "768x768": 11000,
+        "1024x768": 11000,
+        "768x1024": 11000,
+        "1280x720": 11000,
+        "720x1280": 11000,
+        "1024x1024": 11000,
+        "1536x1024": 22000,
+        "1024x1536": 22000,
+        "1792x1024": 22000,
+        "1024x1792": 22000,
+        "1920x1080": 22000,
+        "1080x1920": 22000,
+        "2048x2048": 44000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-2/turbo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 8000,
+        "768x768": 8000,
+        "1024x768": 8000,
+        "768x1024": 8000,
+        "1280x720": 8000,
+        "720x1280": 8000,
+        "1024x1024": 8000,
+        "1536x1024": 16000,
+        "1024x1536": 16000,
+        "1792x1024": 16000,
+        "1024x1792": 16000,
+        "1920x1080": 16000,
+        "1080x1920": 16000,
+        "2048x2048": 32000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-general": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 75000,
+        "768x768": 75000,
+        "1024x768": 75000,
+        "768x1024": 75000,
+        "1280x720": 75000,
+        "720x1280": 75000,
+        "1024x1024": 75000,
+        "1536x1024": 150000,
+        "1024x1536": 150000,
+        "1792x1024": 150000,
+        "1024x1792": 150000,
+        "1920x1080": 150000,
+        "1080x1920": 150000,
+        "2048x2048": 300000
+       }
+      }
+     }
+    },
+    "fal-ai/flux-pro/v1.1": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 40000,
+        "768x768": 40000,
+        "1024x768": 40000,
+        "768x1024": 40000,
+        "1280x720": 40000,
+        "720x1280": 40000,
+        "1024x1024": 40000,
+        "1536x1024": 80000,
+        "1024x1536": 80000,
+        "1792x1024": 80000,
+        "1024x1792": 80000,
+        "1920x1080": 80000,
+        "1080x1920": 80000,
+        "2048x2048": 160000
+       }
+      }
+     }
+    },
+    "fal-ai/flux/dev": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 25000,
+        "768x768": 25000,
+        "1024x768": 25000,
+        "768x1024": 25000,
+        "1280x720": 25000,
+        "720x1280": 25000,
+        "1024x1024": 25000,
+        "1536x1024": 50000,
+        "1024x1536": 50000,
+        "1792x1024": 50000,
+        "1024x1792": 50000,
+        "1920x1080": 50000,
+        "1080x1920": 50000,
+        "2048x2048": 100000
+       }
+      }
+     }
+    },
+    "fal-ai/flux/krea": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 25000,
+        "768x768": 25000,
+        "1024x768": 25000,
+        "768x1024": 25000,
+        "1280x720": 25000,
+        "720x1280": 25000,
+        "1024x1024": 25000,
+        "1536x1024": 50000,
+        "1024x1536": 50000,
+        "1792x1024": 50000,
+        "1024x1792": 50000,
+        "1920x1080": 50000,
+        "1080x1920": 50000,
+        "2048x2048": 100000
+       }
+      }
+     }
+    },
+    "fal-ai/flux/schnell": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 3000,
+        "768x768": 3000,
+        "1024x768": 3000,
+        "768x1024": 3000,
+        "1280x720": 3000,
+        "720x1280": 3000,
+        "1024x1024": 3000,
+        "1536x1024": 6000,
+        "1024x1536": 6000,
+        "1792x1024": 6000,
+        "1024x1792": 6000,
+        "1920x1080": 6000,
+        "1080x1920": 6000,
+        "2048x2048": 12000
+       }
+      }
+     }
+    },
+    "fal-ai/flux/srpo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 25000,
+        "768x768": 25000,
+        "1024x768": 25000,
+        "768x1024": 25000,
+        "1280x720": 25000,
+        "720x1280": 25000,
+        "1024x1024": 25000,
+        "1536x1024": 50000,
+        "1024x1536": 50000,
+        "1792x1024": 50000,
+        "1024x1792": 50000,
+        "1920x1080": 50000,
+        "1080x1920": 50000,
+        "2048x2048": 100000
+       }
+      }
+     }
+    },
+    "fal-ai/hidream-i1-fast": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 10000,
+        "768x768": 10000,
+        "1024x768": 10000,
+        "768x1024": 10000,
+        "1280x720": 10000,
+        "720x1280": 10000,
+        "1024x1024": 10000,
+        "1536x1024": 20000,
+        "1024x1536": 20000,
+        "1792x1024": 20000,
+        "1024x1792": 20000,
+        "1920x1080": 20000,
+        "1080x1920": 20000,
+        "2048x2048": 40000
+       }
+      }
+     }
+    },
+    "fal-ai/hidream-i1-full": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 50000,
+        "768x768": 50000,
+        "1024x768": 50000,
+        "768x1024": 50000,
+        "1280x720": 50000,
+        "720x1280": 50000,
+        "1024x1024": 50000,
+        "1536x1024": 100000,
+        "1024x1536": 100000,
+        "1792x1024": 100000,
+        "1024x1792": 100000,
+        "1920x1080": 100000,
+        "1080x1920": 100000,
+        "2048x2048": 200000
+       }
+      }
+     }
+    },
+    "fal-ai/hidream-o1-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 10000,
+        "768x768": 10000,
+        "1024x768": 10000,
+        "768x1024": 10000,
+        "1280x720": 10000,
+        "720x1280": 10000,
+        "1024x1024": 10000,
+        "1536x1024": 20000,
+        "1024x1536": 20000,
+        "1792x1024": 20000,
+        "1024x1792": 20000,
+        "1920x1080": 20000,
+        "1080x1920": 20000,
+        "2048x2048": 40000
+       }
+      }
+     }
+    },
+    "fal-ai/hidream-o1-image/dev": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 5000,
+        "768x768": 5000,
+        "1024x768": 5000,
+        "768x1024": 5000,
+        "1280x720": 5000,
+        "720x1280": 5000,
+        "1024x1024": 5000,
+        "1536x1024": 10000,
+        "1024x1536": 10000,
+        "1792x1024": 10000,
+        "1024x1792": 10000,
+        "1920x1080": 10000,
+        "1080x1920": 10000,
+        "2048x2048": 20000
+       }
+      }
+     }
+    },
+    "fal-ai/hunyuan-image/v2.1/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 100000,
+        "768x768": 100000,
+        "1024x768": 100000,
+        "768x1024": 100000,
+        "1280x720": 100000,
+        "720x1280": 100000,
+        "1024x1024": 100000,
+        "1536x1024": 200000,
+        "1024x1536": 200000,
+        "1792x1024": 200000,
+        "1024x1792": 200000,
+        "1920x1080": 200000,
+        "1080x1920": 200000,
+        "2048x2048": 400000
+       }
+      }
+     }
+    },
+    "fal-ai/hunyuan-image/v3/instruct/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 90000,
+        "768x768": 90000,
+        "1024x768": 90000,
+        "768x1024": 90000,
+        "1280x720": 90000,
+        "720x1280": 90000,
+        "1024x1024": 90000,
+        "1536x1024": 180000,
+        "1024x1536": 180000,
+        "1792x1024": 180000,
+        "1024x1792": 180000,
+        "1920x1080": 180000,
+        "1080x1920": 180000,
+        "2048x2048": 360000
+       }
+      }
+     }
+    },
+    "fal-ai/hunyuan-image/v3/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 100000,
+        "768x768": 100000,
+        "1024x768": 100000,
+        "768x1024": 100000,
+        "1280x720": 100000,
+        "720x1280": 100000,
+        "1024x1024": 100000,
+        "1536x1024": 200000,
+        "1024x1536": 200000,
+        "1792x1024": 200000,
+        "1024x1792": 200000,
+        "1920x1080": 200000,
+        "1080x1920": 200000,
+        "2048x2048": 400000
+       }
+      }
+     }
+    },
+    "fal-ai/krea-2/turbo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 8000,
+        "768x768": 8000,
+        "1024x768": 8000,
+        "768x1024": 8000,
+        "1280x720": 8000,
+        "720x1280": 8000,
+        "1024x1024": 8000,
+        "1536x1024": 16000,
+        "1024x1536": 16000,
+        "1792x1024": 16000,
+        "1024x1792": 16000,
+        "1920x1080": 16000,
+        "1080x1920": 16000,
+        "2048x2048": 32000
+       }
+      }
+     }
+    },
+    "fal-ai/qwen-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 20000,
+        "768x768": 20000,
+        "1024x768": 20000,
+        "768x1024": 20000,
+        "1280x720": 20000,
+        "720x1280": 20000,
+        "1024x1024": 20000,
+        "1536x1024": 40000,
+        "1024x1536": 40000,
+        "1792x1024": 40000,
+        "1024x1792": 40000,
+        "1920x1080": 40000,
+        "1080x1920": 40000,
+        "2048x2048": 80000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4.1/pro/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 210000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4.1/pro/text-to-vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 300000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4.1/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 35000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4.1/text-to-vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4.1/utility/pro/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 210000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4.1/utility/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 35000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4/pro/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 250000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4/pro/text-to-vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 300000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "fal-ai/recraft/v4/text-to-vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "fal-ai/sana": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 1000,
+        "768x768": 1000,
+        "1024x768": 1000,
+        "768x1024": 1000,
+        "1280x720": 1000,
+        "720x1280": 1000,
+        "1024x1024": 1000,
+        "1536x1024": 2000,
+        "1024x1536": 2000,
+        "1792x1024": 2000,
+        "1024x1792": 2000,
+        "1920x1080": 2000,
+        "1080x1920": 2000,
+        "2048x2048": 4000
+       }
+      }
+     }
+    },
+    "fal-ai/sana/sprint": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 2500,
+        "768x768": 2500,
+        "1024x768": 2500,
+        "768x1024": 2500,
+        "1280x720": 2500,
+        "720x1280": 2500,
+        "1024x1024": 2500,
+        "1536x1024": 5000,
+        "1024x1536": 5000,
+        "1792x1024": 5000,
+        "1024x1792": 5000,
+        "1920x1080": 5000,
+        "1080x1920": 5000,
+        "2048x2048": 10000
+       }
+      }
+     }
+    },
+    "fal-ai/sana/v1.5/1.6b": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 7500,
+        "768x768": 7500,
+        "1024x768": 7500,
+        "768x1024": 7500,
+        "1280x720": 7500,
+        "720x1280": 7500,
+        "1024x1024": 7500,
+        "1536x1024": 15000,
+        "1024x1536": 15000,
+        "1792x1024": 15000,
+        "1024x1792": 15000,
+        "1920x1080": 15000,
+        "1080x1920": 15000,
+        "2048x2048": 30000
+       }
+      }
+     }
+    },
+    "fal-ai/sana/v1.5/4.8b": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 10000,
+        "768x768": 10000,
+        "1024x768": 10000,
+        "768x1024": 10000,
+        "1280x720": 10000,
+        "720x1280": 10000,
+        "1024x1024": 10000,
+        "1536x1024": 20000,
+        "1024x1536": 20000,
+        "1792x1024": 20000,
+        "1024x1792": 20000,
+        "1920x1080": 20000,
+        "1080x1920": 20000,
+        "2048x2048": 40000
+       }
+      }
+     }
+    },
+    "fal-ai/stable-diffusion-v35-large": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 65000,
+        "768x768": 65000,
+        "1024x768": 65000,
+        "768x1024": 65000,
+        "1280x720": 65000,
+        "720x1280": 65000,
+        "1024x1024": 65000,
+        "1536x1024": 130000,
+        "1024x1536": 130000,
+        "1792x1024": 130000,
+        "1024x1792": 130000,
+        "1920x1080": 130000,
+        "1080x1920": 130000,
+        "2048x2048": 260000
+       }
+      }
+     }
+    },
+    "fal-ai/wan/v2.2-5b/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 16000
+       }
+      }
+     }
+    },
+    "fal-ai/wan/v2.2-a14b/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 25000
+       }
+      }
+     }
+    },
+    "fal-ai/wan/v2.7/pro/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 75000
+       }
+      }
+     }
+    },
+    "fal-ai/wan/v2.7/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "fal-ai/z-image/base": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 10000,
+        "768x768": 10000,
+        "1024x768": 10000,
+        "768x1024": 10000,
+        "1280x720": 10000,
+        "720x1280": 10000,
+        "1024x1024": 10000,
+        "1536x1024": 20000,
+        "1024x1536": 20000,
+        "1792x1024": 20000,
+        "1024x1792": 20000,
+        "1920x1080": 20000,
+        "1080x1920": 20000,
+        "2048x2048": 40000
+       }
+      }
+     }
+    },
+    "fal-ai/z-image/turbo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 5000,
+        "768x768": 5000,
+        "1024x768": 5000,
+        "768x1024": 5000,
+        "1280x720": 5000,
+        "720x1280": 5000,
+        "1024x1024": 5000,
+        "1536x1024": 10000,
+        "1024x1536": 10000,
+        "1792x1024": 10000,
+        "1024x1792": 10000,
+        "1920x1080": 10000,
+        "1080x1920": 10000,
+        "2048x2048": 20000
+       }
+      }
+     }
+    },
+    "recraft/v4.1/flash/v2/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 7000
+       }
+      }
+     }
+    },
+    "rundiffusion-fal/juggernaut-flux/base": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 35000,
+        "768x768": 35000,
+        "1024x768": 35000,
+        "768x1024": 35000,
+        "1280x720": 35000,
+        "720x1280": 35000,
+        "1024x1024": 35000,
+        "1536x1024": 70000,
+        "1024x1536": 70000,
+        "1792x1024": 70000,
+        "1024x1792": 70000,
+        "1920x1080": 70000,
+        "1080x1920": 70000,
+        "2048x2048": 140000
+       }
+      }
+     }
+    },
+    "rundiffusion-fal/juggernaut-flux/lightning": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 6000,
+        "768x768": 6000,
+        "1024x768": 6000,
+        "768x1024": 6000,
+        "1280x720": 6000,
+        "720x1280": 6000,
+        "1024x1024": 6000,
+        "1536x1024": 12000,
+        "1024x1536": 12000,
+        "1792x1024": 12000,
+        "1024x1792": 12000,
+        "1920x1080": 12000,
+        "1080x1920": 12000,
+        "2048x2048": 24000
+       }
+      }
+     }
+    },
+    "rundiffusion-fal/juggernaut-flux/pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 55000,
+        "768x768": 55000,
+        "1024x768": 55000,
+        "768x1024": 55000,
+        "1280x720": 55000,
+        "720x1280": 55000,
+        "1024x1024": 55000,
+        "1536x1024": 110000,
+        "1024x1536": 110000,
+        "1792x1024": 110000,
+        "1024x1792": 110000,
+        "1920x1080": 110000,
+        "1080x1920": 110000,
+        "2048x2048": 220000
+       }
+      }
+     }
+    },
+    "rundiffusion-fal/rundiffusion-photo-flux": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 45000,
+        "768x768": 45000,
+        "1024x768": 45000,
+        "768x1024": 45000,
+        "1280x720": 45000,
+        "720x1280": 45000,
+        "1024x1024": 45000,
+        "1536x1024": 90000,
+        "1024x1536": 90000,
+        "1792x1024": 90000,
+        "1024x1792": 90000,
+        "1920x1080": 90000,
+        "1080x1920": 90000,
+        "2048x2048": 180000
+       }
+      }
+     }
+    },
+    "wan/v2.6/text-to-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    }
+   }
+  },
+  "recraft": {
+   "source": "https://www.recraft.ai/docs/api-reference/pricing",
+   "checked": "2026-12-27",
+   "models": {
+    "recraftv2": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 22000
+       }
+      }
+     }
+    },
+    "recraftv2_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 44000
+       }
+      }
+     }
+    },
+    "recraftv3": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "recraftv3_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "recraftv4": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "recraftv4_1": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 35000
+       }
+      }
+     }
+    },
+    "recraftv4_1_flash_v2": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 7000
+       }
+      }
+     }
+    },
+    "recraftv4_1_pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 210000
+       }
+      }
+     }
+    },
+    "recraftv4_1_pro_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 300000
+       }
+      }
+     }
+    },
+    "recraftv4_1_utility": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 35000
+       }
+      }
+     }
+    },
+    "recraftv4_1_utility_pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 210000
+       }
+      }
+     }
+    },
+    "recraftv4_1_utility_pro_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 300000
+       }
+      }
+     }
+    },
+    "recraftv4_1_utility_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "recraftv4_1_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "recraftv4_pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 250000
+       }
+      }
+     }
+    },
+    "recraftv4_pro_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 300000
+       }
+      }
+     }
+    },
+    "recraftv4_styles": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 35000
+       }
+      }
+     }
+    },
+    "recraftv4_styles_pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 100000
+       }
+      }
+     }
+    },
+    "recraftv4_styles_pro_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 120000
+       }
+      }
+     }
+    },
+    "recraftv4_styles_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 50000
+       }
+      }
+     }
+    },
+    "recraftv4_vector": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    }
+   }
   }
  }
 }

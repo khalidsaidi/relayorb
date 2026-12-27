@@ -535,5 +535,46 @@ class Listings(unittest.TestCase):
         })
 
 
+class Specialists(unittest.TestCase):
+    """Pages with prices for sound and images."""
+
+    def read(self, reader, pages):
+        def fetch(url):
+            return next(text for part, text in pages.items() if part in url)
+        quiet = lambda condition, message: self.assertTrue(condition or "changed" in message, message)
+        with mock.patch.object(prices, "fetch", fetch), mock.patch.object(prices, "need", quiet):
+            return reader()[0]
+
+    def test_fal_lists_plain_prices_only(self):
+        page = lambda pricing: f"x\n## Pricing (USD)\n\n{pricing}\n\n## API\n- **`image_size`**"
+        table = "| Billing unit | List price |\n| --- | --- |\n| {} | $0.025 |"
+        names = ["a/mega", "a/image", "a/words", "a/flux-lora"]
+        found = self.read(prices.fal, {
+            "api.fal.ai": json.dumps({"models": [{"endpoint_id": name} for name in names], "has_more": False}),
+            "a/mega": page(table.format("megapixel")), "a/image": page(table.format("image")),
+            "a/words": page("$0.03 at 1K and $0.06 at 2K"), "a/flux-lora": page(table.format("image")),
+        })
+        self.assertEqual(list(found), ["a/mega", "a/image"])
+        sizes = found["a/mega"]["prices"]["media"]["micros_per_image"]
+        self.assertEqual([sizes[size] for size in ("512x512", "1024x1024", "1536x1024", "2048x2048")], [25_000, 25_000, 50_000, 100_000])
+        self.assertEqual(found["a/image"]["prices"]["media"]["micros_per_image"], {"any": 25_000})
+
+    def test_voyage_and_recraft(self):
+        found = self.read(prices.voyage, {
+            "embeddings.md": "| Model | Context |  |\n| - | - | - |\n| `voyage-4` | 32,000 | x |",
+            "reranker.md": "number of tokens in any single document cannot exceed 32,000 for `rerank-3`, `rerank-3-lite` and `rerank-2.5`; and 4,000 for `rerank-lite-1`.",
+            "pricing.md": "| M | a | b |\n| - | - | - |\n| `voyage-4`<br />`voyage-context-4` | $0.00006 | $0.06 |\n| `rerank-lite-1`<br />`rerank-3` | $0.00005 | $0.05 |",
+        })
+        limits = {name: entry["context_tokens"] for name, entry in found.items()}
+        self.assertEqual(limits, {"voyage-4": 32_000, "rerank-lite-1": 4_000, "rerank-3": 32_000})
+        found = self.read(prices.recraft, {
+            "pricing.md": "| Model | Price | API units |\n| - | - | - |\n| [V4.1](https://x) | \\$0.035 | 35 |\n| V4.1 Pro Vector | \\$0.30 | 300 |\n| Vectorization | \\$0.01 | 10 |",
+            "agents.md": "`recraftv4_1` and `recraftv4_1_pro_vector`",
+        })
+        table = {name: entry["prices"]["media"]["micros_per_image"]["any"] for name, entry in found.items()}
+        self.assertEqual(table, {"recraftv4_1": 35_000, "recraftv4_1_pro_vector": 300_000})
+
+
+
 if __name__ == "__main__":
     unittest.main()
