@@ -1,6 +1,6 @@
 # Test results
 
-RelayOrb **1.1.0**, tested 2026-12-27 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/52057854249).
+RelayOrb **1.2.0**, tested 2026-12-27 on Linux x64, Linux arm64, macOS arm64, macOS x64 (Rosetta), Windows x64. Full logs: [CI run](https://github.com/khalidsaidi/relayorb/actions/runs/52088602683).
 
 ## LLM gateway
 
@@ -30,6 +30,11 @@ stand-ins for the providers, run on Linux, macOS and Windows for every change. S
 | First-time users on 1.0.2 | three AI agents with a clean container and only this website: Claude Code, an SDK app with a team, and an imported config each had a first answer in 13 to 22 seconds. What confused them was fixed | pass |
 | Budgets on 1.1.0 | the same 16 tests on the release candidate, with the same result: nothing went over | pass |
 | First-time users on 1.1.0 | AI agents with only this website and the program: an existing setup of a company moved with its keys, teams and spending, where 40 of 40 checks with the Python and Node SDKs passed, tools for three teams, and Claude Code and Codex for a team. What they found missing was fixed | pass |
+| Agents on 1.2.0: official A2A SDKs | agents and clients built with the Python and JavaScript SDKs, A2A 1.0 and 0.3 in every combination, over JSON-RPC and HTTP+JSON: messages, streaming, long tasks, questions back, cancelling, following a task again, webhooks and the lists of tasks | pass |
+| Agents on 1.2.0: frameworks | an agent of Google's ADK on Claude Haiku that used an MCP server and asked a second agent on an OpenAI model, all on one budget and in one trace. An agent of LangGraph used Claude Haiku on its caller's budget | pass |
+| Agents on 1.2.0: one budget for a chain | 100 chains of three agents at once on a budget of $1, also with half of the clients hanging up and with the gateway killed in the middle: the model provider billed less than the ledger had booked, and that stayed under $1. Loops ended at the limits | pass |
+| First-time users on 1.2.0 | three AI agents, each with another job for agents: access and limits for a platform team, a chain of agents, and long tasks with guardrails. What they found missing was fixed, and they checked it again | pass |
+| Upgrade from v1.1 to v1.2 | opened the configuration and the ledger, the old version could open it again, and no cost was lost | pass |
 | Logging | real servers of Prometheus, OpenTelemetry Collector and Langfuse, and signed webhooks to a test receiver | pass |
 | Datadog and Slack | no account was available. Automated tests use stand-ins built from their documentation | not live tested |
 | Claude on Vertex | the test project had no quota for it | not live tested |
@@ -52,7 +57,7 @@ Run it yourself with `python3 tests/compat/harness.py --relayorb target/release/
 |---|---|---|---|---|---|
 | Real MCP servers (binary) | 7/7 | 6/6 | 6/6 | 6/6 | 6/6 |
 | Stress tests | 10/10 | 10/10 | 10/10 | 10/10 | 9/9 (1 skipped) |
-| npm package (npx, 1.1.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
+| npm package (npx, 1.2.0) | 2/2 | 2/2 | 2/2 | - | 2/2 |
 
 ### Real MCP servers
 
@@ -84,8 +89,8 @@ The GitHub server runs in Docker, so it is tested on Linux only.
 
 | Test | What happened | Linux x64 | Linux arm64 | macOS arm64 | macOS x64 (Rosetta) | Windows x64 |
 |---|---|---|---|---|---|---|
-| large_payload | 5 MB response relayed, recorded, and replayed intact (0.15s through the proxy) | pass | pass | pass | pass | pass |
-| long_session | 2,000 sequential calls, all recorded (0.38 ms per round trip incl. client) | pass | pass | pass | pass | pass |
+| large_payload | 5 MB response relayed, recorded, and replayed intact (0.07s through the proxy) | pass | pass | pass | pass | pass |
+| long_session | 2,000 sequential calls, all recorded (0.20 ms per round trip incl. client) | pass | pass | pass | pass | pass |
 | concurrent | 5 recordings started at the same instant on a new database, 200 calls each, nothing lost | pass | pass | pass | pass | pass |
 | server_crash | server died mid-call: agent sees end-of-stream, relayorb exits with the server's code (3), session saved with the unanswered call | pass | pass | pass | pass | pass |
 | sigterm | SIGTERM to relayorb: server stopped, session saved (relayorb exit 1) | pass | pass | pass | pass | skipped |
@@ -111,7 +116,7 @@ SIGTERM and SIGKILL do not exist on Windows, so those two tests are skipped ther
 
 ### Soak test
 
-One recording (relayorb 1.1.0) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 173,701 calls (3,475 with 200 KB responses, 87,750 notifications). Recorded: 173,701 of 173,701. Memory: 18.5 MB after warm-up, 18.6 MB at the end. Recordings database: 806.7 MB. Result: pass.
+One recording (relayorb 1.2.0) kept busy for 60 minutes on Linux 7.0.0-1024-azure x86_64: 173,100 calls (3,462 with 200 KB responses, 87,450 notifications). Recorded: 173,100 of 173,100. Memory: 19.1 MB after warm-up, 19.1 MB at the end. Recordings database: 803.7 MB. Result: pass.
 
 ### Compatibility notes (not RelayOrb bugs)
 
