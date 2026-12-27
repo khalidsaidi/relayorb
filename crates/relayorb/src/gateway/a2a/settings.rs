@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::wire::Version;
 use crate::gateway::{
     config::{is_private, Limits},
-    mcp::settings::{valid_name, Access, variables, Oauth, Server, SignIn, UserToken},
+    mcp::settings::{valid_name, variables, Access, Oauth, Server, SignIn, UserToken},
 };
 
 /// The start of the names of variables that an agent from the dashboard may use.
@@ -271,7 +271,10 @@ impl Agent {
             );
         }
         for name in &self.forward_headers {
-            let twice = self.headers.keys().any(|own| own.eq_ignore_ascii_case(name));
+            let twice = self
+                .headers
+                .keys()
+                .any(|own| own.eq_ignore_ascii_case(name));
             let signs_in = self.oauth.is_some() || self.cloud.is_some();
             ensure!(
                 !twice && !(signs_in && name.eq_ignore_ascii_case("authorization")),
@@ -282,7 +285,8 @@ impl Agent {
             ensure!(
                 self.oauth.is_none()
                     && self.user_token.is_none()
-                    && !(self.headers.keys()).any(|name| name.eq_ignore_ascii_case("authorization")),
+                    && !(self.headers.keys())
+                        .any(|name| name.eq_ignore_ascii_case("authorization")),
                 "cloud sets the Authorization header, so nothing else can"
             );
         }
@@ -316,7 +320,8 @@ impl Agent {
             "max_cost_micros must be above zero"
         );
         ensure!(
-            self.max_calls.is_none_or(|most| (1..=100_000).contains(&most)),
+            self.max_calls
+                .is_none_or(|most| (1..=100_000).contains(&most)),
             "max_calls goes from 1 to 100000"
         );
         Ok(())

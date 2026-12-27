@@ -281,7 +281,12 @@ pub async fn agents(
         }
         AgentAction::Allow { name } => {
             known(&name)?;
-            live::remove(&ledger, &TERMINAL, <live::Stop as live::Addition>::KIND, &name)?;
+            live::remove(
+                &ledger,
+                &TERMINAL,
+                <live::Stop as live::Addition>::KIND,
+                &name,
+            )?;
             println!("{name} works again");
         }
         AgentAction::Remove { name } => {

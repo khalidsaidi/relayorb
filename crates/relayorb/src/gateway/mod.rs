@@ -1,5 +1,6 @@
 //! Request broker for model routing, rate limits and token budgets.
 
+mod a2a;
 mod admin;
 mod admin_limits;
 mod admin_setup;
@@ -25,7 +26,6 @@ mod ledger;
 mod litellm;
 mod live;
 mod manage;
-mod a2a;
 mod mcp;
 mod media;
 mod media_requests;

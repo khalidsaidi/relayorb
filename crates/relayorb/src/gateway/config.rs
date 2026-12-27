@@ -13,10 +13,10 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::{
+    a2a::settings as a2a_settings,
     extras,
     guard::settings::Guardrail,
     health,
-    a2a::settings as a2a_settings,
     ledger::AGENT_PREFIX,
     mcp::settings as mcp_settings,
     media::{MediaPrices, MediaUnits},

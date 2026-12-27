@@ -121,6 +121,23 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         ],
     ),
     (
+        "Agents",
+        "Agents that speak the A2A protocol, behind the gateway's own addresses.",
+        &[
+            ("GET /admin/api/agents", SignedIn, "Lists the agents", "", "Agents"),
+            ("GET /admin/api/agents/{name}", SignedIn, "Asks an agent for its card, and says how it's doing", "", "AgentState"),
+            ("PUT /admin/api/agents/{name}", Admin, "Adds or replaces an agent", "Agent", "Name"),
+            ("DELETE /admin/api/agents/{name}", Admin, "Removes an agent", "", "Name"),
+            ("PUT /admin/api/agents/{name}/block", Admin, "Refuses every message to an agent, also if it's in the config file", "", "Name"),
+            ("DELETE /admin/api/agents/{name}/block", Admin, "Accepts messages to the agent again", "", "Name"),
+            ("POST /admin/api/agents/{name}/sign-in", SignedIn, "Makes a link with which the signed-in user signs in to an agent", "", "Url"),
+            ("DELETE /admin/api/agents/{name}/sign-in", SignedIn, "Forgets the user's account at an agent", "", "Name"),
+            ("DELETE /admin/api/agents/{name}/registration", Admin, "Makes the next sign-in register RelayOrb again at the agent's sign-in service", "", "Name"),
+            ("GET /admin/api/chains", SignedIn, "Lists the latest chains: calls of agents with all that they led to", "", "Chains"),
+            ("GET /admin/api/chains/{id}", SignedIn, "Shows a chain with the cost of each step. The ID of any request in it works too", "", "ChainWithSteps"),
+        ],
+    ),
+    (
         "Guardrails",
         "Checks on what goes to models and tools, and on what comes back.",
         &[
@@ -242,6 +259,16 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("DELETE /mcp/{servers}", Key, "Ends a session", "", ""),
         ],
     ),
+    (
+        "A2A",
+        "Agents that the key may use, over the A2A protocol in versions 1.0 and 0.3.",
+        &[
+            ("GET /a2a", Key, "Lists the agents with their cards", "", "any"),
+            ("GET /v1/agents", Key, "The same list", "", "any"),
+            ("GET /a2a/{agent}", Key, "The agent's card, which is also at /a2a/{agent}/.well-known/agent-card.json", "", "any"),
+            ("POST /a2a/{agent}", Key, "Every method of the protocol over JSON-RPC. Its plain HTTP addresses, such as /a2a/{agent}/message:send and /a2a/{agent}/tasks/{id}, work too", "any", "any"),
+        ],
+    ),
 ];
 
 const QUERIES: &[(&str, &[Field])] = &[
@@ -284,11 +311,21 @@ const QUERIES: &[(&str, &[Field])] = &[
             ("outcome", "string", "Such as completed, failed or denied"),
             ("guardrail", "string", "Only those in which this guardrail found something, or * for any"),
             ("id", "string", "A request's ID"),
-            ("kind", "string", "tools for calls of MCP tools, or models for the others"),
+            ("kind", "string", "tools for calls of MCP tools, agents for those of agents, or models for the others"),
+            ("chain", "string", "Only those in this chain"),
             ("since_ms", "integer", "From this moment on, in milliseconds since 1970"),
             ("until_ms", "integer", "Until just before this moment"),
             ("offset", "integer", "How many to skip"),
             ("limit", "integer", "At most 500. 50 if left out"),
+        ],
+    ),
+    (
+        "GET /admin/api/chains",
+        &[
+            ("app", "string", "The name of a key"),
+            ("since_ms", "integer", "From this moment on, in milliseconds since 1970"),
+            ("offset", "integer", "How many to skip"),
+            ("limit", "integer", "At most 200. 50 if left out"),
         ],
     ),
     (
@@ -636,6 +673,8 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("customer", "string", "The customer of the app"),
             ("tags", "[string]", ""),
             ("guardrails", "any", "What guardrails found and did, without the text"),
+            ("chain", "string", "The chain of agents' calls that it belongs to"),
+            ("parent", "string", "The call of an agent that made it"),
         ]],
     ),
     (
@@ -910,6 +949,110 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
         ]],
     ),
     (
+        "Agents",
+        &[&[
+            ("agents", "[AgentInfo]", ""),
+            ("address", "string?", "The gateway's address"),
+            ("can_sign_in", "boolean", ""),
+            ("handling", "AgentHandling", "What the config says about all agents"),
+        ]],
+    ),
+    (
+        "AgentHandling",
+        &[&[
+            ("max_depth", "integer", "How many agents can be at work for each other in one chain"),
+            ("max_calls", "integer", "How many calls one call of an agent can lead to"),
+            ("task_hours", "integer", "How long an agent can go on with a task"),
+            ("allow_private_webhooks", "boolean", ""),
+        ]],
+    ),
+    (
+        "AgentInfo",
+        &[&[
+            ("name", "string", ""),
+            ("url", "string?", ""),
+            ("sign_in", "string?", "Whose account is used, if it needs one"),
+            ("signed_in", "boolean", ""),
+            ("takes_token", "boolean", ""),
+            ("everyone", "boolean", ""),
+            ("blocked", "boolean", ""),
+            ("blocked_here", "boolean", "Blocked here rather than in the config file"),
+            ("public_card", "boolean", ""),
+            ("call_price_micros", "integer?", ""),
+            ("token_prices", "AgentPrices?", ""),
+            ("max_cost_micros", "integer?", ""),
+            ("models", "[string]", ""),
+            ("mcp", "[string]", ""),
+            ("agents", "[string]", ""),
+            ("limits", "Limits", ""),
+            ("guardrails", "[string]", ""),
+            ("managed", "boolean", "Made here rather than in the config file"),
+            ("settings", "Agent?", "Only for admins"),
+        ]],
+    ),
+    (
+        "AgentState",
+        &[&[
+            ("state", "string", "ready, sign_in or failed"),
+            ("reason", "string", "Why it can't be used"),
+            ("title", "string?", "The name in its card"),
+            ("description", "string?", ""),
+            ("version", "string?", ""),
+            ("provider", "string?", ""),
+            ("skills", "[any]", ""),
+            ("protocol", "string", "The version of A2A that it speaks"),
+            ("binding", "string", "JSONRPC or HTTP+JSON"),
+            ("streams", "boolean", ""),
+        ]],
+    ),
+    (
+        "Agent",
+        &[&[
+            ("url", "string", "Where the agent is. Required"),
+            ("card_url", "string", "Where its card is, if not at the usual place"),
+            ("card", "any", "Replaces fields of its card, or stands for one that it doesn't have"),
+            ("protocol", "string", "1.0 or 0.3, for an agent whose card doesn't say it"),
+            ("headers", "{string}", "Sent with every request. ${NAME} stands for a variable"),
+            ("forward_headers", "[string]", "Headers that clients may set, as x-a2a-<agent>-<header>"),
+            ("oauth", "Oauth", "How to sign in to the agent"),
+            ("user_token", "UserToken", "Each person enters a token of their own"),
+            ("cloud", "any", "Signs in with the gateway's cloud account. Only in the config file"),
+            ("everyone", "boolean", "Lets every key use it"),
+            ("public_card", "boolean", "Shows its card without a key"),
+            ("blocked", "boolean", "Refuses every message to it"),
+            ("timeout_seconds", "integer", "How long it may stay silent"),
+            ("limits", "Limits", "For all keys together"),
+            ("call_price_micros", "integer", "What a message costs"),
+            ("token_prices", "AgentPrices", ""),
+            ("guardrails", "[string]", "Optional guardrails that check its messages"),
+            ("models", "[string]", "Models that it may use on its caller's budget"),
+            ("mcp", "[string]", "MCP servers or tools that it may use on its caller's budget"),
+            ("agents", "[string]", "Agents that it may call on its caller's budget"),
+            ("max_cost_micros", "integer", "The most that one message may cost with all it leads to"),
+            ("max_calls", "integer", "The most calls that one message may lead to"),
+        ]],
+    ),
+    (
+        "AgentPrices",
+        &[&[
+            ("input_micros_per_million", "integer", ""),
+            ("output_micros_per_million", "integer", ""),
+            ("max_output_tokens", "integer", "What an answer is charged for at most"),
+        ]],
+    ),
+    ("Chains", &[&[("chains", "[Chain]", "The latest first")]]),
+    ("Chain", &[CHAIN]),
+    (
+        "ChainWithSteps",
+        &[
+            CHAIN,
+            &[
+                ("steps", "[any]", "Requests, each after the one that led to it, with its depth and total_micros, which is its cost with all that it led to"),
+                ("more", "boolean", "Whether the chain has more steps than these"),
+            ],
+        ],
+    ),
+    (
         "Oauth",
         &[&[
             ("sign_in", "string", "Whose account is used. Required"),
@@ -1094,6 +1237,12 @@ const KEY: &[Field] = &[
         "[string]?",
         "MCP servers that it may use, or tools as server/tool",
     ),
+    ("allowed_agents", "[string]?", "Agents that it may use"),
+    (
+        "needs_pass",
+        "boolean",
+        "Works only with the pass that an agent got with a message. Only admins can change it",
+    ),
     (
         "guardrails",
         "[string]",
@@ -1124,6 +1273,25 @@ const KEY: &[Field] = &[
         "any",
         "For other programs. RelayOrb only keeps it",
     ),
+];
+const CHAIN: &[Field] = &[
+    (
+        "chain",
+        "string",
+        "The ID of its first request, or the key and the name that the client gave it",
+    ),
+    ("app", "string", "The key"),
+    ("started_ms", "integer", ""),
+    ("requests", "integer", ""),
+    ("running", "integer", ""),
+    ("cost_micros", "integer", "What all of it cost so far"),
+    (
+        "held_micros",
+        "integer",
+        "The most that what is running can cost",
+    ),
+    ("trace_id", "string", ""),
+    ("agent", "string", "The first agent"),
 ];
 const PER_MODEL: Field = (
     "per_model",
@@ -1181,6 +1349,11 @@ const GRANTS: &[Field] = &[
         "MCP servers that its keys may use",
     ),
     (
+        "allowed_agents",
+        "[string]?",
+        "Agents that its keys may use",
+    ),
+    (
         "guardrails",
         "[string]",
         "Optional guardrails that check their requests",
@@ -1199,6 +1372,11 @@ const USER: &[Field] = &[
         "allowed_mcp",
         "[string]?",
         "MCP servers that their keys may use",
+    ),
+    (
+        "allowed_agents",
+        "[string]?",
+        "Agents that their keys may use",
     ),
     (
         "guardrails",
@@ -1380,6 +1558,7 @@ mod tests {
 
     use super::*;
     use crate::gateway::{
+        a2a::{settings::TokenPrices, Agent},
         config::{App, Limits, LongContext, Pool, Prices, RouteSettings},
         guard::settings::Guardrail,
         mcp::settings::{Server, UserToken},
@@ -1409,6 +1588,7 @@ mod tests {
         "GET /health/liveness",
         "GET /health/readiness",
         "GET /metrics",
+        "DELETE /a2a/{agent}",
     ];
 
     /// The part of the text up to the bracket that closes the one it begins after.
@@ -1508,6 +1688,8 @@ mod tests {
         assert_eq!(accepts::<LongContext>(), described("LongContext"));
         assert_eq!(accepts::<Prompt>(), described("Prompt"));
         assert_eq!(accepts::<Server>(), described("McpServer"));
+        assert_eq!(accepts::<Agent>(), described("Agent"));
+        assert_eq!(accepts::<TokenPrices>(), described("AgentPrices"));
         assert_eq!(accepts::<UserToken>(), described("UserToken"));
         assert_eq!(accepts::<Guardrail>(), described("Guardrail"));
     }

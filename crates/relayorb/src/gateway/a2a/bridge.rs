@@ -49,7 +49,9 @@ fn parts(content: &Value) -> Vec<Value> {
     let each = items.iter().filter_map(|item| {
         let url = item["image_url"]["url"].as_str();
         if let Some(url) = url {
-            let inline = url.strip_prefix("data:").and_then(|it| it.split_once(";base64,"));
+            let inline = url
+                .strip_prefix("data:")
+                .and_then(|it| it.split_once(";base64,"));
             return Some(match inline {
                 Some((kind, data)) => json!({"raw":data,"mediaType":kind}),
                 None => json!({"url":url,"mediaType":"image/*"}),
@@ -136,7 +138,12 @@ pub async fn complete(
     };
     let Some(params) = message(&value) else {
         let message = "messages needs a message from the user.";
-        return error(Api::Chat, StatusCode::BAD_REQUEST, "invalid_request", message);
+        return error(
+            Api::Chat,
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            message,
+        );
     };
     let streams = value["stream"] == true;
     let wants_usage = value["stream_options"]["include_usage"] == true;
@@ -179,7 +186,11 @@ pub async fn complete(
             chunk["choices"] = json!([{"index":0,"delta":delta,"finish_reason":end}]);
             chunk.to_string()
         };
-        let give = |text: String| out.send(Ok::<_, std::convert::Infallible>(Event::default().data(text)));
+        let give = |text: String| {
+            out.send(Ok::<_, std::convert::Infallible>(
+                Event::default().data(text),
+            ))
+        };
         let _ = give(chunk(json!({"role":"assistant","content":""}), Value::Null)).await;
         let mut written = 0;
         while let Some(piece) = texts.next().await {
@@ -250,11 +261,16 @@ async fn write(visit: Visit, mut flow: Flow, out: mpsc::Sender<Result<String, Pr
         if tokio::time::Instant::now() > end {
             let message = format!("The agent {} still has the state {state}.", visit.name);
             let status = StatusCode::GATEWAY_TIMEOUT;
-            let _ = out.send(Err(Problem::refused("agent_timeout", status, message))).await;
+            let _ = out
+                .send(Err(Problem::refused("agent_timeout", status, message)))
+                .await;
             return;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let id = tally.whole["task"]["id"].as_str().unwrap_or_default().to_owned();
+        let id = tally.whole["task"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let read = async {
             let task = visit.task(&id).await?;
             visit.read(&task, json!({})).await

@@ -114,7 +114,10 @@ async fn reach(url: &str, allows_private: bool) -> Result<(reqwest::Url, String,
         url.username().is_empty() && url.password().is_none(),
         "the address can't have a password in it. Use authentication"
     );
-    let host = url.host_str().context("the address has no host")?.to_owned();
+    let host = url
+        .host_str()
+        .context("the address has no host")?
+        .to_owned();
     let port = url.port_or_known_default().unwrap_or(443);
     let bare = host.trim_matches(['[', ']']);
     let found: Vec<SocketAddr> = tokio::time::timeout(
@@ -134,7 +137,12 @@ async fn reach(url: &str, allows_private: bool) -> Result<(reqwest::Url, String,
 }
 
 fn read(visit: &Visit, config: &Value) -> Result<Subscriber, Problem> {
-    let text = |value: &Value| value.as_str().filter(|it| !it.is_empty()).map(str::to_owned);
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|it| !it.is_empty())
+            .map(str::to_owned)
+    };
     let url = text(&config["url"]).ok_or_else(|| invalid("Push notifications need a url."))?;
     let authentication = match &config["authentication"] {
         Value::Null => None,
@@ -160,9 +168,9 @@ fn read(visit: &Visit, config: &Value) -> Result<Subscriber, Problem> {
     }
     let mut own = forwarded(&visit.name, &visit.agent, &visit.headers);
     own.remove("a2a-extensions");
-    let headers = own.iter().filter_map(|(name, value)| {
-        Some((name.to_string(), value.to_str().ok()?.to_owned()))
-    });
+    let headers = own
+        .iter()
+        .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())));
     Ok(Subscriber {
         url,
         token,
@@ -224,7 +232,10 @@ fn open(state: &Gateway, webhook: &Webhook) -> Result<Subscriber> {
 
 fn internal(err: &anyhow::Error) -> Problem {
     complain(&format!("{err:#}"));
-    Problem::new(wire::INTERNAL, "RelayOrb could not read or write its ledger.")
+    Problem::new(
+        wire::INTERNAL,
+        "RelayOrb could not read or write its ledger.",
+    )
 }
 
 /// Keeps a client's wish for news about a task.
@@ -344,7 +355,9 @@ async fn look_after(state: Arc<Gateway>, mut webhook: Webhook) {
         Err(err) => {
             webhook.tries += 1;
             if webhook.tries >= MOST_TRIES {
-                complain(&format!("{name}: gave up on its push notifications: {err:#}"));
+                complain(&format!(
+                    "{name}: gave up on its push notifications: {err:#}"
+                ));
                 webhook.until_ms - now_ms()
             } else {
                 (2_000 << webhook.tries).min(300_000)

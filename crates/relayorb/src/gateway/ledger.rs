@@ -2362,8 +2362,10 @@ fn answer(
         }
         let ended = scopes.iter().find_map(|scope| match scope {
             Scope::Chain(fence) if claim.retry_of.is_none() => {
-                let steps = balances.get(scope)?.steps;
-                let most = fence.most_calls.filter(|most| steps >= *most)?;
+                // The call of the agent itself is there too, but isn't one that it made.
+                let own = i64::from(fence.agent.is_some());
+                let steps = (i64::from(balances.get(scope)?.steps) - own).max(0);
+                let most = fence.most_calls.filter(|most| steps >= i64::from(*most))?;
                 Some(format!(
                     "{} has made {steps} calls, and {most} is its limit. This stops agents that \
                      call each other without end.",
@@ -2401,13 +2403,11 @@ fn answer(
         let is_tool = claim.served.is_tool();
         let is_agent = claim.served.is_agent();
         // How many run at once matters for every attempt, and the rest only for the first.
-        let limited = mine
-            .iter()
-            .find_map(|(scope, balance)| {
-                // An agent works through other requests, which mustn't wait for its own to end.
-                let runs = !is_agent || scope.is_about_models();
-                Some((*scope, balance.reached(is_tool, counts(scope), runs)?))
-            });
+        let limited = mine.iter().find_map(|(scope, balance)| {
+            // An agent works through other requests, which mustn't wait for its own to end.
+            let runs = !is_agent || scope.is_about_models();
+            Some((*scope, balance.reached(is_tool, counts(scope), runs)?))
+        });
         // The tightest budget decides, and it's the one a denial reports.
         let budgets: Vec<_> = mine
             .iter()
@@ -2477,7 +2477,11 @@ fn answer(
             let answer = Admission::OverBudget(id.clone(), message, budget);
             if !claim.record_shortfall {
                 // What agents hold comes back when they are done, and they may be waiting for this.
-                let agents = match caller.link.as_ref().is_some_and(|link| link.parent.is_some()) {
+                let agents = match caller
+                    .link
+                    .as_ref()
+                    .is_some_and(|link| link.parent.is_some())
+                {
                     true => held_by_agents(db, &caller.name)?,
                     false => 0,
                 };

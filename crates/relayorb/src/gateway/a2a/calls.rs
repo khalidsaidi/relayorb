@@ -265,7 +265,13 @@ impl Visit {
     }
 
     /// Writes down a message that isn't sent.
-    fn refuse(&self, caller: &Caller, watch: &Watch, problem: Problem, guard: Option<&Arc<Guard>>) -> Problem {
+    fn refuse(
+        &self,
+        caller: &Caller,
+        watch: &Watch,
+        problem: Problem,
+        guard: Option<&Arc<Guard>>,
+    ) -> Problem {
         let code = problem.refusal.map_or("refused", |(code, _)| code);
         let served = Served {
             provider: AGENTS,
@@ -521,7 +527,13 @@ impl Visit {
 
         let said = wire::text_bytes(&params["message"]);
         let mut bill = self
-            .reserve(&id, &caller, &watch, self.agent.reserve(said), guard.as_ref())
+            .reserve(
+                &id,
+                &caller,
+                &watch,
+                self.agent.reserve(said),
+                guard.as_ref(),
+            )
             .await?;
         let mut headers = HeaderMap::new();
         let span = format!("00-{}-{}-01", link.trace, chain::span_of(&id));
@@ -581,7 +593,10 @@ impl Visit {
     async fn claim_context(&self, context: &str, owner: &str) -> Result<(), Problem> {
         let (agent, name, owner) = (self.name.clone(), context.to_owned(), owner.to_owned());
         if name.len() > 500 {
-            return Err(Problem::new(wire::INVALID_PARAMS, "The contextId is too long."));
+            return Err(Problem::new(
+                wire::INVALID_PARAMS,
+                "The contextId is too long.",
+            ));
         }
         let own = self
             .state
@@ -752,15 +767,14 @@ async fn rest(checked: Option<&mut Stream>) -> (Vec<Value>, Option<Stop>) {
 }
 
 fn read((events, stop): (Vec<String>, Option<Stop>)) -> (Vec<Value>, Option<Stop>) {
-    let events = events.iter().filter_map(|event| serde_json::from_str(event).ok());
+    let events = events
+        .iter()
+        .filter_map(|event| serde_json::from_str(event).ok());
     (events.collect(), stop)
 }
 
 /// Sends events on. False if a guardrail ended the stream.
-async fn give(
-    (events, stop): (Vec<Value>, Option<Stop>),
-    out: &mpsc::Sender<Answer>,
-) -> bool {
+async fn give((events, stop): (Vec<Value>, Option<Stop>), out: &mpsc::Sender<Answer>) -> bool {
     let is_whole = stop.is_none();
     let events = events.into_iter().map(Ok);
     for answer in events.chain(stop.map(|stop| Err(stopped(stop)))) {
@@ -875,7 +889,10 @@ impl Work {
             }
             Ok(Ok(_)) => Err(Ending::Problem(Problem::new(
                 wire::INVALID_ANSWER,
-                format!("The agent {} sent neither a message nor a task.", self.visit.name),
+                format!(
+                    "The agent {} sent neither a message nor a task.",
+                    self.visit.name
+                ),
             ))),
             Ok(Err(problem)) => Err(Ending::Problem(problem)),
             Err(failure) => Err(Ending::Failure(failure)),
@@ -920,7 +937,13 @@ impl Work {
                 guard.keep_under(name);
             }
         }
-        if !context.is_empty() && self.visit.claim_context(&context, &self.owner).await.is_err() {
+        if !context.is_empty()
+            && self
+                .visit
+                .claim_context(&context, &self.owner)
+                .await
+                .is_err()
+        {
             return Err(taken());
         }
         if id.is_empty() {
@@ -1030,7 +1053,10 @@ impl Work {
                 ends
             }
         };
-        if !matches!(outcome, "unreachable" | "interrupted_estimate" | "sign_in_required") {
+        if !matches!(
+            outcome,
+            "unreachable" | "interrupted_estimate" | "sign_in_required"
+        ) {
             self.bill.follow.status(200);
         }
         self.bill.settle(outcome, cost);

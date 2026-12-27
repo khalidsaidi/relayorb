@@ -435,7 +435,13 @@ impl Gateway {
                         .into_iter()
                         .collect(),
                 ),
-                agents: Access(self.file.apps[name].allowed_agents.clone().into_iter().collect()),
+                agents: Access(
+                    self.file.apps[name]
+                        .allowed_agents
+                        .clone()
+                        .into_iter()
+                        .collect(),
+                ),
                 ..Caller::default()
             }));
         }
@@ -469,7 +475,11 @@ fn sent_token(headers: &HeaderMap) -> Option<&str> {
     if let Some(pass) = headers.get(a2a::PASS_HEADER) {
         let pass = pass.to_str().unwrap_or_default().trim();
         // One that is broken must not be mistaken for none.
-        return Some(if pass.starts_with(PASS_PREFIX) { pass } else { PASS_PREFIX });
+        return Some(if pass.starts_with(PASS_PREFIX) {
+            pass
+        } else {
+            PASS_PREFIX
+        });
     }
     // Clients of LiteLLM use this when `Authorization` holds something else.
     let own = headers.get("x-litellm-api-key");
@@ -1836,9 +1846,10 @@ pub(super) fn denial(watch: &Watch, api: Api, alias: &str, admission: Admission)
             &id,
         ),
         // Clients try a 429 again, and here that would never help.
-        Admission::Stopped(id, message) => {
-            with_request_id(error(api, StatusCode::FORBIDDEN, "chain_limit", &message), &id)
-        }
+        Admission::Stopped(id, message) => with_request_id(
+            error(api, StatusCode::FORBIDDEN, "chain_limit", &message),
+            &id,
+        ),
         Admission::OverBudget(id, message, _) | Admission::Held(id, message) => with_request_id(
             error(api, StatusCode::PAYMENT_REQUIRED, "over_budget", &message),
             &id,

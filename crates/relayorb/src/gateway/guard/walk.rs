@@ -541,7 +541,10 @@ pub fn joined(event: &Value) -> Option<Value> {
     }
     let mut event = event.clone();
     let artifacts = event["task"]["artifacts"].as_array_mut()?;
-    for parts in artifacts.iter_mut().filter_map(|it| it["parts"].as_array_mut()) {
+    for parts in artifacts
+        .iter_mut()
+        .filter_map(|it| it["parts"].as_array_mut())
+    {
         let mut all: Vec<Value> = Vec::new();
         for part in parts.drain(..) {
             match (all.last_mut(), part["text"].as_str()) {

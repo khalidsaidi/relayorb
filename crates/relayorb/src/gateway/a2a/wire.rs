@@ -52,14 +52,49 @@ pub const VERSION_UNKNOWN: i64 = -32009;
 /// The protocol's errors: the code, the reason, and the status over plain HTTP.
 const ERRORS: [(i64, &str, u16, &str); 9] = [
     (TASK_NOT_FOUND, "TASK_NOT_FOUND", 404, "NOT_FOUND"),
-    (NOT_CANCELABLE, "TASK_NOT_CANCELABLE", 400, "FAILED_PRECONDITION"),
-    (-32003, "PUSH_NOTIFICATION_NOT_SUPPORTED", 400, "FAILED_PRECONDITION"),
-    (UNSUPPORTED, "UNSUPPORTED_OPERATION", 400, "FAILED_PRECONDITION"),
-    (-32005, "CONTENT_TYPE_NOT_SUPPORTED", 400, "INVALID_ARGUMENT"),
+    (
+        NOT_CANCELABLE,
+        "TASK_NOT_CANCELABLE",
+        400,
+        "FAILED_PRECONDITION",
+    ),
+    (
+        -32003,
+        "PUSH_NOTIFICATION_NOT_SUPPORTED",
+        400,
+        "FAILED_PRECONDITION",
+    ),
+    (
+        UNSUPPORTED,
+        "UNSUPPORTED_OPERATION",
+        400,
+        "FAILED_PRECONDITION",
+    ),
+    (
+        -32005,
+        "CONTENT_TYPE_NOT_SUPPORTED",
+        400,
+        "INVALID_ARGUMENT",
+    ),
     (INVALID_ANSWER, "INVALID_AGENT_RESPONSE", 500, "INTERNAL"),
-    (NO_EXTENDED_CARD, "EXTENDED_AGENT_CARD_NOT_CONFIGURED", 400, "FAILED_PRECONDITION"),
-    (-32008, "EXTENSION_SUPPORT_REQUIRED", 400, "FAILED_PRECONDITION"),
-    (VERSION_UNKNOWN, "VERSION_NOT_SUPPORTED", 400, "FAILED_PRECONDITION"),
+    (
+        NO_EXTENDED_CARD,
+        "EXTENDED_AGENT_CARD_NOT_CONFIGURED",
+        400,
+        "FAILED_PRECONDITION",
+    ),
+    (
+        -32008,
+        "EXTENSION_SUPPORT_REQUIRED",
+        400,
+        "FAILED_PRECONDITION",
+    ),
+    (
+        VERSION_UNKNOWN,
+        "VERSION_NOT_SUPPORTED",
+        400,
+        "FAILED_PRECONDITION",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,7 +141,9 @@ impl Problem {
             (None, None) => ERRORS
                 .iter()
                 .find(|(code, ..)| *code == self.code)
-                .map_or(Value::Null, |(_, reason, ..)| info(reason, "a2a-protocol.org")),
+                .map_or(Value::Null, |(_, reason, ..)| {
+                    info(reason, "a2a-protocol.org")
+                }),
         }
     }
 
@@ -285,7 +322,10 @@ fn state_up(state: &str) -> String {
     match state {
         "unknown" => "TASK_STATE_UNSPECIFIED".to_owned(),
         _ if state.starts_with("TASK_STATE_") => state.to_owned(),
-        _ => format!("TASK_STATE_{}", state.to_ascii_uppercase().replace('-', "_")),
+        _ => format!(
+            "TASK_STATE_{}",
+            state.to_ascii_uppercase().replace('-', "_")
+        ),
     }
 }
 
@@ -519,7 +559,11 @@ pub fn is_final(state: &str) -> bool {
 
 /// Whether the agent does nothing more until someone writes to it.
 pub fn pauses(state: &str) -> bool {
-    is_final(state) || matches!(state, "TASK_STATE_INPUT_REQUIRED" | "TASK_STATE_AUTH_REQUIRED")
+    is_final(state)
+        || matches!(
+            state,
+            "TASK_STATE_INPUT_REQUIRED" | "TASK_STATE_AUTH_REQUIRED"
+        )
 }
 
 fn webhook_up(config: &mut Value) {
@@ -533,7 +577,8 @@ fn webhook_up(config: &mut Value) {
     }
     if let Some(fields) = config.as_object_mut() {
         inside(fields, "authentication", |it| {
-            if let Some(Value::Array(schemes)) = it.as_object_mut().and_then(|it| take(it, "schemes"))
+            if let Some(Value::Array(schemes)) =
+                it.as_object_mut().and_then(|it| take(it, "schemes"))
             {
                 it["scheme"] = schemes.into_iter().next().unwrap_or_default();
             }
@@ -707,7 +752,9 @@ impl Tally {
                 return;
             };
             let new = &update["artifact"];
-            let known = all.iter_mut().find(|it| it["artifactId"] == new["artifactId"]);
+            let known = all
+                .iter_mut()
+                .find(|it| it["artifactId"] == new["artifactId"]);
             match known {
                 Some(known) if update["append"] == true => {
                     let more = new["parts"].as_array().cloned().unwrap_or_default();
@@ -804,13 +851,21 @@ mod tests {
         assert_eq!(new, json!({"id":"p","url":"https://x.y","taskId":"t"}));
         assert_eq!(result_down(Method::AddWebhook, new), set);
         let get = json!({"id":"t","pushNotificationConfigId":"p"});
-        assert_eq!(params_up(Method::GetWebhook, get), json!({"taskId":"t","id":"p"}));
+        assert_eq!(
+            params_up(Method::GetWebhook, get),
+            json!({"taskId":"t","id":"p"})
+        );
     }
 
     #[test]
     fn versions_and_errors_are_read() {
-        for (text, version) in [("1.0", Some(Version::New)), ("", Some(Version::Old)),
-            ("0.3.0", Some(Version::Old)), ("2.0", None), ("0.1", None)] {
+        for (text, version) in [
+            ("1.0", Some(Version::New)),
+            ("", Some(Version::Old)),
+            ("0.3.0", Some(Version::Old)),
+            ("2.0", None),
+            ("0.1", None),
+        ] {
             assert_eq!(Version::read(text), version, "{text}");
         }
         let gone = Problem::no_task("t");

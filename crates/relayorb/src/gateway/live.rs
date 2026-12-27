@@ -576,10 +576,7 @@ impl Addition for Stop {
     }
 
     fn check_all(&self, name: &str, config: &mut Config) -> Result<()> {
-        ensure!(
-            config.agents.contains_key(name),
-            "no agent is named {name}"
-        );
+        ensure!(config.agents.contains_key(name), "no agent is named {name}");
         Ok(())
     }
 }

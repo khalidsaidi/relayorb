@@ -41,10 +41,7 @@ pub fn router() -> Router<Arc<Gateway>> {
             "/admin/api/agents/{name}",
             get(agent).put(put_agent).delete(remove_agent),
         )
-        .route(
-            "/admin/api/agents/{name}/block",
-            put(block).delete(allow),
-        )
+        .route("/admin/api/agents/{name}/block", put(block).delete(allow))
         .route(
             "/admin/api/agents/{name}/sign-in",
             post(sign_in).delete(sign_out),
@@ -54,7 +51,7 @@ pub fn router() -> Router<Arc<Gateway>> {
             delete(register_again),
         )
         .route("/admin/api/chains", get(chains))
-        .route("/admin/api/chains/{*id}", get(one_chain))
+        .route("/admin/api/chains/{id}", get(one_chain))
 }
 
 /// The agents that an actor's keys may use, or all of them for those who see everything.
@@ -77,10 +74,7 @@ fn visible(state: &Gateway, actor: &Actor) -> Result<BTreeMap<String, Agent>> {
 }
 
 /// The agents, without asking them anything.
-async fn agents(
-    State(state): State<Arc<Gateway>>,
-    Extension(actor): Extension<Actor>,
-) -> Response {
+async fn agents(State(state): State<Arc<Gateway>>, Extension(actor): Extension<Actor>) -> Response {
     read(move || {
         let agents = visible(&state, &actor)?;
         let signed_in = mcp::oauth::signed_in(&state.ledger, &owner(&actor))?;
@@ -143,8 +137,7 @@ async fn state_of(contact: Contact<'_>) -> Value {
             "streams": card.streams,
         }),
         Err(failure) => {
-            let person =
-                matches!(failure, Failure::SignIn(_)) && contact.agent.has_user_sign_in();
+            let person = matches!(failure, Failure::SignIn(_)) && contact.agent.has_user_sign_in();
             json!({
                 "state": if person { "sign_in" } else { "failed" },
                 "reason": failure.to_string(),
@@ -365,10 +358,7 @@ pub async fn check(
 ) -> Result<()> {
     let config = live::config(config, ledger)?;
     if let Some(name) = &only {
-        ensure!(
-            config.agents.contains_key(name),
-            "no agent is named {name}"
-        );
+        ensure!(config.agents.contains_key(name), "no agent is named {name}");
     }
     let admin_key = match &config.admin_key_env {
         Some(variable) => Some(crate::gateway::config::secret(variable)?),
@@ -443,7 +433,10 @@ pub async fn check(
             println!("  {} for each message", dollars(price));
         }
         if let Some(most) = agent.max_cost_micros {
-            println!("  at most {} for a message with all it leads to", dollars(most));
+            println!(
+                "  at most {} for a message with all it leads to",
+                dollars(most)
+            );
         }
     }
     ensure!(failed == 0, "{failed} of the agents can't be used");
@@ -495,7 +488,10 @@ pub fn show_chains(ledger: &Ledger, id: Option<&str>, json: bool) -> Result<()> 
         amount(&chain["cost_micros"])
     );
     if chain["held_micros"].as_i64() > Some(0) {
-        println!("  {} more is held for what is running", amount(&chain["held_micros"]));
+        println!(
+            "  {} more is held for what is running",
+            amount(&chain["held_micros"])
+        );
     }
     println!("  trace {}\n", text(&chain["trace_id"]));
     for step in chain["steps"].as_array().into_iter().flatten() {

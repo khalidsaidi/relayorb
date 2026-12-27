@@ -51,9 +51,7 @@ pub fn publish(name: &str, card: &Card, address: &str) -> Value {
     }
     all.insert("capabilities".into(), can);
 
-    let interface = |binding: &str, version: &str| {
-        json!({"url":address,"protocolBinding":binding,"protocolVersion":version})
-    };
+    let interface = |binding: &str, version: &str| json!({"url":address,"protocolBinding":binding,"protocolVersion":version});
     all.insert(
         "supportedInterfaces".into(),
         json!([

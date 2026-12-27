@@ -3554,7 +3554,9 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let mut tables = import.database.map(read_tables).transpose()?;
-    let rows = tables.as_mut().map(|tables| std::mem::take(&mut tables.agents));
+    let rows = tables
+        .as_mut()
+        .map(|tables| std::mem::take(&mut tables.agents));
     let monthly = import.monthly_usd.unwrap_or(USUAL_LIMIT);
     let (mut converted, mut notes) = converter.convert(file, monthly, rows.unwrap_or_default())?;
     let mut config: Config = serde_json::from_value(converted.config.clone())?;
@@ -3717,7 +3719,11 @@ mod tests {
         fs::write(&path, yaml).unwrap();
         let list = List::shipped();
         let (converted, notes) = Converter::new(&list)
-            .convert(read_yaml(&path).unwrap(), 100_000_000, agents::Rows::default())
+            .convert(
+                read_yaml(&path).unwrap(),
+                100_000_000,
+                agents::Rows::default(),
+            )
             .unwrap();
         let config: Config = serde_json::from_value(converted.config.clone()).unwrap();
         config.validate().unwrap();
@@ -4161,7 +4167,8 @@ litellm_settings:
         let path = dir.path().join("config.yaml");
         fs::write(&path, yaml).unwrap();
         let list = List::shipped();
-        let refused = Converter::new(&list).convert(read_yaml(&path).unwrap(), 1);
+        let refused =
+            Converter::new(&list).convert(read_yaml(&path).unwrap(), 1, agents::Rows::default());
         let refused = refused.err().unwrap().to_string();
         assert!(refused.contains("RELAYORB_TEST_NOT_SET"), "{refused}");
     }
@@ -4254,7 +4261,11 @@ litellm_settings:
         fs::write(&path, yaml).unwrap();
         let list = List::shipped();
         let (converted, mut notes) = Converter::new(&list)
-            .convert(read_yaml(&path).unwrap(), 100_000_000, agents::Rows::default())
+            .convert(
+                read_yaml(&path).unwrap(),
+                100_000_000,
+                agents::Rows::default(),
+            )
             .unwrap();
         let mut config: Config = serde_json::from_value(converted.config).unwrap();
         let prompt = json!({"model":"inside","messages":[{"role":"user","content":"Hi"}]});
@@ -4265,7 +4276,8 @@ litellm_settings:
         assert_eq!(config.prompts["greet"].model, None);
         let lost = "model_list: [{model_name: lost, litellm_params: {model: lm_studio/qwen3}}]";
         fs::write(&path, lost).unwrap();
-        let refused = Converter::new(&list).convert(read_yaml(&path).unwrap(), 1);
+        let refused =
+            Converter::new(&list).convert(read_yaml(&path).unwrap(), 1, agents::Rows::default());
         let refused = refused.err().unwrap().to_string();
         assert!(refused.contains("LM_STUDIO_API_BASE"), "{refused}");
         let names: Vec<_> = config.routes.keys().map(String::as_str).collect();

@@ -161,7 +161,12 @@ fn interface(agent: &Agent, raw: &Value) -> Result<Interface, Failure> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     for it in raw["supportedInterfaces"].as_array().into_iter().flatten() {
         let version = text(&it["protocolVersion"]);
-        add(&it["url"], &text(&it["protocolBinding"]), &version, &it["tenant"]);
+        add(
+            &it["url"],
+            &text(&it["protocolBinding"]),
+            &version,
+            &it["tenant"],
+        );
     }
     if raw["url"].is_string() {
         let version = match text(&raw["protocolVersion"]) {
@@ -177,8 +182,11 @@ fn interface(agent: &Agent, raw: &Value) -> Result<Interface, Failure> {
             add(&it["url"], &text(&it["transport"]), &version, &Value::Null);
         }
     }
+    // The agent's own card knows better than a setting that fits none of it.
     if let Some(wanted) = agent.protocol {
-        found.retain(|it| it.version == wanted);
+        if found.iter().any(|it| it.version == wanted) {
+            found.retain(|it| it.version == wanted);
+        }
     }
     found.sort_by_key(|it| (it.version == Version::Old, it.rest));
     let best = found.into_iter().next();
@@ -315,8 +323,16 @@ impl Contact<'_> {
     /// The agent's card, which is remembered for a while.
     pub async fn card(&self) -> Result<Arc<Card>, Failure> {
         let print = serde_json::to_string(self.agent).unwrap_or_default();
-        let owner = if self.agent.has_user_sign_in() { &*self.owner } else { "" };
-        let key = format!("{} {} {owner}", self.name, hex::encode(&digest(&print)[..12]));
+        let owner = if self.agent.has_user_sign_in() {
+            &*self.owner
+        } else {
+            ""
+        };
+        let key = format!(
+            "{} {} {owner}",
+            self.name,
+            hex::encode(&digest(&print)[..12])
+        );
         let known = lock(&self.hub.cards).get(&key).cloned();
         let old = match known {
             Some((read, Ok(card))) if read.elapsed() < FRESH => return Ok(card),
@@ -391,10 +407,14 @@ impl Contact<'_> {
             let accept = [("accept", "application/json")];
             let asked = async {
                 if is_own {
-                    self.send(Verb::GET, &place, None, &accept, CARD_PATIENCE).await
+                    self.send(Verb::GET, &place, None, &accept, CARD_PATIENCE)
+                        .await
                 } else {
                     let get = self.accounts.http().get(place.clone());
-                    get.timeout(CARD_PATIENCE).send().await.map_err(send_failure)
+                    get.timeout(CARD_PATIENCE)
+                        .send()
+                        .await
+                        .map_err(send_failure)
                 }
             };
             let answer = match asked.await {
@@ -431,7 +451,11 @@ impl Contact<'_> {
         let id = percent_encode(params["id"].as_str().unwrap_or_default());
         let (verb, path, content) = match method {
             Method::Send => (Verb::POST, "message:send".to_owned(), Some(params.clone())),
-            Method::Stream => (Verb::POST, "message:stream".to_owned(), Some(params.clone())),
+            Method::Stream => (
+                Verb::POST,
+                "message:stream".to_owned(),
+                Some(params.clone()),
+            ),
             Method::Cancel => (Verb::POST, format!("tasks/{id}:cancel"), Some(json!({}))),
             Method::Subscribe => (Verb::GET, format!("tasks/{id}:subscribe"), None),
             Method::Card => (Verb::GET, "extendedAgentCard".to_owned(), None),
@@ -496,7 +520,12 @@ impl Contact<'_> {
     }
 
     /// Reads one answer or one event.
-    fn understand(at: &Interface, method: Method, status: StatusCode, content: &[u8]) -> Result<Answer, Failure> {
+    fn understand(
+        at: &Interface,
+        method: Method,
+        status: StatusCode,
+        content: &[u8],
+    ) -> Result<Answer, Failure> {
         let Ok(mut value) = serde_json::from_slice::<Value>(content) else {
             return Err(match status.is_success() {
                 true => unusable("its answer isn't JSON"),
@@ -562,7 +591,10 @@ impl Contact<'_> {
         let bytes = answer.bytes_stream().map(move |chunk| {
             let chunk = chunk.map_err(send_failure)?;
             // An event ends with an empty line.
-            size = match chunk.windows(2).any(|pair| pair == b"\n\n" || pair == b"\r\n") {
+            size = match chunk
+                .windows(2)
+                .any(|pair| pair == b"\n\n" || pair == b"\r\n")
+            {
                 true => 0,
                 false => size + chunk.len(),
             };
@@ -598,10 +630,9 @@ pub fn forwarded(name: &str, agent: &Agent, sent: &HeaderMap) -> HeaderMap {
     let mut found = HeaderMap::new();
     for header in &agent.forward_headers {
         let theirs = format!("x-a2a-{name}-{header}").to_ascii_lowercase();
-        if let (Some(value), Ok(header)) = (
-            sent.get(&theirs),
-            HeaderName::from_bytes(header.as_bytes()),
-        ) {
+        if let (Some(value), Ok(header)) =
+            (sent.get(&theirs), HeaderName::from_bytes(header.as_bytes()))
+        {
             let mut value = value.clone();
             value.set_sensitive(true);
             found.insert(header, value);
@@ -632,7 +663,10 @@ mod tests {
         assert_eq!(found.url.as_str(), "https://agents.example.com/rpc?x=1");
         assert_eq!((found.version, found.rest), (Version::New, false));
         assert_eq!(found.tenant.as_deref(), Some("acme"));
-        let old = at(json!({"url":"https://a.example.com","protocol":"0.3"}), card.clone());
+        let old = at(
+            json!({"url":"https://a.example.com","protocol":"0.3"}),
+            card.clone(),
+        );
         assert_eq!(old.unwrap().url.path(), "/old");
         let fixed = json!({"url":"https://a.example.com/x","card_url":"https://b.example.com/c"});
         assert_eq!(at(fixed, card).unwrap().url.path(), "/x");

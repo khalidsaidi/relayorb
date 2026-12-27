@@ -21,6 +21,10 @@ use crate::{
 
 pub const SCHEMA: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_chain
         ON gateway_requests(chain) WHERE chain IS NOT NULL;
+    -- Without what was refused, so that an agent that goes on asking doesn't slow anyone down.
+    CREATE INDEX IF NOT EXISTS gateway_requests_chain_used
+        ON gateway_requests(chain) WHERE chain IS NOT NULL
+            AND outcome NOT IN ('rate_limited','over_budget','blocked','chain_limit');
     CREATE TABLE IF NOT EXISTS gateway_passes (
         digest BLOB PRIMARY KEY,
         request TEXT NOT NULL,
@@ -78,9 +82,9 @@ pub fn so_far(db: &mut Db, fence: &Fence) -> Result<(i64, i64, u32)> {
         "SELECT CAST(COALESCE(SUM(cost_micros),0) AS BIGINT),
             CAST(COALESCE(SUM(CASE WHEN outcome IN ('pending','unresolved')
                 THEN reserved_micros END),0) AS BIGINT),
-            COUNT(CASE WHEN retry_of IS NULL AND outcome NOT IN
-                ('rate_limited','over_budget','blocked','chain_limit') THEN 1 END)
-         FROM gateway_requests WHERE chain=?1 AND substr(path,1,?3)=?2",
+            COUNT(CASE WHEN retry_of IS NULL THEN 1 END)
+         FROM gateway_requests WHERE chain=?1 AND substr(path,1,?3)=?2
+            AND outcome NOT IN ('rate_limited','over_budget','blocked','chain_limit')",
         args![&fence.chain, &fence.path, fence.path.len() as u64],
     )?;
     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -256,12 +260,7 @@ pub async fn issue(
         now_ms() + i64::from(hours) * 3_600_000,
     ];
     ledger
-        .store(move |db| {
-            db.execute(
-                "INSERT INTO gateway_passes VALUES (?1,?2,?3,?4,?5,?6)",
-                row,
-            )
-        })
+        .store(move |db| db.execute("INSERT INTO gateway_passes VALUES (?1,?2,?3,?4,?5,?6)", row))
         .await?;
     Ok(pass)
 }
@@ -346,7 +345,10 @@ fn task(row: &crate::gateway::db::Row) -> Result<Task> {
 
 /// Finds a task. The caller has to see whether it's theirs.
 pub fn find(db: &mut Db, agent: &str, id: &str) -> Result<Option<Task>> {
-    let found = db.query(&format!("{TASK} WHERE agent=?1 AND id=?2"), args![agent, id])?;
+    let found = db.query(
+        &format!("{TASK} WHERE agent=?1 AND id=?2"),
+        args![agent, id],
+    )?;
     found.first().map(task).transpose()
 }
 
@@ -394,7 +396,11 @@ pub fn list(db: &mut Db, wanted: &Wanted) -> Result<(Vec<Task>, u64)> {
         "{TASK} WHERE {condition} ORDER BY updated_ms DESC, id LIMIT ?{}",
         all.len()
     );
-    let tasks = db.query(&sql, all)?.iter().map(task).collect::<Result<_>>()?;
+    let tasks = db
+        .query(&sql, all)?
+        .iter()
+        .map(task)
+        .collect::<Result<_>>()?;
     Ok((tasks, count))
 }
 

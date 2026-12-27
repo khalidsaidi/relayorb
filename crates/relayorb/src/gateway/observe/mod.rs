@@ -1036,7 +1036,11 @@ impl Watch {
                 if !is_told && !(is_first && link.agents.len() == 1) {
                     state.parent = Some(TraceParent {
                         trace: link.trace.clone(),
-                        span: link.parent.as_deref().map(chain::span_of).unwrap_or_default(),
+                        span: link
+                            .parent
+                            .as_deref()
+                            .map(chain::span_of)
+                            .unwrap_or_default(),
                         sampled: true,
                     });
                 }

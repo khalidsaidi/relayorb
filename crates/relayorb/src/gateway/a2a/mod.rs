@@ -10,6 +10,8 @@ pub mod push;
 mod serve;
 pub mod settings;
 pub mod store;
+#[cfg(test)]
+mod tests;
 mod upstream;
 pub mod wire;
 

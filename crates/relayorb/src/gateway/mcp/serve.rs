@@ -98,8 +98,9 @@ pub fn is_from_elsewhere(state: &Gateway, headers: &HeaderMap) -> bool {
     let same = origin.is_some_and(|origin| {
         let named =
             |url: &str| reqwest::Url::parse(url).is_ok_and(|url| url.origin() == origin.origin());
-        host.is_some_and(|host| named(&format!("http://{host}")) || named(&format!("https://{host}")))
-            || state.config().address().is_some_and(|url| named(&url))
+        host.is_some_and(|host| {
+            named(&format!("http://{host}")) || named(&format!("https://{host}"))
+        }) || state.config().address().is_some_and(|url| named(&url))
     });
     !same
 }

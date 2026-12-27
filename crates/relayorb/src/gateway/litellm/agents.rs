@@ -53,9 +53,8 @@ impl Converter<'_> {
         general: &mut Fields,
         rows: Rows,
     ) -> Map<String, Value> {
-        let mut public: BTreeSet<String> = list(settings, "public_agent_groups")
-            .into_iter()
-            .collect();
+        let mut public: BTreeSet<String> =
+            list(settings, "public_agent_groups").into_iter().collect();
         public.extend(list(settings, "public_agents"));
         self.known.agents.denies = is_on(general, "agent_access_default_deny");
         for mut row in rows.groups {
@@ -109,7 +108,11 @@ impl Converter<'_> {
             return;
         };
         let place = given.as_str();
-        let wanted: String = simple_name(&given).replace('.', "_").chars().take(40).collect();
+        let wanted: String = simple_name(&given)
+            .replace('.', "_")
+            .chars()
+            .take(40)
+            .collect();
         let mut taken: BTreeSet<String> = agents.keys().cloned().collect();
         let name = unused(wanted, &mut taken);
         if name != given {
@@ -170,7 +173,10 @@ impl Converter<'_> {
             // LiteLLM adds this one to agents without any.
             skill["description"] != "Conversational interaction with the agent."
         };
-        if skills.as_array().is_some_and(|all| !all.is_empty() && all.iter().all(is_real)) {
+        if skills
+            .as_array()
+            .is_some_and(|all| !all.is_empty() && all.iter().all(is_real))
+        {
             own.insert("skills".into(), skills);
         }
         // With a card in the config, an agent works without one of its own.
@@ -187,7 +193,9 @@ impl Converter<'_> {
             headers.insert(header, json!(value));
         }
         if let Some(key) = text(&mut params, "api_key") {
-            let has = headers.keys().any(|name| name.eq_ignore_ascii_case("authorization"));
+            let has = headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("authorization"));
             if !has {
                 let value = format!("Bearer {}", self.filled(&key, &format!("{usual}_KEY")));
                 headers.insert("Authorization".into(), json!(value));
@@ -206,7 +214,10 @@ impl Converter<'_> {
             agent.insert("forward_headers".into(), json!(passed));
         }
 
-        let cost = params.shift_remove("cost_per_query").as_ref().and_then(price);
+        let cost = params
+            .shift_remove("cost_per_query")
+            .as_ref()
+            .and_then(price);
         if let Some(price) = cost.filter(|price| *price > 0) {
             agent.insert("call_price_micros".into(), json!(price));
         }
@@ -283,7 +294,10 @@ impl Converter<'_> {
         if is_public {
             agent.insert("public_card".into(), json!(true));
         }
-        if fields.shift_remove("kill_switch").is_some_and(|it| !it.is_null()) {
+        if fields
+            .shift_remove("kill_switch")
+            .is_some_and(|it| !it.is_null())
+        {
             self.notes.add(
                 "agents.kill_switch",
                 place,
@@ -291,7 +305,10 @@ impl Converter<'_> {
                  calls nothing",
             );
         }
-        if fields.shift_remove("identity").is_some_and(|it| !it.is_null()) {
+        if fields
+            .shift_remove("identity")
+            .is_some_and(|it| !it.is_null())
+        {
             self.notes.add(
                 "agents.identity",
                 place,
@@ -320,7 +337,8 @@ impl Converter<'_> {
                 agents.insert(name, agent);
             }
             Err(err) => {
-                self.notes.add("agents", place, format!("was left out: {err:#}"));
+                self.notes
+                    .add("agents", place, format!("was left out: {err:#}"));
             }
         }
     }

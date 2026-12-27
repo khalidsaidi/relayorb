@@ -47,7 +47,7 @@ pub fn router() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/a2a", get(directory))
         .route("/v1/agents", get(agents))
-        .route("/a2a/{agent}", any(root))
+        .route("/a2a/{agent}", get(root).post(root).delete(root))
         .route("/a2a/{agent}/", any(root))
         .route("/a2a/{agent}/{*rest}", any(rest))
 }
@@ -186,11 +186,7 @@ fn granted(state: &Gateway, caller: &Caller, name: &str) -> Result<Agent, Proble
         .ok_or_else(|| unknown(name))
 }
 
-async fn visit(
-    state: Arc<Gateway>,
-    headers: HeaderMap,
-    name: String,
-) -> Result<Visit, Problem> {
+async fn visit(state: Arc<Gateway>, headers: HeaderMap, name: String) -> Result<Visit, Problem> {
     let caller = caller(&state, &headers).await?;
     let agent = granted(&state, &caller, &name)?;
     Ok(Visit::new(state, caller, headers, name, agent))
@@ -449,7 +445,10 @@ impl Visit {
                     "status":{"state":task.state,"timestamp":timestamp(nanos)}})
             })
         });
-        let mut all: Vec<Value> = futures_util::stream::iter(asked).buffered(8).collect().await;
+        let mut all: Vec<Value> = futures_util::stream::iter(asked)
+            .buffered(8)
+            .collect()
+            .await;
         if let Some(state) = state {
             // Some have gone on since.
             all.retain(|task| task["status"]["state"] == state.as_str());
