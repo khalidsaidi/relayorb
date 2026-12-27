@@ -19,7 +19,7 @@ use super::{
     config::{self, includes, valid_label, App, Config, Limits, Temporary, MOST_TAGS},
     db::{args, postgres_url, Db},
     extras,
-    ledger::Ledger,
+    ledger::{Ledger, AGENT_PREFIX},
     live,
     manage::TERMINAL,
     parse_usd,
@@ -1995,9 +1995,15 @@ impl<'a> Converter<'a> {
         self.tags_route = file
             .get("router_settings")
             .is_some_and(|router| router["enable_tag_filtering"] == true);
-        let list = file
-            .shift_remove("model_list")
-            .context("this file has no model_list")?;
+        let has_agents = ["agents", "agent_list"].iter().any(|name| {
+            let agents = file.get(*name).and_then(Value::as_array);
+            agents.is_some_and(|agents| !agents.is_empty())
+        });
+        let list = match file.shift_remove("model_list") {
+            Some(list) => list,
+            None if has_agents || !rows.agents.is_empty() => json!([]),
+            None => bail!("this file has no model_list and no agents"),
+        };
         self.models(list)?;
         let mut settings = section(&mut file, "litellm_settings");
         let mut router = section(&mut file, "router_settings");
@@ -2006,7 +2012,10 @@ impl<'a> Converter<'a> {
         let guardrails = self.guardrails(&mut file, &mut settings);
         let agents = self.agents(&mut file, &mut settings, &mut general, rows);
         self.all_set()?;
-        ensure!(!self.routes.is_empty(), "no model could be converted");
+        ensure!(
+            !self.routes.is_empty() || !agents.is_empty(),
+            "no model could be converted"
+        );
 
         for (name, members) in &self.groups {
             if members.len() > 1 {
@@ -2707,7 +2716,30 @@ impl PeopleConverter<'_> {
                 put_budget(limits, amount.max(0.000_001), period.as_deref());
             }
         }
+        // Agents are among the models here, with another word in front.
+        let (agents, mut found): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            (found.into_iter()).partition(|(model, _)| model.starts_with("a2a_agent/"));
+        for (name, mut limits) in agents {
+            let own = name.trim_start_matches("a2a_agent/");
+            if limits.tokens_per_minute.take().is_some() {
+                let note = "aren't here for single agents";
+                self.notes.add("limits on tokens per minute", place, note);
+            }
+            match self.converted.known.agents.named(own) {
+                Some(own) if limits.any() => {
+                    found.insert(format!("{AGENT_PREFIX}{own}"), limits);
+                }
+                Some(_) => {}
+                None => {
+                    let note = "are about agents that aren't here";
+                    self.notes.add("limits on single agents", place, note);
+                }
+            }
+        }
         found.retain(|model, limits| {
+            if model.starts_with(AGENT_PREFIX) {
+                return true;
+            }
             // LiteLLM also takes the provider's name in front of a model.
             let known = self.converted.names.contains(model);
             if !known {
@@ -2976,6 +3008,10 @@ impl PeopleConverter<'_> {
             self.fill(&mut row);
             let disabled = Self::is_stopped(&row);
             Self::without_zeros(&mut row);
+            if self.agents(&row, &tables.permissions, &place).is_some() {
+                let note = "were left out, because LiteLLM doesn't enforce them";
+                self.notes.add("lists of agents of users", &place, note);
+            }
             let user = User {
                 role,
                 per_model: self.per_model(&mut row, &place),
@@ -4382,6 +4418,42 @@ agents:
             Some(Vec::new())
         );
         assert_eq!(grants(json!({}), &mut notes), None);
+
+        // Limits on single agents, which LiteLLM keeps among those on models.
+        let mut people = PeopleConverter {
+            converted: &converted,
+            budgets: &BTreeMap::new(),
+            notes: &mut notes,
+        };
+        let row = json!({"metadata":{"model_rpm_limit":{"a2a_agent/Billing Agent":10,
+            "a2a_agent/gone":5,"good":3}}});
+        let limits = people.per_model(&mut serde_json::from_value(row).unwrap(), "key k");
+        let names = [format!("a2a/{billing}"), "good".to_owned()];
+        assert!(limits.keys().eq(names.iter()), "{limits:?}");
+        assert_eq!(limits[&names[0]].requests_per_minute, Some(10));
+        config.check_per_model(&limits, &BTreeMap::new()).unwrap();
+        assert!(notes.open.contains_key("limits on single agents"));
+    }
+
+    #[test]
+    fn a_setup_with_only_agents_comes_along() {
+        let list = List::shipped();
+        let convert = |yaml: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.yaml");
+            fs::write(&path, yaml).unwrap();
+            let file = read_yaml(&path).unwrap();
+            Converter::new(&list).convert(file, 100_000_000, agents::Rows::default())
+        };
+        let agents =
+            "agent_list: [{agent_name: one, agent_card_params: {url: 'https://a.example.com'}}]\n";
+        for yaml in [agents.to_owned(), format!("{agents}model_list: []\n")] {
+            let (converted, _) = convert(&yaml).unwrap();
+            let config: Config = serde_json::from_value(converted.config).unwrap();
+            config.validate().unwrap();
+            assert!(config.agents.contains_key("one"));
+        }
+        assert!(convert("general_settings: {}\n").is_err());
     }
 
     #[test]

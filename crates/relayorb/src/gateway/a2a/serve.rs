@@ -29,7 +29,7 @@ use crate::gateway::{
     cloud::parse_time,
     config::digest,
     http::{complain, with_request_id, Gateway},
-    ledger::Caller,
+    ledger::{Caller, Served, AGENTS, AGENT_PREFIX},
     mcp::{is_from_elsewhere, with_own_key},
     observe::timestamp,
 };
@@ -184,6 +184,18 @@ fn unknown(name: &str) -> Problem {
     )
 }
 
+/// Writes down that a caller asked for an agent that it may not use.
+pub fn denied(state: &Gateway, caller: &Caller, name: &str) {
+    if let Some((name, _)) = find(&state.config().agents, name) {
+        let alias = format!("{AGENT_PREFIX}{name}");
+        let served = Served {
+            provider: AGENTS,
+            model: name,
+        };
+        let _ = (state.ledger).reject(caller, "agent_denied", Some((&alias, Some(served))));
+    }
+}
+
 /// The agent, if this caller may use it.
 fn granted(state: &Gateway, caller: &Caller, name: &str) -> Result<(String, Agent), Problem> {
     find(&state.config().agents, name)
@@ -193,7 +205,8 @@ fn granted(state: &Gateway, caller: &Caller, name: &str) -> Result<(String, Agen
 
 async fn visit(state: Arc<Gateway>, headers: HeaderMap, name: String) -> Result<Visit, Problem> {
     let caller = caller(&state, &headers).await?;
-    let (name, agent) = granted(&state, &caller, &name)?;
+    let (name, agent) =
+        granted(&state, &caller, &name).inspect_err(|_| denied(&state, &caller, &name))?;
     Ok(Visit::new(state, caller, headers, name, agent))
 }
 

@@ -35,6 +35,13 @@ pub(super) struct Known {
     pub(super) denies: bool,
 }
 
+impl Known {
+    /// What an agent is called here.
+    pub(super) fn named(&self, name: &str) -> Option<&str> {
+        self.names.get(name).map(String::as_str)
+    }
+}
+
 /// What describes only how LiteLLM shows or finds an agent.
 const PLAIN: &[&str] = &[
     "created_at",

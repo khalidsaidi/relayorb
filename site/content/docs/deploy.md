@@ -49,7 +49,7 @@ module "relayorb" {
   source  = "github.com/khalidsaidi/relayorb//deploy/terraform/cloud-run"
   project = "my-project"
   region  = "europe-west1"
-  image   = "europe-west1-docker.pkg.dev/my-project/ghcr/khalidsaidi/relayorb:1.2.1"
+  image   = "europe-west1-docker.pkg.dev/my-project/ghcr/khalidsaidi/relayorb:1.2.2"
   config  = { routes = { fast = { provider = "openai", model = "gpt-6-luna" } } }
   secrets = { OPENAI_API_KEY = "openai-key" } # its name in Secret Manager
 }

@@ -395,6 +395,10 @@ pub struct Totals {
     pub held_micros: i64,
     /// Requests that are running now.
     pub open_requests: u32,
+    /// Those that a client sent itself, with messages to agents, and without what agents ask for
+    /// on its behalf.
+    #[serde(skip)]
+    begun: u32,
 }
 
 /// The name under which the ledger keeps calls of MCP tools, where models have their provider.
@@ -2436,11 +2440,17 @@ fn answer(
         };
         let is_tool = claim.served.is_tool();
         let is_agent = claim.served.is_agent();
+        // Agents work through other requests, which mustn't wait for a message to end.
+        let is_begun = !is_tool && (caller.link.as_ref()).is_none_or(|link| link.parent.is_none());
         // How many run at once matters for every attempt, and the rest only for the first.
         let limited = mine.iter().find_map(|(scope, balance)| {
-            // An agent works through other requests, which mustn't wait for its own to end.
-            let runs = !is_agent || scope.is_about_models();
-            Some((*scope, balance.reached(is_tool, counts(scope), runs)?))
+            let about_models = scope.is_about_models();
+            let running = [
+                (!is_agent || about_models).then_some(balance.totals.open_requests),
+                (is_begun && !about_models).then_some(balance.totals.begun),
+            ];
+            let running = running.into_iter().flatten().max();
+            Some((*scope, balance.reached(is_tool, counts(scope), running)?))
         });
         // The tightest budget decides, and it's the one a denial reports.
         let budgets: Vec<_> = mine
@@ -2626,6 +2636,9 @@ fn answer(
                     if !is_agent || scope.is_about_models() {
                         balance.totals.open_requests += 1;
                     }
+                    if is_begun && !scope.is_about_models() {
+                        balance.totals.begun += 1;
+                    }
                     if counts(scope) {
                         balance.calls += 1;
                         balance.new_calls += 1;
@@ -2681,7 +2694,7 @@ const REQUESTS_PER_MINUTE: &str = "requests-per-minute";
 
 impl Balance {
     /// The rate limit that leaves no room for another request.
-    fn reached(&self, is_tool: bool, is_first: bool, runs: bool) -> Option<&'static str> {
+    fn reached(&self, is_tool: bool, is_first: bool, running: Option<u32>) -> Option<&'static str> {
         if is_tool {
             let most = self.limits.tool_calls_per_minute?;
             return (self.tool_calls >= most).then_some("tool-calls-per-minute");
@@ -2696,7 +2709,10 @@ impl Balance {
             Some(REQUESTS_PER_MINUTE)
         } else if is_first && tokens_per_minute.is_some_and(|most| self.tokens >= most) {
             Some("tokens-per-minute")
-        } else if runs && parallel_requests.is_some_and(|most| self.totals.open_requests >= most) {
+        } else if running
+            .zip(parallel_requests)
+            .is_some_and(|(open, most)| open >= most)
+        {
             Some("parallel requests")
         } else {
             None
@@ -3217,8 +3233,10 @@ struct Open {
     tags: Vec<String>,
     held: i64,
     running: u32,
-    /// Calls of agents, which only limits on those agents count.
+    /// Calls of agents.
     agents: u32,
+    /// Those of both that no agent asked for.
+    begun: u32,
 }
 
 impl Open {
@@ -3228,7 +3246,9 @@ impl Open {
                 CAST(COALESCE(SUM(reserved_micros),0) AS BIGINT),
                 COUNT(CASE WHEN outcome='pending' AND COALESCE(provider,'') NOT IN ('mcp','a2a')
                     THEN 1 END),
-                COUNT(CASE WHEN outcome='pending' AND provider='a2a' THEN 1 END)
+                COUNT(CASE WHEN outcome='pending' AND provider='a2a' THEN 1 END),
+                COUNT(CASE WHEN outcome='pending' AND parent IS NULL
+                    AND COALESCE(provider,'')<>'mcp' THEN 1 END)
              FROM gateway_requests WHERE outcome IN ('pending','unresolved')
              GROUP BY app, team, member, provider, route, customer, tags",
             args![],
@@ -3246,6 +3266,7 @@ impl Open {
                 held: row.get(7)?,
                 running: row.get(8)?,
                 agents: row.get(9)?,
+                begun: row.get(10)?,
             })
         })
         .collect()
@@ -3336,7 +3357,9 @@ pub fn totals_with(db: &mut Db, scopes: &[Scope], names: &Names, now: i64) -> Re
             &format!(
                 "SELECT CAST(COALESCE(SUM(reserved_micros),0) AS BIGINT),
                     COUNT(CASE WHEN outcome='pending'
-                        AND COALESCE(provider,'') NOT IN ('mcp','a2a') THEN 1 END)
+                        AND COALESCE(provider,'') NOT IN ('mcp','a2a') THEN 1 END),
+                    COUNT(CASE WHEN outcome='pending' AND parent IS NULL
+                        AND COALESCE(provider,'')<>'mcp' THEN 1 END)
                  FROM gateway_requests WHERE {owner} outcome IN ('pending','unresolved')"
             ),
             holders,
@@ -3345,6 +3368,7 @@ pub fn totals_with(db: &mut Db, scopes: &[Scope], names: &Names, now: i64) -> Re
             let held = held.first().context("the ledger returned no row")?;
             found[place].held_micros = held.get(0)?;
             found[place].open_requests = held.get(1)?;
+            found[place].begun = held.get(2)?;
         }
     }
     // The others have no index of their own. Few requests are open at any time.
@@ -3363,6 +3387,7 @@ pub fn totals_with(db: &mut Db, scopes: &[Scope], names: &Names, now: i64) -> Re
             {
                 totals.held_micros = totals.held_micros.saturating_add(open.held);
                 totals.open_requests += open.running;
+                totals.begun += open.begun;
                 if scope.is_about_models() {
                     totals.open_requests += open.agents;
                 }

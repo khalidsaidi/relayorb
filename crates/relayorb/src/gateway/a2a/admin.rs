@@ -461,11 +461,11 @@ pub async fn check(
 }
 
 /// Shows one chain as a tree, or the latest ones.
-pub fn show_chains(ledger: &Ledger, id: Option<&str>, json: bool) -> Result<()> {
+pub fn show_chains(ledger: &Ledger, id: Option<&str>, limit: u32, json: bool) -> Result<()> {
     let actor = crate::gateway::manage::TERMINAL;
     let Some(id) = id else {
         let filter = ChainFilter {
-            limit: Some(20),
+            limit: Some(limit),
             ..ChainFilter::default()
         };
         let chains = ledger.read(move |db| store::chains(db, &actor, &filter))?;
