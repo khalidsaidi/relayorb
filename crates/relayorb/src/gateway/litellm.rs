@@ -42,8 +42,8 @@ pub struct Import {
     #[arg(long, value_name = "URL")]
     database: Option<String>,
     /// Monthly limit on everything together, for setups without a budget of their own
-    #[arg(long, default_value = "100", value_parser = parse_usd)]
-    monthly_usd: i64,
+    #[arg(long, value_parser = parse_usd)]
+    monthly_usd: Option<i64>,
     /// Replace files from an earlier import
     #[arg(long)]
     replace: bool,
@@ -825,7 +825,7 @@ impl<'a> Converter<'a> {
                 self.notes.add(
                     "rpm and tpm of a deployment",
                     name,
-                    "became weights; to enforce them, set a limit on the route under Settings in \
+                    "became weights, unless the deployments have a `weight`; to enforce them, set a limit on the route under Settings in \
                      the dashboard, or with `relayorb gateway limits --model-limit`",
                 );
             }
@@ -995,6 +995,12 @@ impl<'a> Converter<'a> {
                 }
                 self.routes.insert(route_name, route);
                 if name.contains('*') {
+                    self.notes.add(
+                        "models with a *",
+                        &name,
+                        "cover every model whose price is known. Others, such as some dated \
+                         versions, are refused until they have a route with a price",
+                    );
                     break;
                 }
             }
@@ -1543,8 +1549,7 @@ impl<'a> Converter<'a> {
         self.notes.add(
             name,
             "",
-            "became a webhook. Its events have other fields, listed in the guide to logging, and \
-             come one at a time",
+            "became a webhook. Its events have other fields, listed in the guide to logging",
         );
         if headers {
             self.notes.add(
@@ -2477,6 +2482,42 @@ struct People {
     stopped: Vec<[u8; 32]>,
     /// Teams that don't take part in some guardrails, or in none.
     left_out: Vec<(String, Option<Vec<String>>)>,
+}
+
+/// What everything together may spend in a month if the old config doesn't say it.
+const USUAL_LIMIT: i64 = 100_000_000;
+
+/// What the budgets of all teams, and of the keys and users without one, add up to in a month.
+fn budgets_a_month(people: &People) -> i64 {
+    let month = |limits: Limits| {
+        let days = limits
+            .daily_budget_micros
+            .map(|most| most.saturating_mul(31));
+        let weeks = limits
+            .weekly_budget_micros
+            .map(|most| most.saturating_mul(5));
+        let all = [
+            limits.monthly_budget_micros,
+            days,
+            weeks,
+            limits.budget_micros,
+        ];
+        all.into_iter().flatten().min().unwrap_or(0)
+    };
+    let teams = people
+        .teams
+        .iter()
+        .map(|(_, team, _)| month(team.limits.clone()));
+    let users = people
+        .users
+        .iter()
+        .map(|(_, user, _)| month(user.limits.clone()));
+    let keys = people.keys.iter().map(|key| &key.app);
+    let keys = keys.filter(|app| app.team.is_none() && app.user.is_none());
+    teams
+        .chain(users)
+        .chain(keys.map(|app| month(app.limits())))
+        .fold(0, i64::saturating_add)
 }
 
 struct ImportedKey {
@@ -3455,7 +3496,8 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    let (mut converted, mut notes) = converter.convert(file, import.monthly_usd)?;
+    let (mut converted, mut notes) =
+        converter.convert(file, import.monthly_usd.unwrap_or(USUAL_LIMIT))?;
     let mut config: Config = serde_json::from_value(converted.config.clone())?;
     leave_out_broken(&mut config, &mut notes);
     config.validate()?;
@@ -3482,6 +3524,12 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
     };
     leave_alone(&mut config, &people.left_out);
     let secrets_path = import.out.with_extension("env");
+    // The usual limit is for whoever has none, and isn't meant to undo the budgets of teams.
+    let wanted = budgets_a_month(&people);
+    let limit = &mut converted.whole.limits.monthly_budget_micros;
+    if import.monthly_usd.is_none() && *limit == Some(USUAL_LIMIT) && wanted > USUAL_LIMIT {
+        *limit = Some(wanted);
+    }
     let counts = (people.keys.len(), people.teams.len(), people.users.len());
     let others = people.customers.len() + people.tags.len();
     let mut monthly = converted.whole.limits.monthly_budget_micros;
@@ -3494,6 +3542,12 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
                 path.display()
             );
         }
+        // Before anything changes, because it can have a line that nobody can read.
+        let kept = match fs::read_to_string(&secrets_path) {
+            Ok(before) => super::config::parse_variables(&before)
+                .with_context(|| format!("read {}", secrets_path.display()))?,
+            Err(_) => BTreeMap::new(),
+        };
         let ledger = Ledger::open(db)?;
         let mut whole = Some(converted.whole.clone());
         let clashes = fit(&ledger, &mut people, &mut whole, import.replace, &mut notes)?;
@@ -3503,12 +3557,10 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         save(&ledger, people, whole)?;
         let text = serde_json::to_string_pretty(&config)? + "\n";
         // The dashboard keeps its key, and webhooks their signatures.
-        if let Ok(before) = fs::read_to_string(&secrets_path) {
-            for (name, value) in super::config::parse_variables(&before)? {
-                if name == super::start::ADMIN_KEY || name.starts_with("RELAYORB_WEBHOOK_SECRET") {
-                    if let Some(new) = converted.secrets.get_mut(&name) {
-                        *new = value;
-                    }
+        for (name, value) in kept {
+            if name == super::start::ADMIN_KEY || name.starts_with("RELAYORB_WEBHOOK_SECRET") {
+                if let Some(new) = converted.secrets.get_mut(&name) {
+                    *new = value;
                 }
             }
         }
@@ -3525,7 +3577,7 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         let secrets: String = converted
             .secrets
             .iter()
-            .map(|(name, value)| format!("{name}={value}\n"))
+            .map(|(name, value)| super::config::variable_line(name, value))
             .collect();
         write_file(&secrets_path, &secrets, import.replace, true)?;
     } else if postgres_url(db).is_some() {
@@ -3999,6 +4051,23 @@ router_settings:
         variables(&place, &mut names);
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         assert_eq!(names, ["A_KEY", "B", "C", "CRM_TOKEN"]);
+    }
+
+    #[test]
+    fn budgets_add_up_to_a_month() {
+        let team = |limits: Value| {
+            let team: Team = serde_json::from_value(json!({"limits":limits})).unwrap();
+            ("t".to_owned(), team, 0)
+        };
+        let people = People {
+            teams: vec![
+                team(json!({"monthly_budget_micros":300})),
+                team(json!({"daily_budget_micros":10})),
+                team(json!({})),
+            ],
+            ..People::default()
+        };
+        assert_eq!(budgets_a_month(&people), 610);
     }
 
     #[test]

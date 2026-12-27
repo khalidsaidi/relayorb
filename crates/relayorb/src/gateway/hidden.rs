@@ -64,10 +64,10 @@ pub fn open(value: &str) -> Result<Option<String>> {
     bail!("the admin key has changed since a header was saved. Enter the header again")
 }
 
-/// Whether a value may have a secret in it, and not only the names of variables. Next to those,
-/// short words such as `Bearer` are fine.
+/// Whether a value may have a secret in it, and not only the names of variables with a word such
+/// as `Bearer` in front.
 fn is_literal(value: &str) -> bool {
-    const LONGEST_WORD: usize = 7;
+    const PLAIN: [&str; 6] = ["", "apikey", "basic", "bearer", "key", "token"];
     let Ok(names) = variables(value) else {
         return true;
     };
@@ -78,7 +78,7 @@ fn is_literal(value: &str) -> bool {
     names.is_empty()
         || rest
             .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word.len() > LONGEST_WORD)
+            .any(|word| !PLAIN.contains(&word.to_ascii_lowercase().as_str()))
 }
 
 fn headers(settings: &mut Value) -> Option<&mut Map<String, Value>> {
@@ -182,6 +182,8 @@ mod tests {
         );
 
         assert!(is_literal("${RELAYORB_MCP_TOKEN:-sk-live-abcdefgh}"));
+        assert!(is_literal("${RELAYORB_MCP_TOKEN:-hunter2}"));
+        assert!(is_literal("${RELAYORB_MCP_TEAM}:ab12-cd34"));
         assert!(is_literal("session=0123456789; team=${TEAM}"));
         assert!(!is_literal("Bearer ${RELAYORB_MCP_A_LONG_NAME}"));
 

@@ -476,6 +476,9 @@ pub fn is_provider(name: &str) -> bool {
     providers::all().any(|provider| provider.name() == name)
 }
 
+/// Whoever waits this many seconds for a route without a limit of its own isn't in a hurry.
+const USUAL_PATIENCE: u32 = 120;
+
 /// A route with the limits and prices that apply to a request.
 #[derive(Clone)]
 pub struct Route {
@@ -542,7 +545,7 @@ impl Route {
     pub fn give_up_after(&mut self, seconds: Option<u32>) {
         let own = self.settings.timeout_seconds;
         self.settings.timeout_seconds = own.into_iter().chain(seconds).min();
-        self.is_hurried = self.settings.timeout_seconds != own;
+        self.is_hurried = seconds.is_some_and(|most| most < own.unwrap_or(USUAL_PATIENCE));
     }
 
     /// What the config says, without anything from the price list.
@@ -2414,6 +2417,17 @@ pub fn load_variables(config: &Path) -> Result<()> {
     let variables = parse_variables(&text).with_context(|| path.display().to_string())?;
     *FROM_FILE.write().unwrap_or_else(PoisonError::into_inner) = variables;
     Ok(())
+}
+
+/// A line that `parse_variables` reads back as it was.
+pub fn variable_line(name: &str, value: &str) -> String {
+    let needs_quotes =
+        value.trim() != value || value.contains(" #") || value.starts_with(['"', '\'']);
+    match needs_quotes {
+        true if value.contains('"') => format!("{name}='{value}'\n"),
+        true => format!("{name}=\"{value}\"\n"),
+        false => format!("{name}={value}\n"),
+    }
 }
 
 pub fn parse_variables(text: &str) -> Result<BTreeMap<String, String>> {

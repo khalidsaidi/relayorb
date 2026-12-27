@@ -188,8 +188,15 @@ impl Traffic {
     }
 
     /// Chooses a route and counts it at once. Requests that arrive together would all see the same
-    /// route as free otherwise.
-    pub fn choose<'a>(&self, order: impl FnOnce() -> Vec<&'a str>) -> Chosen<'a> {
+    /// route as free otherwise. Only the strategies that look at the traffic need this, and the
+    /// others may have more to work out than a lock should wait for.
+    pub fn choose<'a>(&self, target: &Target, order: impl FnOnce() -> Vec<&'a str>) -> Chosen<'a> {
+        let looks = target
+            .pool
+            .is_some_and(|pool| matches!(pool.strategy, Strategy::LeastBusy | Strategy::Fastest));
+        if !looks {
+            return (order(), None);
+        }
         let _turn = self.1.lock().unwrap_or_else(PoisonError::into_inner);
         let names = order();
         let first = names.first().map(|name| self.start(name));

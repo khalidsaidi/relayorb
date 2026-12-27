@@ -109,7 +109,7 @@ The database is `gateway.db` in the same folder. If you imported keys and teams,
 - **Small budgets.** The last cents of a budget often stay unspent, because a request has to fit in full.
 - **The admin API.** `/key/generate` is `POST /admin/api/keys`, `/team/new` is `PUT /admin/api/teams/NAME`, `/user/new` is `PUT /admin/api/users/NAME`, `/model/new` is `PUT /admin/api/routes/NAME`, and `/global/spend` is `GET /admin/api/usage`. `/openapi.json` describes [all of it](/docs/api).
 - **Budget periods.** The old periods roll from when a key was made. RelayOrb uses UTC days, weeks from Monday and calendar months. The import picks the nearest one.
-- **Unknown prices.** RelayOrb refuses a model without a known price until you set one. The import tells you which ones.
+- **Unknown prices.** RelayOrb refuses a model without a known price until you set one, also under a `*` such as `openai/*`. That can be a dated version or a `-latest` name. `GET /v1/models` lists what is covered. The import tells you which models of your config need a price.
 - **Reservations.** A request that could cost more than the rest of the budget is refused, also when it would probably cost less. Set `max_tokens` to what you need. See [how budgets hold](/docs/budgets#how).
 - **Difficulty.** Routers with four levels, or that ask a model, become two levels, easy and hard, with fixed rules.
-- **A limit on everything.** Without a budget in the old config, the import sets $100 a month for everything together. Choose another with `--monthly-usd`.
+- **A limit on everything.** Without a budget in the old config, the import sets $100 a month for everything together, or what the budgets of your teams, users and keys add up to if that is more. Choose another with `--monthly-usd`.

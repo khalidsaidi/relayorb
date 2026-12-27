@@ -353,6 +353,10 @@ function toolPicker(server, input, box) {
     }
     const tick = (which, whole) => () => { boxes.forEach((one, index) => { one.checked = which(tools[index]); }); write(whole); };
     const reads = (tool) => Boolean(tool.annotations?.readOnlyHint);
+    // The ticks always show what would be saved.
+    const redraw = () => boxes.forEach((one, index) => { one.checked = fits(tools[index].name); });
+    box.addEventListener("change", redraw);
+    input.addEventListener("input", redraw);
     place.replaceChildren(el("div", { className: "checks" }, tools.map((tool, index) => el("label", { title: tool.description || "" }, boxes[index], tool.name, reads(tool) ? text("span", "only reads", "hint") : null))),
       el("div", { className: "actions" }, button("Tick all", tick(() => true, true)), tools.some(reads) ? button("Tick only those that read", tick(reads)) : null),
       tools.some(reads) ? text("p", "Each server says itself which tools only read.", "hint") : null);

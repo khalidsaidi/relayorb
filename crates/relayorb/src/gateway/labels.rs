@@ -133,6 +133,10 @@ pub fn read_patience(body: &mut Value) -> Patience {
     let Some(fields) = body.as_object_mut() else {
         return Patience::default();
     };
+    // It asks for what happens here anyway.
+    if fields.get("drop_params").is_some_and(Value::is_boolean) {
+        fields.shift_remove("drop_params");
+    }
     let streams = fields.get("stream") == Some(&Value::Bool(true));
     let mut number = |name: &str| {
         let value = fields.shift_remove(name)?;

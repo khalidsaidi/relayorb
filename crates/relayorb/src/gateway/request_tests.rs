@@ -1301,6 +1301,16 @@ async fn a_client_in_a_hurry_says_nothing_about_the_route() {
     assert_eq!(gateway.servers(), ["stuck", "good", "stuck", "good"]);
 
     use super::labels::read_patience;
+    let mut body = json!({"drop_params":true});
+    read_patience(&mut body);
+    assert_eq!(body, json!({}));
+    // Waiting longer than most routes ever would isn't being in a hurry.
+    let mut patient = route(json!({}));
+    patient.give_up_after(Some(600));
+    assert!(!patient.is_hurried);
+    patient.give_up_after(Some(5));
+    assert!(patient.is_hurried);
+
     let mut body = json!({"stream":false,"timeout":300,"stream_timeout":9});
     assert_eq!(read_patience(&mut body).seconds, Some(300));
     let mut body = json!({"stream":true,"timeout":300,"stream_timeout":9});
@@ -1312,4 +1322,30 @@ fn a_server_of_its_own_can_have_values_of_its_own() {
     let own = route(json!({"base_url":"http://127.0.0.1:1/v1","extra_fields":["*"]}));
     let sent = prepare_for(Api::Chat, chat(json!({"top_k":-1})), &own).unwrap();
     assert_eq!(sent.body["top_k"], -1);
+}
+
+#[test]
+fn a_secret_is_read_back_as_it_was_written() {
+    use super::config::{parse_variables, variable_line};
+    for value in [
+        "plain",
+        "with #hash",
+        "a #1 b",
+        " ends ",
+        "\"quoted\"",
+        "'x",
+    ] {
+        let line = variable_line("NAME", value);
+        assert_eq!(parse_variables(&line).unwrap()["NAME"], value, "{line}");
+    }
+}
+
+#[test]
+fn the_moderation_model_can_have_its_provider_in_front() {
+    let body = json!({"model":"openai/omni-moderation-latest","input":"hi"});
+    let sent = prepare_for(Api::Moderations, body, &route(json!({}))).unwrap();
+    assert_eq!(sent.body["model"], "omni-moderation-latest");
+    let groq =
+        json!({"error":{"message":"Please reduce the length of the messages or completion."}});
+    assert!(super::provider::prompt_too_long(&groq));
 }

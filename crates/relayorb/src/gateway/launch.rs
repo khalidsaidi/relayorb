@@ -59,10 +59,27 @@ impl Tool {
 
     /// Whether the gateway has the models that this tool asks for by itself.
     fn has_own(self, config: &Config) -> bool {
-        config.routes.values().any(|route| match self {
-            Self::Claude => route.wire() == Wire::Anthropic,
-            Self::Codex => translate::is_openai(route),
+        config.routes.iter().any(|(name, route)| {
+            let speaks = match self {
+                Self::Claude => route.wire() == Wire::Anthropic,
+                Self::Codex => translate::is_openai(route),
+            };
+            speaks && (self.would_ask_for(name) || self.would_ask_for(&route.model))
         })
+    }
+
+    /// Whether a name is like those that the tool asks for by itself, such as `claude-opus-5` or
+    /// `gpt-6-luna`. A cloud's or an admin's own names aren't.
+    fn would_ask_for(self, name: &str) -> bool {
+        match self {
+            Self::Claude => name.strip_prefix("claude-").is_some_and(|rest| {
+                let mut families = ["fable", "opus", "sonnet", "haiku"].iter();
+                families.any(|family| rest.starts_with(family)) || rest.starts_with('3')
+            }),
+            Self::Codex => name
+                .strip_prefix("gpt-")
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())),
+        }
     }
 }
 
@@ -134,7 +151,10 @@ struct Listed {
     id: String,
     /// The API that the model speaks by itself.
     #[serde(default)]
-    native_api: String,
+    native_api: Option<String>,
+    /// The provider. Older gateways say only this.
+    #[serde(default)]
+    owned_by: String,
     #[serde(default)]
     context_tokens: Option<u32>,
     #[serde(default)]
@@ -148,6 +168,9 @@ async fn run_elsewhere(tool: Tool, gateway: &str, args: &[String]) -> Result<i32
     #[derive(serde::Deserialize)]
     struct List {
         data: Vec<Listed>,
+        /// Whether requests can also name models that aren't in the list.
+        #[serde(default)]
+        has_other_names: bool,
     }
     let at = gateway.trim_end_matches('/').trim_end_matches("/v1");
     let url = reqwest::Url::parse(at).ok();
@@ -177,7 +200,7 @@ async fn run_elsewhere(tool: Tool, gateway: &str, args: &[String]) -> Result<i32
         .json()
         .await
         .with_context(|| format!("{at} didn't list its models as RelayOrb does"))?;
-    let models = Models::elsewhere(tool, list.data, args)?;
+    let models = Models::elsewhere(tool, list.data, list.has_other_names, args)?;
     start_tool(tool, at, &key, &models, args).await
 }
 
@@ -565,18 +588,30 @@ impl Models {
     }
 
     /// The same for a gateway on another machine, from its own list.
-    fn elsewhere(tool: Tool, listed: Vec<Listed>, args: &[String]) -> Result<Self> {
-        let own_api = match tool {
-            Tool::Claude => "messages",
-            Tool::Codex => "responses",
+    fn elsewhere(
+        tool: Tool,
+        listed: Vec<Listed>,
+        has_other_names: bool,
+        args: &[String],
+    ) -> Result<Self> {
+        let (own_api, maker) = match tool {
+            Tool::Claude => ("messages", "anthropic"),
+            Tool::Codex => ("responses", "openai"),
         };
-        let has = |name: &str| listed.iter().any(|model| model.id == name);
+        let is_native = |model: &Listed| match &model.native_api {
+            Some(api) => api == own_api,
+            None => model.owned_by == maker,
+        };
+        let has = |name: &str| has_other_names || listed.iter().any(|model| model.id == name);
         let mut chosen = named_model(tool, args);
         if chosen.is_none() && tool == Tool::Claude {
             chosen = std::env::var("ANTHROPIC_MODEL")
                 .ok()
                 .filter(|name| has(name));
         }
+        let has_own = listed
+            .iter()
+            .any(|model| is_native(model) && (has_other_names || tool.would_ask_for(&model.id)));
         let price = |model: &&Listed| model.prices["output_micros_per_million"].as_i64();
         let fits = |model: &&Listed| {
             model
@@ -585,14 +620,16 @@ impl Models {
                 && model.max_output_tokens.is_some_and(|most| most > 1)
                 && !model.id.contains('*')
         };
-        let has_own = listed
-            .iter()
-            .filter(fits)
-            .any(|model| model.native_api == own_api);
+        // The maker's own models under other names come first.
+        let any_native = listed.iter().filter(fits).any(is_native);
+        let usable = || {
+            let all = listed.iter().filter(fits);
+            all.filter(|model| !any_native || is_native(model))
+        };
         // The price says how capable a model is.
-        let best = listed.iter().filter(fits).max_by_key(price);
-        let priced = listed.iter().filter(fits).filter(|it| price(it).is_some());
-        let small = priced.min_by_key(price).or(best);
+        let best = usable().max_by_key(price);
+        let small = usable().filter(|model| price(model).is_some());
+        let small = small.min_by_key(price).or(best);
         let lineup = match (best, small) {
             _ if has_own => None,
             (Some(best), Some(small)) => Some(Lineup {
@@ -601,15 +638,17 @@ impl Models {
                 sonnet: best.id.clone(),
                 haiku: small.id.clone(),
             }),
+            // An older gateway doesn't say enough about its models to choose one.
+            _ if chosen.is_some() => None,
             _ => bail!(
-                "your key can't use a chat model there that {} can work with",
+                "name a model with --model, because your key can't use a chat model there that {} can work with",
                 tool.title()
             ),
         };
         let used = main_model(tool, chosen.as_ref(), lineup.as_ref());
         let used = listed
             .iter()
-            .find(|model| model.id == used && model.native_api != own_api);
+            .find(|model| model.id == used && !is_native(model));
         Ok(Self {
             unknown: unknown_settings(tool, has),
             chosen: chosen.is_some(),
@@ -779,16 +818,29 @@ mod tests {
                 {"id":"embed","native_api":"chat","prices":null}]))
             .unwrap()
         };
-        let found = Models::elsewhere(Tool::Claude, list("chat"), &[]).unwrap();
+        let found = Models::elsewhere(Tool::Claude, list("chat"), false, &[]).unwrap();
         assert_eq!(found.context_tokens, Some(128_000));
         let lineup = found.lineup.unwrap();
+        // Claude under a name of its own, as on Bedrock.
+        let mut cloud = list("messages");
+        cloud[0].id = "claude-prod".to_owned();
+        let found = Models::elsewhere(Tool::Claude, cloud, false, &[]).unwrap();
+        assert_eq!(found.lineup.unwrap().haiku, "claude-prod");
+        // An older gateway.
+        let old = serde_json::from_value(
+            serde_json::json!([{"id":"claude-opus-4-8","owned_by":"anthropic"}]),
+        );
+        let old = Models::elsewhere(Tool::Claude, old.unwrap(), false, &[]);
+        assert!(old.unwrap().lineup.is_none());
         assert_eq!((&*lineup.opus, &*lineup.haiku), ("big", "small"));
         let args = ["--model".to_owned(), "sonnet".to_owned()];
-        let named = Models::elsewhere(Tool::Claude, list("chat"), &args).unwrap();
+        let named = Models::elsewhere(Tool::Claude, list("chat"), false, &args).unwrap();
         assert_eq!(named.context_tokens, Some(128_000));
-        let own = Models::elsewhere(Tool::Claude, list("messages"), &[]).unwrap();
+        let mut own = list("messages");
+        own[0].id = "claude-opus-5".to_owned();
+        let own = Models::elsewhere(Tool::Claude, own, false, &[]).unwrap();
         assert!(own.lineup.is_none() && own.context_tokens.is_none());
-        assert!(Models::elsewhere(Tool::Codex, Vec::new(), &[]).is_err());
+        assert!(Models::elsewhere(Tool::Codex, Vec::new(), false, &[]).is_err());
     }
 
     fn models(tool: Tool, providers: &[&str], args: &[&str]) -> Models {

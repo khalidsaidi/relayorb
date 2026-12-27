@@ -868,6 +868,8 @@ fn prepare_moderations(mut body: Value, route: &Route) -> Result<Request> {
         route.model.clone()
     } else {
         asked
+            // `openai/omni-moderation-latest` is the gateway's name for it.
+            .and_then(|model| model.rsplit('/').next())
             .filter(|model| is_moderator(model))
             .unwrap_or(MODERATOR)
             .to_owned()
@@ -1890,6 +1892,7 @@ pub fn prompt_too_long(reply: &Value) -> bool {
         || [
             "maximum context length",
             "prompt is too long",
+            "reduce the length of the messages",
             "input is too long",
             "exceeds the maximum number of tokens",
             "context window",

@@ -866,24 +866,15 @@ impl Priced {
             kept.adjust(config.adjustment(settings.provider));
             *route = Ok(kept);
         }
-        // One pattern can bring many of these.
-        let mut retired = Vec::new();
         for (name, route) in &new.routes {
             let warning = |route: &Result<Route, String>| route.as_ref().ok()?.warning.clone();
             if let Some(text) = warning(route) {
-                if text.contains(RETIRED) {
-                    let is_new = self.routes.get(name).and_then(warning).as_ref() != Some(&text);
-                    retired.extend(is_new.then_some(name.as_str()));
-                } else if self.routes.get(name).and_then(warning).as_ref() != Some(&text) {
+                // One pattern can bring many retired ones. `Live::price_warnings` knows which matter.
+                let is_new = self.routes.get(name).and_then(warning).as_ref() != Some(&text);
+                if is_new && !text.contains(RETIRED) {
                     eprintln!("Route {name}: {text}");
                 }
             }
-        }
-        if !retired.is_empty() {
-            eprintln!(
-                "{RETIRED}, so the last known prices and limits stay: {}",
-                retired.join(", ")
-            );
         }
         Ok(new)
     }

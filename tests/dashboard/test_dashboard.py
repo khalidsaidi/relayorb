@@ -453,6 +453,11 @@ class Dashboard(unittest.TestCase):
         box.get_by_text("Choose from its tools").click()
         # Nothing is granted before it's ticked.
         expect(box.get_by_label("who_am_i")).not_to_be_checked()
+        # The whole server includes each of its tools.
+        tools.get_by_label("shared", exact=True).check()
+        expect(box.get_by_label("who_am_i")).to_be_checked()
+        tools.get_by_label("shared", exact=True).uncheck()
+        expect(box.get_by_label("who_am_i")).not_to_be_checked()
         box.get_by_label("who_am_i").check()
         expect(tools.get_by_label("shared", exact=True)).to_be_checked()
         expect(box.get_by_label("Tools of shared")).to_have_value("who_am_i")

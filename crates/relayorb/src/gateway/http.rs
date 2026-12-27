@@ -545,7 +545,12 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
             "first_id":ids.first(),"last_id":ids.last()}))
         .into_response();
     }
-    Json(json!({"object":"list","data":models.into_values().collect::<Vec<_>>()})).into_response()
+    let mut list = json!({"object":"list","data":models.into_values().collect::<Vec<_>>()});
+    if own_names {
+        // Requests can also name what isn't in the list.
+        list["has_other_names"] = json!(true);
+    }
+    Json(list).into_response()
 }
 
 type Granted<'a> = (&'a String, Vec<(&'a RouteSettings, Option<&'a Route>)>);
@@ -1030,7 +1035,7 @@ pub(super) async fn run_request(
             &caller,
             Some((&asked, None)),
             StatusCode::FORBIDDEN,
-            ("route_denied", &cannot_use(config, &caller.app, model)),
+            ("route_denied", &cannot_use(&live, &caller.app, model)),
         );
     };
 
@@ -1042,7 +1047,7 @@ pub(super) async fn run_request(
             &caller,
             Some((&asked, None)),
             StatusCode::FORBIDDEN,
-            ("route_denied", &cannot_use(config, &caller.app, &asked)),
+            ("route_denied", &cannot_use(&live, &caller.app, &asked)),
         );
     }
 
@@ -1071,7 +1076,12 @@ pub(super) async fn run_request(
         );
     }
 
-    let asked_for = model.to_owned();
+    let asked_for = match api {
+        // The route is one that nobody asked for by name.
+        Api::Moderations => value["model"].as_str().unwrap_or("omni-moderation-latest"),
+        _ => model,
+    };
+    let asked_for = asked_for.to_owned();
     let (alias, model) = (model.to_owned(), model.chars().take(200).collect());
     let stopped = |stop: Stop, guard: Option<&Guard>| {
         let notes = guard.and_then(Guard::notes);
@@ -1194,7 +1204,7 @@ pub(super) async fn run_request(
     // Holds the place on the first route until its attempt counts by itself.
     let (names, mut place) = state
         .traffic
-        .choose(|| state.cooldowns.order(&target, &asked));
+        .choose(&target, || state.cooldowns.order(&target, &asked));
     let mut queue = names
         .into_iter()
         .filter_map(|name| Some((name, config.routes.get(name)?)))
@@ -1402,6 +1412,15 @@ pub(super) async fn run_request(
             }
             if let Some(difficulty) = &difficulty {
                 response = with_header(response, "x-relayorb-difficulty", &difficulty.describe());
+            }
+            // A route that let a client wait for nothing isn't a fast one.
+            let ran_out = patience
+                .seconds
+                .is_some_and(|most| began.elapsed() >= Duration::from_secs(most.into()));
+            if ran_out && attempted.retry.as_ref().is_some_and(|it| !it.cool_down) {
+                state
+                    .traffic
+                    .answered(alias, prepared.stream, began.elapsed());
             }
             let Some(retry) = attempted.retry else {
                 if response.status().is_success() {
@@ -1769,7 +1788,8 @@ fn cache_slot(
 }
 
 /// Says which models an app can use instead of the one it asked for.
-fn cannot_use(config: &Config, app: &App, model: &str) -> String {
+fn cannot_use(live: &Live, app: &App, model: &str) -> String {
+    let config = &live.config;
     const MOST: usize = 10;
     let names: BTreeSet<&str> = config
         .granted(&app.allowed_routes)
@@ -1787,6 +1807,13 @@ fn cannot_use(config: &Config, app: &App, model: &str) -> String {
             text += &format!(" Did you mean {}?", near.join(" or "));
         }
         text += " GET /v1/models lists the ones it can use.";
+    }
+    let mut patterns = live.patterns.keys();
+    if let Some(pattern) = patterns.find(|pattern| config::matched(pattern, model).is_some()) {
+        text += &format!(
+            " {pattern} covers the models whose price is known. An admin can add a route for this \
+             one, with its price."
+        );
     }
     text
 }
