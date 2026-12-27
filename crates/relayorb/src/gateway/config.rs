@@ -168,6 +168,9 @@ pub struct Config {
     /// Lets people sign in to the dashboard with an OpenID Connect provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sso: Option<Sso>,
+    /// Lets the company's directory add users and put them in teams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scim: Option<super::scim::Scim>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, App>,
     #[serde(default)]
@@ -2018,6 +2021,9 @@ impl Config {
         }
         if let Some(sso) = &self.sso {
             sso.validate()?;
+        }
+        if let Some(scim) = &self.scim {
+            scim.validate()?;
         }
         if let Some(logging) = &self.logging {
             logging.validate()?;

@@ -276,7 +276,7 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
                 );
             }
         }
-        ledger.sign_in_with_sso(&config, &email, move |user| {
+        ledger.sign_in_with_sso(&config, &email, move |here, user, is_synced| {
             let mut user = match user {
                 Some(user) => user,
                 None if settings.admits(&name) => User {
@@ -286,6 +286,8 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
                 None => bail!("{name} has no access here yet. Ask an admin to add you."),
             };
             ensure!(!user.disabled, "{name}'s access was turned off.");
+            // What the directory sends counts, because a sign-in can be without groups.
+            let groups = groups.filter(|_| !is_synced);
             if let Some(groups) = groups.as_ref().filter(|_| !settings.role_groups.is_empty()) {
                 let has = |role| {
                     let mut all = settings.role_groups.iter();
@@ -297,7 +299,7 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
                     _ => Role::Member,
                 };
             }
-            if settings.makes_admin(&name) {
+            if settings.makes_admin(&name) || settings.makes_admin(here) {
                 user.role = Role::Admin;
             }
             if let Some(groups) = groups {

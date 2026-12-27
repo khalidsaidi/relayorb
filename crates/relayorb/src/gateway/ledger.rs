@@ -1014,6 +1014,7 @@ fn schema_mark() -> String {
         SCHEMA,
         SCHEMA_V1,
         people::SCHEMA,
+        super::scim::SCHEMA,
         mcp::oauth::SCHEMA,
         POSTGRES_TRIGGERS,
         SCHEMA_V2,
@@ -1066,6 +1067,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
             }
             db.batch(&postgres(SCHEMA_V1))?;
             db.batch(&postgres(people::SCHEMA))?;
+            db.batch(&postgres(super::scim::SCHEMA))?;
             db.batch(&postgres(mcp::oauth::SCHEMA))?;
             if !has_column(db, "gateway_keys", "granted")? {
                 db.batch("ALTER TABLE gateway_keys ADD COLUMN granted TEXT")?;
@@ -1097,6 +1099,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
         }
         db.batch(SCHEMA_V1)?;
         db.batch(people::SCHEMA)?;
+        db.batch(super::scim::SCHEMA)?;
         db.batch(mcp::oauth::SCHEMA)?;
         if !has_column(db, "gateway_keys", "granted")? {
             db.batch("ALTER TABLE gateway_keys ADD COLUMN granted TEXT")?;

@@ -22,9 +22,11 @@ enum Who {
     Viewer,
     /// The admin key, or a user with the role `admin`.
     Admin,
+    /// The token of the company's directory.
+    Directory,
 }
 
-use Who::{Admin, Anyone, Key, SignedIn, Viewer};
+use Who::{Admin, Anyone, Directory, Key, SignedIn, Viewer};
 
 /// The method and path, who may use it, what it does, the schema of the body, and the one of
 /// the answer.
@@ -159,6 +161,27 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("POST /admin/api/session", Anyone, "Signs in with a link that an admin made. The answer sets a cookie", "Link", "any"),
             ("DELETE /admin/api/session", Anyone, "Signs out", "", "any"),
             ("GET /openapi.json", Anyone, "This description", "", "any"),
+        ],
+    ),
+    (
+        "User sync",
+        "SCIM 2.0, with which a company's directory adds users and puts them in teams. Only there if the config has scim.",
+        &[
+            ("GET /scim/v2/Users", Directory, "Lists the users from the directory, with filter, startIndex and count", "", "any"),
+            ("POST /scim/v2/Users", Directory, "Adds a user", "any", "any"),
+            ("GET /scim/v2/Users/{id}", Directory, "Shows a user", "", "any"),
+            ("PUT /scim/v2/Users/{id}", Directory, "Replaces what the directory says about a user", "any", "any"),
+            ("PATCH /scim/v2/Users/{id}", Directory, "Changes a user", "any", "any"),
+            ("DELETE /scim/v2/Users/{id}", Directory, "Removes a user", "", ""),
+            ("GET /scim/v2/Groups", Directory, "Lists the groups from the directory, with filter, startIndex and count", "", "any"),
+            ("POST /scim/v2/Groups", Directory, "Adds a group", "any", "any"),
+            ("GET /scim/v2/Groups/{id}", Directory, "Shows a group", "", "any"),
+            ("PUT /scim/v2/Groups/{id}", Directory, "Replaces what the directory says about a group", "any", "any"),
+            ("PATCH /scim/v2/Groups/{id}", Directory, "Changes a group", "any", ""),
+            ("DELETE /scim/v2/Groups/{id}", Directory, "Removes a group", "", ""),
+            ("GET /scim/v2/ServiceProviderConfig", Directory, "Says what the gateway supports", "", "any"),
+            ("GET /scim/v2/ResourceTypes", Directory, "Says that there are users and groups", "", "any"),
+            ("GET /scim/v2/Schemas", Directory, "Lists the fields that RelayOrb keeps", "", "any"),
         ],
     ),
     (
@@ -1495,6 +1518,7 @@ fn operation(group: &str, (call, who, says, body, answer): &Address) -> Value {
         }
         Viewer => operation["description"] = json!("For admins and viewers."),
         Admin => operation["description"] = json!("For admins."),
+        Directory => operation["security"] = json!([{"directory":[]}]),
     }
     if !parameters.is_empty() {
         operation["parameters"] = json!(parameters);
@@ -1535,6 +1559,7 @@ pub fn description() -> Value {
         "components":{
             "securitySchemes":{
                 "admin":{"type":"http","scheme":"bearer","description":"The admin key, from the variable that admin_key_env names"},
+                "directory":{"type":"http","scheme":"bearer","description":"The token from the variable that scim.key_env names"},
                 "key":{"type":"http","scheme":"bearer","description":"A key for apps, as made with POST /admin/api/keys"},
             },
             "schemas":schemas,
@@ -1793,7 +1818,8 @@ mod tests {
         let mut checked = 0;
         for (path, methods) in document["paths"].as_object().unwrap() {
             let schema = &methods["get"]["responses"]["200"]["content"]["application/json"];
-            if schema.is_null() || path.contains('{') || path == "/mcp" {
+            let has_own_tests = path == "/mcp" || path.starts_with("/scim");
+            if schema.is_null() || path.contains('{') || has_own_tests {
                 continue;
             }
             let key = if path.starts_with("/admin") {

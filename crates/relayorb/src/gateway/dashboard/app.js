@@ -1676,6 +1676,7 @@ async function settingsPage() {
     el("section", { className: "panel" }, text("h2", "This gateway"), facts([
       ["Version", data.version], ["Records", settings.database],
       ["Sign-in", settings.sso ? `${settings.sso.name}, ${settings.sso.issuer}` : "Admin key and sign-in links"],
+      ...(settings.scim ? [["User sync", `${plural(settings.scim.users, "user")} and ${plural(settings.scim.groups, "group")} from your directory${settings.scim.changed_ms ? `, last change ${when(settings.scim.changed_ms)}` : ""}`]] : []),
       ["Models", `${count(data.routes.length)} set up`],
       ["Keys", keysFrom(settings.secrets)],
       ["API", el("a", { href: "/admin/api-docs", textContent: "Do all this from a program" })],

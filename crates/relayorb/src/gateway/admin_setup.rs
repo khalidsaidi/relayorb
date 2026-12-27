@@ -32,7 +32,7 @@ use super::{
     mcp::{self, settings::Server},
     observe::added::Destination,
     people::Actor,
-    prices,
+    prices, scim,
 };
 use crate::store::now_ms;
 
@@ -539,9 +539,15 @@ async fn settings(
         }
     }
     let sso = state.file.sso.as_ref();
+    let ledger = state.ledger.clone();
+    let synced = match state.file.scim {
+        Some(_) => database(move || ledger.read(scim::counts)).await.ok(),
+        None => None,
+    };
     Json(json!({
         "database": if state.ledger.is_postgres() { "PostgreSQL" } else { "SQLite" },
         "sso": sso.map(|sso| json!({"name":sso.name,"issuer":sso.issuer})),
+        "scim": synced,
         "logging": sinks,
         "secrets": state.freshness.shown(state.file.secrets.as_ref()),
         "destinations": added,

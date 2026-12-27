@@ -1,0 +1,1249 @@
+//! Lets a company's directory, such as Okta or Microsoft Entra, add people, turn them off and put
+//! them in teams. Speaks SCIM 2.0 (RFC 7643 and 7644).
+//!
+//! What the directory says is kept apart from the users and teams here. A user keeps the name they
+//! started with, because keys and budgets go by it, even if their address changes later.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use anyhow::{ensure, Context, Result};
+use axum::{
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::{
+    config::{self, Config, Limits},
+    db::{args, Db},
+    http::{sent_key, Gateway},
+    ledger::Ledger,
+    observe::timestamp,
+    people::{self, Role, Team, TeamRole, User},
+};
+use crate::store::now_ms;
+
+mod shape;
+use shape::Filter;
+
+pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_scim (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        external_id TEXT,
+        email TEXT,
+        member TEXT,
+        resource TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        changed_ms INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS gateway_scim_names ON gateway_scim(kind, name);
+    CREATE UNIQUE INDEX IF NOT EXISTS gateway_scim_emails ON gateway_scim(email);
+    CREATE INDEX IF NOT EXISTS gateway_scim_members_here ON gateway_scim(kind, member);
+    CREATE TABLE IF NOT EXISTS gateway_scim_members (
+        group_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        PRIMARY KEY (group_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS gateway_scim_groups_of ON gateway_scim_members(user_id);";
+
+/// Who the audit log says made these changes.
+const ACTOR: &str = "user sync";
+const USER: &str = "user";
+const GROUP: &str = "group";
+/// A group that the directory deleted, until its members have left its team.
+const GONE: &str = "gone";
+/// So that requests get their turn at the database during a large change.
+const AT_ONCE: usize = 25;
+const MOST_LISTED: usize = 1_000;
+
+const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
+const GROUP_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
+const LIST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
+const ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scim {
+    /// The variable with the token that the directory sends.
+    pub key_env: String,
+    /// Makes a team for each group that `team_groups` and `role_groups` don't name.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub create_teams: bool,
+    /// The team for a group, by the group's name or its ID in the directory. Without any, those of
+    /// `sso`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub team_groups: BTreeMap<String, String>,
+    /// The role of a group's members: `admin` or `viewer`. Without any, those of `sso`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_groups: BTreeMap<String, Role>,
+    /// Limits for new people. Without any, those of `sso`.
+    #[serde(default, skip_serializing_if = "is_unlimited")]
+    pub new_user_limits: Limits,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_unlimited(limits: &Limits) -> bool {
+    !limits.any()
+}
+
+impl Scim {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.key_env.is_empty(),
+            "scim.key_env has to name a variable"
+        );
+        self.new_user_limits.check("scim's new_user_limits:")
+    }
+
+    /// The token's digest. Read each time, so that a new token needs no restart.
+    pub fn key(&self) -> Result<[u8; 32]> {
+        let key = config::secret(&self.key_env)?;
+        ensure!(
+            key.len() >= 32,
+            "the token in {} needs at least 32 characters",
+            self.key_env
+        );
+        Ok(config::digest(&key))
+    }
+
+    /// Fills in what `sso` says already.
+    fn with(&self, config: &Config) -> Self {
+        let mut all = self.clone();
+        if let Some(sso) = &config.sso {
+            if all.team_groups.is_empty() {
+                all.team_groups.clone_from(&sso.team_groups);
+            }
+            if all.role_groups.is_empty() {
+                all.role_groups.clone_from(&sso.role_groups);
+            }
+            if !all.new_user_limits.any() {
+                all.new_user_limits = sso.new_user_limits.clone();
+            }
+        }
+        all
+    }
+}
+
+/// What the directory gets told. Other errors are the gateway's own.
+#[derive(Debug)]
+enum Problem {
+    NotFound(String),
+    Taken(String),
+    /// With the standard's word for it.
+    Bad(&'static str, String),
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(what) => write!(to, "{what} doesn't exist"),
+            Self::Taken(why) | Self::Bad(_, why) => to.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for Problem {}
+
+fn bad(why: impl Into<String>) -> anyhow::Error {
+    Problem::Bad("invalidValue", why.into()).into()
+}
+
+/// A user or group as the directory last described it.
+#[derive(Clone, Debug)]
+struct Record {
+    id: String,
+    kind: String,
+    /// The `userName` in small letters, or a group's `displayName`.
+    name: String,
+    /// The user or team here.
+    member: Option<String>,
+    resource: Value,
+    created_ms: i64,
+    changed_ms: i64,
+}
+
+const COLUMNS: &str = "id, kind, name, member, resource, created_ms, changed_ms";
+
+fn records(db: &mut Db, condition: &str, args: Vec<super::db::Value>) -> Result<Vec<Record>> {
+    db.query(
+        &format!("SELECT {COLUMNS} FROM gateway_scim WHERE {condition} ORDER BY id"),
+        args,
+    )?
+    .iter()
+    .map(|row| {
+        Ok(Record {
+            id: row.get(0)?,
+            kind: row.get(1)?,
+            name: row.get(2)?,
+            member: row.get(3)?,
+            resource: serde_json::from_str(&row.get::<String>(4)?)?,
+            created_ms: row.get(5)?,
+            changed_ms: row.get(6)?,
+        })
+    })
+    .collect()
+}
+
+fn find(db: &mut Db, kind: &str, id: &str) -> Result<Record> {
+    let mut found = records(db, "id=?1 AND kind=?2", args![id, kind])?;
+    let missing = || Problem::NotFound(format!("The {kind} {id}")).into();
+    found.pop().ok_or_else(missing)
+}
+
+impl Record {
+    fn new(kind: &str, resource: Value) -> Self {
+        Self {
+            id: uuid::Uuid::now_v7().to_string(),
+            kind: kind.to_owned(),
+            name: String::new(),
+            member: None,
+            resource,
+            created_ms: now_ms(),
+            changed_ms: 0,
+        }
+    }
+
+    fn text(&self, field: &str) -> Option<&str> {
+        self.resource[field]
+            .as_str()
+            .filter(|text| !text.is_empty())
+    }
+
+    fn is_active(&self) -> bool {
+        self.resource["active"] != false
+    }
+
+    /// Takes the name from the description, and saves it all.
+    fn save(&mut self, db: &mut Db) -> Result<()> {
+        let is_user = self.kind == USER;
+        let field = if is_user { "userName" } else { "displayName" };
+        let name = self.text(field);
+        let name = name.ok_or_else(|| bad(format!("{field} is missing")))?;
+        self.name = match is_user {
+            true => name.to_lowercase(),
+            false => name.to_owned(),
+        };
+        let size = self.resource.to_string().len();
+        if size > 64 * 1024 {
+            return Err(bad("This is more than 64 KiB"));
+        }
+        let email = is_user.then(|| email(&self.resource)).flatten();
+        for (column, value) in [("name", Some(&self.name)), ("email", email.as_ref())] {
+            let Some(value) = value else { continue };
+            let condition = format!("kind=?1 AND {column}=?2 AND id<>?3");
+            let others = records(db, &condition, args![&self.kind, value, &self.id])?;
+            if !others.is_empty() {
+                let why = format!("Another {} has {value}", self.kind);
+                return Err(Problem::Taken(why).into());
+            }
+        }
+        self.changed_ms = now_ms().max(self.created_ms);
+        db.execute(
+            "INSERT INTO gateway_scim (id, kind, name, external_id, email, member, resource,
+                created_ms, changed_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT (id) DO UPDATE SET name=excluded.name, external_id=excluded.external_id,
+                email=excluded.email, member=excluded.member, resource=excluded.resource,
+                changed_ms=excluded.changed_ms",
+            args![
+                &self.id,
+                &self.kind,
+                &self.name,
+                self.text("externalId").map(str::to_owned),
+                email,
+                self.member.clone(),
+                self.resource.to_string(),
+                self.created_ms,
+                self.changed_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a list in the config means this group.
+    fn in_list<'a, T>(&self, list: &'a BTreeMap<String, T>) -> Option<&'a T> {
+        let id = self.text("externalId");
+        list.get(&self.name).or_else(|| list.get(id?))
+    }
+
+    fn shown(&self, base: &str) -> Value {
+        let (schema, place) = match self.kind.as_str() {
+            USER => (USER_SCHEMA, "Users"),
+            _ => (GROUP_SCHEMA, "Groups"),
+        };
+        let mut shown = json!({"schemas":[schema],"id":self.id});
+        for (field, value) in self.resource.as_object().into_iter().flatten() {
+            shown[field] = value.clone();
+        }
+        shown["meta"] = json!({
+            "resourceType": place.trim_end_matches('s'),
+            "created": time(self.created_ms),
+            "lastModified": time(self.changed_ms),
+            "location": format!("{base}/{place}/{}", self.id),
+        });
+        shown
+    }
+}
+
+fn time(ms: i64) -> String {
+    timestamp(u64::try_from(ms).unwrap_or(0) * 1_000_000)
+}
+
+/// The address that someone signs in with: the main one, the one for work, or the user name.
+fn email(user: &Value) -> Option<String> {
+    let all: Vec<&Value> = user["emails"].as_array().into_iter().flatten().collect();
+    let chosen = all
+        .iter()
+        .find(|email| shape::is_true(&email["primary"]))
+        .or_else(|| all.iter().find(|email| email["type"] == "work"))
+        .or(all.first());
+    chosen
+        .and_then(|email| email["value"].as_str())
+        .filter(|email| !email.is_empty())
+        .or_else(|| user["userName"].as_str())
+        .map(str::to_lowercase)
+}
+
+/// The user here for an address that a sign-in provider vouched for, and whether a directory
+/// manages them.
+pub fn who(db: &mut Db, address: &str) -> Result<(String, bool)> {
+    let found = records(db, "kind='user' AND email=?1", args![address])?;
+    if let Some(member) = found.into_iter().next().and_then(|user| user.member) {
+        return Ok((member, true));
+    }
+    // It was someone else's address once, and their keys still go by it.
+    let taken = records(db, "kind='user' AND member=?1", args![address])?;
+    ensure!(
+        taken.is_empty(),
+        "{address} was the address of someone else before. The directory has to add you with it."
+    );
+    Ok((address.to_owned(), false))
+}
+
+/// A name here for someone new. Whoever had the address before keeps the name.
+fn free_name(db: &mut Db, address: &str) -> Result<String> {
+    let (user, domain) = match address.split_once('@') {
+        Some((user, domain)) => (user, format!("@{domain}")),
+        None => (address, String::new()),
+    };
+    for number in 1..1_000 {
+        let name = match number {
+            1 => address.to_owned(),
+            _ => format!("{user}+{number}{domain}"),
+        };
+        if records(db, "kind='user' AND member=?1", args![&name])?.is_empty() {
+            return Ok(name);
+        }
+    }
+    Err(bad(format!("Too many people had {address}")))
+}
+
+/// Saves a user, and turns them on or off here if the directory did.
+fn save_user(
+    db: &mut Db,
+    config: &Config,
+    scim: &Scim,
+    user: &mut Record,
+    was: Option<bool>,
+) -> Result<()> {
+    let is_active = user.is_active();
+    if user.member.is_none() {
+        let address = email(&user.resource).ok_or_else(|| bad("userName is missing"))?;
+        user.member = Some(free_name(db, &address)?);
+    }
+    user.save(db)?;
+    if was == Some(is_active) {
+        // An admin here can have turned them off or removed them, which stays as it is.
+        return Ok(());
+    }
+    let name = user.member.clone().unwrap_or_default();
+    let is_known = people::group::<User>(db, &name)?.is_some();
+    if was.is_some() && !is_known && !is_active {
+        return Ok(());
+    }
+    let limits = scim.new_user_limits.clone();
+    people::change_user(db, ACTOR, config, &name, |known| {
+        let is_new = known.is_none();
+        let mut user = known.unwrap_or(User {
+            limits,
+            ..User::default()
+        });
+        if config
+            .sso
+            .as_ref()
+            .is_some_and(|sso| sso.makes_admin(&name))
+        {
+            user.role = Role::Admin;
+        }
+        // Adding someone who is here already doesn't lift a block.
+        if was.is_some() || is_new || !is_active {
+            user.disabled = !is_active;
+        }
+        Ok(user)
+    })
+}
+
+/// The teams and roles that the directory's groups stand for.
+struct Links {
+    /// By the group's ID: the team that it stands for now.
+    teams: BTreeMap<String, String>,
+    /// Every team that belongs to a group, or did until now.
+    managed: BTreeSet<String>,
+    roles: BTreeMap<String, Role>,
+}
+
+fn links(db: &mut Db, scim: &Scim) -> Result<Links> {
+    let mut links = Links {
+        teams: BTreeMap::new(),
+        managed: BTreeSet::new(),
+        roles: BTreeMap::new(),
+    };
+    for group in records(db, "kind<>'user'", args![])? {
+        links.managed.extend(group.member.clone());
+        if group.kind == GONE {
+            continue;
+        }
+        if let Some(role) = group.in_list(&scim.role_groups) {
+            links.roles.insert(group.id.clone(), *role);
+        }
+        if let Some(team) = team_of(scim, &group) {
+            if people::group::<Team>(db, &team)?.is_some() {
+                links.managed.insert(team.clone());
+                links.teams.insert(group.id, team);
+            }
+        }
+    }
+    Ok(links)
+}
+
+/// The team that a group stands for, which may not exist.
+fn team_of(scim: &Scim, group: &Record) -> Option<String> {
+    if let Some(team) = group.in_list(&scim.team_groups) {
+        return Some(team.clone());
+    }
+    let has_own = scim.create_teams && group.in_list(&scim.role_groups).is_none();
+    group.member.clone().filter(|_| has_own)
+}
+
+/// Makes a team for a group that needs one of its own.
+fn make_team(db: &mut Db, config: &Config, scim: &Scim, group: &mut Record) -> Result<()> {
+    if group.member.is_some()
+        || !scim.create_teams
+        || group.in_list(&scim.team_groups).is_some()
+        || group.in_list(&scim.role_groups).is_some()
+    {
+        return Ok(());
+    }
+    let plain: String = group
+        .name
+        .chars()
+        .map(|it| {
+            if it.is_ascii_alphanumeric() || "._-".contains(it) {
+                it
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let plain = plain.trim_matches('-');
+    let plain = if plain.is_empty() { "team" } else { plain };
+    let plain: String = plain.chars().take(58).collect();
+    for number in 1..1_000 {
+        let name = match number {
+            1 => plain.clone(),
+            _ => format!("{plain}-{number}"),
+        };
+        if !records(db, "kind<>'user' AND member=?1", args![&name])?.is_empty()
+            || scim.team_groups.values().any(|team| *team == name)
+        {
+            continue;
+        }
+        if people::group::<Team>(db, &name)?.is_none() {
+            people::add_team(db, ACTOR, config, &name)?;
+        } else if name != group.name {
+            // Only a team with the very same name is surely meant.
+            continue;
+        }
+        group.member = Some(name);
+        return group.save(db);
+    }
+    Err(bad("There are too many teams with this name"))
+}
+
+/// Brings the teams and roles of people here in line with their groups.
+fn settle(ledger: &Ledger, config: &Arc<Config>, scim: &Scim, users: &[String]) -> Result<()> {
+    let mut failed = None;
+    for some in users.chunks(AT_ONCE) {
+        let (some, config, scim) = (some.to_vec(), config.clone(), scim.clone());
+        let failures = ledger.write(move |db| {
+            let links = links(db, &scim)?;
+            let mut failures = Vec::new();
+            for id in some {
+                if let Err(err) = settle_one(db, &config, &scim, &links, &id) {
+                    if is_internal(&err) {
+                        return Err(err);
+                    }
+                    failures.push(err);
+                }
+            }
+            Ok(failures)
+        })?;
+        for err in failures {
+            eprintln!("relayorb gateway: user sync: {err:#}");
+            failed = Some(err);
+        }
+    }
+    failed.map_or(Ok(()), |err| {
+        Err(anyhow::anyhow!(
+            "Not everyone's teams could be changed: {err:#}"
+        ))
+    })
+}
+
+fn settle_one(db: &mut Db, config: &Config, scim: &Scim, links: &Links, id: &str) -> Result<()> {
+    let Some(user) = records(db, "id=?1 AND kind='user'", args![id])?.pop() else {
+        return Ok(());
+    };
+    let name = user.member.unwrap_or_default();
+    if people::group::<User>(db, &name)?.is_none() {
+        // An admin here removed them.
+        return Ok(());
+    }
+    let groups = groups_of(db, id)?;
+    let teams: BTreeSet<&String> = groups.iter().filter_map(|id| links.teams.get(id)).collect();
+    let roles: Vec<Role> = groups
+        .iter()
+        .filter_map(|id| links.roles.get(id).copied())
+        .collect();
+    people::change_user(db, ACTOR, config, &name, |known| {
+        let mut user = known.unwrap_or_default();
+        user.teams
+            .retain(|team, _| teams.contains(team) || !links.managed.contains(team));
+        for team in teams {
+            user.teams.entry(team.clone()).or_insert(TeamRole::Member);
+        }
+        if !scim.role_groups.is_empty() {
+            user.role = [Role::Admin, Role::Viewer]
+                .into_iter()
+                .find(|role| roles.contains(role))
+                .unwrap_or_default();
+        }
+        if config
+            .sso
+            .as_ref()
+            .is_some_and(|sso| sso.makes_admin(&name))
+        {
+            user.role = Role::Admin;
+        }
+        Ok(user)
+    })
+}
+
+/// Remembers which team each group stands for now, after everyone has moved.
+fn finish(ledger: &Ledger, scim: &Scim) -> Result<()> {
+    let scim = scim.clone();
+    ledger.write(move |db| {
+        let links = links(db, &scim)?;
+        for group in records(db, "kind<>'user'", args![])? {
+            if group.kind == GONE {
+                db.execute("DELETE FROM gateway_scim WHERE id=?1", args![&group.id])?;
+                continue;
+            }
+            let now = links.teams.get(&group.id);
+            let is_there = match &group.member {
+                Some(team) => people::group::<Team>(db, team)?.is_some(),
+                None => false,
+            };
+            // A team that an admin removed isn't made again.
+            if now != group.member.as_ref() && (now.is_some() || is_there) {
+                db.execute(
+                    "UPDATE gateway_scim SET member=?2 WHERE id=?1",
+                    args![&group.id, now.cloned()],
+                )?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Applies the config to everyone. The groups in it can have changed since the last start, and a
+/// change can have been cut short.
+pub fn catch_up(ledger: &Ledger, config: &Arc<Config>) -> Result<()> {
+    let Some(scim) = config.scim.as_ref().map(|scim| scim.with(config)) else {
+        return Ok(());
+    };
+    let (settings, all) = (scim.clone(), config.clone());
+    let users = ledger.write(move |db| {
+        for mut group in records(db, "kind='group'", args![])? {
+            make_team(db, &all, &settings, &mut group)?;
+        }
+        let users = db.query("SELECT id FROM gateway_scim WHERE kind='user'", args![])?;
+        users
+            .iter()
+            .map(|row| row.get(0))
+            .collect::<Result<Vec<String>>>()
+    })?;
+    settle(ledger, config, &scim, &users)?;
+    finish(ledger, &scim)
+}
+
+fn members(db: &mut Db, group: &str) -> Result<Vec<String>> {
+    let rows = db.query(
+        "SELECT user_id FROM gateway_scim_members WHERE group_id=?1 ORDER BY user_id",
+        args![group],
+    )?;
+    rows.iter().map(|row| row.get(0)).collect()
+}
+
+fn groups_of(db: &mut Db, user: &str) -> Result<Vec<String>> {
+    let rows = db.query(
+        "SELECT group_id FROM gateway_scim_members WHERE user_id=?1 ORDER BY group_id",
+        args![user],
+    )?;
+    rows.iter().map(|row| row.get(0)).collect()
+}
+
+/// Changes who is in a group.
+fn set_members(db: &mut Db, group: &str, add: &[String], remove: &[String]) -> Result<()> {
+    for id in add {
+        if records(db, "id=?1 AND kind='user'", args![id])?.is_empty() {
+            return Err(bad(format!("No user has the ID {id}")));
+        }
+    }
+    db.execute_many(
+        "INSERT INTO gateway_scim_members VALUES (?1,?2) ON CONFLICT DO NOTHING",
+        add.iter().map(|id| args![group, id]).collect(),
+    )?;
+    db.execute_many(
+        "DELETE FROM gateway_scim_members WHERE group_id=?1 AND user_id=?2",
+        remove.iter().map(|id| args![group, id]).collect(),
+    )?;
+    Ok(())
+}
+
+/// How much a directory has added, for the dashboard.
+pub fn counts(db: &mut Db) -> Result<Value> {
+    let rows = db.query(
+        "SELECT kind, COUNT(*), MAX(changed_ms) FROM gateway_scim GROUP BY kind",
+        args![],
+    )?;
+    let mut counts = json!({"users":0,"groups":0,"changed_ms":null});
+    for row in rows {
+        let changed: Option<i64> = row.get(2)?;
+        match row.get::<String>(0)?.as_str() {
+            USER => counts["users"] = json!(row.get::<i64>(1)?),
+            GROUP => counts["groups"] = json!(row.get::<i64>(1)?),
+            _ => continue,
+        }
+        counts["changed_ms"] = json!(changed.max(counts["changed_ms"].as_i64()));
+    }
+    Ok(counts)
+}
+
+pub fn router() -> Router<Arc<Gateway>> {
+    Router::new()
+        .route("/scim/v2/ServiceProviderConfig", get(about))
+        .route("/scim/v2/ResourceTypes", get(resource_types))
+        .route("/scim/v2/Schemas", get(schemas))
+        .route("/scim/v2/Users", get(list_users).post(add_user))
+        .route(
+            "/scim/v2/Users/{id}",
+            get(show_user)
+                .put(put_user)
+                .patch(patch_user)
+                .delete(remove_user),
+        )
+        .route("/scim/v2/Groups", get(list_groups).post(add_group))
+        .route(
+            "/scim/v2/Groups/{id}",
+            get(show_group)
+                .put(put_group)
+                .patch(patch_group)
+                .delete(remove_group),
+        )
+}
+
+fn answer(status: StatusCode, body: &Value) -> Response {
+    let kind = [
+        (header::CONTENT_TYPE, "application/scim+json"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    (status, kind, body.to_string()).into_response()
+}
+
+fn refusal(status: StatusCode, kind: Option<&str>, why: &str) -> Response {
+    let mut body = json!({"schemas":[ERROR_SCHEMA],"status":status.as_u16().to_string(),
+        "detail":why});
+    if let Some(kind) = kind {
+        body["scimType"] = json!(kind);
+    }
+    answer(status, &body)
+}
+
+/// Whether an error is about the gateway's database, rather than about what was asked.
+fn is_internal(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.is::<rusqlite::Error>()
+            || cause.is::<tokio_postgres::Error>()
+            || cause.is::<serde_json::Error>()
+    })
+}
+
+/// The settings that a request works with.
+struct Desk {
+    ledger: Ledger,
+    config: Arc<Config>,
+    scim: Scim,
+    base: String,
+}
+
+/// Lets the directory in, and does its work away from the threads that serve requests.
+async fn serve(
+    state: Arc<Gateway>,
+    headers: HeaderMap,
+    work: impl FnOnce(&Desk) -> Result<(StatusCode, Option<Value>)> + Send + 'static,
+) -> Response {
+    let Some(scim) = &state.file.scim else {
+        return refusal(StatusCode::NOT_FOUND, None, "User sync isn't set up here.");
+    };
+    let is_known = match (scim.key(), sent_key(&headers)) {
+        (Ok(expected), Some(actual)) => config::matches_key(&expected, &actual),
+        (Err(err), _) => {
+            eprintln!("relayorb gateway: user sync: {err:#}");
+            false
+        }
+        _ => false,
+    };
+    if !is_known {
+        return refusal(StatusCode::UNAUTHORIZED, None, "The token isn't valid.");
+    }
+    let public = state.file.sso.as_ref().map(|sso| sso.public_url.as_str());
+    let desk = Desk {
+        ledger: state.ledger.clone(),
+        config: state.config(),
+        scim: scim.with(&state.file),
+        base: format!(
+            "{}/scim/v2",
+            public.unwrap_or_default().trim_end_matches('/')
+        ),
+    };
+    let done = tokio::task::spawn_blocking(move || work(&desk)).await;
+    let err = match done {
+        Ok(Ok((status, Some(body)))) => return answer(status, &body),
+        Ok(Ok((status, None))) => return status.into_response(),
+        Ok(Err(err)) => err,
+        Err(err) => err.into(),
+    };
+    match err.downcast_ref::<Problem>() {
+        Some(Problem::NotFound(_)) => refusal(StatusCode::NOT_FOUND, None, &err.to_string()),
+        Some(Problem::Taken(why)) => refusal(StatusCode::CONFLICT, Some("uniqueness"), why),
+        Some(Problem::Bad(kind, why)) => refusal(StatusCode::BAD_REQUEST, Some(kind), why),
+        None if is_internal(&err) => {
+            eprintln!("relayorb gateway: user sync: {err:#}");
+            let why = "RelayOrb could not read or update its database.";
+            refusal(StatusCode::INTERNAL_SERVER_ERROR, None, why)
+        }
+        None => {
+            let why = format!("{err:#}");
+            refusal(StatusCode::BAD_REQUEST, Some("invalidValue"), &why)
+        }
+    }
+}
+
+fn parsed(body: &[u8]) -> Result<Value> {
+    match serde_json::from_slice(body) {
+        Ok(body @ Value::Object(_)) => Ok(body),
+        _ => Err(Problem::Bad("invalidSyntax", "Expected a JSON object".to_owned()).into()),
+    }
+}
+
+/// What a list or a single resource should have in it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Wish {
+    filter: Option<String>,
+    start_index: Option<i64>,
+    count: Option<i64>,
+    attributes: Option<String>,
+    excluded_attributes: Option<String>,
+}
+
+impl Wish {
+    fn wants(&self, field: &str) -> bool {
+        let names = |list: &str| {
+            list.split(',').any(|name| {
+                let name = name.trim().rsplit(':').next().unwrap_or_default();
+                let name = name.split('.').next().unwrap_or_default();
+                name.eq_ignore_ascii_case(field)
+            })
+        };
+        if ["schemas", "id"].contains(&field) {
+            return true;
+        }
+        match (&self.attributes, &self.excluded_attributes) {
+            (Some(only), _) if !only.is_empty() => names(only),
+            (_, Some(not)) => !names(not),
+            _ => true,
+        }
+    }
+
+    fn trim(&self, mut shown: Value) -> Value {
+        if let Some(fields) = shown.as_object_mut() {
+            fields.retain(|field, _| self.wants(field));
+        }
+        shown
+    }
+}
+
+/// Adds who is in a group, or which groups someone is in.
+fn complete(db: &mut Db, desk_base: &str, record: &Record, wish: &Wish) -> Result<Value> {
+    let mut shown = record.shown(desk_base);
+    if record.kind == USER && wish.wants("groups") {
+        let mut groups = Vec::new();
+        for id in groups_of(db, &record.id)? {
+            if let Some(group) = records(db, "id=?1 AND kind='group'", args![&id])?.pop() {
+                groups.push(json!({"value":id,"display":group.name,
+                    "$ref":format!("{desk_base}/Groups/{id}")}));
+            }
+        }
+        shown["groups"] = json!(groups);
+    }
+    if record.kind != USER && wish.wants("members") {
+        let rows = db.query(
+            "SELECT m.user_id, u.name FROM gateway_scim_members m
+             JOIN gateway_scim u ON u.id=m.user_id WHERE m.group_id=?1 ORDER BY m.user_id",
+            args![&record.id],
+        )?;
+        let mut members = Vec::new();
+        for row in rows {
+            let (id, name): (String, String) = (row.get(0)?, row.get(1)?);
+            members.push(json!({"value":id,"display":name,"type":"User",
+                "$ref":format!("{desk_base}/Users/{id}")}));
+        }
+        shown["members"] = json!(members);
+    }
+    Ok(wish.trim(shown))
+}
+
+fn list(desk: &Desk, kind: &'static str, wish: Wish) -> Result<(StatusCode, Option<Value>)> {
+    let filter = wish.filter.as_deref().map(Filter::parse).transpose();
+    let filter = filter.map_err(|why| Problem::Bad("invalidFilter", why))?;
+    let base = desk.base.clone();
+    let first = usize::try_from(wish.start_index.unwrap_or(1).max(1)).unwrap_or(usize::MAX);
+    let count = usize::try_from(wish.count.unwrap_or(100).max(0)).unwrap_or(0);
+    let count = count.min(MOST_LISTED);
+    desk.ledger.read(move |db| {
+        // Directories ask for one name before every change, so that shouldn't read everyone.
+        let mut found = match filter.as_ref().and_then(Filter::exact) {
+            Some(("userName", name)) if kind == USER => {
+                records(db, "kind=?1 AND name=?2", args![kind, name.to_lowercase()])?
+            }
+            Some(("externalId", id)) => records(db, "kind=?1 AND external_id=?2", args![kind, id])?,
+            Some(("id", id)) => records(db, "kind=?1 AND id=?2", args![kind, id])?,
+            _ => records(db, "kind=?1", args![kind])?,
+        };
+        if let Some(filter) = &filter {
+            let by_member = filter.names("members") || filter.names("groups");
+            let all = Wish::default();
+            let mut kept = Vec::new();
+            for record in found {
+                let shown = match by_member {
+                    true => complete(db, &base, &record, &all)?,
+                    false => record.shown(&base),
+                };
+                if filter.matches(&shown) {
+                    kept.push(record);
+                }
+            }
+            found = kept;
+        }
+        let total = found.len();
+        let page = found.iter().skip(first - 1).take(count);
+        let page = page.map(|record| complete(db, &base, record, &wish));
+        let page = page.collect::<Result<Vec<_>>>()?;
+        Ok((
+            StatusCode::OK,
+            Some(
+                json!({"schemas":[LIST_SCHEMA],"totalResults":total,"startIndex":first,
+                "itemsPerPage":page.len(),"Resources":page}),
+            ),
+        ))
+    })
+}
+
+fn show(desk: &Desk, kind: &'static str, id: String, wish: Wish) -> Result<Value> {
+    let base = desk.base.clone();
+    desk.ledger.read(move |db| {
+        let record = find(db, kind, &id)?;
+        complete(db, &base, &record, &wish)
+    })
+}
+
+async fn list_users(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Query(wish): Query<Wish>,
+) -> Response {
+    serve(state, headers, move |desk| list(desk, USER, wish)).await
+}
+
+async fn list_groups(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Query(wish): Query<Wish>,
+) -> Response {
+    serve(state, headers, move |desk| list(desk, GROUP, wish)).await
+}
+
+async fn show_user(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(wish): Query<Wish>,
+) -> Response {
+    serve(state, headers, move |desk| {
+        Ok((StatusCode::OK, Some(show(desk, USER, id, wish)?)))
+    })
+    .await
+}
+
+async fn show_group(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(wish): Query<Wish>,
+) -> Response {
+    serve(state, headers, move |desk| {
+        Ok((StatusCode::OK, Some(show(desk, GROUP, id, wish)?)))
+    })
+    .await
+}
+
+async fn add_user(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, move |desk| {
+        let resource = shape::user(&parsed(&body)?).map_err(bad)?;
+        let (config, scim) = (desk.config.clone(), desk.scim.clone());
+        let id = desk.ledger.write(move |db| {
+            let mut user = Record::new(USER, resource);
+            save_user(db, &config, &scim, &mut user, None)?;
+            Ok(user.id)
+        })?;
+        let user = show(desk, USER, id, Wish::default())?;
+        Ok((StatusCode::CREATED, Some(user)))
+    })
+    .await
+}
+
+/// Changes the description of a user, and then the user.
+fn change(
+    desk: &Desk,
+    id: String,
+    edit: impl FnOnce(&mut Value) -> Result<()> + Send + 'static,
+) -> Result<(StatusCode, Option<Value>)> {
+    let (config, scim, user) = (desk.config.clone(), desk.scim.clone(), id.clone());
+    desk.ledger.write(move |db| {
+        let mut user = find(db, USER, &user)?;
+        let was = user.is_active();
+        edit(&mut user.resource)?;
+        save_user(db, &config, &scim, &mut user, Some(was))
+    })?;
+    settle(
+        &desk.ledger,
+        &desk.config,
+        &desk.scim,
+        std::slice::from_ref(&id),
+    )?;
+    Ok((StatusCode::OK, Some(show(desk, USER, id, Wish::default())?)))
+}
+
+async fn put_user(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    serve(state, headers, move |desk| {
+        let mut new = shape::user(&parsed(&body)?).map_err(bad)?;
+        change(desk, id, move |user| {
+            if new.get("active").is_none() {
+                // Leaving it out must not let someone in again.
+                new["active"] = user["active"].clone();
+            }
+            *user = new;
+            Ok(())
+        })
+    })
+    .await
+}
+
+async fn patch_user(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    serve(state, headers, move |desk| {
+        let edits = shape::operations(&parsed(&body)?).map_err(bad)?;
+        change(desk, id, move |user| {
+            for edit in &edits {
+                shape::patch(user, edit).map_err(|why| Problem::Bad("invalidPath", why))?;
+            }
+            *user = shape::user(user).map_err(bad)?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+async fn remove_user(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    serve(state, headers, move |desk| {
+        desk.ledger.write(move |db| {
+            let user = find(db, USER, &id)?;
+            let name = user.member.unwrap_or_default();
+            if people::group::<User>(db, &name)?.is_some() {
+                people::remove::<User>(db, ACTOR, &name)?;
+            }
+            db.execute("DELETE FROM gateway_scim WHERE id=?1", args![&id])?;
+            db.execute(
+                "DELETE FROM gateway_scim_members WHERE user_id=?1",
+                args![&id],
+            )?;
+            Ok((StatusCode::NO_CONTENT, None))
+        })
+    })
+    .await
+}
+
+/// Which members a change adds and removes.
+#[derive(Default)]
+struct Moves {
+    /// Everyone else leaves.
+    only: bool,
+    add: Vec<String>,
+    remove: Vec<String>,
+}
+
+/// Saves a group and who is in it, and then changes the teams of everyone concerned.
+fn change_group(
+    desk: &Desk,
+    id: Option<String>,
+    edit: impl FnOnce(&mut Value) -> Result<Vec<Moves>> + Send + 'static,
+) -> Result<String> {
+    let (config, scim) = (desk.config.clone(), desk.scim.clone());
+    let (id, concerned) = desk.ledger.write(move |db| {
+        let (mut group, is_new) = match id {
+            Some(id) => (find(db, GROUP, &id)?, false),
+            None => (Record::new(GROUP, json!({})), true),
+        };
+        let before = group.resource.clone();
+        let moves = edit(&mut group.resource)?;
+        group.save(db)?;
+        make_team(db, &config, &scim, &mut group)?;
+        let mut concerned = BTreeSet::new();
+        if before != group.resource {
+            // Its name decides which team and role it stands for.
+            concerned.extend(members(db, &group.id)?);
+        }
+        let mut detail = json!({"group":group.name,"added":0,"removed":0});
+        for mut change in moves {
+            if change.only {
+                let there = members(db, &group.id)?.into_iter();
+                change.remove = there.filter(|id| !change.add.contains(id)).collect();
+            }
+            set_members(db, &group.id, &change.add, &change.remove)?;
+            for (field, list) in [("added", &change.add), ("removed", &change.remove)] {
+                detail[field] = json!(detail[field].as_u64().unwrap_or(0) + list.len() as u64);
+            }
+            concerned.extend(change.add);
+            concerned.extend(change.remove);
+        }
+        let action = if is_new { "group.add" } else { "group.change" };
+        let team = group.member.clone().unwrap_or_default();
+        people::record(db, ACTOR, action, &team, &detail)?;
+        Ok((group.id, concerned))
+    })?;
+    let concerned: Vec<String> = concerned.into_iter().collect();
+    settle(&desk.ledger, &desk.config, &desk.scim, &concerned)?;
+    finish(&desk.ledger, &desk.scim)?;
+    Ok(id)
+}
+
+async fn add_group(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, move |desk| {
+        let body = parsed(&body)?;
+        let add = shape::ids(&body["members"]).map_err(bad)?;
+        let id = change_group(desk, None, move |group| {
+            *group = shape::group(&body).map_err(bad)?;
+            Ok(vec![Moves {
+                add,
+                ..Moves::default()
+            }])
+        })?;
+        let group = show(desk, GROUP, id, Wish::default())?;
+        Ok((StatusCode::CREATED, Some(group)))
+    })
+    .await
+}
+
+async fn put_group(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    serve(state, headers, move |desk| {
+        let body = parsed(&body)?;
+        // Some directories change members with PATCH only, and leave them out here.
+        let moves = match shape::field(&body, "members") {
+            Some(list) => vec![Moves {
+                only: true,
+                add: shape::ids(list).map_err(bad)?,
+                ..Moves::default()
+            }],
+            None => Vec::new(),
+        };
+        let id = change_group(desk, Some(id), move |group| {
+            *group = shape::group(&body).map_err(bad)?;
+            Ok(moves)
+        })?;
+        let group = show(desk, GROUP, id, Wish::default())?;
+        Ok((StatusCode::OK, Some(group)))
+    })
+    .await
+}
+
+async fn patch_group(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    serve(state, headers, move |desk| {
+        let edits = shape::operations(&parsed(&body)?).map_err(bad)?;
+        change_group(desk, Some(id), move |group| {
+            let mut moves = Vec::new();
+            for edit in &edits {
+                let wrong = |why| Problem::Bad("invalidPath", why);
+                match shape::members(edit).map_err(wrong)? {
+                    Some(part) => moves.push(Moves {
+                        only: part.only,
+                        add: part.add,
+                        remove: part.remove,
+                    }),
+                    None => shape::patch(group, edit).map_err(wrong)?,
+                }
+            }
+            *group = shape::group(group).map_err(bad)?;
+            Ok(moves)
+        })?;
+        Ok((StatusCode::NO_CONTENT, None))
+    })
+    .await
+}
+
+/// Its team stays with its budget and keys that belong to no one. Its members leave it.
+async fn remove_group(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    serve(state, headers, move |desk| {
+        let concerned = desk.ledger.write(move |db| {
+            let group = find(db, GROUP, &id)?;
+            let concerned = members(db, &id)?;
+            // The name is free again for another group.
+            db.execute(
+                "UPDATE gateway_scim SET kind=?2, name=?1 WHERE id=?1",
+                args![&id, GONE],
+            )?;
+            db.execute(
+                "DELETE FROM gateway_scim_members WHERE group_id=?1",
+                args![&id],
+            )?;
+            let detail = json!({"group":group.name,"removed":concerned.len()});
+            let team = group.member.unwrap_or_default();
+            people::record(db, ACTOR, "group.remove", &team, &detail)?;
+            Ok(concerned)
+        })?;
+        settle(&desk.ledger, &desk.config, &desk.scim, &concerned)?;
+        finish(&desk.ledger, &desk.scim)?;
+        Ok((StatusCode::NO_CONTENT, None))
+    })
+    .await
+}
+
+async fn about(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+    let body = json!({
+        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+        "documentationUri": "https://relayorb.com/docs/teams#scim",
+        "patch": {"supported":true},
+        "bulk": {"supported":false,"maxOperations":0,"maxPayloadSize":0},
+        "filter": {"supported":true,"maxResults":MOST_LISTED},
+        "changePassword": {"supported":false},
+        "sort": {"supported":false},
+        "etag": {"supported":false},
+        "authenticationSchemes": [{"type":"oauthbearertoken","name":"Bearer token",
+            "description":"The token in the variable that scim.key_env names","primary":true}],
+    });
+    serve(state, headers, |_| Ok((StatusCode::OK, Some(body)))).await
+}
+
+fn whole_list(all: &[Value]) -> Value {
+    json!({"schemas":[LIST_SCHEMA],"totalResults":all.len(),"startIndex":1,
+        "itemsPerPage":all.len(),"Resources":all})
+}
+
+async fn resource_types(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+    let kind = |name: &str, schema: &str| {
+        json!({"schemas":["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],"id":name,
+            "name":name,"endpoint":format!("/{name}s"),"schema":schema})
+    };
+    let all = [kind("User", USER_SCHEMA), kind("Group", GROUP_SCHEMA)];
+    serve(state, headers, move |_| {
+        Ok((StatusCode::OK, Some(whole_list(&all))))
+    })
+    .await
+}
+
+async fn schemas(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+    let all = [
+        shape::schema(USER_SCHEMA, "User", shape::USER_FIELDS),
+        shape::schema(GROUP_SCHEMA, "Group", shape::GROUP_FIELDS),
+    ];
+    serve(state, headers, move |_| {
+        Ok((StatusCode::OK, Some(whole_list(&all))))
+    })
+    .await
+}
+
+/// Says at the start what would only fail later.
+pub fn check(config: &Config, others: &[[u8; 32]]) -> Result<()> {
+    let Some(scim) = &config.scim else {
+        return Ok(());
+    };
+    let key = scim.key().context("scim")?;
+    ensure!(
+        !others.iter().any(|other| config::matches_key(other, &key)),
+        "the token in {} must differ from every other key",
+        scim.key_env
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

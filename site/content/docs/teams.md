@@ -1,6 +1,6 @@
 ---
 title: Teams, sign-in and audit log
-description: Share one RelayOrb gateway with users and teams, roles, budgets at each level, single sign-on with OpenID Connect and an audit log. All free.
+description: Share one RelayOrb gateway with users and teams, roles, budgets at each level, single sign-on, user sync with SCIM and an audit log. All free.
 ---
 ## Let others connect {#share}
 
@@ -71,6 +71,54 @@ Any OpenID Connect provider works, such as Google, Microsoft Entra, Okta, Auth0 
 - `"role_groups": { "GROUP_AT_PROVIDER": "admin", "ANOTHER_GROUP": "viewer" }` gives roles by group. Everyone else becomes a member at their next sign-in, apart from those in `admins`.
 - Someone whom an admin removed can't sign in again until an admin adds them.
 - The provider must say that the email address is verified. Microsoft Entra doesn't, so set `"trust_unverified_email": true` there, and only for a tenant that you manage.
+
+## Users from your directory {#scim}
+
+Okta, Microsoft Entra, authentik and other directories can add people, put them in teams and turn them off, all with SCIM 2.0. Add this to `relayorb.json`, and restart:
+
+```json
+"scim": {
+  "key_env": "SCIM_TOKEN",
+  "new_user_limits": { "daily_budget_micros": 10000000 }
+}
+```
+
+`SCIM_TOKEN` holds a token that you make up, at least 32 characters long. `openssl rand -hex 32` prints one. In your directory, enter:
+
+| Setting | Value |
+|---|---|
+| Address, also called tenant URL or base URL | `https://ai.example.com/scim/v2` |
+| Token, also called secret token or bearer token | The value of `SCIM_TOKEN` |
+| Unique field for users | `userName` |
+
+- **Okta:** in an app with SCIM provisioning, turn on creating, updating and deactivating users. Push the groups that should be teams under *Push Groups*.
+- **Microsoft Entra:** make an enterprise application of your own, enter address and token under *Provisioning*, and assign the users and groups.
+- **authentik:** add a SCIM provider to an application as its backchannel provider.
+
+What happens here:
+
+| In the directory | In RelayOrb |
+|---|---|
+| Someone is added | They become a user with `new_user_limits`. Someone who is a user already keeps their settings |
+| Someone is turned off | Their keys and sessions stop at once. They work again when the person is turned on again |
+| Someone is deleted | The user is removed, and their keys are revoked |
+| A group is added | It becomes a team of the same name, with `-` for spaces and signs. Give the team its budget here |
+| Someone leaves a group | They leave the team, and their keys in it are revoked |
+| A group is deleted | Its members leave the team. The team stays, with its budget and the keys that belong to no one |
+
+People are known by their main email address, so it has to be the one they sign in with. If it changes, they keep their name, keys and budgets here.
+
+| Field | Meaning |
+|---|---|
+| `key_env` | The variable with the token |
+| `create_teams` | `false` makes no teams for groups that `team_groups` doesn't name |
+| `team_groups` | The team for a group, by the group's name or its ID in the directory: `{ "GROUP": "research" }` |
+| `role_groups` | The role of a group's members: `{ "GROUP": "admin" }`. Everyone else is a member |
+| `new_user_limits` | Limits for people it adds |
+
+Without the last three, those of `sso` count. For people from the directory, its groups decide about teams and roles, and not the groups in a sign-in. An admin can still turn someone off here, and the directory doesn't undo that.
+
+RelayOrb keeps names, email addresses and IDs. It ignores everything else that a directory sends, such as phone numbers.
 
 ## Tokens as keys {#jwt}
 

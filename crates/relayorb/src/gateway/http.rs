@@ -37,7 +37,7 @@ use super::{
     outside::Outside,
     own_key, pass_through,
     prices::{self, Priced},
-    prompts, providers, realtime, routing, secrets, similar, translate,
+    prompts, providers, realtime, routing, scim, secrets, similar, translate,
     uploads::{self, Held, Refusal, Room, Upload, MIB},
     upstream::{self, CacheSlot, Charge},
     vector_stores,
@@ -130,6 +130,8 @@ impl Gateway {
                 Ok(digest)
             })
             .transpose()?;
+        let others: Vec<[u8; 32]> = keys.values().chain(&admin_key).copied().collect();
+        scim::check(&config, &others)?;
         let observer = Observer::start(&config, admin_key.is_some(), config::variable)?;
         let (client, patient_client) = (to_providers(300)?, to_providers(600)?);
         let live = Live::load(&config, &ledger, &client, None, None)?;
@@ -357,6 +359,11 @@ impl Gateway {
             .is_some_and(|it| it.serves_metrics())
         {
             router.route("/metrics", get(observe::metrics_page))
+        } else {
+            router
+        };
+        let router = if state.file.scim.is_some() {
+            router.merge(scim::router())
         } else {
             router
         };

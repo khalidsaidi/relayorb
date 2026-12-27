@@ -11,7 +11,7 @@ use super::{
     hidden,
     keys::{generate, KeyRecord},
     ledger::{self, Ledger, Scope, Totals},
-    mcp,
+    mcp, scim,
 };
 use crate::store::now_ms;
 
@@ -249,7 +249,7 @@ impl Group for User {
     fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()> {
         ensure!(
             valid_user(name),
-            "a user needs an email address or a name of up to 128 letters, digits and . _ - + @"
+            "a user needs an email address or a name of up to 128 letters, digits and . _ - + ' @"
         );
         self.limits.check("the user's")?;
         config.check_per_model(
@@ -340,7 +340,7 @@ fn valid_user(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.+@".contains(&byte))
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.+@'".contains(&byte))
         // One person must not become two by typing their address differently.
         && name == name.to_ascii_lowercase()
 }
@@ -600,7 +600,7 @@ fn lost(before: Option<[bool; 2]>, after: [bool; 2]) -> [bool; 2] {
 }
 
 /// Adds or changes a user, and stops their keys in teams that they left.
-fn change_user(
+pub fn change_user(
     db: &mut Db,
     actor: &str,
     config: &Config,
@@ -621,13 +621,22 @@ fn change_user(
         return Ok(());
     }
     put(db, name, &after)?;
-    let revoked = revoke(db, |app| {
-        app.user.as_deref() == Some(name)
-            && app
-                .team
-                .as_ref()
-                .is_some_and(|team| !after.teams.contains_key(team))
-    })?;
+    // This reads every key, so not without need.
+    let has_left = before.as_ref().is_none_or(|before| {
+        let mut teams = before.teams.keys();
+        teams.any(|team| !after.teams.contains_key(team))
+    });
+    let revoked = if has_left {
+        revoke(db, |app| {
+            app.user.as_deref() == Some(name)
+                && app
+                    .team
+                    .as_ref()
+                    .is_some_and(|team| !after.teams.contains_key(team))
+        })?
+    } else {
+        Vec::new()
+    };
     if after.disabled {
         end_sessions(db, name)?;
     }
@@ -640,6 +649,47 @@ fn change_user(
         name,
         &serde_json::json!({"before":before,"after":after,"revoked_keys":revoked,
             "keys_without_lists":unbound}),
+    )
+}
+
+/// Adds a team without limits of its own.
+pub fn add_team(db: &mut Db, actor: &str, config: &Config, name: &str) -> Result<()> {
+    let team = Team::default();
+    team.check(name, None, config)?;
+    put(db, name, &team)?;
+    let detail = serde_json::json!({"before":null,"after":team});
+    record(db, actor, "team.add", name, &detail)
+}
+
+/// Removes a team or user and revokes its keys. What it spent stays in the ledger.
+pub fn remove<G: Group>(db: &mut Db, actor: &str, name: &str) -> Result<()> {
+    let changed = db.execute(
+        "UPDATE gateway_groups SET removed_ms=?3
+         WHERE kind=?1 AND name=?2 AND removed_ms IS NULL",
+        args![G::KIND, name, now_ms()],
+    )?;
+    ensure!(changed == 1, "no {} is named {name}", G::KIND);
+    let team = G::KIND == Team::KIND;
+    let user = G::KIND == User::KIND;
+    let revoked = revoke(db, |app| {
+        team && app.team.as_deref() == Some(name) || user && app.user.as_deref() == Some(name)
+    })?;
+    if team {
+        for (member, mut user, _) in groups::<User>(db)? {
+            if user.teams.remove(name).is_some() {
+                put(db, &member, &user)?;
+            }
+        }
+    } else if user {
+        end_sessions(db, name)?;
+        mcp::oauth::forget_owner(db, &format!("user:{name}"))?;
+    }
+    record(
+        db,
+        actor,
+        &format!("{}.remove", G::KIND),
+        name,
+        &serde_json::json!({"revoked_keys":revoked}),
     )
 }
 
@@ -724,19 +774,23 @@ impl Ledger {
     }
 
     /// Lets in someone whom the sign-in provider vouched for, and returns the session's secret.
-    /// `change` gets their current settings, if they have any.
+    /// `change` gets their name here, their current settings if they have any, and whether the
+    /// company's directory decides about their teams and role.
     pub fn sign_in_with_sso(
         &self,
         config: &Config,
         name: &str,
-        change: impl FnOnce(Option<User>) -> Result<User> + Send + 'static,
+        change: impl FnOnce(&str, Option<User>, bool) -> Result<User> + Send + 'static,
     ) -> Result<String> {
         const HOW: &str = "single sign-on";
         let secret = generate();
         let (digest, name, config) = (digest(&secret), name.to_owned(), config.clone());
         self.write(move |db| {
+            let (name, is_synced) = scim::who(db, &name)?;
             check_not_removed(db, &name)?;
-            change_user(db, HOW, &config, &name, change)?;
+            change_user(db, HOW, &config, &name, |user| {
+                change(&name, user, is_synced)
+            })?;
             start_session(db, &digest, &name, HOW)
         })?;
         Ok(secret)
@@ -764,36 +818,7 @@ impl Ledger {
     /// Removes a team or user and revokes its keys. What it spent stays in the ledger.
     pub fn remove_group<G: Group>(&self, actor: &Actor, name: &str) -> Result<()> {
         let name = name.to_owned();
-        self.write_as(actor, move |db, actor| {
-            let changed = db.execute(
-                "UPDATE gateway_groups SET removed_ms=?3
-                 WHERE kind=?1 AND name=?2 AND removed_ms IS NULL",
-                args![G::KIND, &name, now_ms()],
-            )?;
-            ensure!(changed == 1, "no {} is named {name}", G::KIND);
-            let team = G::KIND == Team::KIND;
-            let user = G::KIND == User::KIND;
-            let revoked = revoke(db, |app| {
-                team && app.team.as_ref() == Some(&name) || user && app.user.as_ref() == Some(&name)
-            })?;
-            if team {
-                for (member, mut user, _) in groups::<User>(db)? {
-                    if user.teams.remove(&name).is_some() {
-                        put(db, &member, &user)?;
-                    }
-                }
-            } else if user {
-                end_sessions(db, &name)?;
-                mcp::oauth::forget_owner(db, &format!("user:{name}"))?;
-            }
-            record(
-                db,
-                actor.name(),
-                &format!("{}.remove", G::KIND),
-                &name,
-                &serde_json::json!({"revoked_keys":revoked}),
-            )
-        })
+        self.write_as(actor, move |db, actor| remove::<G>(db, actor.name(), &name))
     }
 
     pub fn groups<G: Group>(&self) -> Result<Vec<GroupRecord<G>>> {

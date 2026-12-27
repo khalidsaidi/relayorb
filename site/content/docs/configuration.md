@@ -221,6 +221,7 @@ Clients can reach any HTTP API through RelayOrb, with their RelayOrb key. The AP
 | `drain_seconds` | How long to go on after being [told to stop](/docs/scale#updates) |
 | `admin_key_env` | The variable with the dashboard's admin key, at least 32 characters. Without it there is no dashboard |
 | `sso` | [Single sign-on](/docs/teams#sso) |
+| `scim` | [Users and teams from your directory](/docs/teams#scim) |
 | `jwt` | [Tokens of an identity provider as keys](/docs/teams#jwt) |
 | `key_webhook` | [Another service that knows keys](/docs/teams#webhook) |
 | `cache` | [Where answers are kept](/docs/cache#store) |

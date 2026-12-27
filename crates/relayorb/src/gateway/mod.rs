@@ -40,6 +40,7 @@ mod provider;
 mod providers;
 mod realtime;
 mod routing;
+mod scim;
 mod secrets;
 mod similar;
 mod specialists;
@@ -646,6 +647,14 @@ async fn serve(
     ready(&server.config(), &ledger, address)?;
     if !address.ip().is_loopback() {
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
+    }
+    if server.file.scim.is_some() {
+        let server = server.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = scim::catch_up(&server.ledger, &server.config()) {
+                eprintln!("relayorb gateway: user sync: {err:#}");
+            }
+        });
     }
     tokio::spawn(server.clone().keep_settings_current());
     tokio::spawn(server.clone().keep_prices_current());
