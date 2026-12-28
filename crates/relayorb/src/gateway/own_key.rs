@@ -69,6 +69,9 @@ fn by_price(route: &Route) -> Option<&'static str> {
     }) {
         return Some("audio_speech");
     }
+    if has(|media| media.micros_per_page.is_some()) {
+        return Some("ocr");
+    }
     if has(|media| media.rerank_micros_per_search.is_some()) {
         return Some("rerank");
     }

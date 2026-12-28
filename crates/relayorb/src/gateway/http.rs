@@ -336,6 +336,7 @@ impl Gateway {
             .route("/audio/transcriptions", unlimited(post(transcriptions)))
             .route("/audio/translations", unlimited(post(translations)))
             .route("/rerank", post(rerank))
+            .route("/ocr", post(ocr))
             .route("/realtime", get(realtime::connect))
             .merge(own_key::router())
             .merge(files::router())
@@ -537,7 +538,7 @@ async fn limit_passes(request: Request, next: axum::middleware::Next) -> Respons
 }
 
 fn takes_passes(path: &str) -> bool {
-    const MODELS: [&str; 17] = [
+    const MODELS: [&str; 18] = [
         "/models",
         "/chat/completions",
         "/completions",
@@ -553,6 +554,7 @@ fn takes_passes(path: &str) -> bool {
         "/audio/transcriptions",
         "/audio/translations",
         "/rerank",
+        "/ocr",
         "/realtime",
         "/agents",
     ];
@@ -812,6 +814,10 @@ async fn speech(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Byt
 
 async fn rerank(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
     serve(state, headers, body, Api::Rerank).await
+}
+
+async fn ocr(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::Ocr).await
 }
 
 async fn rerank_v2(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {

@@ -38,9 +38,23 @@ The endpoints for these are OpenAI's, whichever provider answers. OpenAI's SDKs 
 | Text to speech | OpenAI, Azure, [ElevenLabs](/docs/providers/elevenlabs), [Deepgram](/docs/providers/deepgram), [Groq](/docs/providers/groq) |
 | Transcription, also as SRT and VTT subtitles | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [AssemblyAI](/docs/providers/assemblyai), [Groq](/docs/providers/groq) |
 | Embeddings | OpenAI, Azure, [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [Mistral](/docs/providers/mistral) and [others](/docs/providers) |
+| [Reading documents](#ocr) (beta) | [Mistral](/docs/providers/mistral) |
 | Reranking | [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere) |
 
 A request for something that a provider can't do is refused with the reason, or goes to the route's fallback.
+
+### PDFs and scans as text {#ocr}
+
+`/v1/ocr` takes the requests of Mistral's OCR and answers with the text of each page as Markdown:
+
+```sh
+curl http://127.0.0.1:8787/v1/ocr \
+  -H "Authorization: Bearer $RELAYORB_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"mistral/mistral-ocr-latest","pages":"0-4",
+       "document":{"type":"document_url","document_url":"https://example.com/report.pdf"}}'
+```
+
+A document can also be inside the request, as `data:application/pdf;base64,...`. The price is for each page. Until the answer says how many there were, the budget holds the `pages` that you name, or 1,000 if you name none. So name them when a budget is small. It's in beta: the format is Mistral's, but we have not run it with a paid account yet.
 
 ## Model names {#models}
 

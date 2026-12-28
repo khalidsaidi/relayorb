@@ -20,6 +20,8 @@ export type Media = {
   rerank_micros_per_search?: number;
   micros_per_video_second?: Record<string, number>;
   micros_per_video_picture?: number;
+  micros_per_page?: number;
+  micros_per_annotated_page?: number;
 };
 export type Prices = Rates & {
   web_search_micros_per_call?: number;
@@ -87,6 +89,8 @@ export function otherPrices({ media, web_search_micros_per_call }: Prices): stri
   }
   add(media?.micros_per_video_picture, "for a picture that a video starts with");
   add(media?.rerank_micros_per_search, "a search");
+  add(media?.micros_per_page, "a page");
+  add(media?.micros_per_annotated_page, "a page with annotations");
   add(web_search_micros_per_call, "a web search");
   return all;
 }

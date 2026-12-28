@@ -226,6 +226,7 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("POST /v1/audio/transcriptions", Key, "OpenAI's transcriptions, as a form", "any", "any"),
             ("POST /v1/audio/translations", Key, "OpenAI's translations, as a form", "any", "any"),
             ("POST /v1/rerank", Key, "Cohere's rerank", "any", "any"),
+            ("POST /v1/ocr", Key, "Mistral's OCR, which reads PDFs and images", "any", "any"),
             ("POST /v2/rerank", Key, "Cohere's rerank, version 2", "any", "any"),
         ],
     ),

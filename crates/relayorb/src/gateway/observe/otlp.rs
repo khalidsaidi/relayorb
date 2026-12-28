@@ -510,6 +510,7 @@ fn operation(api: Api) -> &'static str {
         Api::Speech => "text_to_speech",
         Api::Transcriptions | Api::Translations => "speech_to_text",
         Api::Rerank | Api::RerankV2 => "rerank",
+        Api::Ocr => "ocr",
         Api::Tool => "execute_tool",
         Api::Agent => "invoke_agent",
         Api::PassThrough => "pass_through",

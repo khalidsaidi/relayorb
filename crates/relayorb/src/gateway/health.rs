@@ -387,6 +387,12 @@ fn smallest(name: &str, route: &Route, named: bool) -> Result<(Api, Value, Vec<U
         !media.makes_videos(),
         "Even the shortest video costs real money and takes minutes, so this isn't checked."
     );
+    if media.micros_per_page.is_some() {
+        // A white dot. It costs one page.
+        let dot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
+        let body = json!({"model":name,"document":{"type":"image_url","image_url":dot}});
+        return Ok((Api::Ocr, body, Vec::new()));
+    }
     if media.rerank_micros_per_search.is_some() || is(&["rerank"]) {
         let body = json!({"model":name,"query":"Hi","documents":["Hi"],"top_n":1});
         return Ok((Api::Rerank, body, Vec::new()));

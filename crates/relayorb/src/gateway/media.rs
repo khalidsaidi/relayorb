@@ -42,6 +42,12 @@ pub struct MediaPrices {
     /// What a picture costs that a video starts with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub micros_per_video_picture: Option<i64>,
+    /// What reading a page of a document costs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub micros_per_page: Option<i64>,
+    /// The same when the answer also has fields that the client describes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub micros_per_annotated_page: Option<i64>,
 }
 
 /// How much of everything but text a request can use, or did use.
@@ -70,6 +76,11 @@ pub struct MediaUnits {
     /// Pictures that videos start with.
     #[serde(skip_serializing_if = "is_zero")]
     pub pictures: u64,
+    /// Pages of documents that were read.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pages: u64,
+    #[serde(skip)]
+    pub page_micros: u64,
     /// The price of each second of video.
     #[serde(skip)]
     pub video_micros: u64,
@@ -110,6 +121,8 @@ impl MediaUnits {
             reranks: add(self.reranks, other.reranks),
             video_seconds: add(self.video_seconds, other.video_seconds),
             pictures: add(self.pictures, other.pictures),
+            pages: add(self.pages, other.pages),
+            page_micros: self.page_micros.max(other.page_micros),
             video_micros: self.video_micros.max(other.video_micros),
             image_micros: self.image_micros.max(other.image_micros),
             file_searches: add(self.file_searches, other.file_searches),
@@ -130,6 +143,7 @@ impl std::fmt::Display for MediaUnits {
             (self.characters, "characters"),
             (self.reranks, "rerank searches"),
             (self.video_seconds, "seconds of video"),
+            (self.pages, "pages"),
         ]
         .iter()
         .filter(|(amount, _)| *amount > 0)
@@ -272,6 +286,11 @@ impl MediaPrices {
                 "per picture a video starts with",
                 self.micros_per_video_picture,
             ),
+            ("per page", self.micros_per_page),
+            (
+                "per page with fields of your own",
+                self.micros_per_annotated_page,
+            ),
         ]
         .into_iter()
         .filter_map(|(label, rate)| Some((label.to_owned(), rate?)))
@@ -361,6 +380,8 @@ impl MediaPrices {
                 &other.micros_per_video_second,
             ),
             micros_per_video_picture: rate(|prices| prices.micros_per_video_picture),
+            micros_per_page: rate(|prices| prices.micros_per_page),
+            micros_per_annotated_page: rate(|prices| prices.micros_per_annotated_page),
         }
     }
 
@@ -440,6 +461,7 @@ impl MediaPrices {
         // Not every provider takes something for these.
         let picture = self.micros_per_video_picture.unwrap_or(0);
         total += i128::from(units.pictures) * i128::from(picture) * 1_000_000;
+        total += i128::from(units.pages) * i128::from(units.page_micros) * 1_000_000;
         total += i128::from(units.video_seconds) * i128::from(units.video_micros) * 1_000_000;
         Ok(total + i128::from(units.images) * i128::from(units.image_micros) * 1_000_000)
     }

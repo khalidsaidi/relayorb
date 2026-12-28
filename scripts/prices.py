@@ -1902,6 +1902,13 @@ def mistral(today):
         rates = {}
         for price in card["pricing"]:
             rates[{"inputCached": "cache_read"}.get(price["direction"], price["direction"])] = exact(price["priceUsd"])
+        if card.get("catalogGroup") == "ocr" and card["pricing"]:
+            pages = {price["unit"]: micros(f"${price['priceUsd']}") // 1_000 for price in card["pricing"]}
+            media = {"micros_per_page": pages.get("/1000 Pages"),
+                     "micros_per_annotated_page": pages.get("/1000 Annotated Pages")}
+            if media["micros_per_page"]:
+                for name in card["modelIds"]:
+                    models[name] = media_model({unit: price for unit, price in media.items() if price})
         if any(price["unit"] != "/M Tokens" for price in card["pricing"]) or not card["contextWindow"]:
             continue
         for name in card["modelIds"]:
@@ -2201,12 +2208,12 @@ def content(providers):
 
 
 def for_format_2(data):
-    """What gateways before 1.4 can read: everything but videos."""
+    """What gateways before 1.4 can read: everything but videos and documents."""
     data = {**copy.deepcopy(data), "format": 2}
     for provider, entry in list(data["providers"].items()):
         entry["models"] = {
             name: listed for name, listed in entry["models"].items()
-            if "micros_per_video_second" not in listed["prices"].get("media", {})
+            if not {"micros_per_video_second", "micros_per_page"} & listed["prices"].get("media", {}).keys()
         }
         if not entry["models"]:
             del data["providers"][provider]

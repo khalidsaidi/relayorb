@@ -809,6 +809,16 @@ impl<'a> Converter<'a> {
                     route["prices"]["media"] = json!({"micros_per_video_second":seconds});
                 }
             }
+            let page = number(source, "ocr_cost_per_page");
+            let annotated = number(source, "annotation_cost_per_page");
+            if let Some(page) = page.filter(|_| provider == "mistral") {
+                // Some have their prices as zero tokens too, which says nothing.
+                route["prices"] = json!({"media":{"micros_per_page":micros(page)}});
+                if let Some(annotated) = annotated {
+                    route["prices"]["media"]["micros_per_annotated_page"] =
+                        json!(micros(annotated));
+                }
+            }
             let costs: Vec<String> = source
                 .iter()
                 .filter(|(field, value)| field.contains("cost") && !value.is_null())

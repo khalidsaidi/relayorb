@@ -665,7 +665,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_requests (
     );";
 
 /// Columns introduced after v0.4.0. Existing ledgers gain them on open.
-const ADDED_COLUMNS: [(&str, &str); 25] = [
+const ADDED_COLUMNS: [(&str, &str); 26] = [
     ("cache_write_1h_tokens", "INTEGER"),
     ("web_searches", "INTEGER"),
     ("retry_of", "TEXT"),
@@ -696,6 +696,7 @@ const ADDED_COLUMNS: [(&str, &str); 25] = [
     // The one that the team was in at the time.
     ("organization", "TEXT"),
     ("video_seconds", "INTEGER"),
+    ("pages", "INTEGER"),
 ];
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
@@ -2283,7 +2284,7 @@ const FINISH: &str = "UPDATE gateway_requests SET outcome=?2, cost_micros=?3, in
         cache_read_tokens=?5, cache_write_tokens=?6, output_tokens=?7, cache_write_1h_tokens=?8,
         web_searches=?9, instance=NULL, image_input_tokens=?11, image_output_tokens=?12,
         audio_input_tokens=?13, audio_output_tokens=?14, images=?15, characters=?16,
-        audio_seconds=?17, reranks=?18, ended_ms=?19, video_seconds=?20
+        audio_seconds=?17, reranks=?18, ended_ms=?19, video_seconds=?20, pages=?21
     WHERE id=?1 AND (outcome='pending' OR instance=?10)";
 
 fn finish_args(finish: &Finish, open_as: &str) -> Args {
@@ -2313,6 +2314,7 @@ fn finish_args(finish: &Finish, open_as: &str) -> Args {
         media.map(|media| media.reranks),
         now_ms(),
         media.map(|media| media.video_seconds),
+        media.map(|media| media.pages),
     ]
 }
 
@@ -3715,6 +3717,7 @@ fn request_row(row: &Row) -> Result<RequestRow> {
                 audio_seconds: amount(27)?,
                 reranks: amount(28)?,
                 video_seconds: amount(39)?,
+                pages: amount(40)?,
                 ..MediaUnits::default()
             },
         }),

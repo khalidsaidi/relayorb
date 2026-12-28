@@ -14391,6 +14391,38 @@
       "output_micros_per_million": 7500000
      }
     },
+    "mistral-ocr-2512": {
+     "prices": {
+      "media": {
+       "micros_per_page": 2000,
+       "micros_per_annotated_page": 3000
+      }
+     }
+    },
+    "mistral-ocr-4": {
+     "prices": {
+      "media": {
+       "micros_per_page": 4000,
+       "micros_per_annotated_page": 5000
+      }
+     }
+    },
+    "mistral-ocr-4-1": {
+     "prices": {
+      "media": {
+       "micros_per_page": 4000,
+       "micros_per_annotated_page": 5000
+      }
+     }
+    },
+    "mistral-ocr-latest": {
+     "prices": {
+      "media": {
+       "micros_per_page": 4000,
+       "micros_per_annotated_page": 5000
+      }
+     }
+    },
     "mistral-small-2603": {
      "context_tokens": 256000,
      "max_output_tokens": 256000,

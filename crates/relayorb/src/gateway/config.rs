@@ -83,6 +83,8 @@ pub enum Api {
     /// Cohere's first version of the endpoint, which Jina and others copied.
     Rerank,
     RerankV2,
+    /// Mistral's endpoint that reads documents.
+    Ocr,
     /// A conversation over a WebSocket.
     Realtime,
     /// A path that is passed on as it is.
@@ -116,7 +118,8 @@ impl Api {
             | Self::Transcriptions
             | Self::Translations
             | Self::Rerank
-            | Self::RerankV2 => true,
+            | Self::RerankV2
+            | Self::Ocr => true,
         }
     }
 }
@@ -143,6 +146,7 @@ impl Api {
             Self::Transcriptions => "transcriptions",
             Self::Translations => "translations",
             Self::Rerank | Self::RerankV2 => "rerank",
+            Self::Ocr => "ocr",
         }
     }
 }
@@ -795,7 +799,7 @@ impl RouteSettings {
                 Provider::Openai | Provider::Azure | Provider::Named(_)
             ),
             // OpenAI and Azure OpenAI have no such endpoint.
-            Api::Rerank | Api::RerankV2 => match self.provider {
+            Api::Rerank | Api::RerankV2 | Api::Ocr => match self.provider {
                 Provider::Openai => !self.first_party(),
                 Provider::Named(_) => true,
                 _ => false,
@@ -851,6 +855,7 @@ impl RouteSettings {
             Api::Speech => "/audio/speech",
             Api::Transcriptions => "/audio/transcriptions",
             Api::Translations => "/audio/translations",
+            Api::Ocr => "/ocr",
             Api::Rerank => return self.rerank_endpoint("v1"),
             Api::RerankV2 => return self.rerank_endpoint("v2"),
             Api::Chat

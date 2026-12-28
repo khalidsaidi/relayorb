@@ -66,6 +66,9 @@ async fn answers(
             "words":[{"text":"Hi","start":100,"end":200},{"text":"there.","confidence":0.9},
                 {"text":"Bye","start":2_000,"end":2_300}]}))
         .into_response(),
+        "/v1/ocr" => Json(json!({"model":"mistral-ocr-latest","pages":[{"index":0,"markdown":"# Hi"}],
+            "usage_info":{"pages_processed":3,"doc_size_bytes":9}}))
+        .into_response(),
         "/v1/images/generations" => Json(json!({"created":1,"credits":35,"data":[{"url":"https://img/1"}]}))
             .into_response(),
         "/v1/fal-ai/flux/dev" => {
@@ -118,6 +121,7 @@ impl Harness {
             "deep-ears": diarizes,
             "eleven-voice": route("elevenlabs", "eleven_v4", letters),
             "eleven-ear": route("elevenlabs", "scribe_v3", hour.clone()),
+            "ocr": route("mistral", "mistral-ocr-latest", json!({"media":{"micros_per_page":4_000,"micros_per_annotated_page":5_000}})),
             "assembly-ear": route("assemblyai", "universal-3-6-pro", hour),
             "fal": route("fal", "fal-ai/flux/dev", json!({"media":{"micros_per_image":{"1024x1024":25_000,"1536x1024":50_000}}})),
             "recraft": route("recraft", "recraftv4_1", json!({"media":{"micros_per_image":{"any":35_000}}})),
@@ -237,6 +241,63 @@ async fn speech_goes_out_in_each_format() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(read(body.as_bytes())["error"]["message"], "No such voice.");
     assert_eq!(gateway.cost(), 0);
+}
+
+#[tokio::test]
+async fn documents_are_paid_by_the_page_that_was_read() {
+    let gateway = Harness::start().await;
+    let ask = |more: Value| {
+        let mut body = json!({"model":"ocr",
+            "document":{"type":"document_url","document_url":"https://example.com/a.pdf"}});
+        let fields = more.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(fields);
+        body
+    };
+    let held = || gateway.ledger.report(None, 1).unwrap()[0].reserved_micros.unwrap();
+    for (more, reserved, cost) in [
+        (json!({}), 4_000_000, 12_000),
+        (json!({"pages":[0, 4]}), 8_000, 12_000),
+        (json!({"pages":"0, 2-4"}), 16_000, 12_000),
+        (
+            json!({"pages":"7","document_annotation_format":{"type":"json_object"}}),
+            5_000,
+            15_000,
+        ),
+    ] {
+        let (status, _, body) = gateway.post("/v1/ocr", ask(more)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(read(body.as_bytes())["pages"][0]["markdown"], "# Hi");
+        assert_eq!((held(), gateway.cost()), (reserved, cost));
+        let usage = gateway.ledger.report(None, 1).unwrap()[0].usage.unwrap();
+        assert_eq!(usage.media.pages, 3);
+    }
+    let picture = json!({"document":{"type":"image_url","image_url":"https://example.com/a.png"}});
+    assert_eq!(
+        gateway.post("/v1/ocr", ask(picture)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(held(), 4_000);
+
+    let before = gateway.calls.lock().unwrap().len();
+    for more in [
+        json!({"pages":"4-2"}),
+        json!({"pages":"all"}),
+        json!({"pages":[-1]}),
+        json!({"document":{"type":"file","file_id":"someone-elses"}}),
+        json!({"document":{}}),
+    ] {
+        let (status, _, body) = gateway.post("/v1/ocr", ask(more)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (status, ..) = gateway
+        .post("/v1/ocr", {
+            let mut body = ask(json!({}));
+            body["model"] = json!("embed");
+            body
+        })
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(gateway.calls.lock().unwrap().len(), before);
 }
 
 #[tokio::test]
