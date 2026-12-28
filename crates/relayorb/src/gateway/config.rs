@@ -22,6 +22,7 @@ use super::{
     media::{MediaPrices, MediaUnits},
     observe::settings::Logging,
     pass_through::PassThrough,
+    platforms::{self, Platform},
     prices::Listing,
     prompts::Prompt,
     providers::{self, Named},
@@ -433,10 +434,12 @@ pub struct RouteSettings {
     /// Lets the key go to `base_url` over plain HTTP, also outside a private network.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_http: bool,
-    /// The Bedrock region, or the Vertex location (`global` by default).
+    /// The region of Bedrock or SageMaker, the Vertex location (`global` by default), or IBM
+    /// Cloud's region for watsonx (`us-south` by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
-    /// The Google Cloud project for Vertex.
+    /// The Google Cloud project for Vertex. For watsonx, a project's ID, or `space:` and that of
+    /// a deployment space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// Extra attempts on this route after a temporary provider failure.
@@ -729,6 +732,15 @@ impl RouteSettings {
         self.named().and_then(|named| named.format)
     }
 
+    pub fn platform(&self) -> Option<Platform> {
+        self.named().and_then(|named| named.platform)
+    }
+
+    /// Whether the gateway's AWS account signs its requests.
+    pub fn uses_aws(&self) -> bool {
+        self.provider == Provider::Bedrock || self.platform() == Some(Platform::Sagemaker)
+    }
+
     /// A server on the user's own hardware.
     pub fn is_local(&self) -> bool {
         self.named().is_some_and(Named::is_local)
@@ -770,6 +782,9 @@ impl RouteSettings {
     pub fn supports(&self, api: Api) -> bool {
         if let Some(format) = self.format() {
             return format.offers(api);
+        }
+        if let Some(platform) = self.platform() {
+            return platform.offers(api);
         }
         match api {
             Api::Chat => true,
@@ -840,6 +855,9 @@ impl RouteSettings {
     }
 
     pub fn endpoint(&self, api: Api, stream: bool) -> String {
+        if let Some(platform) = self.platform() {
+            return platforms::endpoint(platform, self, api, stream);
+        }
         let base = self
             .base_url
             .as_deref()
@@ -942,6 +960,17 @@ impl RouteSettings {
         };
         match self.provider {
             Provider::Openai | Provider::Anthropic => {}
+            Provider::Named(Named {
+                platform: Some(platform),
+                ..
+            }) => {
+                platforms::validate(*platform, self)?;
+                ensure!(
+                    *platform == Platform::Sagemaker || self.key_variable().is_some(),
+                    "set key_env, because the usual key is only sent to {}'s own servers",
+                    self.provider.title()
+                );
+            }
             Provider::Named(named) => {
                 let example = match named.name {
                     "databricks" => "address, such as https://WORKSPACE_HOST/ai-gateway/mlflow/v1",
@@ -1003,12 +1032,17 @@ impl RouteSettings {
             }
         }
         ensure!(
-            self.region.is_none() || matches!(self.provider, Provider::Bedrock | Provider::Vertex),
-            "region applies only to bedrock and vertex"
+            self.region.is_none()
+                || self.uses_aws()
+                || self.provider == Provider::Vertex
+                || self.platform() == Some(Platform::Watsonx),
+            "region applies only to bedrock, sagemaker, vertex and watsonx"
         );
         ensure!(
-            self.project.is_none() || self.provider == Provider::Vertex,
-            "project applies only to vertex"
+            self.project.is_none()
+                || self.provider == Provider::Vertex
+                || self.platform() == Some(Platform::Watsonx),
+            "project applies only to vertex and watsonx"
         );
         let Some(base) = &self.base_url else {
             return Ok(());
@@ -1025,7 +1059,8 @@ impl RouteSettings {
         let is_near = is_private(&url) || self.allow_http;
         let sends_credential = self.key_variable().is_some()
             || !self.headers.is_empty()
-            || matches!(self.provider, Provider::Bedrock | Provider::Vertex);
+            || self.uses_aws()
+            || self.provider == Provider::Vertex;
         ensure!(
             url.scheme() == "https" || (url.scheme() == "http" && (is_near || !sends_credential)),
             "base_url must use https when it sends a key outside your own network. If you trust the \

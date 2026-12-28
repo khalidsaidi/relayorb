@@ -22,6 +22,7 @@ use super::{
     guard::{self, Guard},
     http::{error, internal},
     media::{MediaPrices, MediaUnits},
+    platforms,
     provider::{self, Estimate, Request},
     specialists::{self, Format, USUAL_SIZE},
     translate,
@@ -128,6 +129,9 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
     }
     if !api.is_media() {
         return provider::prepare_for(api, body, route);
+    }
+    if let Some(platform) = route.platform().filter(|_| route.supports(api)) {
+        platforms::check(platform, api, route, &body)?;
     }
     ensure!(
         route.supports(api),

@@ -73,6 +73,8 @@ pub struct Gateway {
     bridged: Mutex<BTreeSet<String>>,
     /// The models and efforts that refuse a sampling setting, which is left out for them.
     unsampled: Mutex<BTreeSet<String>>,
+    /// What the models on Replicate take.
+    pub(super) replicate: super::replicate::Models,
     #[cfg(test)]
     pub endpoints: Option<BTreeMap<&'static str, String>>,
 }
@@ -159,6 +161,7 @@ impl Gateway {
             freshness: secrets::Freshness::default(),
             bridged: Mutex::default(),
             unsampled: Mutex::default(),
+            replicate: Default::default(),
             reloading: Mutex::default(),
             file: config,
             #[cfg(test)]
@@ -211,6 +214,7 @@ impl Gateway {
             freshness: secrets::Freshness::default(),
             bridged: Mutex::default(),
             unsampled: Mutex::default(),
+            replicate: Default::default(),
             reloading: Mutex::default(),
             endpoints: None,
         }

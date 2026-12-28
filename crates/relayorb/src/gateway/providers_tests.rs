@@ -55,8 +55,11 @@ fn chat(extra: Value) -> Value {
 fn every_provider_makes_a_route_from_its_name_and_a_model() {
     assert!(NAMED.iter().filter(|named| !named.is_local()).count() >= 25);
     assert!(NAMED.windows(2).all(|pair| pair[0].name < pair[1].name));
-    // Those with a format of their own have no chat.
-    for named in NAMED.iter().filter(|named| named.format.is_none()) {
+    // Those with a format of their own have no chat, and platforms have tests of their own.
+    for named in NAMED
+        .iter()
+        .filter(|named| named.format.is_none() && named.platform.is_none())
+    {
         let value = if named.is_local() {
             json!({"provider":named.name,"model":"m"})
         } else {

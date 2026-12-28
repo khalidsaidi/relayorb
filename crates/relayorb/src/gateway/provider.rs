@@ -7,6 +7,7 @@ use super::{
     config::{Api, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire},
     extras,
     media::MediaUnits,
+    platforms,
     translate::{self, Translation},
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -442,6 +443,9 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
             cache_writes(&body) != CacheWrites::OneHour,
             "one-hour cache writes are not priced on this route"
         );
+    }
+    if let Some(platform) = route.platform() {
+        platforms::check(platform, api, route, &body)?;
     }
     let mut request = match api {
         Api::Search => prepare_search(body, route),

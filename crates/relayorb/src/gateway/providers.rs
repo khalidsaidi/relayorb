@@ -2,7 +2,7 @@
 
 use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{config::Provider, specialists::Format};
+use super::{config::Provider, platforms::Platform, specialists::Format};
 
 /// What sets a provider apart. Each fact comes from its own API reference, or from its own replies
 /// in December 2026.
@@ -25,6 +25,8 @@ pub struct Named {
     pub embeddings: bool,
     /// Set when it doesn't speak OpenAI's format, and offers only some of the endpoints.
     pub format: Option<Format>,
+    /// Set when its requests differ a little, or its way to sign in does.
+    pub platform: Option<Platform>,
     pub docs: &'static str,
 }
 
@@ -39,6 +41,7 @@ const HOSTED: Named = Named {
     responses: false,
     embeddings: false,
     format: None,
+    platform: None,
     docs: "",
 };
 
@@ -403,12 +406,30 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "replicate",
+        title: "Replicate",
+        base_url: "https://api.replicate.com/v1",
+        key: Some("REPLICATE_API_TOKEN"),
+        stream_options: false,
+        platform: Some(Platform::Replicate),
+        docs: "https://replicate.com/docs/reference/http",
+        ..HOSTED
+    },
+    Named {
         name: "requesty",
         title: "Requesty",
         base_url: "https://router.requesty.ai/v1",
         key: Some("REQUESTY_API_KEY"),
         embeddings: true,
         docs: "https://docs.requesty.ai",
+        ..HOSTED
+    },
+    Named {
+        name: "sagemaker",
+        title: "Amazon SageMaker",
+        embeddings: true,
+        platform: Some(Platform::Sagemaker),
+        docs: "https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints-test-endpoints.html",
         ..HOSTED
     },
     Named {
@@ -491,6 +512,19 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "watsonx",
+        title: "IBM watsonx.ai",
+        base_url: "https://us-south.ml.cloud.ibm.com/ml/v1",
+        other_hosts: &["*.ml.cloud.ibm.com", "ap-south-1.aws.wxai.ibm.com"],
+        key: Some("WATSONX_API_KEY"),
+        limit: "max_completion_tokens",
+        stream_options: false,
+        embeddings: true,
+        platform: Some(Platform::Watsonx),
+        docs: "https://cloud.ibm.com/apidocs/watsonx-ai",
+        ..HOSTED
+    },
+    Named {
         name: "xai",
         title: "xAI",
         base_url: "https://api.x.ai/v1",
@@ -525,7 +559,8 @@ const NATIVE: [(Provider, &str, &str); 5] = [
 
 impl Named {
     pub fn is_local(&self) -> bool {
-        self.key.is_none()
+        // Amazon SageMaker takes signatures instead of a key.
+        self.key.is_none() && self.platform.is_none()
     }
 
     pub fn has_host(&self, host: &str) -> bool {

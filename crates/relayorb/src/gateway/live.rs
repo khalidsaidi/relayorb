@@ -617,7 +617,7 @@ impl Addition for Guardrail {
 /// Whoever may add routes must not be able to send the machine's other secrets to a server of
 /// their choice.
 fn check_key(route: &RouteSettings, file: &Config) -> Result<()> {
-    if matches!(route.provider, Provider::Bedrock | Provider::Vertex) {
+    if route.uses_aws() || route.provider == Provider::Vertex {
         ensure!(
             route.base_url.is_none(),
             "a {} route with its own address has to be in the config file",

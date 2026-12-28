@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use super::{
     config::{Api, CacheWrites, Provider, Route, RouteSettings, Usage, Wire},
     extras,
+    platforms::Platform,
     provider::{self, Request, Step},
 };
 
@@ -133,7 +134,8 @@ pub fn sampling_key(body: &Value, route: &RouteSettings, field: &str) -> String 
 pub fn unwanted_sampling(reply: &Value, route: &RouteSettings) -> Option<&'static str> {
     let error = &reply["error"];
     let refused = ["unsupported_value", "unsupported_parameter"].map(Value::from);
-    if !is_openai(route) || !refused.contains(&error["code"]) {
+    let says_so = is_openai(route) || route.platform() == Some(Platform::Replicate);
+    if !says_so || !refused.contains(&error["code"]) {
         return None;
     }
     SAMPLING.into_iter().find(|field| error["param"] == **field)

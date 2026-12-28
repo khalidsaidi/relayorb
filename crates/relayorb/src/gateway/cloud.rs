@@ -1,6 +1,7 @@
 //! Credentials, request signing and stream framing for the cloud platforms.
 
 use std::{
+    collections::BTreeMap,
     env, fs,
     path::PathBuf,
     sync::{Arc, PoisonError},
@@ -594,6 +595,60 @@ fn assertion(email: &str, audience: &str, key: &signature::RsaKeyPair, now: i64)
     Ok(format!("{unsigned}.{}", URL_SAFE_NO_PAD.encode(signed)))
 }
 
+const IBM_TOKEN_URL: &str = "https://iam.cloud.ibm.com/identity/token";
+
+/// Access tokens for the API keys of IBM Cloud, reused until they near expiry.
+pub struct IbmTokens {
+    client: reqwest::Client,
+    url: String,
+    current: Mutex<BTreeMap<Vec<u8>, (HeaderValue, Instant)>>,
+}
+
+impl IbmTokens {
+    pub fn new(client: reqwest::Client) -> Self {
+        Self {
+            client,
+            url: IBM_TOKEN_URL.to_owned(),
+            current: Mutex::default(),
+        }
+    }
+
+    pub async fn authorization(&self, key: &HeaderValue) -> Result<HeaderValue> {
+        // Holding the lock while refreshing lets waiting requests share one new token.
+        let mut current = self.current.lock().await;
+        current.retain(|_, (_, expires)| Instant::now() + Duration::from_secs(120) < *expires);
+        if let Some((value, _)) = current.get(key.as_bytes()) {
+            return Ok(value.clone());
+        }
+        let text = key.to_str().context("the watsonx key isn't plain text")?;
+        let response = self
+            .client
+            .post(&self.url)
+            .header("accept", "application/json")
+            .form(&[
+                ("grant_type", "urn:ibm:params:oauth:grant-type:apikey"),
+                ("apikey", text),
+            ])
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|_| anyhow!("couldn't reach IBM Cloud to get an access token"))?;
+        let status = response.status();
+        ensure!(
+            status.is_success(),
+            "IBM Cloud refused the API key with status {status}"
+        );
+        let body: Value = response.json().await.context("invalid IBM token")?;
+        let token = body["access_token"].as_str().context("missing IBM token")?;
+        let mut value = HeaderValue::from_str(&format!("Bearer {token}"))?;
+        value.set_sensitive(true);
+        let lifetime = Duration::from_secs(body["expires_in"].as_u64().unwrap_or(0));
+        let known = (value.clone(), Instant::now() + lifetime);
+        current.insert(key.as_bytes().to_vec(), known);
+        Ok(value)
+    }
+}
+
 /// Splits AWS's binary event stream into messages.
 #[derive(Default)]
 pub struct EventStream {
@@ -607,8 +662,8 @@ impl EventStream {
         self.buffer.extend_from_slice(bytes);
     }
 
-    /// Returns the next Claude event as JSON text, or an error event for a Bedrock exception.
-    pub fn next(&mut self) -> Result<Option<String>> {
+    /// The next message: what went wrong, if it says that something did, and its content.
+    pub fn frame(&mut self) -> Result<Option<(Option<String>, Vec<u8>)>> {
         // Total length, header length and a checksum, then headers, payload and a checksum.
         let word = |bytes: &[u8], at: usize| {
             u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes")) as usize
@@ -619,18 +674,27 @@ impl EventStream {
         let (total, header_length) = (word(&self.buffer, 0), word(&self.buffer, 4));
         ensure!(
             (16..=MAX_FRAME_BYTES).contains(&total) && header_length <= total - 16,
-            "invalid Bedrock event frame"
+            "invalid AWS event frame"
         );
         if self.buffer.len() < total {
             return Ok(None);
         }
         let frame: Vec<u8> = self.buffer.drain(..total).collect();
         let headers = &frame[12..12 + header_length];
-        let payload: Value = serde_json::from_slice(&frame[12 + header_length..total - 4])
-            .context("invalid Bedrock event payload")?;
-        if let Some(kind) = string_header(headers, ":exception-type")
-            .or_else(|| string_header(headers, ":error-code"))
-        {
+        let failure = string_header(headers, ":exception-type")
+            .or_else(|| string_header(headers, ":error-code"));
+        let payload = frame[12 + header_length..total - 4].to_vec();
+        Ok(Some((failure, payload)))
+    }
+
+    /// Returns the next Claude event as JSON text, or an error event for a Bedrock exception.
+    pub fn next(&mut self) -> Result<Option<String>> {
+        let Some((failure, payload)) = self.frame()? else {
+            return Ok(None);
+        };
+        let payload: Value =
+            serde_json::from_slice(&payload).context("invalid Bedrock event payload")?;
+        if let Some(kind) = failure {
             let message = payload["message"].as_str().unwrap_or(&kind);
             return Ok(Some(
                 json!({"type":"error","error":{"type":kind,"message":message}}).to_string(),
@@ -809,7 +873,7 @@ pub(super) mod tests {
         }
     }
 
-    fn frame(headers: &[(&str, &str)], payload: &str) -> Vec<u8> {
+    pub fn frame(headers: &[(&str, &str)], payload: &str) -> Vec<u8> {
         let mut encoded = Vec::new();
         for (name, value) in headers {
             encoded.push(name.len() as u8);
@@ -866,6 +930,46 @@ pub(super) mod tests {
     #[test]
     fn model_ids_are_encoded_for_the_path() {
         assert_eq!(percent_encode("us.a.claude-v1:0"), "us.a.claude-v1%3A0");
+    }
+
+    #[tokio::test]
+    async fn one_ibm_token_serves_a_key_until_it_nears_its_end() {
+        use axum::{response::IntoResponse, Form, Router};
+        use std::collections::HashMap;
+        let made = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = made.clone();
+        let give = move |Form(form): Form<HashMap<String, String>>| {
+            assert_eq!(form["grant_type"], "urn:ibm:params:oauth:grant-type:apikey");
+            let key = form["apikey"].clone();
+            let mut made = seen.lock().unwrap();
+            made.push(key.clone());
+            let lifetime = if key == "short" { 60 } else { 3_600 };
+            let answer = match key.as_str() {
+                "wrong" => axum::http::StatusCode::BAD_REQUEST.into_response(),
+                _ => axum::Json(json!({"access_token":format!("{key}-{}", made.len()),
+                    "expires_in":lifetime}))
+                .into_response(),
+            };
+            async { answer }
+        };
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut tokens = IbmTokens::new(reqwest::Client::new());
+        tokens.url = format!("http://{}/", socket.local_addr().unwrap());
+        let app = Router::new().fallback(axum::routing::post(give));
+        tokio::spawn(async move { axum::serve(socket, app).await });
+        let key = HeaderValue::from_static;
+        for (asked, given) in [
+            ("one", "Bearer one-1"),
+            ("one", "Bearer one-1"),
+            ("two", "Bearer two-2"),
+            ("one", "Bearer one-1"),
+            ("short", "Bearer short-3"),
+            ("short", "Bearer short-4"),
+        ] {
+            assert_eq!(tokens.authorization(&key(asked)).await.unwrap(), given);
+        }
+        let refused = tokens.authorization(&key("wrong")).await.unwrap_err();
+        assert!(!refused.to_string().contains("wrong"), "{refused}");
     }
 
     #[tokio::test]

@@ -72,7 +72,10 @@ fn hosted() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> 
         // The others need more than a key.
         let simple = match provider {
             config::Provider::Openai | config::Provider::Anthropic => true,
-            config::Provider::Named(named) => !named.base_url.is_empty(),
+            config::Provider::Named(named) => {
+                !named.base_url.is_empty()
+                    && named.platform != Some(super::platforms::Platform::Watsonx)
+            }
             _ => false,
         };
         simple.then(|| (provider.name(), provider.title(), variable))
