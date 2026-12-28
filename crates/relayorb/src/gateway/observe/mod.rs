@@ -246,6 +246,8 @@ pub struct Event {
     /// Nanoseconds since 1970.
     pub started: u64,
     pub first_token: Option<Duration>,
+    /// Time until the first attempt was sent, which RelayOrb itself took.
+    pub before: Option<Duration>,
     pub duration: Duration,
     pub attempts: Vec<Attempt>,
     pub parent: Option<TraceParent>,
@@ -399,6 +401,7 @@ impl Event {
             streamed: true,
             started: now_nanos() - 1_500_000_000,
             first_token: Some(Duration::from_millis(400)),
+            before: Some(Duration::from_millis(2)),
             duration: Duration::from_millis(1_500),
             attempts: vec![Attempt {
                 id,
@@ -986,6 +989,7 @@ struct State {
     status: u16,
     streamed: bool,
     first_token: Option<Duration>,
+    before: Option<Duration>,
     ended: Option<Duration>,
     attempts: Vec<Attempt>,
     content: Option<Content>,
@@ -1158,8 +1162,9 @@ impl Watch {
 
     fn follow(&self, id: &str, reserved: i64, route: impl FnOnce() -> RouteInfo) -> Try {
         let mut index = 0;
-        self.change(|_, state| {
+        self.change(|open, state| {
             index = state.attempts.len();
+            state.before.get_or_insert_with(|| open.began.elapsed());
             state.attempts.push(Attempt {
                 id: id.to_owned(),
                 route: Arc::new(route()),
@@ -1297,7 +1302,7 @@ impl Drop for Open {
         let Some(who) = state.who else {
             // Strangers can't fill up anyone's log. They only count.
             if let Some(refusal) = state.refusal {
-                lock(&self.observer.metrics).refuse(refusal.code);
+                lock(&self.observer.metrics).refuse(refusal.code, String::new());
             }
             return;
         };
@@ -1340,6 +1345,7 @@ impl Drop for Open {
             streamed: state.streamed,
             started: self.started,
             first_token: state.first_token,
+            before: state.before,
             duration,
             attempts: state.attempts,
             parent: state.parent,

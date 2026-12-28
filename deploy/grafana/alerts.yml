@@ -1,0 +1,37 @@
+# Rules for Prometheus. Change the limits to what is normal for you.
+groups:
+  - name: relayorb
+    rules:
+      - alert: RelayOrbDown
+        expr: up{job="relayorb"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "RelayOrb on {{ $labels.instance }} doesn't answer" }
+      - alert: RelayOrbLedgerDown
+        expr: relayorb_ledger_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "The database of RelayOrb on {{ $labels.instance }} doesn't answer" }
+      - alert: RelayOrbProviderFailing
+        expr: |
+          sum by (route) (rate(relayorb_provider_errors_total[5m]))
+            / sum by (route) (rate(relayorb_requests_total[5m])) > 0.1
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Over 10% of the attempts on {{ $labels.route }} fail" }
+      - alert: RelayOrbBudgetNearlyUsed
+        expr: |
+          max by (scope, name, period) (relayorb_budget_remaining_usd)
+            < 0.05 * max by (scope, name, period) (relayorb_budget_limit_usd)
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "The {{ $labels.period }} budget of {{ $labels.scope }} {{ $labels.name }} is nearly used" }
+      - alert: RelayOrbSlowToStart
+        expr: histogram_quantile(0.95, sum by (le, route) (rate(relayorb_time_to_first_token_seconds_bucket[10m]))) > 10
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.route }} takes over 10 seconds to start answering" }
+      - alert: RelayOrbEventsLost
+        expr: increase(relayorb_log_events_dropped_total[15m]) > 0
+        labels: { severity: warning }
+        annotations: { summary: "Logs for {{ $labels.destination }} were lost" }

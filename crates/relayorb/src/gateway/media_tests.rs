@@ -773,8 +773,9 @@ async fn a_batch_with_unreadable_results_costs_its_reservation() {
     let page = gateway.call(Method::GET, "/metrics", METRICS_TOKEN, |get| get);
     let page = String::from_utf8_lossy(&page.await.1).into_owned();
     let spent = row.cost_micros.unwrap() as f64 / 1e6;
-    let line =
-        format!("relayorb_spend_usd_total{{key=\"app\",team=\"\",route=\"text\"}} {spent}\n");
+    let line = format!(
+        "relayorb_spend_usd_total{{key=\"app\",team=\"\",user=\"\",route=\"text\"}} {spent}\n"
+    );
     assert!(page.contains(&line), "{line}{page}");
 }
 

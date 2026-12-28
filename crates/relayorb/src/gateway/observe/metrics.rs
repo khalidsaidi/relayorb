@@ -24,9 +24,11 @@ use crate::{
     store::now_ms,
 };
 
-/// Seconds. The first twelve are those of OpenTelemetry's conventions. Long answers need the rest.
-pub const BUCKETS: [f64; 15] = [
-    0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0,
+/// Seconds. Those from 0.01 to 10 are close to OpenTelemetry's conventions. RelayOrb's own time needs
+/// the ones before, and long answers the rest.
+pub const BUCKETS: [f64; 19] = [
+    0.000_5, 0.001, 0.002_5, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
+    60.0, 120.0, 300.0, 600.0,
 ];
 /// Keys can come and go for years. Later ones than this share one label until a restart.
 const MOST_SPENDERS: usize = 10_000;
@@ -62,15 +64,33 @@ pub struct Requests {
     pub count: u64,
     pub duration: Histogram,
     pub first_token: Histogram,
+    /// Seconds for each token after the first, in streams.
+    pace: Histogram,
+    before: Histogram,
     /// Input, cache read, cache write and output.
     pub tokens: [u64; 4],
+    /// Audio input and output, image input and output.
+    media_tokens: [u64; 4],
+    web_searches: u64,
 }
+
+const MEDIA: [&str; 4] = ["audio_input", "audio_output", "image_input", "image_output"];
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Purse {
     key: String,
     team: Option<String>,
+    /// Whose key it is.
+    user: Option<String>,
     route: Arc<RouteInfo>,
+}
+
+#[derive(Clone, Default)]
+struct Use {
+    micros: i64,
+    requests: i64,
+    input: i64,
+    output: i64,
 }
 
 /// How a route has done lately.
@@ -86,8 +106,12 @@ pub struct Health {
 #[derive(Clone, Default)]
 pub struct Registry {
     pub requests: HashMap<Kind, Requests>,
-    spend: HashMap<Purse, i64>,
-    refusals: HashMap<&'static str, u64>,
+    spend: HashMap<Purse, Use>,
+    /// By reason and key.
+    refusals: HashMap<(&'static str, String), u64>,
+    retries: HashMap<Arc<RouteInfo>, i64>,
+    /// From one route to another.
+    fallbacks: HashMap<(String, String), i64>,
     provider_errors: HashMap<(Arc<RouteInfo>, String), i64>,
     /// Requests in which each guardrail did something, by its name and what it did.
     guardrails: HashMap<(String, String), u64>,
@@ -95,13 +119,42 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn refuse(&mut self, reason: &'static str) {
-        *self.refusals.entry(reason).or_default() += 1;
+    pub fn refuse(&mut self, reason: &'static str, mut key: String) {
+        let is_new = !self.refusals.contains_key(&(reason, key.clone()));
+        if is_new && self.refusals.len() >= MOST_SPENDERS {
+            key = "other".to_owned();
+        }
+        *self.refusals.entry((reason, key)).or_default() += 1;
+    }
+
+    /// What a key has used on a route.
+    fn purse(&mut self, event: &Event, route: &Arc<RouteInfo>) -> &mut Use {
+        let mut purse = Purse {
+            key: event.key.clone(),
+            team: event.team.clone(),
+            user: event.user.clone(),
+            route: route.clone(),
+        };
+        if self.spend.len() >= MOST_SPENDERS && !self.spend.contains_key(&purse) {
+            purse.key = "other".to_owned();
+            purse.team = None;
+            purse.user = None;
+        }
+        self.spend.entry(purse).or_default()
     }
 
     pub fn record(&mut self, event: &Event) {
         for attempt in &event.attempts {
             self.attempt(event, attempt);
+        }
+        for pair in event.attempts.windows(2) {
+            let (from, to) = (&pair[0].route, &pair[1].route);
+            if from == to {
+                *self.retries.entry(to.clone()).or_default() += 1;
+            } else {
+                let moved = (from.alias.clone(), to.alias.clone());
+                *self.fallbacks.entry(moved).or_default() += 1;
+            }
         }
         for note in event
             .guardrails
@@ -119,12 +172,18 @@ impl Registry {
             }
         }
         if event.refused {
-            self.refuse(event.outcome);
+            self.refuse(event.outcome, event.key.clone());
             return;
         }
         let Some(route) = &event.route else {
             return;
         };
+        let used = event.usage().unwrap_or_default();
+        let own = self.purse(event, route);
+        own.requests += 1;
+        let count = |tokens: u64| i64::try_from(tokens).unwrap_or(i64::MAX);
+        own.input = own.input.saturating_add(count(used.total_input()));
+        own.output = own.output.saturating_add(count(used.output));
         let kind = Kind {
             route: route.clone(),
             api: event.api.name(),
@@ -136,6 +195,23 @@ impl Registry {
         requests.duration.add(event.duration.as_secs_f64());
         if let Some(time) = event.first_token {
             requests.first_token.add(time.as_secs_f64());
+            let rest = event.duration.saturating_sub(time).as_secs_f64();
+            if used.output > 1 {
+                requests.pace.add(rest / (used.output - 1) as f64);
+            }
+        }
+        if let Some(time) = event.before {
+            requests.before.add(time.as_secs_f64());
+        }
+        requests.web_searches += used.web_searches;
+        let media = used.media;
+        for (total, more) in requests.media_tokens.iter_mut().zip([
+            media.audio_input_tokens,
+            media.audio_output_tokens,
+            media.image_input_tokens,
+            media.image_output_tokens,
+        ]) {
+            *total = total.saturating_add(more);
         }
         if let Some(usage) = event.usage() {
             for (total, more) in requests.tokens.iter_mut().zip([
@@ -151,16 +227,7 @@ impl Registry {
 
     fn attempt(&mut self, event: &Event, attempt: &super::Attempt) {
         if attempt.cost != 0 {
-            let mut purse = Purse {
-                key: event.key.clone(),
-                team: event.team.clone(),
-                route: attempt.route.clone(),
-            };
-            if self.spend.len() >= MOST_SPENDERS && !self.spend.contains_key(&purse) {
-                purse.key = "other".to_owned();
-                purse.team = None;
-            }
-            *self.spend.entry(purse).or_default() += attempt.cost;
+            self.purse(event, &attempt.route).micros += attempt.cost;
         }
         if !attempt.provider_failed() {
             // A client that hung up, or a request that was wrong, says nothing about the provider.
@@ -236,6 +303,23 @@ fn add_up(points: impl Iterator<Item = (Labels, i64)>) -> impl Iterator<Item = (
     totals.into_iter()
 }
 
+fn whole(points: impl Iterator<Item = (Labels, i64)>) -> Vec<(Labels, f64)> {
+    add_up(points)
+        .map(|(labels, count)| (labels, count as f64))
+        .collect()
+}
+
+impl Purse {
+    fn labels(&self) -> Labels {
+        vec![
+            ("key", self.key.clone()),
+            ("team", self.team.clone().unwrap_or_default()),
+            ("user", self.user.clone().unwrap_or_default()),
+            ("route", self.route.alias.clone()),
+        ]
+    }
+}
+
 /// Every metric as it is now, and what the ones about requests were made from.
 pub struct Snapshot {
     pub families: Vec<Family>,
@@ -246,9 +330,17 @@ pub async fn snapshot(gateway: &Arc<Gateway>, observer: &Observer) -> Snapshot {
     let registry = lock(&observer.metrics).clone();
     let state = gateway.clone();
     // Without the ledger, the other metrics still count.
-    let budgets = database(move || alerts::budgets(&state.config(), &state.ledger, None))
-        .await
-        .unwrap_or_default();
+    let budgets = database(move || alerts::budgets(&state.config(), &state.ledger, None)).await;
+    let answers = budgets.is_ok();
+    let budgets = budgets.unwrap_or_default();
+    let config = gateway.config();
+    let of_routes = |value: &dyn Fn(&str) -> f64| {
+        let points = config
+            .routes
+            .keys()
+            .map(|name| (vec![("route", name.clone())], value(name)));
+        Points::Gauge(points.collect())
+    };
     let mut families = registry.families();
     let mut add = |name, help, unit, points| {
         families.push(Family {
@@ -266,6 +358,24 @@ pub async fn snapshot(gateway: &Arc<Gateway>, observer: &Observer) -> Snapshot {
             Vec::new(),
             observer.open.load(Ordering::Relaxed) as f64,
         )]),
+    );
+    add(
+        "relayorb.route.open_requests",
+        "Attempts that each route is working on.",
+        Unit::None,
+        of_routes(&|name| f64::from(gateway.traffic.running(name))),
+    );
+    add(
+        "relayorb.route.cooling_down",
+        "1 while a route that failed is tried last.",
+        Unit::None,
+        of_routes(&|name| f64::from(u8::from(gateway.cooldowns.active(name)))),
+    );
+    add(
+        "relayorb.ledger.up",
+        "1 if the database with budgets and spending answers.",
+        Unit::None,
+        Points::Gauge(vec![(Vec::new(), f64::from(u8::from(answers)))]),
     );
     let budget = |value: fn(&alerts::Budget) -> i64| {
         let points = budgets.iter().map(|budget| {
@@ -369,9 +479,9 @@ impl Registry {
         };
         let mut tokens: HashMap<Labels, f64> = HashMap::new();
         for (kind, found) in &self.requests {
-            for (name, count) in ["input", "cache_read", "cache_write", "output"]
-                .into_iter()
-                .zip(found.tokens)
+            let text = ["input", "cache_read", "cache_write", "output"];
+            for (name, count) in (text.into_iter().zip(found.tokens))
+                .chain(MEDIA.into_iter().zip(found.media_tokens))
                 .filter(|(_, count)| *count > 0)
             {
                 let mut labels = route_labels(&kind.route);
@@ -410,31 +520,96 @@ impl Registry {
                 points: Points::Counter(tokens.into_iter().collect()),
             },
             Family {
+                name: "relayorb.time_per_token",
+                help: "Time for each token of a streamed answer after the first.",
+                unit: Unit::Seconds,
+                points: histogram(|found| &found.pace),
+            },
+            Family {
+                name: "relayorb.time_before_provider",
+                help: "Time from a request's arrival until RelayOrb sent it on.",
+                unit: Unit::Seconds,
+                points: histogram(|found| &found.before),
+            },
+            Family {
+                name: "relayorb.web_searches",
+                help: "Web searches that models ran.",
+                unit: Unit::None,
+                points: Points::Counter(whole(
+                    self.requests
+                        .iter()
+                        .filter(|(_, found)| found.web_searches > 0)
+                        .map(|(kind, found)| {
+                            (route_labels(&kind.route), found.web_searches as i64)
+                        }),
+                )),
+            },
+            Family {
+                name: "relayorb.key.requests",
+                help: "Finished requests of each key.",
+                unit: Unit::None,
+                points: Points::Counter(whole(
+                    self.spend
+                        .iter()
+                        .map(|(purse, found)| (purse.labels(), found.requests)),
+                )),
+            },
+            Family {
+                name: "relayorb.key.tokens",
+                help: "Tokens of each key. Input includes cached tokens.",
+                unit: Unit::None,
+                points: Points::Counter(whole(self.spend.iter().flat_map(|(purse, found)| {
+                    [("input", found.input), ("output", found.output)].map(|(kind, count)| {
+                        let mut labels = purse.labels();
+                        labels.push(("type", kind.to_owned()));
+                        (labels, count)
+                    })
+                }))),
+            },
+            Family {
+                name: "relayorb.retries",
+                help: "Further attempts on the same route.",
+                unit: Unit::None,
+                points: Points::Counter(whole(
+                    self.retries
+                        .iter()
+                        .map(|(route, count)| (route_labels(route), *count)),
+                )),
+            },
+            Family {
+                name: "relayorb.fallbacks",
+                help: "Moves from a route that failed to another one.",
+                unit: Unit::None,
+                points: Points::Counter(whole(self.fallbacks.iter().map(|((from, to), count)| {
+                    (vec![("from", from.clone()), ("to", to.clone())], *count)
+                }))),
+            },
+            Family {
                 name: "relayorb.spend",
                 help: "Cost of settled requests, as the ledger counts it.",
                 unit: Unit::Dollars,
                 points: Points::Counter(
-                    add_up(self.spend.iter().map(|(purse, micros)| {
-                        let labels = vec![
-                            ("key", purse.key.clone()),
-                            ("team", purse.team.clone().unwrap_or_default()),
-                            ("route", purse.route.alias.clone()),
-                        ];
-                        (labels, *micros)
-                    }))
+                    add_up(
+                        self.spend
+                            .iter()
+                            .filter(|(_, found)| found.micros != 0)
+                            .map(|(purse, found)| (purse.labels(), found.micros)),
+                    )
                     .map(|(labels, micros)| (labels, dollars(micros)))
                     .collect(),
                 ),
             },
             Family {
                 name: "relayorb.refusals",
-                help: "Requests that RelayOrb refused, by reason.",
+                help: "Requests that RelayOrb refused, by reason and key.",
                 unit: Unit::None,
                 points: Points::Counter(
                     self.refusals
                         .iter()
-                        .map(|(reason, count)| {
-                            (vec![("reason", (*reason).to_owned())], *count as f64)
+                        .map(|((reason, key), count)| {
+                            let labels =
+                                vec![("reason", (*reason).to_owned()), ("key", key.clone())];
+                            (labels, *count as f64)
                         })
                         .collect(),
                 ),
@@ -478,6 +653,8 @@ impl Requests {
         for (into, from) in [
             (&mut self.duration, &more.duration),
             (&mut self.first_token, &more.first_token),
+            (&mut self.pace, &more.pace),
+            (&mut self.before, &more.before),
         ] {
             into.sum += from.sum;
             for (total, more) in into.counts.iter_mut().zip(from.counts) {
@@ -608,8 +785,8 @@ mod tests {
         for value in [0.01, 0.0100001, 700.0] {
             histogram.add(value);
         }
-        assert_eq!(histogram.counts[0], 1);
-        assert_eq!(histogram.counts[1], 1);
+        assert_eq!(histogram.counts[4], 1);
+        assert_eq!(histogram.counts[5], 1);
         assert_eq!(histogram.counts[BUCKETS.len()], 1);
     }
 
@@ -633,7 +810,10 @@ mod tests {
         }
         let page = prometheus(&registry.families());
         for line in [
-            r#"relayorb_spend_usd_total{key="relayorb-test",team="",route="main"} 0.00008"#,
+            r#"relayorb_spend_usd_total{key="relayorb-test",team="",user="",route="main"} 0.00008"#,
+            r#"relayorb_key_requests_total{key="relayorb-test",team="",user="",route="main"} 2"#,
+            r#"relayorb_retries_total{route="main",provider="openai",model="m"} 2"#,
+            r#"relayorb_time_before_provider_seconds_count{route="main",provider="openai",model="m",api="chat",outcome="completed"} 2"#,
             r#"relayorb_provider_errors_total{route="main",provider="openai",model="m",error="503"} 2"#,
         ] {
             assert!(page.contains(line), "{page}");

@@ -10,6 +10,8 @@
 - An admin can let a key work without a budget, with `--no-budget` or in the dashboard.
 - `/team/info` and `/user/info` tell a key what its team and user have spent and may spend, `/spend/logs` lists requests, and `/global/spend` has the total for the admin key.
 - Chat hears and speaks: `input_audio` and spoken answers with `gpt-audio` models, streamed or not, at OpenAI's prices for audio.
+- A Grafana dashboard and alert rules for Prometheus, in `deploy/grafana`.
+- Metrics for the requests and tokens of each key, retries, fallbacks, time per token, the time that RelayOrb adds, web searches, and models that are tried last after failures. Refusals say which key they were for.
 - `fallbacks_need_access` on a pool keeps a key from falling back to models that it may not use by itself. An import sets it.
 - `allowed_failures` on a route lets it fail a few times a minute before it is tried last.
 - Webhooks can send headers of your own, with `headers_env`. An import takes over both from a LiteLLM config.

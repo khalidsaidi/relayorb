@@ -620,9 +620,9 @@ async fn refusals_are_events_but_strangers_only_count() {
         .all(|event| ids.contains(&event["id"].as_str().unwrap().to_owned())));
     let page = setup.metrics().await;
     for line in [
-        "relayorb_refusals_total{reason=\"invalid_api_key\"} 3",
-        "relayorb_refusals_total{reason=\"over_budget\"} 1",
-        "relayorb_refusals_total{reason=\"route_denied\"} 1",
+        "relayorb_refusals_total{reason=\"invalid_api_key\",key=\"\"} 3",
+        "relayorb_refusals_total{reason=\"over_budget\",key=\"app\"} 1",
+        "relayorb_refusals_total{reason=\"route_denied\",key=\"app\"} 1",
         "relayorb_open_requests 0",
     ] {
         assert!(page.contains(line), "{line}\n{page}");
@@ -653,7 +653,7 @@ async fn metrics_need_their_own_token_or_the_admin_key() {
         format!("relayorb_requests_total{{{labels},api=\"chat\",outcome=\"completed\"}} 1"),
         format!("relayorb_tokens_total{{{labels},type=\"input\"}} 60"),
         format!("relayorb_tokens_total{{{labels},type=\"cache_read\"}} 40"),
-        "relayorb_spend_usd_total{key=\"app\",team=\"ml\",route=\"main\"} 0.00014".to_owned(),
+        "relayorb_spend_usd_total{key=\"app\",team=\"ml\",user=\"ana\",route=\"main\"} 0.00014".to_owned(),
         "relayorb_budget_limit_usd{scope=\"key\",name=\"app\",period=\"daily\"} 1".to_owned(),
         "relayorb_budget_remaining_usd{scope=\"key\",name=\"app\",period=\"daily\"} 0.99986"
             .to_owned(),

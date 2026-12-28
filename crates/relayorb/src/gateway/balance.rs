@@ -245,8 +245,9 @@ impl Traffic {
         });
     }
 
-    fn running(&self, route: &str) -> u32 {
-        self.on(route, |route| route.running)
+    pub fn running(&self, route: &str) -> u32 {
+        let routes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        routes.get(route).map_or(0, |route| route.running)
     }
 
     /// Seconds until an answer begins. A route that nobody measured lately goes first, unless a
