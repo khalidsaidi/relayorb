@@ -11,6 +11,7 @@ mod batches;
 mod cache;
 mod cloud;
 mod config;
+mod conversations;
 mod db;
 mod extras;
 mod files;

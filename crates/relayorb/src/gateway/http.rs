@@ -25,7 +25,7 @@ use super::{
     batches,
     cache::{self, Cache},
     config::{self, Api, App, Config, Demand, Provider, Route, RouteSettings, Target, Wire},
-    extras, files, gemini,
+    conversations, extras, files, gemini,
     guard::{Guard, Stop, Who},
     health,
     labels::{self, Wish},
@@ -334,6 +334,7 @@ impl Gateway {
             if tidied.is_none_or(|tidied: Instant| tidied.elapsed() > Duration::from_secs(3_600)) {
                 tidied = Some(Instant::now());
                 let _ = self.ledger.store(a2a::store::tidy).await;
+                let _ = self.ledger.store(conversations::tidy).await;
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -366,6 +367,7 @@ impl Gateway {
             .route("/ocr", post(ocr))
             .route("/realtime", get(realtime::connect))
             .merge(own_key::router())
+            .merge(conversations::router())
             .merge(files::router())
             .merge(vector_stores::router())
             .merge(batches::router())
@@ -848,7 +850,7 @@ async fn moderations(
 }
 
 async fn responses(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
-    serve(state, headers, body, Api::Responses).await
+    conversations::create(state, headers, body).await
 }
 
 async fn embeddings(

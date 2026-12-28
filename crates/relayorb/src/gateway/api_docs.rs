@@ -209,6 +209,9 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("GET /model/info", Key, "The same as /v1/model/info", "", "any"),
             ("POST /v1/chat/completions", Key, "OpenAI's chat completions", "any", "any"),
             ("POST /v1/responses", Key, "OpenAI's responses", "any", "any"),
+            ("GET /v1/responses/{id}", Key, "Reads a response that the gateway keeps", "", "any"),
+            ("DELETE /v1/responses/{id}", Key, "Deletes a response that the gateway keeps", "", "any"),
+            ("GET /v1/responses/{id}/input_items", Key, "Lists what was said up to a response", "", "any"),
             ("POST /v1/messages", Key, "Anthropic's messages", "any", "any"),
             ("POST /v1/messages/count_tokens", Key, "Anthropic's token count", "any", "any"),
             ("POST /v1/completions", Key, "OpenAI's text completions", "any", "any"),
@@ -1752,6 +1755,7 @@ mod tests {
             let shared = [
                 "http.rs",
                 "batches.rs",
+                "conversations.rs",
                 "files.rs",
                 "vector_stores.rs",
                 "videos.rs",

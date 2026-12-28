@@ -107,9 +107,21 @@ Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and C
 - **PDFs** inside a message work on Claude, OpenAI and Gemini models, in the format of any of their APIs. Other models refuse them.
 - **Uploaded files**, containers and hosted MCP servers of the Messages API are refused on other providers.
 - **Codex's web search** works on OpenAI. A search can read a lot, so RelayOrb reserves a full context window for it. When the budget is too short for that, it's left out of the request, and everything else works. Other models search with a [search service](/docs/tools#web), or go without.
-- **Stored conversations** of the Responses API (`previous_response_id`, `conversation`) work on OpenAI and Azure. RelayOrb can't see how long they are, so it reserves a full context window. `background` is refused.
+- **Stored conversations** of the Responses API (`previous_response_id`) work on OpenAI and Azure, and on every other model once an admin [turns them on](#stored). RelayOrb can't see how long those at OpenAI are, so it reserves a full context window for them. `conversation` works only on OpenAI and Azure, and `background` is refused.
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.
+
+## Stored conversations {#stored}
+
+With this in the config, `previous_response_id` works on Claude and every other text model:
+
+```json
+"stored_responses": { "days": 30 }
+```
+
+RelayOrb then keeps what is said, so that a client can send only what is new. It's off by default, because the texts are saved unencrypted in RelayOrb's database, as clients send and get them. Only the key that made a response can go on from it, read it with `GET /v1/responses/ID` and `/input_items`, or delete it. A request with `"store": false` leaves nothing behind. Each answer keeps the ones before it for as long as itself.
+
+The model reads the whole conversation again each time, and that costs what it would if the client had sent it. Responses that OpenAI or Azure keep stay there.
 
 ## Reasoning {#reasoning}
 

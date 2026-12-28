@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.5.0
+
+### Added
+
+- `previous_response_id` of the Responses API works on Claude and every other text model, and `GET /v1/responses/ID`, its input items and `DELETE` work too. An admin turns it on with `stored_responses`.
+- An admin can let a key work without a budget, with `--no-budget` or in the dashboard.
+
 ## v1.4.0
 
 ### Added

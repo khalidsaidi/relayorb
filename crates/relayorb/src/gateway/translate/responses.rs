@@ -15,7 +15,8 @@ pub fn to_chat(body: &Value, route: &Route) -> Result<(Value, Translation)> {
         ensure!(
             body[field].is_null(),
             "{field} needs what OpenAI stores, and {} runs elsewhere. Send the whole conversation \
-             in input, or choose an OpenAI model",
+             in input, or choose an OpenAI model. An admin can turn on stored_responses to go on \
+             from responses of all models",
             route.model
         );
     }

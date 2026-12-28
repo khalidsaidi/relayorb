@@ -966,3 +966,82 @@ fn harmless_fields_dont_stop_a_chat_completion() {
     };
     assert!(refused(json!({"made_up":1}), &claude).contains("made_up"));
 }
+
+#[tokio::test]
+async fn a_conversation_goes_on_from_a_kept_response_on_any_model() {
+    let gateway = Harness::start_with(
+        json!({"stored_responses":{"days":30}}),
+        plenty(),
+        &[("m", "friendli", "words", json!({}))],
+    )
+    .await;
+    let send = |more: Value| {
+        let mut body = json!({"model":"m"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let gateway = &gateway;
+        async move { post(gateway, "responses", &body).await }
+    };
+    let get = |path: String| {
+        let request = gateway.client.get(format!("{}/v1/{path}", gateway.url));
+        async move {
+            let response = request.bearer_auth("app-key").send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, response.json::<Value>().await.unwrap())
+        }
+    };
+
+    let first: Value = send(json!({"input":"a"})).await.json().await.unwrap();
+    assert_eq!(first["store"], true);
+    let id = first["id"].as_str().unwrap().to_owned();
+    // A stream goes on from it, and can be gone on from as soon as it's over.
+    let more = json!({"input":"b","stream":true,"previous_response_id":id,"instructions":"Hi"});
+    let text = send(more).await.text().await.unwrap();
+    let last = read(&text).pop().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    let second = last["response"]["id"].as_str().unwrap().to_owned();
+    let more = json!({"input":[{"role":"user","content":"c"}],"previous_response_id":second});
+    let third: Value = send(more).await.json().await.unwrap();
+    assert_eq!(third["previous_response_id"], *second);
+    let said = |body: &Value| -> Vec<String> {
+        let messages = body["messages"].as_array().unwrap();
+        let text = |message: &Value| match &message["content"] {
+            Value::String(text) => text.clone(),
+            parts => parts[0]["text"].as_str().unwrap().to_owned(),
+        };
+        messages.iter().map(text).collect()
+    };
+    // The instructions are only for the request that they came with.
+    let all = ["a", "one two three", "b", "one two three", "c"];
+    assert_eq!(said(&last_body(&gateway)), all);
+
+    let (status, kept) = get(format!("responses/{second}")).await;
+    assert_eq!((status, &kept["previous_response_id"]), (200, &json!(id)));
+    assert_eq!(kept["output"][0]["content"][0]["text"], "one two three");
+    let path = format!("responses/{second}/input_items?order=asc&limit=2");
+    let (_, items) = get(path).await;
+    assert_eq!(items["data"][0]["content"], "a");
+    assert_eq!(items["has_more"], true);
+
+    // Nothing is kept that shouldn't be, and another key finds nothing.
+    let sent = send(json!({"input":"a","store":false})).await;
+    let hidden: Value = sent.json().await.unwrap();
+    let path = format!("responses/{}", hidden["id"].as_str().unwrap());
+    assert_eq!(get(path).await.0, 404);
+    let found = |app: &'static str, id: &str| {
+        let mark = super::conversations::mark(app, id);
+        let find = move |db: &mut super::db::Db| super::conversations::find(db, &mark);
+        gateway.ledger.read(find).unwrap().is_some()
+    };
+    assert!(found("app", &id) && !found("other", &id));
+
+    let url = format!("{}/v1/responses/{id}", gateway.url);
+    let gone = gateway.client.delete(url).bearer_auth("app-key").send();
+    assert_eq!(gone.await.unwrap().status(), 200);
+    assert_eq!(get(format!("responses/{id}")).await.0, 404);
+    let sent = send(json!({"input":"d","previous_response_id":second})).await;
+    assert_eq!(sent.status(), StatusCode::BAD_REQUEST);
+    let text = sent.text().await.unwrap();
+    assert!(text.contains("was deleted"), "{text}");
+}

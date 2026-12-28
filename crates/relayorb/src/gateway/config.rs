@@ -206,6 +206,9 @@ pub struct Config {
     /// Variables whose values are in a secret manager.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<Secrets>,
+    /// Keeps responses for models whose provider keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_responses: Option<super::conversations::Settings>,
     /// Checks whether each model works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health_checks: Option<health::Settings>,
@@ -2136,6 +2139,9 @@ impl Config {
         }
         if let Some(secrets) = &self.secrets {
             secrets.validate()?;
+        }
+        if let Some(stored) = &self.stored_responses {
+            stored.check()?;
         }
         if let Some(checks) = &self.health_checks {
             checks.validate()?;

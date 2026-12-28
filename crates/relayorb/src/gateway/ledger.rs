@@ -1132,6 +1132,7 @@ fn schema_mark() -> String {
         POSTGRES_ORGANIZATION_TRIGGER,
         super::cache::SCHEMA,
         a2a::store::SCHEMA,
+        super::conversations::SCHEMA,
         "granted, account of a task, cap",
     ];
     let columns = ADDED_COLUMNS.map(|(column, kind)| format!("{column} {kind}"));
@@ -1193,6 +1194,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
             db.batch(&postgres(super::cache::SCHEMA))?;
             db.batch(&postgres(kept::SCHEMA))?;
             db.batch(&postgres(a2a::store::SCHEMA))?;
+            db.batch(&postgres(super::conversations::SCHEMA))?;
             a2a::store::upgrade(db)?;
             let is_new = !has_column(db, "gateway_scope_spend", "scope")?;
             db.batch(&postgres(SCHEMA_V2))?;
@@ -1250,6 +1252,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
         db.batch(super::cache::SCHEMA)?;
         db.batch(kept::SCHEMA)?;
         db.batch(a2a::store::SCHEMA)?;
+        db.batch(super::conversations::SCHEMA)?;
         a2a::store::upgrade(db)?;
         db.batch(SCHEMA_V2)?;
         if !has_trigger(db, "gateway_scope_spend_update")? {
