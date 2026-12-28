@@ -627,9 +627,11 @@ const canMakeKeys = () => me.role !== "viewer";
 function warnings() {
   const { routes, prices: { routes: priced, list } } = data;
   const names = (wanted) => routes.map((route) => route.name).filter((name) => wanted(priced[name] || {})).join(", ");
-  const unpriced = names((price) => price.error), stale = names((price) => price.listing?.stale);
+  const lacksKey = (price) => /isn't set/.test(price.error || "");
+  const keyless = names(lacksKey), unpriced = names((price) => price.error && !lacksKey(price)), stale = names((price) => price.listing?.stale);
   const cooling = routes.filter((route) => route.cooling).map((route) => route.name).join(", ");
   const found = [
+    keyless && `These models refuse requests until their provider's key is entered on the Models page: ${keyless}.`,
     unpriced && `These models have no known price, so they refuse requests: ${unpriced}.`,
     ...Object.entries(priced).filter(([, price]) => price.warning).map(([name, price]) => `${name}: ${price.warning}`),
     stale && `These prices were last checked more than two weeks ago: ${stale}.`,
