@@ -9,11 +9,17 @@
 - `gateway import litellm` brings the models that were added in LiteLLM's dashboard, with their keys, and shared credentials.
 - An admin can let a key work without a budget, with `--no-budget` or in the dashboard.
 - `/team/info` and `/user/info` tell a key what its team and user have spent and may spend, `/spend/logs` lists requests, and `/global/spend` has the total for the admin key.
+- Chat hears and speaks: `input_audio` and spoken answers with `gpt-audio` models, streamed or not, at OpenAI's prices for audio.
+- `fallbacks_need_access` on a pool keeps a key from falling back to models that it may not use by itself. An import sets it.
 - `allowed_failures` on a route lets it fail a few times a minute before it is tried last.
 - Webhooks can send headers of your own, with `headers_env`. An import takes over both from a LiteLLM config.
 
 ### Changed
 
+- When a model in a pool fails, the next one takes over at once. The same one is tried again only when all have failed.
+- A fallback that the budget can't cover is a 402 that says so, and not the provider's error. It waits first for what other requests hold.
+- `"base_url": "https://api.openai.com/v1"` means the same as no `base_url`, so prices, tools and new models work as they do without it.
+- An answer from a fallback names the model that people know it by, when several pools have it.
 - Requests wait up to 10 seconds when PostgreSQL restarts or a standby takes over, instead of failing at once.
 
 ## v1.4.0

@@ -383,6 +383,9 @@ pub struct Pool {
     pub routes: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<String>,
+    /// Lets a key fall back only to models that it may use by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallbacks_need_access: bool,
     /// How to choose between the routes. The weights decide where this doesn't.
     #[serde(default, skip_serializing_if = "Strategy::is_default")]
     pub strategy: Strategy,
@@ -658,7 +661,7 @@ impl Route {
             "cache_prompt requires Claude cache read and write prices"
         );
         let compatible = match self.provider {
-            Provider::Openai | Provider::Anthropic => self.base_url.is_some(),
+            Provider::Openai | Provider::Anthropic => self.other_url().is_some(),
             // Some give a model away.
             Provider::Named(_) => true,
             _ => false,
@@ -812,14 +815,27 @@ impl RouteSettings {
 
     /// Whether requests go to OpenAI's or Anthropic's own API.
     pub fn first_party(&self) -> bool {
-        matches!(self.provider, Provider::Openai | Provider::Anthropic) && self.base_url.is_none()
+        matches!(self.provider, Provider::Openai | Provider::Anthropic)
+            && self.other_url().is_none()
+    }
+
+    /// `base_url`, unless it only spells out the provider's own address.
+    pub fn other_url(&self) -> Option<&str> {
+        let own = match self.provider {
+            Provider::Openai => "https://api.openai.com/v1",
+            Provider::Anthropic => "https://api.anthropic.com",
+            _ => "",
+        };
+        let url = self.base_url.as_deref()?;
+        (url.trim_end_matches('/') != own).then_some(url)
     }
 
     /// A high rate for output that a provider generates without sending. The models on the
     /// listed platforms reached 250 tokens per second when measured in December 2026. Servers
     /// behind a custom URL can be much faster.
     pub fn hidden_tokens_per_second(&self) -> u64 {
-        if self.base_url.is_none() && self.named().is_none() || self.provider == Provider::Azure {
+        if self.other_url().is_none() && self.named().is_none() || self.provider == Provider::Azure
+        {
             500
         } else {
             3_000
@@ -1182,6 +1198,16 @@ impl Demand {
         let searches = u64::from(self.web_searches);
         u64::from(self.input_tokens) * (searches + 1)
             + SEARCH_RESULT_TOKENS * searches * (searches + 1) / 2
+    }
+
+    pub fn with_output(self, output_tokens: u32) -> Self {
+        let mut media = self.media;
+        media.audio_output_tokens = media.audio_output_tokens.min(output_tokens.into());
+        Self {
+            output_tokens,
+            media,
+            ..self
+        }
     }
 
     /// Without the text that `prices` has no rate for, which requests are refused for.
@@ -1969,6 +1995,18 @@ impl Prices {
         Ok(tokens + media + searches * 1_000_000)
     }
 
+    /// Whether audio in requests has a price.
+    pub fn hears(&self) -> bool {
+        let media = self.media.as_ref();
+        media.is_some_and(|media| media.audio_input_micros_per_million.is_some())
+    }
+
+    /// Whether spoken answers have a price.
+    pub fn speaks(&self) -> bool {
+        let media = self.media.as_ref();
+        media.is_some_and(|media| media.audio_output_micros_per_million.is_some())
+    }
+
     /// Refuses text that has no price here.
     fn covers(&self, input: u64, output: u64) -> Result<()> {
         ensure!(
@@ -1996,7 +2034,14 @@ impl Prices {
     }
 
     /// In millionths of a micro.
-    pub fn exact_cost(&self, usage: Usage) -> Result<i128> {
+    pub fn exact_cost(&self, mut usage: Usage) -> Result<i128> {
+        // Some models report audio that costs as much as text.
+        if !self.hears() && self.input_rate().is_some() {
+            usage.input += std::mem::take(&mut usage.media.audio_input_tokens);
+        }
+        if !self.speaks() && self.output_rate().is_some() {
+            usage.output += std::mem::take(&mut usage.media.audio_output_tokens);
+        }
         self.covers(usage.total_input(), usage.output)?;
         let media = self.media_cost(usage.media)?;
         let rates = self
@@ -2069,10 +2114,25 @@ impl Target<'_> {
 impl Config {
     /// The name that clients know a route by: its pool's, or else its own.
     pub fn public_name<'a>(&'a self, route: &'a str) -> &'a str {
-        let pool = self.pools.iter();
-        pool.clone()
-            .find(|(_, pool)| pool.routes.contains_key(route))
-            .map_or(route, |(name, _)| name)
+        let pools = self.pools.iter();
+        let mut names = pools
+            .filter(|(_, pool)| pool.routes.contains_key(route))
+            .map(|(name, _)| name);
+        // Several pools can have it, and then the name most like its own says the most.
+        let model = self.routes.get(route).map(|settings| &settings.model);
+        let first = names.clone().next();
+        names
+            .find(|name| route.starts_with(name.as_str()) || Some(*name) == model)
+            .or(first)
+            .map_or(route, String::as_str)
+    }
+
+    /// Whether a key may use a route by its own name or through a pool that has it.
+    fn may_use(&self, app: &App, route: &str) -> bool {
+        let through = |(name, pool): (&String, &Pool)| {
+            pool.routes.contains_key(route) && includes(&app.allowed_routes, name)
+        };
+        includes(&app.allowed_routes, route) || self.pools.iter().any(through)
     }
 
     pub fn read(path: &Path) -> Result<Self> {
@@ -2614,8 +2674,13 @@ impl Config {
                     .iter()
                     .map(|(name, weight)| (name.as_str(), *weight))
                     .collect(),
-                // Allowing a pool allows everything in it, so its fallbacks need no separate grant.
-                fallbacks: pool.fallbacks.iter().map(String::as_str).collect(),
+                // Allowing a pool allows everything in it, unless the pool says otherwise.
+                fallbacks: pool
+                    .fallbacks
+                    .iter()
+                    .filter(|name| !pool.fallbacks_need_access || self.may_use(app, name))
+                    .map(String::as_str)
+                    .collect(),
                 pool: Some(pool),
                 mirror: pool.mirror.as_ref(),
             });

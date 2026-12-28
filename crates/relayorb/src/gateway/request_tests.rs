@@ -5,13 +5,14 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
 use super::{
-    config::{Api, Route, RouteSettings},
+    config::{Api, Route, RouteSettings, Usage},
     extras::apply_defaults,
     prices::{today, List},
-    provider::{prepare, prepare_for},
+    provider::{self, prepare, prepare_for},
     routing_tests::Harness,
     translate,
 };
@@ -1350,4 +1351,77 @@ fn the_moderation_model_can_have_its_provider_in_front() {
     let groq =
         json!({"error":{"message":"Please reduce the length of the messages or completion."}});
     assert!(super::provider::prompt_too_long(&groq));
+}
+
+#[test]
+fn audio_in_chat_has_its_own_price_and_bounds() {
+    let settings = |extra: Value| {
+        let settings: RouteSettings = serde_json::from_value(extra).unwrap();
+        List::shipped().resolve(&settings, today()).unwrap()
+    };
+    let talks = json!({"provider":"openai","model":"gpt-audio","key_env":"K"});
+    let route = settings(talks.clone());
+    let prepare = |body: Value, route: &Route| prepare_for(Api::Chat, body, route);
+    let sound = STANDARD.encode(super::health::one_second());
+    let heard = json!([{"role":"user","content":[{"type":"text","text":"What is this?"},
+        {"type":"input_audio","input_audio":{"data":sound,"format":"wav"}}]}]);
+    let sent = prepare(chat(json!({"messages":heard,"max_tokens":50})), &route).unwrap();
+    // The header makes the second a little longer.
+    assert_eq!(sent.demand.media.audio_input_tokens, 60);
+    assert_eq!(sent.demand.media.audio_output_tokens, 0);
+    // The sound doesn't count as text too.
+    assert!(sent.demand.input_tokens < 5_000);
+
+    let spoken = json!({"modalities":["text","audio"],"audio":{"voice":"alloy","format":"wav"}});
+    let sent = prepare(chat(spoken.clone()), &route).unwrap();
+    let most = sent.demand;
+    assert_eq!(
+        most.media.audio_output_tokens,
+        u64::from(most.output_tokens)
+    );
+    assert_eq!(sent.body["audio"]["voice"], "alloy");
+    // A short budget shortens speech as well as text.
+    let less = sent.within(|demand| demand.output_tokens <= 1_000).unwrap();
+    assert_eq!(less.demand.media.audio_output_tokens, 1_000);
+
+    // SDKs send back an earlier answer with everything it had.
+    let again = json!({"messages":[{"role":"user","content":"hi"},
+        {"role":"assistant","content":null,"audio":{"id":"audio_1","data":"AA","transcript":"hey"}},
+        {"role":"user","content":"again"}]});
+    let sent = prepare(chat(again), &route).unwrap();
+    assert_eq!(sent.body["messages"][1]["audio"], json!({"id":"audio_1"}));
+    assert!(sent.demand.media.audio_input_tokens >= u64::from(route.max_output_tokens));
+
+    // Not where audio has no price.
+    let silent = settings(json!({"provider":"openai","model":"gpt-6-luna","key_env":"K"}));
+    for body in [json!({"messages":heard}), spoken] {
+        let refused = prepare(chat(body), &silent).err().unwrap().to_string();
+        assert!(refused.contains("no price for"), "{refused}");
+    }
+
+    let answer = json!({"usage":{"prompt_tokens":60,"completion_tokens":90,"total_tokens":150,
+        "prompt_tokens_details":{"audio_tokens":10,"cached_tokens":0},
+        "completion_tokens_details":{"audio_tokens":70}}});
+    let usage = provider::reported_usage(route.wire(), Api::Chat, &answer).unwrap();
+    assert_eq!(
+        (usage.input, usage.output, usage.total_tokens()),
+        (50, 20, 150)
+    );
+    // $2.50, $10, $32 and $64 for a million.
+    assert_eq!(route.prices.cost(usage).unwrap(), 125 + 200 + 320 + 4_480);
+    // Another model's audio costs what its text does.
+    let same = Usage {
+        input: 60,
+        output: 90,
+        ..Usage::default()
+    };
+    assert_eq!(
+        silent.prices.cost(usage).unwrap(),
+        silent.prices.cost(same).unwrap()
+    );
+
+    // The provider's own address, written out, changes nothing.
+    let mut spelled = talks;
+    spelled["base_url"] = json!("https://api.openai.com/v1/");
+    assert!(settings(spelled).first_party());
 }

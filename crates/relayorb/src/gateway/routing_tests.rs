@@ -533,12 +533,57 @@ async fn an_attempt_with_unknown_cost_is_charged_and_limits_the_retry() {
     )
     .await;
     let response = gateway.chat("main").await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // The other model can't be paid for, and trying again won't change that.
+    assert_eq!(response.status(), StatusCode::PAYMENT_REQUIRED);
     assert_eq!(gateway.servers(), ["crash"]);
     assert_eq!(gateway.outcomes(), ["interrupted_estimate"]);
     let totals = gateway.ledger.totals("app").unwrap();
     assert_eq!(totals.held_micros, 0);
     assert!((2_000..=3_000).contains(&totals.spent_micros));
+}
+
+#[tokio::test]
+async fn another_route_of_the_pool_takes_over_at_once() {
+    let again = json!({"retries":2});
+    let gateway = Harness::start_with(
+        json!({"pools":{
+            "both":{"routes":{"one":1,"two":1}},
+            "half":{"routes":{"one":1000,"sound":1}},
+            "open":{"routes":{"one":1},"fallbacks":["spare"]},
+            "strict":{"routes":{"one":1},"fallbacks":["spare"],"fallbacks_need_access":true},
+        }}),
+        json!({"allowed_routes":["both","half"],"requests_per_minute":10}),
+        &[
+            ("one", "openai", "crash", again.clone()),
+            ("two", "openai", "crash", again.clone()),
+            ("sound", "openai", "good", again),
+            ("spare", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let began = std::time::Instant::now();
+    assert_eq!(gateway.chat("half").await.status(), StatusCode::OK);
+    assert!(began.elapsed() < Duration::from_millis(450));
+    // Each still gets all of its tries.
+    let before = gateway.servers().len();
+    assert!(gateway.chat("both").await.status().is_server_error());
+    assert_eq!(gateway.servers().len() - before, 6);
+    let config = Config::read(&gateway._dir.path().join("relayorb.json")).unwrap();
+    let app = |allowed: Value| -> App {
+        serde_json::from_value(json!({"key_env":"K","allowed_routes":allowed})).unwrap()
+    };
+    for (pool, allowed, fallbacks) in [
+        ("open", json!(["open"]), 1),
+        ("strict", json!(["strict"]), 0),
+        ("strict", json!(["strict", "spare"]), 1),
+        ("strict", json!(["*"]), 1),
+    ] {
+        let app = app(allowed);
+        assert_eq!(
+            config.target(&app, pool).unwrap().fallbacks.len(),
+            fallbacks
+        );
+    }
 }
 
 #[tokio::test]

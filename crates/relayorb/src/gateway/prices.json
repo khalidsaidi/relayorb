@@ -948,6 +948,66 @@
       }
      }
     },
+    "gpt-audio": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 10000000,
+      "media": {
+       "audio_input_micros_per_million": 32000000,
+       "audio_output_micros_per_million": 64000000
+      }
+     }
+    },
+    "gpt-audio-1.5": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 10000000,
+      "media": {
+       "audio_input_micros_per_million": 32000000,
+       "audio_output_micros_per_million": 64000000
+      }
+     }
+    },
+    "gpt-audio-2025-08-28": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 10000000,
+      "media": {
+       "audio_input_micros_per_million": 32000000,
+       "audio_output_micros_per_million": 64000000
+      }
+     }
+    },
+    "gpt-audio-mini": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 600000,
+      "output_micros_per_million": 2400000,
+      "media": {
+       "audio_input_micros_per_million": 10000000,
+       "audio_output_micros_per_million": 20000000
+      }
+     }
+    },
+    "gpt-audio-mini-2025-12-15": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 600000,
+      "output_micros_per_million": 2400000,
+      "media": {
+       "audio_input_micros_per_million": 10000000,
+       "audio_output_micros_per_million": 20000000
+      }
+     }
+    },
     "gpt-image-2": {
      "prices": {
       "input_micros_per_million": 5000000,

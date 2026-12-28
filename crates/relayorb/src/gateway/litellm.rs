@@ -682,7 +682,10 @@ impl<'a> Converter<'a> {
             };
             route["key_env"] = json!(self.key_variable(key, &usual));
         }
-        if let Some(base) = base {
+        if let Some(base) = base.filter(|base| {
+            let own = "https://api.openai.com/v1";
+            provider != "openai" || base.trim_end_matches('/') != own
+        }) {
             let base = base.trim_end_matches('/');
             route["base_url"] = json!(match provider {
                 "azure" => {
@@ -1224,7 +1227,9 @@ impl<'a> Converter<'a> {
             }
             let mut seen = BTreeSet::new();
             routes.retain(|route| seen.insert(route.clone()));
-            self.pool(&name)["fallbacks"] = json!(routes);
+            let pool = self.pool(&name);
+            pool["fallbacks"] = json!(routes);
+            pool["fallbacks_need_access"] = json!(true);
         }
     }
 

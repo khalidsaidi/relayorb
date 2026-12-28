@@ -376,9 +376,12 @@ impl Charge {
                 return (Some(usage), cost.min(self.reserve));
             }
         }
+        let mut media = self.demand.media;
+        media.audio_output_tokens = media.audio_output_tokens.min(seen.audio_tokens);
         let cost = self.route.prices.reserve(Demand {
             output_tokens: u32::try_from(output_tokens).unwrap_or(u32::MAX),
             web_searches: seen.web_searches.min(self.demand.web_searches),
+            media,
             ..self.demand
         });
         (None, cost.unwrap_or(self.reserve).min(self.reserve))
@@ -482,7 +485,7 @@ fn endpoint(state: &Gateway, route: &RouteSettings, api: Api, stream: bool) -> S
     if let Some(url) = state
         .endpoints
         .as_ref()
-        .filter(|_| route.base_url.is_none())
+        .filter(|_| route.other_url().is_none())
         .and_then(|endpoints| endpoints.get(route.provider.name()))
     {
         return url.clone();
@@ -785,6 +788,20 @@ pub async fn attempt(
     slot: Option<CacheSlot>,
     guard: Option<&Arc<Guard>>,
 ) -> Attempt {
+    let speaks = api == Api::Chat && prepared.demand.media.audio_output_tokens > 0;
+    if speaks && guard.is_some_and(|guard| guard.checks_answers()) {
+        if charge.not_charged("rejected").is_err() {
+            return internal(api).into();
+        }
+        return error(
+            api,
+            StatusCode::BAD_REQUEST,
+            "unsupported_request",
+            "The guardrails of this key check answers, which they can't do with speech. Ask for \
+             text, and send it to /v1/audio/speech.",
+        )
+        .into();
+    }
     let guard = guard.filter(|guard| guard.follows_answers());
     let started = charge.started;
     let wire = charge.route.wire();

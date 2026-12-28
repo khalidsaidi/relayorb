@@ -76,7 +76,7 @@ A pool spreads requests over routes by weight:
 }
 ```
 
-Clients use the name `chat` as the model. After a connection failure, a rate limit or an outage, RelayOrb tries the route again, then the other routes, then the fallbacks. Each attempt has its own reservation, so retries can't exceed a budget. The `x-relayorb-route` header names the route that answered. A stream that breaks partway isn't tried again. A key that may use a pool may use everything in it.
+Clients use the name `chat` as the model. After a connection failure, a rate limit or an outage, RelayOrb tries the other routes at once, then the same ones again after a pause, then the fallbacks. Each attempt has its own reservation, so retries can't exceed a budget. The `x-relayorb-route` header names the route that answered. A stream that breaks partway isn't tried again. A key that may use a pool may use everything in it, unless `fallbacks_need_access` is set.
 
 `strategy` changes how a pool chooses. The weights still decide between equals:
 
@@ -91,6 +91,7 @@ Speed and load are what this gateway sees. Several gateways on one database each
 
 | Field of a pool | Meaning |
 |---|---|
+| `fallbacks_need_access` | Skips the fallbacks that a key may not use by itself |
 | `session_affinity` | Keeps each conversation on one route, so that the provider's prompt cache works. RelayOrb reads the session from Claude Code, Codex, `x-relayorb-session`, `prompt_cache_key`, `metadata.session_id` or `user` |
 | `hard_routes` | The routes of the pool for hard prompts. The others take the easy ones. See [below](#difficulty) |
 | `mirror` | `{ "route": "new-model", "percent": 5 }` sends a copy of 5% of the requests to another model, to compare it in the logs. Clients never wait for it or see its answer. The key pays for the copy, within its budget. A route can have one too |

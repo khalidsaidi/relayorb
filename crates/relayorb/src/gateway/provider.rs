@@ -56,10 +56,8 @@ impl Request {
     }
 
     fn with_least_output(&self) -> Option<Demand> {
-        self.flexible_limit().map(|_| Demand {
-            output_tokens: LEAST_OUTPUT,
-            ..self.demand
-        })
+        self.flexible_limit()
+            .map(|_| self.demand.with_output(LEAST_OUTPUT))
     }
 
     /// The same request with the highest output limit that fits. It goes without the web search
@@ -79,10 +77,7 @@ impl Request {
             }
         }
         let field = self.flexible_limit()?;
-        let demand = |output_tokens| Demand {
-            output_tokens,
-            ..self.demand
-        };
+        let demand = |output_tokens| self.demand.with_output(output_tokens);
         let (mut low, mut high) = (LEAST_OUTPUT, self.demand.output_tokens);
         while low < high {
             let middle = high - (high - low) / 2;
@@ -130,6 +125,8 @@ struct Media {
     text: u64,
     /// Bytes of the request that aren't text.
     data: u64,
+    /// Whether audio is counted apart, by its length.
+    hears: bool,
     unbounded: bool,
 }
 
@@ -171,6 +168,10 @@ impl Media {
                     }
                     None => self.unbounded = true,
                 }
+            }
+            Some("input_audio") if self.hears => {
+                let data = value["input_audio"]["data"].as_str();
+                self.data += data.map_or(0, |data| data.len() as u64);
             }
             Some("container_upload" | "input_audio" | "input_video" | "item_reference") => {
                 self.unbounded = true;
@@ -214,7 +215,10 @@ fn input_bound(body: &Value, route: &Route) -> Option<u64> {
     // GPT-4o mini counts the most, with 5,667 for each of up to eight tiles.
     const OPENAI_IMAGE_TOKENS: u64 = 50_000;
 
-    let mut media = Media::default();
+    let mut media = Media {
+        hears: route.prices.hears(),
+        ..Media::default()
+    };
     for field in ["messages", "system", "input"] {
         media.look(&body[field]);
     }
@@ -223,7 +227,7 @@ fn input_bound(body: &Value, route: &Route) -> Option<u64> {
         .iter()
         .any(|field| !body[*field].is_null());
     // Claude is the same model on every cloud, but a compatible server can run anything.
-    let per_image = if route.wire() == Wire::Anthropic && route.base_url.is_none() {
+    let per_image = if route.wire() == Wire::Anthropic && route.other_url().is_none() {
         Some(CLAUDE_IMAGE_TOKENS)
     } else {
         translate::is_openai(route).then_some(OPENAI_IMAGE_TOKENS)
@@ -338,9 +342,18 @@ fn output_ceiling(route: &Route, effort: &Value, limit: u32) -> u32 {
 }
 
 /// Whether a request carries a file that may cost more than the listed text price.
+#[cfg(test)]
 fn has_unlisted_media(value: &Value, files: Files) -> bool {
+    has_unpriced_media(value, files, false)
+}
+
+fn has_unpriced_media(value: &Value, files: Files, hears: bool) -> bool {
     let fields = match value {
-        Value::Array(items) => return items.iter().any(|item| has_unlisted_media(item, files)),
+        Value::Array(items) => {
+            return items
+                .iter()
+                .any(|item| has_unpriced_media(item, files, hears))
+        }
         Value::Object(fields) => fields,
         _ => return false,
     };
@@ -349,13 +362,16 @@ fn has_unlisted_media(value: &Value, files: Files) -> bool {
     if kind.ends_with("tool_use") {
         return false;
     }
+    if kind == "input_audio" && hears {
+        return false;
+    }
     if ["input_audio", "input_video", "audio_url", "video_url"].contains(&kind) {
         return true;
     }
     let nested = ["messages", "input", "content", "output", "source"]
         .iter()
         .filter_map(|name| fields.get(*name))
-        .any(|nested| has_unlisted_media(nested, files));
+        .any(|nested| has_unpriced_media(nested, files, hears));
     let source = &value["source"];
     let mut parts = vec![&value["image_url"], &value["file"]];
     match kind {
@@ -495,14 +511,15 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
         );
     }
     if route.listing.is_some() {
+        let hears = api == Api::Chat && route.prices.hears();
         ensure!(
-            !has_unlisted_media(&body, Files::Unmarked),
-            "the price list has no audio or video prices; set this route's prices by hand to send \
-             them"
+            !has_unpriced_media(&body, Files::Unmarked, hears),
+            "this model has no price for audio or video. For audio, use a model that hears, such \
+             as gpt-audio; or set this route's prices by hand"
         );
         let files = Files::on(route);
         ensure!(
-            !has_unlisted_media(&body, files),
+            !has_unpriced_media(&body, files, hears),
             "on a route with listed prices, send {} as data URLs, because other files and links \
              can cost more; or set this route's prices by hand",
             if files == Files::Images {
@@ -613,7 +630,7 @@ const MESSAGES_FIELDS: [&str; 23] = [
 /// default service tier. Other servers with prices set by hand can take any field.
 fn standard_fields(data: &mut Map<String, Value>, route: &Route, allowed: &[&str]) -> Result<()> {
     if route.first_party()
-        || route.base_url.is_none() && route.named().is_none()
+        || route.other_url().is_none() && route.named().is_none()
         || route.provider == Provider::Azure
     {
         return Ok(());
@@ -1072,7 +1089,7 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
         // Another server can have paid tools of its own.
         ensure!(
             (route.listing.is_none() && !route.on_openrouter())
-                || route.base_url.is_none()
+                || route.other_url().is_none()
                 || [
                     "custom",
                     "bash_",
@@ -1185,9 +1202,7 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         data.remove("metadata");
     }
     data.retain(|key, value| !value.is_null() || allowed.contains(&key.as_str()));
-    if data.get("modalities") == Some(&json!(["text"])) {
-        data.remove("modalities");
-    }
+    let speaks = speech(data, route)?;
     let answers = match data.remove("n") {
         None | Some(Value::Null) => 1,
         Some(n) => n
@@ -1202,7 +1217,11 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
     );
     if let Some(other) = data.keys().find(|key| {
         let key = key.as_str();
-        !allowed.contains(&key) && !of_openai.contains(&key) && !extras::passes(route, key)
+        let is_speech = speaks && ["modalities", "audio"].contains(&key);
+        !(is_speech
+            || allowed.contains(&key)
+            || of_openai.contains(&key)
+            || extras::passes(route, key))
     }) {
         bail!(
             "this gateway doesn't support {other} in chat completions. Leave it out, or ask the \
@@ -1285,14 +1304,20 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
             !(empty && IGNORED_WHEN_EMPTY.contains(&key.as_str())
                 || route.wire() == Wire::Anthropic && REASONING_FIELDS.contains(&key.as_str()))
         });
+        // An earlier spoken answer, of which OpenAI wants only the ID.
+        if let Some(audio) = message.get_mut("audio") {
+            *audio = json!({"id":audio["id"]});
+        }
     }
     let messages = data
         .get("messages")
         .and_then(Value::as_array)
         .filter(|messages| !messages.is_empty())
         .context("messages must be a nonempty array")?;
+    let mut heard = 0;
     for message in messages {
         let fields = message.as_object().context("invalid message")?;
+        heard += audio_tokens(message, route)?;
         ensure!(
             fields.keys().all(|key| [
                 "role",
@@ -1300,7 +1325,8 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
                 "name",
                 "tool_calls",
                 "tool_call_id",
-                "cache_control"
+                "cache_control",
+                "audio"
             ]
             .contains(&key.as_str())
                 || REASONING_FIELDS.contains(&key.as_str())),
@@ -1315,7 +1341,8 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         );
         if message["content"].is_null() {
             ensure!(
-                role == "assistant" && !message["tool_calls"].is_null(),
+                role == "assistant"
+                    && !(message["tool_calls"].is_null() && message["audio"].is_null()),
                 "message content is required"
             );
         } else if role == "user" {
@@ -1410,16 +1437,22 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
     let effort = &wire["reasoning_effort"];
     // OpenAI bills the prompt once. Another server could run it for every answer.
     let prompts = if is_openai { 1 } else { answers };
+    let output_tokens = output_ceiling(route, effort, most_output).saturating_mul(answers);
     Ok(Request {
         demand: Demand {
             input_tokens: input_ceiling(&wire, route).saturating_mul(prompts),
-            output_tokens: output_ceiling(route, effort, most_output).saturating_mul(answers),
+            output_tokens,
             cache: match route.wire() {
                 Wire::Openai if route.named().is_none() => openai_cache(route),
                 _ => cache_writes(&wire),
             },
             web_searches: 0,
-            media: MediaUnits::default(),
+            media: MediaUnits {
+                audio_input_tokens: heard * u64::from(prompts),
+                // Any part of the answer can be speech.
+                audio_output_tokens: if speaks { output_tokens.into() } else { 0 },
+                ..MediaUnits::default()
+            },
         },
         body: wire,
         stream,
@@ -1430,6 +1463,57 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         without_search: None,
         is_without_search: false,
     })
+}
+
+/// Whether an answer is to be spoken. Takes `modalities` away if it asks for text only.
+fn speech(data: &mut Map<String, Value>, route: &Route) -> Result<bool> {
+    let modalities = data.get("modalities").and_then(Value::as_array);
+    let speaks = modalities.is_some_and(|kinds| kinds.contains(&json!("audio")));
+    if !speaks {
+        if data.get("modalities") == Some(&json!(["text"])) {
+            data.remove("modalities");
+            data.remove("audio");
+        }
+        return Ok(false);
+    }
+    ensure!(
+        data["modalities"]
+            .as_array()
+            .is_some_and(|kinds| kinds.iter().all(|kind| kind == "text" || kind == "audio")),
+        "modalities can be text and audio"
+    );
+    ensure!(
+        route.wire() == Wire::Openai && route.prices.speaks(),
+        "this route has no price for spoken answers. Use a model that speaks, such as gpt-audio, \
+         or send the text to /v1/audio/speech"
+    );
+    Ok(true)
+}
+
+/// The most tokens of audio that a message brings along.
+fn audio_tokens(message: &Value, route: &Route) -> Result<u64> {
+    let mut tokens = 0;
+    if let Some(earlier) = message.get("audio") {
+        string(&earlier["id"], "ID of an earlier spoken answer")?;
+        // It was an answer of this model.
+        tokens += u64::from(route.max_output_tokens);
+    }
+    for part in message["content"].as_array().into_iter().flatten() {
+        if part["type"] != "input_audio" {
+            continue;
+        }
+        let data = string(&part["input_audio"]["data"], "audio data")?;
+        let file = decoded(data).context("audio data must be base64")?;
+        // OpenAI's models bill 10 tokens for a second of audio, and Gemini 32.
+        let rate = if translate::is_openai(route) { 20 } else { 40 };
+        tokens += super::audio::seconds(&file)? * rate + 20;
+    }
+    ensure!(
+        tokens == 0 || route.wire() == Wire::Anthropic || route.prices.hears(),
+        "this route has no price for audio in messages. Use a model that hears, such as \
+         gpt-audio, or send the audio to /v1/audio/transcriptions"
+    );
+    Ok(tokens)
 }
 
 fn optional_bool(value: Option<&Value>, default: bool) -> Result<bool> {
@@ -1576,7 +1660,9 @@ fn user_content(value: &Value, for_claude: bool) -> Result<Vec<Value>> {
                 json!({"type":"image","source":source})
             }
             Some("file") => file_block(part, for_claude)?,
-            _ => bail!("only text, images and files are supported in messages"),
+            Some("input_audio") if !for_claude => continue,
+            Some("input_audio") => bail!("Claude takes no audio. Send it to another model"),
+            _ => bail!("only text, images, audio and files are supported in messages"),
         };
         blocks.push(cached(block, part));
     }
@@ -1944,6 +2030,12 @@ pub fn reported_usage(wire: Wire, api: Api, response: &Value) -> Option<Usage> {
                     "prompt_tokens_details",
                 )
             };
+            let heard = raw[details]["audio_tokens"].as_u64().unwrap_or(0);
+            let said = raw[details
+                .replace("input", "output")
+                .replace("prompt", "completion")]["audio_tokens"]
+                .as_u64()
+                .unwrap_or(0);
             let cached = raw[details]["cached_tokens"].as_u64().unwrap_or(0);
             let written = raw[details]["cache_write_tokens"].as_u64().unwrap_or(0);
             let input = raw[input].as_u64()?;
@@ -1957,11 +2049,14 @@ pub fn reported_usage(wire: Wire, api: Api, response: &Value) -> Option<Usage> {
                 .and_then(|total| total.checked_sub(input))
                 .unwrap_or(0);
             Some(Usage {
-                input: input.checked_sub(cached)?.checked_sub(written)?,
+                input: input
+                    .checked_sub(cached)?
+                    .checked_sub(written)?
+                    .saturating_sub(heard),
                 cache_read: cached,
                 cache_write: written,
                 cache_write_1h: 0,
-                output: output.max(beyond_input),
+                output: output.max(beyond_input).saturating_sub(said),
                 web_searches: response["tool_usage"]["web_search"]["num_requests"]
                     .as_u64()
                     .unwrap_or_else(|| {
@@ -1980,6 +2075,8 @@ pub fn reported_usage(wire: Wire, api: Api, response: &Value) -> Option<Usage> {
                         .flatten()
                         .filter(|item| item["type"] == "file_search_call")
                         .count() as u64,
+                    audio_input_tokens: heard,
+                    audio_output_tokens: said,
                     ..MediaUnits::default()
                 },
             })
@@ -2153,6 +2250,7 @@ pub fn against_policy(reply: &Value) -> bool {
 
 /// What a stream has shown so far, for estimating the cost of one that stops early.
 struct Output {
+    audio_bytes: u64,
     received_bytes: u64,
     web_searches: u32,
     /// Time spent on output the provider doesn't send, such as reasoning.
@@ -2165,6 +2263,7 @@ pub struct Estimate {
     /// Set when the provider already reported the input.
     pub input: Option<Usage>,
     pub output_tokens: u64,
+    pub audio_tokens: u64,
     pub web_searches: u32,
 }
 
@@ -2174,6 +2273,7 @@ impl Estimate {
         Self {
             input: None,
             output_tokens: demand.output_tokens.into(),
+            audio_tokens: demand.media.audio_output_tokens,
             web_searches: demand.web_searches,
         }
     }
@@ -2184,6 +2284,7 @@ impl Estimate {
         Self {
             input: None,
             output_tokens: hidden_tokens(route, started.elapsed()),
+            audio_tokens: demand.media.audio_output_tokens,
             web_searches: demand.web_searches,
         }
     }
@@ -2250,6 +2351,7 @@ impl Stream {
             response_id: None,
             only_json: None,
             output: Output {
+                audio_bytes: 0,
                 received_bytes: 0,
                 web_searches: 0,
                 hidden: Duration::ZERO,
@@ -2294,6 +2396,8 @@ impl Stream {
         Estimate {
             input: self.claude_usage(),
             output_tokens: self.output.tokens(route),
+            // OpenAI bills 20 tokens for a second, which comes as 48,000 bytes in base64.
+            audio_tokens: self.output.audio_bytes / 1_600,
             web_searches: self.output.web_searches,
         }
     }
@@ -2353,9 +2457,12 @@ impl Stream {
                         .as_object()
                         .into_iter()
                         .flatten()
-                        .filter(|(key, _)| *key != "role")
+                        .filter(|(key, _)| !["role", "audio"].contains(&key.as_str()))
                         .map(|(_, value)| text_bytes(value))
                         .sum::<u64>();
+                    let spoken = &choice["delta"]["audio"];
+                    let bytes = bytes + text_bytes(&spoken["transcript"]);
+                    output.audio_bytes += text_bytes(&spoken["data"]);
                     if bytes > 0 {
                         output.received_bytes += bytes;
                         output.set_hidden(false);

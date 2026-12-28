@@ -20,7 +20,18 @@ pub struct Cooldowns(
     Mutex<BTreeMap<String, VecDeque<Instant>>>,
 );
 
+/// The name for the failures of a route since it last answered.
+fn in_a_row(route: &str) -> String {
+    format!("{route}\n")
+}
+
 impl Cooldowns {
+    /// Notes a failure after which another route took over. Says whether the route has now failed
+    /// as often in a row as it would have been tried without the other.
+    pub fn failed_again(&self, route: &str, retries: u32) -> bool {
+        self.too_many(&in_a_row(route), retries)
+    }
+
     pub fn start(&self, route: &str, duration: Duration) {
         if !duration.is_zero() {
             let until = Instant::now() + duration;
@@ -50,6 +61,9 @@ impl Cooldowns {
     /// Notes that a route answered.
     pub fn clear(&self, route: &str) {
         self.0.lock().expect("cooldown lock").remove(route);
+        let mut failures = self.2.lock().expect("cooldown lock");
+        failures.remove(&in_a_row(route));
+        drop(failures);
         let mut answers = self.1.lock().expect("cooldown lock");
         match answers.get_mut(route) {
             Some(last) => *last = Instant::now(),

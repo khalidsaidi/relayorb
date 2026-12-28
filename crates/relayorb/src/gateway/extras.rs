@@ -118,7 +118,7 @@ pub fn validate(route: &RouteSettings) -> Result<()> {
         );
     }
     if route.extra_fields.iter().any(|field| field == "*") {
-        let custom = route.base_url.is_some() || route.named().is_some();
+        let custom = route.other_url().is_some() || route.named().is_some();
         ensure!(
             custom && !route.on_openrouter() && (route.prices.is_some() || route.is_local()),
             "extra_fields can be \"*\" only for a server with prices set by hand. Name the fields \

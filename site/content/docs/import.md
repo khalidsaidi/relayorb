@@ -81,7 +81,7 @@ The database is `gateway.db` in the same folder. If you imported keys and teams,
 |---|---|
 | `model_list`, wildcards, `model_group_alias` | Routes and pools with the same names |
 | Several deployments of one model | A pool, with `weight`, `rpm` or `tpm` as weights |
-| `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `num_retries`, `timeout`, `cooldown_time` | The same on routes and pools |
+| `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `num_retries`, `timeout`, `cooldown_time`, `allowed_fails` | The same on routes and pools. Keys fall back only to models they may use |
 | `temperature` and other settings of a deployment, `extra_headers`, `forward_client_headers_to_llm_api` | [What a route adds](/docs/configuration#defaults) |
 | `routing_strategy`, `session_affinity`, `silent_model`, `tags` with `enable_tag_filtering` | [Load balancing](/docs/configuration#routing) |
 | `auto_router/complexity_router` | A pool with [`hard_routes`](/docs/configuration#difficulty) |

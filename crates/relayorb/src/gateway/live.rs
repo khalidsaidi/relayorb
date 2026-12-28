@@ -755,7 +755,7 @@ impl Addition for Guardrail {
 fn check_key(route: &RouteSettings, file: &Config) -> Result<()> {
     if route.uses_aws() || route.provider == Provider::Vertex {
         ensure!(
-            route.base_url.is_none(),
+            route.other_url().is_none(),
             "a {} route with its own address has to be in the config file",
             route.provider.name()
         );

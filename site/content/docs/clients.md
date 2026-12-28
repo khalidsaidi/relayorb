@@ -160,6 +160,8 @@ speech = client.audio.speech.create(model="gpt-4o-mini-tts", voice="alloy", inpu
 text = client.audio.transcriptions.create(model="gpt-4o-transcribe", file=open("call.mp3", "rb"))
 ```
 
+Chat can hear and speak too, with a model such as `gpt-audio`: send `input_audio` parts, and `modalities: ["text", "audio"]` for a spoken answer, also as a stream. Audio has its own price and counts against the budget by its length. Guardrails read text and not sound, so a key whose answers they check gets no spoken answers.
+
 Limits: 25 MB of audio, 50 MB of images. A streamed image request makes one image. Links to audio files are refused, because their length can't be known in advance.
 
 ## Videos {#videos}

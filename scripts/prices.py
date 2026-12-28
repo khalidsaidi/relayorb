@@ -411,6 +411,16 @@ def openai_audio(page):
             models[name] = media_model({"characters_micros_per_million": micros(text)})
         else:
             models[name] = media_model({"audio_output_micros_per_million": micros(rates["Audio"][1])}, micros(text))
+    talks = collections.defaultdict(dict)
+    for cells in markdown_rows(section[1]):
+        if cells[0].startswith("gpt-audio"):
+            talks[cells[0]][cells[1]] = [micros(cell) for cell in cells[2:4]]
+    for name, kinds in talks.items():
+        limits = openai_limits(name)
+        need(limits and kinds.keys() >= {"Audio", "Text"}, f"no limits or prices for {name}")
+        audio = {f"audio_{way}_micros_per_million": rate for way, rate in zip(("input", "output"), kinds["Audio"])}
+        models[name] = media_model(audio, *kinds["Text"], limits)
+        models.setdefault(openai_snapshot(name), models[name])
     need(len(models) >= 5, "OpenAI lists too few audio models")
     return models
 

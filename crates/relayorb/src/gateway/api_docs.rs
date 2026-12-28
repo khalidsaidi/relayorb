@@ -956,6 +956,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
         &[&[
             ("routes", "{integer}", "Models and their weights"),
             ("fallbacks", "[string]", "What to try after all of them"),
+            ("fallbacks_need_access", "boolean", "Skips fallbacks that a key may not use by itself"),
             ("strategy", "string", "weighted, fastest, cheapest or least_busy"),
             ("session_affinity", "boolean", "Keeps a conversation on one model"),
             ("hard_routes", "[string]", "Models for hard prompts. The others get the easy ones"),

@@ -1421,6 +1421,10 @@ pub(super) async fn run_request(
         .into_iter()
         .filter_map(|name| Some((name, config.routes.get(name)?)))
         .collect::<VecDeque<_>>();
+    // Routes that failed while others of the pool were left: the attempts they had, and when the
+    // next one may start.
+    let mut tried: BTreeMap<&str, (u32, Instant)> = BTreeMap::new();
+    let mut unaffordable: Option<String> = None;
     loop {
         let Some((alias, settings)) = queue.pop_front() else {
             if failure.is_some() && !waiting.is_empty() {
@@ -1505,20 +1509,31 @@ pub(super) async fn run_request(
             .then(|| translate::left_out(&value, &prepared.body))
             .flatten();
         let retries = patience.retries.unwrap_or(route.retries);
-        for attempt in 0..=retries {
+        let (first_attempt, ready) = tried.get(alias).copied().unzip();
+        let first_attempt = first_attempt.unwrap_or(0);
+        if let Some(ready) = ready {
+            tokio::select! {
+                _ = client.closed() => {}
+                _ = tokio::time::sleep_until(ready.into()) => {}
+            }
+        }
+        for attempt in first_attempt..=retries {
             if let Some(failed) = failure.take_if(|_| client.is_closed()) {
                 return failed;
             }
             // Every attempt reserves its own funds, so a retry can't exceed the budget.
             let is_last = last_chance && failure.is_none();
+            // Another route can take over from the one that failed, if the budget covers it.
+            let takes_over = failure.is_some() && attempt == 0;
             // Nobody asked for an answer as long as the route allows, so what the budget still
             // covers will do.
-            let least = prepared.shortest().filter(|_| is_last);
+            let ends_here = takes_over && queue.is_empty() && waiting.is_empty();
+            let least = prepared.shortest().filter(|_| is_last || ends_here);
             let least = least.and_then(|demand| most(route, tiered.as_ref(), demand));
             let mut left_out = left_out.clone();
             let began = Instant::now();
             let mut pause = Duration::from_millis(25);
-            let mut waits = is_last;
+            let mut waits = is_last || ends_here;
             let admission = loop {
                 waits &= began.elapsed() < MAX_BUDGET_WAIT && !client.is_closed();
                 let claim = Claim {
@@ -1546,7 +1561,14 @@ pub(super) async fn run_request(
             let grant = match admission {
                 Ok(Admission::Accepted(grant)) => grant,
                 // A cheaper fallback may still fit, so keep the provider's error and move on.
-                Ok(Admission::OverBudget(..) | Admission::Held(..)) if failure.is_some() => break,
+                Ok(Admission::OverBudget(_, message, _) | Admission::Held(_, message))
+                    if failure.is_some() =>
+                {
+                    if takes_over {
+                        unaffordable = Some(message);
+                    }
+                    break;
+                }
                 Ok(Admission::OverBudget(..) | Admission::Held(..)) if !last_chance => {
                     if too_dear.is_none_or(|(name, _)| !target.is_primary(name)) {
                         too_dear = Some((alias, settings));
@@ -1672,6 +1694,20 @@ pub(super) async fn run_request(
             let wait = retry
                 .after
                 .unwrap_or(Duration::from_millis(500 * (1 << attempt)));
+            // Another route of the pool is a better bet than the same one after a pause.
+            let has_others = queue
+                .front()
+                .is_some_and(|(name, _)| target.is_primary(name));
+            if attempt < retries && retry.same_route && wait <= MAX_RETRY_WAIT && has_others {
+                tried.insert(alias, (attempt + 1, Instant::now() + wait));
+                let others = queue.iter().filter(|(name, _)| target.is_primary(name));
+                queue.insert(others.count(), (alias, settings));
+                if retry.cool_down && state.cooldowns.failed_again(alias, retries) {
+                    let cooldown = Duration::from_secs(route.cooldown_seconds.into());
+                    state.cooldowns.start(alias, cooldown);
+                }
+                break;
+            }
             if attempt == retries || !retry.same_route || wait > MAX_RETRY_WAIT {
                 // A provider that names a pause gets it.
                 let ends = retry.cool_down
@@ -1691,6 +1727,20 @@ pub(super) async fn run_request(
         }
     }
     match (failure, refusal) {
+        (Some(failed), _) if failed.status().is_server_error() => match unaffordable {
+            // Trying again won't help until the budget has room for the other model.
+            Some(message) => {
+                let message = format!(
+                    "The model provider failed, and the budget doesn't cover another model. {message}"
+                );
+                let refused = error(api, StatusCode::PAYMENT_REQUIRED, "over_budget", &message);
+                match first_id {
+                    Some(id) => with_request_id(refused, &id),
+                    None => refused,
+                }
+            }
+            None => failed,
+        },
         (Some(failed), _) => failed,
         (None, Some((alias, route, code, message))) => reject(
             &state.ledger,
@@ -2181,8 +2231,7 @@ pub(super) fn unauthorized(api: Api) -> Response {
         StatusCode::UNAUTHORIZED,
         "invalid_api_key",
         "Supply a valid RelayOrb app key in the Authorization or x-api-key header. This one is \
-         missing, unknown or blocked, it's the pass of an agent whose call is over, or it only \
-         works along with such a pass.",
+         missing, unknown or blocked. The pass of an agent works only while its call runs.",
     );
     response
         .headers_mut()
