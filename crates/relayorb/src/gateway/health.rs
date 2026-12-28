@@ -383,6 +383,20 @@ fn smallest(name: &str, route: &Route, named: bool) -> Result<(Api, Value, Vec<U
         let body = json!({"model":name,"input":"Hi","voice":voice,"response_format":"wav"});
         return Ok((Api::Speech, body, Vec::new()));
     }
+    ensure!(
+        !media.makes_videos(),
+        "Even the shortest video costs real money and takes minutes, so this isn't checked."
+    );
+    if media.micros_per_page.is_some() {
+        ensure!(
+            named,
+            "Even one page costs real money, so this is checked only when you name it."
+        );
+        // A white dot.
+        let dot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
+        let body = json!({"model":name,"document":{"type":"image_url","image_url":dot}});
+        return Ok((Api::Ocr, body, Vec::new()));
+    }
     if media.rerank_micros_per_search.is_some() || is(&["rerank"]) {
         let body = json!({"model":name,"query":"Hi","documents":["Hi"],"top_n":1});
         return Ok((Api::Rerank, body, Vec::new()));
@@ -395,7 +409,12 @@ fn smallest(name: &str, route: &Route, named: bool) -> Result<(Api, Value, Vec<U
     }
     if writes {
         let messages = json!([{"role":"user","content":"Hi"}]);
-        let body = json!({"model":name,"messages":messages,"max_tokens":1});
+        // Some models there have a least length for answers.
+        let most = match route.platform() {
+            Some(super::platforms::Platform::Replicate) => route.max_output_tokens.min(1_024),
+            _ => 1,
+        };
+        let body = json!({"model":name,"messages":messages,"max_tokens":most});
         return Ok((Api::Chat, body, Vec::new()));
     }
     let by_token = media.image_output_micros_per_million.is_some();

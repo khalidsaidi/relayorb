@@ -201,6 +201,13 @@ impl std::fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
+/// Whether an error is the database's, or about what is in it.
+pub fn is_failure(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.is::<Failure>() || cause.is::<rusqlite::Error>() || cause.is::<serde_json::Error>()
+    })
+}
+
 /// Any number that no other program on the same database is likely to lock.
 const LOCK: i64 = 0x5265_6c61_794f_7262;
 
@@ -460,7 +467,10 @@ impl Postgres {
             tokio::time::timeout(Duration::from_secs(70), work)
                 .await
                 .inspect_err(|_| self.abandoned.set(true))
-                .context("PostgreSQL didn't answer")?
+                .map_err(|_| Failure {
+                    message: "it didn't answer".to_owned(),
+                    bad_data: false,
+                })?
                 .map_err(|err| {
                     let reason = err.as_db_error();
                     anyhow::Error::new(Failure {

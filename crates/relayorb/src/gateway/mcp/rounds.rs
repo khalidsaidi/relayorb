@@ -14,7 +14,7 @@ mod tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::Arc,
+    sync::{atomic::Ordering, Arc},
     time::Duration,
 };
 
@@ -114,6 +114,8 @@ struct Ran {
     failed: bool,
 }
 
+const COST: &str = "x-relayorb-cost-micros";
+
 /// A request whose tools the gateway runs.
 struct Talk {
     api: Api,
@@ -139,6 +141,8 @@ struct Talk {
     /// How many web searches.
     searches: Option<u64>,
     usage: Value,
+    /// What the model's rounds cost. The tools count for themselves.
+    cost: i64,
 }
 
 /// A request that may need something before a provider gets it.
@@ -358,6 +362,7 @@ impl Talk {
         let mut call = Call {
             state: state.clone(),
             visitor: Visitor {
+                spent: Arc::default(),
                 caller,
                 client: Client::default(),
                 session: String::new(),
@@ -521,6 +526,7 @@ impl Talk {
             calls,
             searches: most_searches,
             usage: Value::Null,
+            cost: 0,
             call,
             request,
         };
@@ -609,6 +615,11 @@ impl Talk {
     }
 
     /// Runs what the model called in one round, as far as the client lets it.
+    /// What everything has cost so far.
+    fn spent(&self) -> i64 {
+        self.cost + self.call.visitor.spent.load(Ordering::Relaxed)
+    }
+
     async fn run_all(&self, asked: Vec<Asked>) -> Vec<Ran> {
         let most = self.calls.unwrap_or(u64::MAX);
         let mut searches = self.searches.unwrap_or(u64::MAX);
@@ -880,6 +891,12 @@ pub async fn answer(
     }
     let mut shown = Vec::new();
     loop {
+        let micros = response.headers().get(COST);
+        let micros = micros.and_then(|value| value.to_str().ok()?.parse::<i64>().ok());
+        talk.cost += micros.unwrap_or(0);
+        if micros.is_some() || talk.spent() > 0 {
+            response.headers_mut().insert(COST, talk.spent().into());
+        }
         if !response.status().is_success() {
             return response;
         }

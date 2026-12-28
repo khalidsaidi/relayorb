@@ -1,6 +1,14 @@
 //! Several streams of a model, and the tools between them, as one stream for the client.
 
-use std::{collections::BTreeMap, convert::Infallible, future::Future, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    future::Future,
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    },
+};
 
 use axum::{
     body::{to_bytes, Body, Bytes},
@@ -15,7 +23,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
     shape::{self, Round},
-    Ran, Talk, QUIET,
+    Ran, Talk, COST, QUIET,
 };
 use crate::gateway::{config::Api, http::Gateway};
 
@@ -164,7 +172,22 @@ impl Flow {
     }
 
     async fn read(&mut self, body: Body, part: &mut Part) -> End {
-        let mut events = body.into_data_stream().eventsource();
+        // The gateway writes what a round cost as a comment, which the reader of events skips.
+        let cost = Arc::new(AtomicI64::new(0));
+        let noted = cost.clone();
+        let body = body.into_data_stream().inspect(move |piece| {
+            let text = piece
+                .as_ref()
+                .map_or("", |piece| std::str::from_utf8(piece).unwrap_or(""));
+            let micros = text.lines().find_map(|line| {
+                let line = line.strip_prefix(':')?.trim_start().strip_prefix(COST)?;
+                line.strip_prefix(':')?.trim().parse::<i64>().ok()
+            });
+            if let Some(micros) = micros {
+                noted.store(micros, Ordering::Relaxed);
+            }
+        });
+        let mut events = body.eventsource();
         loop {
             let event = quietly(&self.out, events.next()).await;
             let event = match event {
@@ -182,9 +205,11 @@ impl Flow {
             if let Some(end) = end {
                 // The rest has nothing in it, but reading it lets the gateway settle its cost.
                 while let Some(Ok(_)) = events.next().await {}
+                self.talk.cost += cost.load(Ordering::Relaxed);
                 return end;
             }
         }
+        self.talk.cost += cost.load(Ordering::Relaxed);
         if let (Api::Chat, Some(ending)) = (self.talk.api, &part.ending) {
             // Numbers that a provider skipped left holes.
             if let Some(calls) = part.message["tool_calls"].as_array_mut() {
@@ -555,6 +580,7 @@ impl Flow {
         let Some(mut ending) = part.ending else {
             return;
         };
+        let note = format!(": {COST}: {}\n\n", self.talk.spent());
         match self.talk.api {
             Api::Responses => {
                 let last = &ending["response"]["id"];
@@ -562,6 +588,7 @@ impl Flow {
                 self.talk.keep(state, &round, self.id.as_str(), last).await;
                 let shown = std::mem::take(&mut self.shown);
                 self.talk.finish(&mut ending["response"], &round, shown);
+                let _ = self.out.send(note.into()).await;
                 self.send(ending).await;
             }
             Api::Messages => {
@@ -574,6 +601,7 @@ impl Flow {
                     // The calls that were left out were the reason to stop.
                     ending["delta"]["stop_reason"] = "end_turn".into();
                 }
+                let _ = self.out.send(note.into()).await;
                 self.send(ending).await;
                 self.send(json!({"type":"message_stop"})).await;
             }
@@ -584,6 +612,7 @@ impl Flow {
                 if choice["finish_reason"] == "tool_calls" && !calls {
                     choice["finish_reason"] = "stop".into();
                 }
+                let _ = self.out.send(note.into()).await;
                 self.send(ending).await;
                 if let Some(mut counted) = part.counted {
                     counted["usage"] = self.talk.usage.clone();

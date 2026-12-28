@@ -10,12 +10,14 @@ pub mod content;
 mod datadog;
 mod deliver;
 pub mod kept;
+mod mail;
 mod metrics;
 mod otlp;
 mod s3;
 pub mod settings;
 #[cfg(test)]
 mod tests;
+mod tracing;
 mod trial;
 mod webhook;
 
@@ -795,6 +797,10 @@ impl Destinations {
             let sink = otlp::langfuse(settings, env)?;
             events.push(for_audience(sink, settings.audience(), whole));
         }
+        for settings in &whole.tracing {
+            let sink = tracing::tracing(settings, env)?;
+            events.push(for_audience(sink, settings.audience(), whole));
+        }
         for settings in &whole.datadog {
             let audience = settings.audience();
             let (spans, exporter) = datadog::datadog(settings, env)?;
@@ -816,6 +822,15 @@ impl Destinations {
         }
         for settings in &whole.slack {
             alerts.push(webhook::slack(settings, env)?);
+        }
+        for settings in &whole.microsoft_teams {
+            alerts.push(webhook::microsoft_teams(settings, env)?);
+        }
+        for settings in &whole.pagerduty {
+            alerts.push(webhook::pagerduty(settings, env)?);
+        }
+        for settings in &whole.email {
+            alerts.push(mail::email(settings, env)?);
         }
         // The ledger remembers by name which destination heard which alert.
         let mut names = HashSet::new();
@@ -1114,6 +1129,11 @@ impl Watch {
     /// Notes what the client got.
     pub fn answered(&self, status: StatusCode) {
         self.change(|_, state| state.status = status.as_u16());
+    }
+
+    /// Says that there is nothing to log here, because each answer is logged by itself.
+    pub fn dismiss(&self) {
+        self.change(|_, state| state.who = None);
     }
 
     /// Follows one attempt at a provider. The route may be gone from the config by now.

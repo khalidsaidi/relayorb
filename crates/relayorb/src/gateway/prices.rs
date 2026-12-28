@@ -15,9 +15,9 @@ use super::{
 use crate::store::now_ms;
 
 const SHIPPED: &str = include_str!("prices.json");
-pub const LIST_URL: &str = "https://relayorb.com/prices/v2.json";
+pub const LIST_URL: &str = "https://relayorb.com/prices/v3.json";
 /// Format 2 added media and batch prices, which versions before 0.7 refuse to read.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -637,6 +637,15 @@ impl List {
         Ok((entry, list, model))
     }
 
+    fn nothing() -> Self {
+        Self {
+            format: FORMAT,
+            published: String::new(),
+            revised: String::new(),
+            providers: BTreeMap::new(),
+        }
+    }
+
     /// Fills in what a route left out. Values set by hand always win.
     pub fn resolve(&self, settings: &RouteSettings, day: i64) -> Result<Route> {
         if settings.is_local() {
@@ -795,6 +804,7 @@ impl List {
 
 /// Every route with its current prices, or why it has none. Requests hold on to the set they
 /// started with, so a refresh never changes one that is under way.
+#[derive(Clone)]
 pub struct Priced {
     pub routes: BTreeMap<String, Result<Route, String>>,
     pub published: String,
@@ -827,6 +837,17 @@ impl Priced {
             published: list.published,
             basis,
         })
+    }
+
+    /// Adds a route whose config has all its prices and limits.
+    pub fn add(&mut self, config: &Config, name: &str, day: i64) {
+        let settings = &config.routes[name];
+        let route = List::nothing().resolve(settings, day).map(|mut route| {
+            route.adjust(config.adjustment(settings.provider));
+            route
+        });
+        let route = route.map_err(|err| format!("{err:#}"));
+        self.routes.insert(name.to_owned(), route);
     }
 
     /// Loads the prices that apply now for a running gateway. The list can come from `prices

@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::gateway::{
-    guard::settings::Guardrail,
+    guard::{outside::hosted::HARMS, settings::Guardrail},
     mcp::{engines::Engine, settings::Server},
 };
 
@@ -914,6 +914,152 @@ impl Converter<'_> {
                 }
                 parts.push(("", rail));
             }
+            "lakera" | "lakera_v2" => {
+                let mut rail = base("lakera");
+                if let Some(key) = text(&mut params, "api_key") {
+                    let variable = self.key_variable(Some(key), "LAKERA_API_KEY");
+                    if variable != "LAKERA_API_KEY" {
+                        rail.insert("key_env".into(), json!(variable));
+                    }
+                }
+                if let Some(url) = url_of(self, &mut params, "api_base", "LAKERA_API_BASE") {
+                    rail.insert("url".into(), json!(url));
+                }
+                if let Some(project) = text(&mut params, "project_id") {
+                    rail.insert("project".into(), json!(self.resolve(project)));
+                }
+                let only_watches = ["monitor", "log"]
+                    .contains(&text(&mut params, "on_flagged").unwrap_or_default().as_str());
+                if only_watches {
+                    rail.insert("action".into(), json!("log"));
+                } else if !only_logs {
+                    // There it hides personal data that Lakera shows, and blocks the rest.
+                    rail.insert("action".into(), json!("mask"));
+                }
+                for unused in ["payload", "breakdown", "dev_info", "metadata"] {
+                    params.shift_remove(unused);
+                }
+                parts.push(("", rail));
+            }
+            "azure/prompt_shield" | "azure/text_moderations" => {
+                let mut rail = base("azure_content_safety");
+                let shields = kind == "azure/prompt_shield";
+                rail.insert(
+                    "only".into(),
+                    json!([if shields { "prompt_attacks" } else { "harm" }]),
+                );
+                if let Some(key) = text(&mut params, "api_key") {
+                    let variable = self.key_variable(Some(key), "CONTENT_SAFETY_KEY");
+                    if variable != "CONTENT_SAFETY_KEY" {
+                        rail.insert("key_env".into(), json!(variable));
+                    }
+                }
+                if let Some(url) = text(&mut params, "api_base").and_then(|url| self.resolve(url)) {
+                    rail.insert("url".into(), json!(url));
+                }
+                let all = params.shift_remove("severity_threshold");
+                let each = section(&mut params, "severity_threshold_by_category");
+                let named: Vec<String> = match params.shift_remove("categories") {
+                    Some(Value::Array(names)) => names
+                        .iter()
+                        .filter_map(|name| Some(name.as_str()?.to_owned()))
+                        .collect(),
+                    _ => HARMS.map(str::to_owned).into(),
+                };
+                if !shields {
+                    let read = |value: &Value| match value {
+                        Value::String(text) => text.trim().parse().ok(),
+                        value => value.as_f64(),
+                    };
+                    let all = all.as_ref().and_then(read);
+                    let each: BTreeMap<&String, f64> = each
+                        .iter()
+                        .filter_map(|(name, value)| Some((name, read(value)?)))
+                        .collect();
+                    // Without any, everything that isn't harmless counts there.
+                    let usual = (all.is_none() && each.is_empty()).then_some(2.0);
+                    let limit = |name: &String| {
+                        let limit = each.get(name).copied().or(all).or(usual)?;
+                        Some((name.clone(), json!(limit.clamp(1.0, 7.0))))
+                    };
+                    rail.insert(
+                        "thresholds".into(),
+                        named.iter().filter_map(limit).collect(),
+                    );
+                }
+                let mut settings = Map::new();
+                for field in ["blocklistNames", "haltOnBlocklistHit", "outputType"] {
+                    if let Some(value) = params.shift_remove(field).filter(|it| !it.is_null()) {
+                        settings.insert(field.into(), value);
+                    }
+                }
+                if !settings.is_empty() && !shields {
+                    rail.insert("settings".into(), Value::Object(settings));
+                }
+                for unused in ["api_version", "cost_tier", "price_per_1000_text_records"] {
+                    params.shift_remove(unused);
+                }
+                parts.push(("", rail));
+            }
+            "model_armor" => {
+                let mut rail = base("model_armor");
+                for (theirs, ours) in [
+                    ("template_id", "guardrail_id"),
+                    ("project_id", "project"),
+                    ("location", "region"),
+                    ("api_endpoint", "url"),
+                ] {
+                    let value = text(&mut params, theirs).and_then(|value| self.resolve(value));
+                    let usual = (ours == "region").then(|| "us-central1".to_owned());
+                    if let Some(value) = value.or(usual) {
+                        rail.insert(ours.into(), json!(value));
+                    }
+                }
+                if text(&mut params, "credentials").is_some() {
+                    self.notes.add(
+                        "guardrails.credentials",
+                        &name,
+                        "isn't used. This guardrail signs in with GOOGLE_APPLICATION_CREDENTIALS, so set that to the file of the account that may use it",
+                    );
+                }
+                if params.shift_remove("fail_on_error") == Some(Value::Bool(false)) {
+                    rail.insert("if_down".into(), json!("allow"));
+                }
+                // Without these, sensitive data is refused there and not hidden.
+                let hides = [
+                    is_on(&mut params, "mask_request_content"),
+                    is_on(&mut params, "mask_response_content"),
+                ];
+                params.shift_remove("sanitize_error_detail");
+                let asked = |place: &&str| places.is_empty() || places.contains(place);
+                let sides = [["prompts", "tool_results"], ["answers", "tool_calls"]];
+                let sides = sides.map(|side| side.into_iter().filter(asked).collect::<Vec<_>>());
+                let is_split =
+                    !only_logs && hides[0] != hides[1] && sides.iter().all(|it| !it.is_empty());
+                if is_split {
+                    for (side, hides) in sides.into_iter().zip(hides) {
+                        let mut rail = rail.clone();
+                        rail.insert("check".into(), json!(side));
+                        if !hides {
+                            rail.insert("action".into(), json!("block"));
+                        }
+                        parts.push((
+                            if side.contains(&"prompts") {
+                                ""
+                            } else {
+                                "answers"
+                            },
+                            rail,
+                        ));
+                    }
+                } else {
+                    let hides = hides[usize::from(sides[0].is_empty())];
+                    if !only_logs && !hides {
+                        rail.insert("action".into(), json!("block"));
+                    }
+                    parts.push(("", rail));
+                }
+            }
             "generic_guardrail_api" => {
                 let mut rail = base("service");
                 let path = "/beta/litellm_basic_guardrail_api";
@@ -1353,7 +1499,33 @@ guardrails:
             json!(["Bash", "mcp__github_*"])
         );
         assert_eq!(rails["prompt-attacks"]["type"], "prompt_attacks");
-        assert!(rails.get("lakera-guard").is_none());
+        assert!(rails.get("unknown-guard").is_none());
+        assert_eq!(
+            rails["lakera-guard"],
+            json!({"type":"lakera","optional":true,"check":["prompts","tool_results"],
+                "action":"mask","project":"project-1"})
+        );
+        assert_eq!(
+            rails["azure-harm"],
+            json!({"type":"azure_content_safety","optional":true,"check":["prompts","tool_results"],
+                "only":["harm"],"url":"https://x.cognitiveservices.azure.com",
+                "thresholds":{"Hate":2.0,"Violence":4.0}})
+        );
+        assert_eq!(rails["azure-shield"]["only"], json!(["prompt_attacks"]));
+        assert_eq!(
+            rails["armor"],
+            json!({"type":"model_armor","optional":true,"check":["prompts","tool_results"],
+                "action":"block","guardrail_id":"t1","project":"p1","region":"europe-west4"})
+        );
+        assert_eq!(rails["azure-quoted"]["thresholds"], json!({"Hate":3.0}));
+        // Hidden in prompts, but refused in answers.
+        let (asks, answers) = (&rails["armor-both"], &rails["armor-both-answers"]);
+        assert_eq!(asks["check"], json!(["prompts", "tool_results"]));
+        assert_eq!(answers["check"], json!(["answers", "tool_calls"]));
+        assert_eq!(
+            (&asks["action"], &answers["action"]),
+            (&Value::Null, &json!("block"))
+        );
         assert_eq!(
             rails["bedrock-guard"],
             json!({"type":"bedrock","optional":true,"check":["prompts","tool_results"],

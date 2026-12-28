@@ -109,8 +109,16 @@ pub fn request(value: &mut Value, visit: Visit) {
     for (name, value) in fields {
         let by = match name.as_str() {
             "model" | "stream" | "previous_response_id" | "conversation" | "include" => continue,
-            "tools" | "functions" | "response_format" | "text" | "output_config" | "toolConfig"
-            | "output_format" | "generationConfig" => {
+            "tools"
+            | "functions"
+            | "response_format"
+            | "text"
+            | "output_config"
+            | "toolConfig"
+            | "output_format"
+            | "generationConfig"
+            | "document_annotation_format"
+            | "bbox_annotation_format" => {
                 descriptions(value, visit);
                 continue;
             }
@@ -140,8 +148,20 @@ pub fn answer(value: &mut Value, visit: Visit) {
     };
     for (name, value) in fields {
         let by = match name.as_str() {
-            "choices" | "content" | "output" | "candidates" | "text" | "segments" | "words"
-            | "delta" | "item" | "part" | "content_block" | "transcript" => By::Assistant,
+            "choices"
+            | "content"
+            | "output"
+            | "candidates"
+            | "text"
+            | "segments"
+            | "words"
+            | "delta"
+            | "item"
+            | "part"
+            | "content_block"
+            | "transcript"
+            | "pages"
+            | "document_annotation" => By::Assistant,
             "model" | "usage" | "error" => continue,
             _ => By::Echo,
         };
@@ -186,6 +206,7 @@ fn is_structure(name: &str) -> bool {
             | "file_uri"
             | "fileUri"
             | "image_url"
+            | "document_url"
             | "file_data"
             | "detail"
             | "status"
@@ -905,6 +926,22 @@ mod tests {
             all.push((spot.place, spot.by, text.clone()));
         });
         all
+    }
+
+    #[test]
+    fn documents_show_their_pages_and_not_their_address() {
+        use {By::*, Place::*};
+        let url = "https://files.example.com/a.pdf?X-Amz-Credential=AKIAIOSFODNN7EXAMPLE";
+        let asked = json!({"model":"m","document":{"type":"document_url","document_url":url},
+            "document_annotation_format":{"type":"json_schema","json_schema":{"name":"x"}}});
+        assert_eq!(seen(asked, request), []);
+        let read = json!({"model":"m","usage_info":{"pages_processed":1},
+            "pages":[{"index":0,"markdown":"m","images":[{"id":"i",
+                "image_base64":"data:image/png;base64,AA"}]}],"document_annotation":"a"});
+        let texts = ["a", "m"].map(|text| (Answers, Assistant, text.to_owned()));
+        let mut found = seen(read, answer);
+        found.sort_by(|one, two| one.2.cmp(&two.2));
+        assert_eq!(found, texts);
     }
 
     #[test]

@@ -121,6 +121,12 @@ pub fn image_part(url: &str) -> Value {
     json!({"type":"image_url","image_url":{"url":url}})
 }
 
+/// A PDF, as `file_data` with a data URL or as `file_url`.
+pub fn file_part(field: &str, value: &str, name: Option<&str>) -> Value {
+    let name = name.unwrap_or("document.pdf");
+    json!({"type":"file","file":{"filename":name,field:value}})
+}
+
 /// The conversation so far, as chat messages.
 pub struct Conversation<'a> {
     route: &'a Route,

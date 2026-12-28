@@ -472,7 +472,15 @@ impl Setup {
             .send()
             .await
             .unwrap();
-        (response.status(), response.json().await.unwrap())
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        // On a slow machine an answer can take so long that it comes as a stream.
+        let last = text
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("data:"));
+        let answer = serde_json::from_str(last.unwrap_or(&text));
+        (status, answer.unwrap_or_else(|_| panic!("{text}")))
     }
 
     pub(super) async fn tools(&self, key: &str) -> Vec<String> {

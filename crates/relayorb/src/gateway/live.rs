@@ -12,7 +12,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use super::{
     a2a::Agent,
     batches,
-    config::{self, Config, Mirror, Names, Pool, Provider, RouteSettings},
+    config::{self, App, Config, Mirror, Names, Pool, Provider, RouteSettings},
     db::{args, Db},
     extras,
     guard::{settings::Guardrail, Guards},
@@ -23,7 +23,7 @@ use super::{
     people::{record, Actor},
     prices::{self, List, Priced},
     prompts::{History, Prompts},
-    providers,
+    providers, saved_keys,
     upstream::Credentials,
 };
 use crate::store::now_ms;
@@ -49,6 +49,8 @@ pub struct Managed {
     pub model_groups: BTreeMap<String, ModelGroup>,
     /// Where logs go, besides the destinations in the config file.
     pub logs: Added,
+    /// Providers' keys, encrypted.
+    pub keys: BTreeMap<String, String>,
     /// The rows as stored, to see whether anything changed.
     pub rows: Vec<(String, String, String)>,
     broken: Vec<String>,
@@ -60,7 +62,7 @@ impl Managed {
         let found = db.query(
             "SELECT kind, name, settings FROM gateway_groups
              WHERE kind IN ('route','pool','mcp','guardrail','prompt','models','destination',
-                'agent','agent_stop') AND removed_ms IS NULL ORDER BY kind, name",
+                'agent','agent_stop','provider_key') AND removed_ms IS NULL ORDER BY kind, name",
             args![],
         )?;
         for row in found {
@@ -85,6 +87,9 @@ impl Managed {
                 }),
                 "destination" => serde_json::from_str(&settings).map(|destination| {
                     all.logs.insert(name.clone(), destination);
+                }),
+                saved_keys::KIND => serde_json::from_str(&settings).map(|sealed| {
+                    all.keys.insert(name.clone(), sealed);
                 }),
                 Agent::KIND => serde_json::from_str(&settings).map(|agent| {
                     all.agents.insert(name.clone(), agent);
@@ -114,6 +119,7 @@ impl Managed {
 
 /// Everything that decides where a request goes and what it costs. A request holds on to the one
 /// it started with.
+#[derive(Clone)]
 pub struct Live {
     pub config: Arc<Config>,
     pub priced: Arc<Priced>,
@@ -122,8 +128,16 @@ pub struct Live {
     pub managed: Managed,
     /// Patterns, with the routes that stand for them.
     pub patterns: BTreeMap<String, Vec<String>>,
+    /// The patterns that also take models without a known price.
+    open: BTreeMap<String, RouteSettings>,
+    /// Those whose key isn't set, with the reason.
+    closed: BTreeMap<String, String>,
+    /// Such models that somebody has asked for, the latest last.
+    learned: Vec<String>,
     pub prompts: Prompts,
     pub warnings: Vec<String>,
+    /// Routes whose key isn't set.
+    pub keyless: BTreeSet<String>,
     /// What is in the pools and model groups that limits can name.
     pub names: Arc<Names>,
 }
@@ -140,10 +154,34 @@ impl Live {
         let list = List::current(ledger, Some(file))?;
         let mut warnings = managed.broken.clone();
         let joined = join(file, &managed, &mut warnings);
-        let (config, patterns) = expand(joined, &list);
+        let new_keys = previous.is_none_or(|live| live.managed.keys != managed.keys);
+        if new_keys {
+            saved_keys::take(&managed, previous.map(|live| &live.managed), &mut warnings);
+        } else if let Some(live) = previous {
+            let lost = |text: &&String| text.starts_with("The key saved as ");
+            warnings.extend(live.warnings.iter().filter(lost).cloned());
+        }
+        let open: BTreeMap<_, _> = (joined.routes.iter())
+            .filter(|(_, route)| route.unlisted.is_some())
+            .map(|(name, route)| (name.clone(), route.clone()))
+            .collect();
+        let (mut config, patterns) = expand(joined, &list);
+        let mut learned = previous.map_or_else(Vec::new, |live| live.learned.clone());
+        learned.retain(|name| {
+            let route = unlisted(&open, name).filter(|_| !config.has_target(name));
+            route
+                .map(|(_, route)| config.routes.insert(name.clone(), route))
+                .is_some()
+        });
         // The file's own variables must be there. A route from the dashboard can wait for its key.
         let mut credentials = match previous.map(|live| &*live.credentials).or(credentials) {
-            Some(known) => known.clone(),
+            Some(known) => match previous.filter(|_| new_keys) {
+                Some(live) => {
+                    let gone = live.managed.keys.keys();
+                    known.after_change(gone.filter(|name| config::variable(name).is_none()), client)
+                }
+                None => known.clone(),
+            },
             None => {
                 let mut fresh = Credentials::load(file, client)?;
                 for settings in batches::still_needed(ledger)? {
@@ -154,11 +192,14 @@ impl Live {
                 fresh
             }
         };
-        let mut without_key = BTreeMap::new();
+        let (mut without_key, mut closed) = (BTreeMap::new(), BTreeMap::new());
         for (name, route) in &managed.routes {
             let Err(err) = credentials.add(route, client) else {
                 continue;
             };
+            if open.contains_key(name) {
+                closed.insert(name.clone(), format!("{err:#}"));
+            }
             let own = [name.clone()];
             for alias in patterns.get(name).map_or(&own[..], Vec::as_slice) {
                 if config.routes.contains_key(alias) && !file.routes.contains_key(alias) {
@@ -166,10 +207,17 @@ impl Live {
                 }
             }
         }
+        for name in &learned {
+            let reason = unlisted(&open, name).and_then(|(pattern, _)| closed.get(pattern));
+            if let Some(reason) = reason {
+                without_key.insert(name.clone(), reason.clone());
+            }
+        }
         let mut priced = match previous {
             Some(live) => live.priced.reload(&config, ledger)?,
             None => Priced::load(&config, ledger)?,
         };
+        let keyless = without_key.keys().cloned().collect();
         for (name, reason) in without_key {
             priced.routes.insert(name, Err(reason));
         }
@@ -186,7 +234,9 @@ impl Live {
             }
         }
         let same = previous.filter(|live| {
-            live.config.guardrails == config.guardrails && live.managed.lost == managed.lost
+            !new_keys
+                && live.config.guardrails == config.guardrails
+                && live.managed.lost == managed.lost
         });
         let guards = match same {
             Some(live) => live.guards.clone(),
@@ -220,9 +270,71 @@ impl Live {
             credentials: Arc::new(credentials),
             managed,
             patterns,
+            open,
+            closed,
+            learned,
             prompts,
+            keyless,
             warnings,
         })
+    }
+
+    /// The same with a route for a model that isn't on the price list, if a pattern takes such
+    /// models and this app may use it.
+    pub fn learn(&self, app: &App, name: &str, day: i64) -> Option<Self> {
+        /// Whoever asks for one name after the other only pushes out what was asked before.
+        const MOST: usize = 200;
+        if self.open.is_empty() || name.len() > 200 || self.config.has_target(name) {
+            return None;
+        }
+        let (pattern, route) = unlisted(&self.open, name)?;
+        let mut config = (*self.config).clone();
+        let mut priced = (*self.priced).clone();
+        let mut learned = self.learned.clone();
+        config.routes.insert(name.to_owned(), route);
+        config.target(app, name)?;
+        priced.add(&config, name, day);
+        let mut keyless = self.keyless.clone();
+        if let Some(reason) = self.closed.get(pattern) {
+            priced.routes.insert(name.to_owned(), Err(reason.clone()));
+            keyless.insert(name.to_owned());
+        }
+        learned.push(name.to_owned());
+        if learned.len() > MOST {
+            let first = learned.remove(0);
+            config.routes.remove(&first);
+            priced.routes.remove(&first);
+        }
+        Some(Self {
+            names: Arc::new(config.names()),
+            config: Arc::new(config),
+            priced: Arc::new(priced),
+            learned,
+            guards: self.guards.clone(),
+            credentials: self.credentials.clone(),
+            managed: self.managed.clone(),
+            patterns: self.patterns.clone(),
+            open: self.open.clone(),
+            closed: self.closed.clone(),
+            prompts: self.prompts.clone(),
+            keyless,
+            warnings: self.warnings.clone(),
+        })
+    }
+
+    /// The same without a model that its provider doesn't know.
+    pub fn forget(&self, name: &str) -> Option<Self> {
+        let place = self.learned.iter().position(|one| one == name)?;
+        let mut less = self.clone();
+        less.learned.remove(place);
+        let mut config = (*self.config).clone();
+        config.routes.remove(name);
+        let mut priced = (*self.priced).clone();
+        priced.routes.remove(name);
+        less.names = Arc::new(config.names());
+        less.config = Arc::new(config);
+        less.priced = Arc::new(priced);
+        Some(less)
     }
 
     pub fn with_credentials(&self, credentials: Credentials) -> Self {
@@ -239,7 +351,11 @@ impl Live {
             credentials: Arc::new(credentials),
             managed: self.managed.clone(),
             patterns: self.patterns.clone(),
+            open: self.open.clone(),
+            closed: self.closed.clone(),
+            learned: self.learned.clone(),
             prompts: self.prompts.clone(),
+            keyless: self.keyless.clone(),
             warnings: self.warnings.clone(),
         }
     }
@@ -264,10 +380,29 @@ impl Live {
     }
 }
 
+/// The route for a model that isn't on the price list, from the most exact pattern.
+/// The pattern that takes a model, and the route for it. A client chose the name, and it can become
+/// a part of the provider's address.
+fn unlisted<'a>(
+    open: &'a BTreeMap<String, RouteSettings>,
+    name: &str,
+) -> Option<(&'a String, RouteSettings)> {
+    let is_plain = name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/@+,=".contains(&byte));
+    let is_path = !name.contains("//") && !name.split('/').any(|part| part == "." || part == "..");
+    open.iter()
+        .filter(|_| is_plain && is_path)
+        .filter_map(|(pattern, route)| Some((pattern, route.for_unlisted(pattern, name)?)))
+        .max_by_key(|(pattern, _)| pattern.len())
+        .filter(|(_, route)| route.validate_connection().is_ok())
+}
+
 /// The routes that a gateway with this config has, for commands that don't serve requests.
 pub fn config(file: &Config, ledger: &Ledger) -> Result<Config> {
     let managed = ledger.read(Managed::read)?;
     let joined = join(file, &managed, &mut Vec::new());
+    saved_keys::take(&managed, None, &mut Vec::new());
     Ok(expand(joined, &List::current(ledger, Some(file))?).0)
 }
 
@@ -430,6 +565,7 @@ pub fn expand(mut config: Config, list: &List) -> (Config, BTreeMap<String, Vec<
                     max_output_tokens: route
                         .max_output_tokens
                         .and_then(|most| Some(most.min(own?))),
+                    unlisted: None,
                     ..route.clone()
                 };
                 config.routes.insert(alias.clone(), route);
@@ -617,7 +753,7 @@ impl Addition for Guardrail {
 /// Whoever may add routes must not be able to send the machine's other secrets to a server of
 /// their choice.
 fn check_key(route: &RouteSettings, file: &Config) -> Result<()> {
-    if matches!(route.provider, Provider::Bedrock | Provider::Vertex) {
+    if route.uses_aws() || route.provider == Provider::Vertex {
         ensure!(
             route.base_url.is_none(),
             "a {} route with its own address has to be in the config file",
@@ -819,6 +955,7 @@ pub fn providers(ledger: &Ledger, file: &Config) -> Result<serde_json::Value> {
             "title": provider.title(),
             "key_env": key,
             "ready": ready,
+            "outside": key.is_some_and(|name| config::set_outside(name).is_some()),
             "models": list.models(provider.name()).collect::<Vec<_>>(),
         })
     });

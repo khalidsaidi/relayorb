@@ -12,7 +12,7 @@ npx @khalidsaidi/relayorb claude               # Claude Code under a budget`;
 export const dockerCommand = String.raw`docker run -d --name relayorb -p 127.0.0.1:8787:8787 -v relayorb:/data \
   -e OPENAI_API_KEY -e ANTHROPIC_API_KEY ghcr.io/khalidsaidi/relayorb
 docker logs relayorb`;
-export const priceListUrl = "https://relayorb.com/prices/v2.json";
+export const priceListUrl = "https://relayorb.com/prices/v3.json";
 export const priceCommands = `relayorb gateway prices
 relayorb gateway prices update`;
 

@@ -22,9 +22,11 @@ enum Who {
     Viewer,
     /// The admin key, or a user with the role `admin`.
     Admin,
+    /// The token of the company's directory.
+    Directory,
 }
 
-use Who::{Admin, Anyone, Key, SignedIn, Viewer};
+use Who::{Admin, Anyone, Directory, Key, SignedIn, Viewer};
 
 /// The method and path, who may use it, what it does, the schema of the body, and the one of
 /// the answer.
@@ -51,10 +53,13 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         &[
             ("GET /admin/api/me", SignedIn, "Says who is signed in", "", "Me"),
             ("GET /admin/api/teams", SignedIn, "Lists teams with their members and spending", "", "[TeamWithMembers]"),
-            ("PUT /admin/api/teams/{name}", Admin, "Makes a team, or replaces its settings", "Team", "Name"),
-            ("DELETE /admin/api/teams/{name}", Admin, "Removes a team that has no active keys", "", "Name"),
-            ("PUT /admin/api/teams/{name}/members/{user}", SignedIn, "Adds a user to a team, or changes their role in it. The team's leads may do this too", "Membership", "Name"),
+            ("PUT /admin/api/teams/{name}", SignedIn, "Makes a team, or replaces its settings. Besides admins, those who run its organization may do this", "Team", "Name"),
+            ("DELETE /admin/api/teams/{name}", SignedIn, "Removes a team and revokes its keys. Besides admins, those who run its organization may do this", "", "Name"),
+            ("PUT /admin/api/teams/{name}/members/{user}", SignedIn, "Adds a user to a team, or changes their role in it. The team's leads may do this too, and those who run its organization, who can also name someone new", "Membership", "Name"),
             ("DELETE /admin/api/teams/{name}/members/{user}", SignedIn, "Takes a user out of a team. The team's leads may do this too", "", "Name"),
+            ("GET /admin/api/organizations", SignedIn, "Lists organizations with their teams, admins and spending. Those who run one see theirs", "", "[OrganizationWithTeams]"),
+            ("PUT /admin/api/organizations/{name}", Admin, "Makes an organization, or replaces its settings", "Organization", "Name"),
+            ("DELETE /admin/api/organizations/{name}", Admin, "Removes an organization that has no teams", "", "Name"),
             ("GET /admin/api/users", SignedIn, "Lists users with their spending", "", "[UserRecord]"),
             ("PUT /admin/api/users/{name}", Admin, "Makes a user, or replaces their settings", "ChangedUser", "Name"),
             ("DELETE /admin/api/users/{name}", Admin, "Removes a user who has no active keys", "", "Name"),
@@ -87,6 +92,9 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         "Changes work from the next request on. What is in the config file can only be changed there.",
         &[
             ("GET /admin/api/providers", Admin, "Lists providers, whether their keys are set, and the models with a known price", "", "[ProviderInfo]"),
+            ("GET /admin/api/provider-keys", Admin, "Lists the providers' keys that were entered here, without the keys themselves", "", "[SavedKey]"),
+            ("PUT /admin/api/provider-keys/{name}", Admin, "Saves a provider's key under the name of its variable, such as OPENAI_API_KEY. It is encrypted, never shown again and works at once", "ProviderKey", "Name"),
+            ("DELETE /admin/api/provider-keys/{name}", Admin, "Forgets such a key", "", "Name"),
             ("PUT /admin/api/routes/{name}", Admin, "Adds or replaces a model", "Route", "Name"),
             ("DELETE /admin/api/routes/{name}", Admin, "Removes a model", "", "Name"),
             ("PUT /admin/api/pools/{name}", Admin, "Adds or replaces a group of models that share requests", "Pool", "Name"),
@@ -162,6 +170,27 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         ],
     ),
     (
+        "User sync",
+        "SCIM 2.0, with which a company's directory adds users and puts them in teams. Only there if the config has scim.",
+        &[
+            ("GET /scim/v2/Users", Directory, "Lists the users from the directory, with filter, startIndex and count", "", "any"),
+            ("POST /scim/v2/Users", Directory, "Adds a user", "any", "any"),
+            ("GET /scim/v2/Users/{id}", Directory, "Shows a user", "", "any"),
+            ("PUT /scim/v2/Users/{id}", Directory, "Replaces what the directory says about a user", "any", "any"),
+            ("PATCH /scim/v2/Users/{id}", Directory, "Changes a user", "any", "any"),
+            ("DELETE /scim/v2/Users/{id}", Directory, "Removes a user", "", ""),
+            ("GET /scim/v2/Groups", Directory, "Lists the groups from the directory, with filter, startIndex and count", "", "any"),
+            ("POST /scim/v2/Groups", Directory, "Adds a group", "any", "any"),
+            ("GET /scim/v2/Groups/{id}", Directory, "Shows a group", "", "any"),
+            ("PUT /scim/v2/Groups/{id}", Directory, "Replaces what the directory says about a group", "any", "any"),
+            ("PATCH /scim/v2/Groups/{id}", Directory, "Changes a group", "any", ""),
+            ("DELETE /scim/v2/Groups/{id}", Directory, "Removes a group", "", ""),
+            ("GET /scim/v2/ServiceProviderConfig", Directory, "Says what the gateway supports", "", "any"),
+            ("GET /scim/v2/ResourceTypes", Directory, "Says that there are users and groups", "", "any"),
+            ("GET /scim/v2/Schemas", Directory, "Lists the fields that RelayOrb keeps", "", "any"),
+        ],
+    ),
+    (
         "Health",
         "For load balancers and monitoring.",
         &[
@@ -174,6 +203,7 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         "Models API",
         "What clients use, in the formats of OpenAI, Anthropic and Cohere. Any model works with chat completions, responses and messages. Paths under /v1 also work without it.",
         &[
+            ("GET /v1/models/{*id}", Key, "Says what is known about one model", "", "any"),
             ("GET /v1/models", Key, "Lists the models that the key may use, with their limits and prices", "", "any"),
             ("GET /v1/model/info", Key, "The same in the form that some other proxies use", "", "any"),
             ("GET /model/info", Key, "The same as /v1/model/info", "", "any"),
@@ -191,10 +221,16 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("POST /v1/alpha/search", Key, "OpenAI's web search, as Codex uses it", "any", "any"),
             ("POST /v1/images/generations", Key, "OpenAI's images", "any", "any"),
             ("POST /v1/images/edits", Key, "OpenAI's image edits, as a form or JSON", "any", "any"),
+            ("GET /v1/videos", Key, "Lists the key's videos", "", "any"),
+            ("POST /v1/videos", Key, "Begins a video, as a form or JSON", "any", "any"),
+            ("GET /v1/videos/{id}", Key, "Says how a video is coming along", "", "any"),
+            ("DELETE /v1/videos/{id}", Key, "Forgets a finished video", "", "any"),
+            ("GET /v1/videos/{id}/content", Key, "Downloads a finished video", "", ""),
             ("POST /v1/audio/speech", Key, "OpenAI's text to speech", "any", ""),
             ("POST /v1/audio/transcriptions", Key, "OpenAI's transcriptions, as a form", "any", "any"),
             ("POST /v1/audio/translations", Key, "OpenAI's translations, as a form", "any", "any"),
             ("POST /v1/rerank", Key, "Cohere's rerank", "any", "any"),
+            ("POST /v1/ocr", Key, "Mistral's OCR, which reads PDFs and images", "any", "any"),
             ("POST /v2/rerank", Key, "Cohere's rerank, version 2", "any", "any"),
         ],
     ),
@@ -285,7 +321,7 @@ const QUERIES: &[(&str, &[Field])] = &[
             (
                 "by",
                 "string",
-                "What a row stands for: key, team, user, customer, tag, provider or model, which is the default",
+                "What a row stands for: key, team, organization, user, customer, tag, provider or model, which is the default",
             ),
             (
                 "split",
@@ -310,7 +346,7 @@ const QUERIES: &[(&str, &[Field])] = &[
             ("provider", "string", "A provider's name"),
             ("customer", "string", "A customer of the app"),
             ("tag", "string", "A tag"),
-            ("outcome", "string", "Such as completed, failed or denied"),
+            ("outcome", "string", "Such as completed or over_budget, or several with commas between them"),
             ("guardrail", "string", "Only those in which this guardrail found something, or * for any"),
             ("id", "string", "A request's ID"),
             ("kind", "string", "tools for calls of MCP tools, agents for those of agents, or models for the others"),
@@ -342,6 +378,7 @@ const QUERIES: &[(&str, &[Field])] = &[
         "GET /admin/api/audit",
         &[
             ("before_ms", "integer", "Only changes before this time"),
+            ("search", "string", "Words in who did it, what they did or to what"),
             ("limit", "integer", "At most 500. 50 if left out"),
         ],
     ),
@@ -446,7 +483,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
     (
         "Reset",
         &[&[
-            ("kind", "string", "key, user, team, team_member, customer, tag, provider or gateway. Required"),
+            ("kind", "string", "key, user, team, team_member, organization, customer, tag, provider or gateway. Required"),
             ("name", "string", "A member is named TEAM/USER. Not needed for the gateway"),
         ]],
     ),
@@ -567,11 +604,32 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("operator", "boolean", "Whether this is the admin key"),
             ("role", "string", "admin, viewer or member"),
             ("teams", "{string}", "The role in each team: lead or member"),
+            ("organizations", "[string]", "Those whose teams they manage"),
+            ("member_of", "[string]", "The teams they are in themselves, without those of organizations they manage"),
+            ("needs_team", "boolean", "Whether each of their keys has to name one of their teams"),
             ("version", "string", ""),
         ]],
     ),
     ("Team", &[&[TEAM_LIMITS], TEAM, GRANTS]),
     ("User", &[USER]),
+    ("Organization", &[ORGANIZATION, GRANTS]),
+    (
+        "OrganizationRecord",
+        &[
+            &[("name", "string", ""), ("created_ms", "integer", "")],
+            ORGANIZATION,
+            GRANTS,
+            TOTALS,
+        ],
+    ),
+    (
+        "OrganizationWithTeams",
+        &[&[
+            ("organization", "OrganizationRecord", ""),
+            ("teams", "[string]", ""),
+            ("admins", "[string]", "The users who run it"),
+        ]],
+    ),
     (
         "ChangedUser",
         &[
@@ -695,17 +753,19 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
     (
         "LogDestination",
         &[&[
-            ("type", "string", "Required. opentelemetry, langfuse, datadog, webhook, s3 or slack. Each takes the same fields as in the config file"),
+            ("type", "string", "Required. opentelemetry, langfuse, tracing, datadog, webhook, s3, slack, microsoft_teams, pagerduty or email. Each takes the same fields as in the config file"),
             ("only", "LogAudience", "Whose requests it gets. Everyone's if left out"),
             ("except", "LogAudience", ""),
             ("content", "boolean", "Whether with prompts and answers. As the config file says if left out"),
             ("endpoint", "string", "For opentelemetry, or for s3 that isn't Amazon's"),
             ("headers_env", "string", "For opentelemetry, the variable with its headers"),
-            ("url", "string", "For langfuse and webhook"),
-            ("project", "string", "For langfuse, the public key"),
+            ("url", "string", "For langfuse, tracing, webhook and pagerduty"),
+            ("service", "string", "For tracing: arize, braintrust, langsmith, mlflow, opik, phoenix, posthog or weave"),
+            ("project", "string", "For langfuse, the public key. For tracing, the project's name, or the experiment's ID in MLflow"),
+            ("space", "string", "For tracing: Arize's space ID, Opik's workspace or Weave's entity"),
             ("secret_key_env", "string", "For langfuse"),
             ("site", "string", "For datadog"),
-            ("api_key_env", "string", "For datadog"),
+            ("api_key_env", "string", "For datadog and tracing"),
             ("ml_app", "string", "For datadog"),
             ("secret_env", "string", "For webhook"),
             ("requests", "boolean", "For webhook"),
@@ -716,7 +776,14 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("access_key_id_env", "string", "For s3"),
             ("secret_access_key_env", "string", "For s3"),
             ("every_seconds", "integer", "For s3"),
-            ("webhook_env", "string", "For slack, the variable with the address"),
+            ("webhook_env", "string", "For slack and microsoft_teams, the variable with the address"),
+            ("routing_key_env", "string", "For pagerduty"),
+            ("server", "string", "For email, such as smtp.example.com:587"),
+            ("username", "string", "For email"),
+            ("password_env", "string", "For email"),
+            ("from", "string", "For email"),
+            ("to", "[string]", "For email"),
+            ("owners", "boolean", "For email, whether those who have a budget hear about it too"),
         ]],
     ),
     (
@@ -745,7 +812,20 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("title", "string", ""),
             ("key_env", "string?", "The variable with its key"),
             ("ready", "boolean", "Whether that is set"),
+            ("outside", "boolean", "Whether it is set where the gateway runs, and not here"),
             ("models", "[string]", "Models with a known price"),
+        ]],
+    ),
+    (
+        "ProviderKey",
+        &[&[("value", "string", "The key. Required")]],
+    ),
+    (
+        "SavedKey",
+        &[&[
+            ("name", "string", "The variable that it stands for"),
+            ("readable", "boolean", "False if the admin key has changed since"),
+            ("used", "boolean", "False if the variable is also set where the gateway runs"),
         ]],
     ),
     (
@@ -816,6 +896,15 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("forward_headers", "[string]", "Headers of the client's that go to the provider"),
             ("tags", "[string]", "Which requests this is for, when a pool has more than one route"),
             ("mirror", "Mirror", "Sends a copy of some requests to another model"),
+            ("unlisted", "Unlisted", "For a name with *: takes models without a known price too, at this one"),
+        ]],
+    ),
+    (
+        "Unlisted",
+        &[&[
+            ("prices", "Prices", "What such a model costs. Required"),
+            ("context_tokens", "integer", "The longest prompt. 200,000 if left out"),
+            ("max_output_tokens", "integer", "The longest answer. 32,000 if left out"),
         ]],
     ),
     (
@@ -836,7 +925,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
                     "LongContext",
                     "Other prices for long prompts",
                 ),
-                ("media", "any", "Prices of images, audio and searches"),
+                ("media", "any", "Prices of images, videos, audio and searches"),
                 ("batch", "Prices", "Other prices in batches"),
                 ("priority", "Prices", "Other prices for priority processing"),
             ],
@@ -1127,7 +1216,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
     (
         "Guardrail",
         &[&[
-            ("type", "string", "Required. personal_data, secrets, prompt_attacks, words, tools, moderation, presidio or service"),
+            ("type", "string", "Required. personal_data, secrets, prompt_attacks, words, tools, moderation, presidio, bedrock, lakera, azure_content_safety, model_armor or service"),
             ("description", "string", ""),
             ("optional", "boolean", "Runs only for the keys, teams, users and requests that name it"),
             ("except", "[string]", "Teams and users that it leaves alone, such as team:legal"),
@@ -1150,12 +1239,13 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("if_down", "string", "block or allow, while the service can't answer"),
             ("settings", "any", "Passed to the service as it is"),
             ("model", "string", ""),
-            ("thresholds", "any", "How sure moderation has to be, by category, from 0 to 1"),
+            ("thresholds", "any", "How sure moderation has to be, by category, from 0 to 1. For Azure, how severe, from 1 to 7"),
             ("language", "string", ""),
             ("minimum_score", "any", "How sure Presidio has to be, from 0 to 1"),
-            ("guardrail_id", "string", "The ID of a guardrail in Amazon Bedrock"),
+            ("project", "string", "The project at Lakera or Google"),
+            ("guardrail_id", "string", "The ID of a guardrail in Amazon Bedrock, or of a template of Model Armor"),
             ("version", "string", "Its version. DRAFT if left out"),
-            ("region", "string", "For Bedrock"),
+            ("region", "string", "For Bedrock and Model Armor"),
             ("if_unreadable", "string", "block or allow, for images and files that can't be read"),
         ]],
     ),
@@ -1352,6 +1442,17 @@ const TEAM: &[Field] = &[
         "What each user can use of the team's money",
     ),
     ("members", "{Limits}", "Users whose share is another"),
+    (
+        "organization",
+        "string?",
+        "The one that it's in, whose limits hold for it as well",
+    ),
+];
+const ORGANIZATION: &[Field] = &[
+    ("limits", "Limits", "For all its teams together"),
+    PER_MODEL,
+    ("disabled", "boolean", "Stops the keys of all its teams"),
+    ("note", "string", "For people"),
 ];
 const TEAM_LIMITS: Field = ("limits", "Limits", "For all its keys together");
 const GRANTS: &[Field] = &[
@@ -1401,6 +1502,12 @@ const USER: &[Field] = &[
         "Optional guardrails that check their requests",
     ),
     ("teams", "{string}", "The role in each team: lead or member"),
+    ("organizations", "[string]", "Those whose teams they manage"),
+    (
+        "personal_keys",
+        "boolean",
+        "Lets someone who is in teams also have keys that count toward none of them",
+    ),
     ("disabled", "boolean", "Stops their keys and signs them out"),
 ];
 const PRICES: &[Field] = &[
@@ -1495,6 +1602,7 @@ fn operation(group: &str, (call, who, says, body, answer): &Address) -> Value {
         }
         Viewer => operation["description"] = json!("For admins and viewers."),
         Admin => operation["description"] = json!("For admins."),
+        Directory => operation["security"] = json!([{"directory":[]}]),
     }
     if !parameters.is_empty() {
         operation["parameters"] = json!(parameters);
@@ -1535,6 +1643,7 @@ pub fn description() -> Value {
         "components":{
             "securitySchemes":{
                 "admin":{"type":"http","scheme":"bearer","description":"The admin key, from the variable that admin_key_env names"},
+                "directory":{"type":"http","scheme":"bearer","description":"The token from the variable that scim.key_env names"},
                 "key":{"type":"http","scheme":"bearer","description":"A key for apps, as made with POST /admin/api/keys"},
             },
             "schemas":schemas,
@@ -1579,7 +1688,7 @@ mod tests {
         config::{App, Limits, LongContext, Pool, Prices, RouteSettings},
         guard::settings::Guardrail,
         mcp::settings::{Server, UserToken},
-        people::{Customer, Tag, Team, User, Whole},
+        people::{Customer, Organization, Tag, Team, User, Whole},
         prompts::Prompt,
         routing_tests::Harness,
     };
@@ -1635,8 +1744,14 @@ mod tests {
             let text = fs::read_to_string(&path).unwrap();
             let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
             // Batches and files are for clients too, and join the others in http.rs.
-            let api =
-                ["http.rs", "batches.rs", "files.rs", "vector_stores.rs"].contains(&name.as_str());
+            let shared = [
+                "http.rs",
+                "batches.rs",
+                "files.rs",
+                "vector_stores.rs",
+                "videos.rs",
+            ];
+            let api = shared.contains(&name.as_str());
             for route in text.split(".route(").skip(1) {
                 let Some((path, methods)) = inside(route).split_once(',') else {
                     continue;
@@ -1696,6 +1811,7 @@ mod tests {
         assert_eq!(accepts::<Limits>(), described("Limits"));
         assert_eq!(accepts::<Team>(), described("Team"));
         assert_eq!(accepts::<User>(), described("User"));
+        assert_eq!(accepts::<Organization>(), described("Organization"));
         assert_eq!(accepts::<Whole>(), described("WholeLimits"));
         assert_eq!(accepts::<Customer>(), described("Customer"));
         assert_eq!(accepts::<Tag>(), described("Tag"));
@@ -1793,7 +1909,8 @@ mod tests {
         let mut checked = 0;
         for (path, methods) in document["paths"].as_object().unwrap() {
             let schema = &methods["get"]["responses"]["200"]["content"]["application/json"];
-            if schema.is_null() || path.contains('{') || path == "/mcp" {
+            let has_own_tests = path == "/mcp" || path.starts_with("/scim");
+            if schema.is_null() || path.contains('{') || has_own_tests {
                 continue;
             }
             let key = if path.starts_with("/admin") {

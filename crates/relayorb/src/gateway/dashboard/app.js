@@ -72,6 +72,25 @@ async function api(route, method = "GET", body = undefined) {
 }
 
 // Columns are [heading, kind]. Cells hold text, nodes, or lists of both.
+const listViews = {}; // What was searched for in each long list, and its page.
+/** A table with a search field and pages. `read` gives the words that a row is found by. */
+function searchable(name, columns, items, read, row, empty) {
+  const size = 50;
+  if (items.length <= 10) return table(columns, items.map(row), empty);
+  const view = listViews[name] ??= { words: "", page: 0 };
+  const box = el("div");
+  const draw = () => {
+    const words = view.words.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = items.filter((item) => { const own = read(item).join(" ").toLowerCase(); return words.every((word) => own.includes(word)); });
+    view.page = Math.min(view.page, Math.max(0, Math.ceil(found.length / size) - 1));
+    const first = view.page * size, turn = (by) => () => { view.page += by; draw(); };
+    box.replaceChildren(table(columns, found.slice(first, first + size).map(row), "Nothing fits. Try other words."),
+      el("div", { className: "actions" }, small(found.length > size ? `${count(first + 1)} to ${count(Math.min(first + size, found.length))} of ${count(found.length)}` : found.length < items.length ? `${count(found.length)} of ${count(items.length)}` : ""),
+        view.page ? button("Previous", turn(-1)) : null, first + size < found.length ? button("Next", turn(1)) : null));
+  };
+  draw();
+  return [field("Search", `search-${name}`, { type: "search", value: view.words, autocomplete: "off", oninput: (event) => { view.words = event.target.value; view.page = 0; draw(); } }), box];
+}
 function table(columns, rows, empty) {
   if (!rows.length) return text("p", empty, "nothing");
   return el("div", { className: "table" }, el("table", {},
@@ -559,7 +578,7 @@ const OUTCOMES = {
   interrupted_estimate: ["Cut off, cost estimated", "warn", "The request ended before the provider reported its usage, so the cost is a high estimate. Correct it if you know the real cost."],
   completed_estimate: ["Completed, cost estimated", "warn", "The provider reported no usage, so the cost is a high estimate. Correct it if you know the real cost."],
   over_reservation: ["Cost more than held", "bad", "The provider reported more than the most this request should have cost."],
-  unresolved: ["Batch running", "", "The most this batch can cost is held until it ends. Then the real cost replaces it."],
+  unresolved: ["Still running", "", "A batch or a video isn't done yet. The most it can cost is held until then, and the real cost replaces it."],
   unused: ["Not needed", "", "This held money for the next answer of a voice conversation, which never came. It cost nothing."],
   reconciled: ["Corrected", "good", "Someone entered the real cost."],
   imported: ["Before the switch", "", "What was spent before the switch to RelayOrb."],
@@ -568,14 +587,29 @@ const OUTCOMES = {
   rate_limited: ["Refused, too fast", "bad", "A speed limit was reached. Nothing was sent."],
   agent_denied: ["Refused, agent not allowed", "bad", "The key can't use this agent. Nothing was sent."],
   route_denied: ["Refused, model not allowed", "bad", "The key can't use this model. Nothing was sent."],
+  missing_provider_key: ["Refused, no provider key", "bad", "The provider's key for this model isn't set. Nothing was sent. Enter it on the Models page."],
   unpriced_request: ["Refused, no price", "bad", "The cost couldn't be bounded, so nothing was sent."],
   unsupported_request: ["Refused, not supported", "bad", "The model can't do what the request asked for. The answer to the client says what."],
   invalid_json: ["Refused, not JSON", "bad", "The request's body wasn't valid JSON."],
   missing_model: ["Refused, no model", "bad", "The request didn't name a model."],
+  video_failed: ["Video failed", "bad", "The provider couldn't make the video, and it cost nothing."],
+  video_failed_estimate: ["Video failed, cost estimated", "bad", "The provider didn't say whether it charges for this video, so the most it could cost is counted. Correct it if you know the real cost."],
   setting_refused: ["Setting refused", "", "The model doesn't take temperature or top_p, so RelayOrb sent the request again without it. This attempt cost nothing."],
   provider_rejected: ["Provider refused", "bad", "The provider refused the request and charged nothing."],
   provider_error: ["Provider failed", "bad", "The provider answered with an error after it had started. The cost is what it reported."],
   upstream_error: ["Provider unreachable", "bad", "No connection to the provider. Nothing was charged."],
+};
+// What one can look for in the list of requests, instead of forty results.
+const RESULTS = {
+  "Completed": ["completed", "completed_estimate", "cached", "reconciled", "imported"],
+  "Running": ["pending", "unresolved", "task_open", "input_required"],
+  "Refused by a budget or limit": ["over_budget", "rate_limited", "chain_limit"],
+  "Refused for lack of access": ["route_denied", "tool_denied", "agent_denied", "blocked", "agent_blocked", "sign_in_required"],
+  "Stopped by a guardrail": ["guardrail_blocked"],
+  "Failed at the provider, server or agent": ["provider_rejected", "provider_error", "upstream_error", "tool_error", "tool_refused", "unreachable", "agent_refused", "no_answer", "task_failed", "task_rejected", "video_failed", "video_failed_estimate"],
+  "Request or settings wrong": ["invalid_json", "missing_model", "unsupported_request", "unpriced_request", "missing_provider_key", "unknown_guardrail", "guardrail_unavailable"],
+  "Cut off": ["interrupted", "interrupted_estimate", "task_canceled"],
+  "Cost estimated": ["completed_estimate", "interrupted_estimate", "video_failed_estimate", "over_reservation"],
 };
 const outcome = (name) => {
   const [label, tone] = OUTCOMES[name] || [name.replaceAll("_", " "), ""];
@@ -585,15 +619,19 @@ const active = (key) => key.source === "config" || (!key.revoked_ms && !(key.exp
 const top = (title, ...actions) => el("div", { className: "top" }, text("h1", title), el("div", { className: "actions" }, actions));
 const admin = () => me.role === "admin";
 const seesAll = () => me.role !== "member";
+const runs = (organization) => admin() || (me.role === "member" && !!me.organizations?.includes(organization));
+const runsAny = () => admin() || (me.role === "member" && !!me.organizations?.length);
 const leads = (team) => admin() || me.teams?.[team] === "lead";
 const canMakeKeys = () => me.role !== "viewer";
 
 function warnings() {
   const { routes, prices: { routes: priced, list } } = data;
   const names = (wanted) => routes.map((route) => route.name).filter((name) => wanted(priced[name] || {})).join(", ");
-  const unpriced = names((price) => price.error), stale = names((price) => price.listing?.stale);
+  const lacksKey = (price) => /isn't set/.test(price.error || "");
+  const keyless = names(lacksKey), unpriced = names((price) => price.error && !lacksKey(price)), stale = names((price) => price.listing?.stale);
   const cooling = routes.filter((route) => route.cooling).map((route) => route.name).join(", ");
   const found = [
+    keyless && `These models refuse requests until their provider's key is entered on the Models page: ${keyless}.`,
     unpriced && `These models have no known price, so they refuse requests: ${unpriced}.`,
     ...Object.entries(priced).filter(([, price]) => price.warning).map(([name, price]) => `${name}: ${price.warning}`),
     stale && `These prices were last checked more than two weeks ago: ${stale}.`,
@@ -606,6 +644,7 @@ function warnings() {
 
 // Budgets that are only about a part of what someone does.
 const NARROW = { team_member: ["member's share", "teams"], key_model: ["model of a key", "keys"], user_model: ["model of a user", "users"], team_model: ["model of a team", "teams"],
+  organization: ["organization", "organizations"], organization_model: ["model of an organization", "organizations"],
   gateway_model: ["model", "settings"], provider: ["provider", "settings"], customer: ["customer", "customers"], tag: ["tag", "customers"] };
 async function overviewPage() {
   const [usage, teams, users, narrow] = await Promise.all([api("usage?days=30&by=model"), api("teams"), api("users"), seesAll() ? api("budgets") : []]);
@@ -642,8 +681,8 @@ async function overviewPage() {
 
 const usageView = { days: 30, by: "model", split: "" };
 async function usagePage() {
-  const isLabel = ["customer", "tag"].includes(usageView.by);
-  const split = isLabel || usageView.split === usageView.by ? "" : usageView.split;
+  const LABELS = ["customer", "tag", "organization"], isLabel = LABELS.includes(usageView.by);
+  const split = usageView.split === usageView.by || (isLabel && ["model", "provider"].includes(usageView.split)) ? "" : usageView.split;
   const query = `usage?days=${usageView.days}&by=${usageView.by}${split && `&split=${split}`}`;
   const rows = await api(query);
   const totals = new Map();
@@ -662,12 +701,12 @@ async function usagePage() {
     saveCsv(`relayorb-usage-by-${usageView.by}${split && `-and-${split}`}.csv`, [["day", "name", ...(split ? ["split"] : []), "requests", "input_tokens", "output_tokens", "spent_usd"],
       ...rows.map((row) => [new Date(row.day * DAY).toISOString().slice(0, 10), row.name, ...(split ? [row.split] : []), row.requests, row.input_tokens, row.output_tokens, row.spent_micros / 1e6])]);
   };
-  const names = { model: "Model", key: "Key", team: "Team", user: "User", customer: "Customer", tag: "Tag", provider: "Provider" };
+  const names = { model: "Model", key: "Key", team: "Team", user: "User", ...((seesAll() || me.organizations?.length) && { organization: "Organization" }), customer: "Customer", tag: "Tag", provider: "Provider" };
   return [
     top("Usage",
       pick("Time", "days", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "A year"]]),
       pick("Show by", "by", Object.entries(names)),
-      isLabel ? null : pick("And by", "split", [["", "Nothing else"], ...Object.entries(names).filter(([name]) => !["customer", "tag", usageView.by].includes(name))]), button("Download CSV", download)),
+      pick("And by", "split", [["", "Nothing else"], ...Object.entries(names).filter(([name]) => ![...LABELS, usageView.by, ...(isLabel ? ["model", "provider"] : [])].includes(name))]), button("Download CSV", download)),
     el("section", { className: "panel" }, usageView.by === "tag" ? text("p", "A request with several tags counts for each of them.", "hint") : null, chart(rows, usageView.days)),
     el("section", { className: "panel" }, table(
       [[names[usageView.by]], ...(split ? [[names[split]]] : []), ["Requests", "num"], ["Tokens in", "num"], ["Tokens out", "num"], ["Spent", "num"]],
@@ -713,7 +752,7 @@ async function requestsPage() {
       pick("What", "kind", [["", "Everything"], ["models", "Models"], ["tools", "Tools"], ["agents", "Agents"]]),
       teams.length ? pick("Team", "team", [["", "All teams"], ...teams.map((name) => [name, name])]) : null,
       pick("Key", "app", [["", "All keys"], ...data.apps.map((key) => [key.app, key.app])]),
-      pick("Result", "outcome", [["", "All results"], ...Object.entries(OUTCOMES).map(([name, [label]]) => [name, label])]),
+      pick("Result", "outcome", [["", "All results"], ...Object.entries(RESULTS).map(([label, names]) => [names.join(), label])]),
       rows.length ? button("Download CSV", () => download().catch((error) => say(error.message))) : null),
     el("section", { className: "panel" },
       table([["Time"], ["Key"], ["Model, tool or agent"], ["Result"], ["Tokens in", "num"], ["Tokens out", "num"], ["Cost", "num"], [""]], rows.slice(0, size).map((row) => {
@@ -816,7 +855,7 @@ async function keyForm(key) {
   const userNames = admin() ? users.map((user) => user.name) : [me.name];
   const owner = key ? null : el("div", { className: "fields" },
     field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
-    field("Team", "team", { options: [...none, ...teamNames.map((name) => [name, name])], value: !admin() && teamNames.length === 1 ? teamNames[0] : "" }, "Shares the team's limits and counts toward its spending"),
+    field("Team", "team", { options: [...(me.needs_team ? [] : none), ...teamNames.map((name) => [name, name])], value: me.needs_team || !admin() && teamNames.length === 1 ? teamNames[0] : "" }, "Shares the team's limits and counts toward its spending"),
     field("User", "user", { options: [...(admin() || teamNames.some(leads) ? none : []), ...userNames.map((name) => [name, name])], value: admin() ? "" : me.name }, "Shares the person's limits"));
   form(key ? `Edit ${key.app}` : "New key", [
     owner,
@@ -874,22 +913,24 @@ function secret(title, key, allowed, tools = false) {
 async function teamsPage() {
   const teams = await api("teams");
   return [
-    top("Teams", admin() ? button("New team", () => teamForm(null), "primary") : null),
+    top("Teams", runsAny() ? button("New team", () => teamForm(null), "primary") : null),
     el("section", { className: "panel" }, table([["Name"], ["Budget"], ["Limits"], ["Members"], [""]], teams.map(({ team, members }) => [
-      [text("span", team.name, "name"), team.allowed_routes?.length ? small(team.allowed_routes.join(", ")) : null],
+      [text("span", team.name, "name"), team.organization ? small(`in ${team.organization}`) : null, team.allowed_routes?.length ? small(team.allowed_routes.join(", ")) : null],
       gauges(team), [rates(team).map((line) => text("div", line)), narrower(team.per_model), says(team.per_member) ? small(`Each member: ${says(team.per_member)}`) : null, narrower(team.members)],
       members.length ? members.map((member) => text("div", member.name + (member.role === "lead" ? " (lead)" : ""))) : "Nobody",
-      [leads(team.name) ? button("Members", () => membersForm(team.name), "plain") : null, admin() ? [button("Edit", () => teamForm(team), "plain"),
+      [leads(team.name) ? button("Members", () => membersForm(team.name), "plain") : null, (admin() || (team.organization && runs(team.organization))) ? [button("Edit", () => teamForm(team), "plain"),
         button("Remove", () => confirm(`Remove team ${team.name}?`, "Its keys stop working for good. Its members stay, and its spending stays in the records.", "Remove team",
           async () => { await api(`teams/${path(team.name)}`, "DELETE"); say(`Removed ${team.name}`); }), "plain danger")] : null],
-    ]), admin() ? "No teams yet. A team's keys share its budget, and its leads manage its keys and members." : "You aren't in a team."),
+    ]), runsAny() ? "No teams yet. A team's keys share its budget, and its leads manage its keys and members." : "You aren't in a team."),
     teams.length ? gaugeKey() : null),
   ];
 }
 async function teamForm(team) {
-  const [servers, rails, people, agents] = await Promise.all([mcpServers(), allRails(), api("users"), agentList()]);
+  const [servers, rails, people, agents, above] = await Promise.all([mcpServers(), allRails(), api("users"), agentList(), api("organizations")]);
+  const inside = above.map(({ organization }) => organization.name);
   form(team ? `Edit ${team.name}` : "New team", [
-    team ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
+    el("div", { className: "fields" }, team ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
+      inside.length ? field("Organization", "organization", { options: [...(admin() ? [["", "None"]] : []), ...inside.map((name) => [name, name])], value: team?.organization || (admin() ? "" : inside[0]) }, "Its limits hold for the team as well") : null),
     limitFields(team?.limits || {}, "All keys of the team together stay within these."), modelFields(team?.allowed_routes, "All models"),
     toolFields(team?.allowed_mcp, servers, "What each key may use"), agentFields(team?.allowed_agents, agents, "What each key may use"),
     railFields(team?.guardrails, rails, "For all keys of the team, besides those that check every request"),
@@ -901,7 +942,50 @@ async function teamForm(team) {
   ], team ? "Save changes" : "Add team", async (fields) => {
     const name = team?.name || fields.name.value;
     await api(`teams/${path(name)}`, "PUT", { limits: { ...readLimits(fields), temporary_budget: team ? readRaise(fields, team.limits?.temporary_budget) : null },
-      per_model: readRows("per_model"), per_member: $("dialog #per-member > fieldset").read(), members: readRows("members"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, team?.allowed_mcp), allowed_agents: readAgents(fields, team?.allowed_agents), guardrails: readRails() });
+      per_model: readRows("per_model"), per_member: $("dialog #per-member > fieldset").read(), members: readRows("members"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, team?.allowed_mcp), allowed_agents: readAgents(fields, team?.allowed_agents), guardrails: readRails(), organization: fields.organization?.value || null });
+    if (!admin()) me = await api("me");
+    say(`Saved ${name}`);
+  });
+}
+async function organizationsPage() {
+  const all = await api("organizations");
+  return [
+    top("Organizations", admin() ? button("New organization", () => organizationForm(null), "primary") : null),
+    el("section", { className: "panel" }, table([["Name"], ["Budget"], ["Limits"], ["Teams"], ["Admins"], [""]], all.map(({ organization: one, teams, admins }) => [
+      [text("span", one.name, "name"), one.disabled ? el("small", { textContent: "Access is off", className: "bad" }) : null, one.note ? small(one.note) : null, one.allowed_routes?.length ? small(one.allowed_routes.join(", ")) : null],
+      gauges(one), [rates(one).map((line) => text("div", line)), narrower(one.per_model)],
+      teams.length ? teams.map((name) => text("div", name)) : "None", admins.length ? admins.map((name) => text("div", name)) : "Nobody",
+      admin() ? [button("Edit", () => organizationForm(one, admins), "plain"),
+        button("Remove", () => confirm(`Remove organization ${one.name}?`, teams.length ? "Move or remove its teams first." : "Its spending stays in the records.", "Remove organization",
+          async () => { await api(`organizations/${path(one.name)}`, "DELETE"); say(`Removed ${one.name}`); }), "plain danger")] : null,
+    ]), "No organizations yet. An organization holds several teams to limits that they share, and its admins manage those teams."),
+    all.length ? gaugeKey() : null),
+  ];
+}
+async function organizationForm(one, admins = []) {
+  const [servers, rails, agents, users] = await Promise.all([mcpServers(), allRails(), agentList(), api("users")]);
+  const people = users.filter((user) => user.role === "member" || admins.includes(user.name));
+  form(one ? `Edit ${one.name}` : "New organization", [
+    el("div", { className: "fields" }, one ? null : field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
+      one ? field("Access", "access", { options: [["on", "On"], ["off", "Off"]], value: one.disabled ? "off" : "on" }, "Off stops the keys of all its teams") : null,
+      field("Note", "note", { value: one?.note || "", autocomplete: "off" })),
+    limitFields(one?.limits || {}, "All its teams together stay within these."), modelFields(one?.allowed_routes, "All models"),
+    toolFields(one?.allowed_mcp, servers, "What each team may use"), agentFields(one?.allowed_agents, agents, "What each team may use"),
+    railFields(one?.guardrails, rails, "For all its teams, besides those that check every request"),
+    modelRows(one?.per_model),
+    people.length ? el("fieldset", {}, text("legend", "Admins"), text("p", "They make and manage its teams within these limits.", "hint"),
+      el("div", { className: "checks" }, people.map((user) => el("label", {}, el("input", { type: "checkbox", name: "admin", value: user.name, checked: admins.includes(user.name) }), user.name)))) : null,
+    one ? el("details", {}, text("summary", "More settings"), raiseFields(one.limits?.temporary_budget), resetFor("organization", one.name)) : null,
+  ], one ? "Save changes" : "Add organization", async (fields) => {
+    const name = one?.name || fields.name.value;
+    await api(`organizations/${path(name)}`, "PUT", { limits: { ...readLimits(fields), temporary_budget: one ? readRaise(fields, one.limits?.temporary_budget) : null }, note: fields.note.value.trim(), disabled: fields.access?.value === "off",
+      per_model: readRows("per_model"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, one?.allowed_mcp), allowed_agents: readAgents(fields, one?.allowed_agents), guardrails: readRails() });
+    const chosen = [...document.querySelectorAll("dialog [name=admin]:checked")].map((box) => box.value);
+    for (const user of people.filter((user) => chosen.includes(user.name) !== admins.includes(user.name))) {
+      const who = user.name;
+      const now = userSettings(user), organizations = (user.organizations || []).filter((other) => other !== name);
+      await api(`users/${path(who)}`, "PUT", { ...now, organizations: chosen.includes(who) ? [...organizations, name] : organizations, was: now });
+    }
     say(`Saved ${name}`);
   });
 }
@@ -909,7 +993,7 @@ async function membersForm(name) {
   const members = (await api("teams")).find(({ team }) => team.name === name)?.members || [];
   const act = (work) => async () => { try { await work(); box.close(); membersForm(name); } catch (error) { wrong.textContent = error.message; wrong.hidden = false; } };
   const wrong = el("p", { className: "problem", role: "alert", hidden: true });
-  const who = field("Person", "who", { type: "email", autocomplete: "off", required: true }, admin() ? "" : "An admin adds people to the gateway first.");
+  const who = field("Person", "who", { type: "email", autocomplete: "off", required: true }, admin() || runsAny() ? "" : "An admin adds people to the gateway first.");
   const role = field("Role", "role", { options: [["member", "Member"], ["lead", "Lead"]], value: "member" });
   const put = (person, role) => api(`teams/${path(name)}/members/${path(person)}`, "PUT", { role });
   const box = dialog(`Members of ${name}`,
@@ -929,17 +1013,19 @@ async function usersPage() {
   const users = await api("users");
   return [
     top("Users", admin() ? button("Add user", () => userForm(null), "primary") : null),
-    el("section", { className: "panel" }, table([["Name"], ["Role"], ["Budget"], ["Teams"], [""]], users.map((user) => [
+    el("section", { className: "panel" }, searchable("users", [["Name"], ["Role"], ["Budget"], ["Teams"], [""]], users, (user) => [user.name, ROLES[user.role], user.disabled ? "access is off" : "", ...Object.keys(user.teams || {}), ...(user.organizations || [])], (user) => [
       [text("span", user.name, "name"), user.disabled ? el("small", { textContent: "Access is off", className: "bad" }) : null], ROLES[user.role],
       [gauges(user), rates(user).map((line) => small(line)), narrower(user.per_model)],
-      Object.entries(user.teams || {}).map(([team, role]) => text("div", team + (role === "lead" ? " (lead)" : ""))),
+      Object.entries(user.teams || {}).map(([team, role]) => text("div", team + (role === "lead" ? " (lead)" : ""))).concat((user.organizations || []).map((name) => text("div", `${name} (admin)`))),
       admin() ? [button("Edit", () => userForm(user), "plain"), user.disabled ? null : button("Sign-in link", () => linkFor(user.name), "plain"),
         button("Remove", () => confirm(`Remove ${user.name}?`, "Their keys and sessions stop working for good. Their spending stays in the records.", "Remove user",
           async () => { await api(`users/${path(user.name)}`, "DELETE"); say(`Removed ${user.name}`); }), "plain danger")] : null,
-    ]), "No users yet. Add people to give them their own budget, keys and sign-in."),
+    ], "No users yet. Add people to give them their own budget, keys and sign-in."),
     users.length ? gaugeKey() : null),
   ];
 }
+// What a change of a user starts from, so that it can't undo someone else's.
+const userSettings = (user) => ({ role: user.role, limits: user.limits || {}, per_model: user.per_model || {}, allowed_routes: user.allowed_routes || [], allowed_mcp: user.allowed_mcp ?? null, allowed_agents: user.allowed_agents ?? null, guardrails: user.guardrails || [], teams: user.teams || {}, organizations: user.organizations || [], personal_keys: !!user.personal_keys, disabled: !!user.disabled });
 async function userForm(user) {
   const [servers, rails, agents] = await Promise.all([mcpServers(), allRails(), agentList()]);
   form(user ? `Edit ${user.name}` : "Add user", [
@@ -951,13 +1037,14 @@ async function userForm(user) {
     toolFields(user?.allowed_mcp, servers, "What each key may use"), agentFields(user?.allowed_agents, agents, "What each key may use"),
     railFields(user?.guardrails, rails, "For all keys of this person, besides those that check every request"),
      modelRows(user?.per_model),
-    user ? el("details", {}, text("summary", "More settings"), raiseFields(user.limits?.temporary_budget), resetFor("user", user.name)) : null,
+    el("details", {}, text("summary", "More settings"), check("May also have keys outside their teams, which don't count toward a team's budget", "personal_keys", user?.personal_keys),
+      user ? [raiseFields(user.limits?.temporary_budget), resetFor("user", user.name)] : null),
   ], user ? "Save changes" : "Add user", async (fields) => {
     const name = user?.name || fields.name.value.trim().toLowerCase();
     await api(`users/${path(name)}`, "PUT", { role: fields.role.value, limits: { ...readLimits(fields), temporary_budget: user ? readRaise(fields, user.limits?.temporary_budget) : null },
       per_model: readRows("per_model"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, user?.allowed_mcp), allowed_agents: readAgents(fields, user?.allowed_agents), guardrails: readRails(),
-      teams: user?.teams || {}, disabled: fields.access?.value === "off",
-      ...(user && { was: { role: user.role, limits: user.limits || {}, per_model: user.per_model || {}, allowed_routes: user.allowed_routes || [], allowed_mcp: user.allowed_mcp ?? null, allowed_agents: user.allowed_agents ?? null, guardrails: user.guardrails || [], teams: user.teams || {}, disabled: !!user.disabled } }) });
+      teams: user?.teams || {}, disabled: fields.access?.value === "off", personal_keys: fields.personal_keys.checked,
+      organizations: user?.organizations || [], ...(user && { was: userSettings(user) }) });
     say(`Saved ${name}`);
     return user ? null : () => linkFor(name);
   });
@@ -985,6 +1072,7 @@ async function modelsPage() {
   const change = (kind, name, edit) => [button("Edit", edit, "plain"),
     button("Remove", () => confirm(`Remove ${name}?`, "Requests for it are refused from now on.", "Remove", async () => { await api(`${kind}/${path(name)}`, "DELETE"); say(`Removed ${name}`); }), "plain danger")];
   const groups = Object.entries(pools);
+  const saved = admin() ? await api("provider-keys") : [];
   return [
     top("Models", admin() ? [routes.length ? button("Check models", checkModels) : null, button("New group", () => poolForm(null)), button("Add model", () => routeForm(null), "primary")] : null),
     el("section", { className: "panel" }, table([["Name"], ["Provider"], ["In, per million", "num"], ["Out, per million", "num"], ["Price"], [""]], routes.map((route) => {
@@ -997,6 +1085,12 @@ async function modelsPage() {
       return [name, route.provider, perMillion(price, "input_micros_per_million", "cache_read_micros_per_million"), perMillion(price, "output_micros_per_million"), from(price), actions];
     }), "No models yet."),
     text("p", list.refreshes ? `Prices update every day. This list is from ${list.published.slice(0, 10)}.` : "Daily price updates are off.", "hint")),
+    admin() ? el("section", { className: "panel" }, el("div", { className: "top" }, text("h2", "Provider keys"), button("Add provider key", () => providerKeyForm(null))),
+      text("p", "Keys entered here are encrypted and work at once. A key that is set where the gateway runs counts first.", "hint"),
+      table([["Name"], ["State"], [""]], saved.map((key) => [text("span", key.name, "name"),
+        !key.readable ? text("span", "Can't be read, because the admin key has changed. Enter it again.", "bad") : key.used ? text("span", "In use", "good") : text("span", "Not used, because it is also set where the gateway runs", "hint"),
+        [button("Replace", () => providerKeyForm(key.name), "plain"),
+          button("Remove", () => confirm(`Remove ${key.name}?`, "Models that need it stop working at once.", "Remove key", async () => { await api(`provider-keys/${path(key.name)}`, "DELETE"); say(`Removed ${key.name}`); }), "plain danger")]]), "No keys entered here yet.")) : null,
     groups.length ? el("section", { className: "panel" }, text("h2", "Groups"),
       text("p", "Requests for a group are spread over its models by weight, and move on when one fails.", "hint"),
       table([["Name"], ["Models and weights"], ["If all fail"], [""]], groups.map(([name, pool]) => [text("span", name, "name"),
@@ -1031,6 +1125,25 @@ async function checkModels(event) {
   }
   pressed.disabled = false;
   pressed.textContent = "Check models";
+}
+async function providerKeyForm(name) {
+  const providers = name ? [] : (await api("providers")).filter((one) => one.key_env && !one.outside);
+  const other = field("Name of the variable", "other", { autocomplete: "off", spellcheck: false, placeholder: "RELAYORB_ROUTE_…" }, "What a model or log destination names. It starts with RELAYORB_ROUTE_, RELAYORB_LOG_ or RELAYORB_GUARDRAIL_.");
+  const whose = name ? null : field("Provider", "whose", { options: [...providers.map((one) => [one.key_env, one.title]), ["", "Something else"]] });
+  if (whose) {
+    const follow = () => { other.hidden = Boolean($("select", whose).value); };
+    $("select", whose).addEventListener("change", follow);
+    follow();
+  }
+  form(name ? `Replace ${name}` : "Add provider key", [
+    whose, name ? null : other,
+    field("Key", "value", { type: "password", required: true, autocomplete: "new-password", spellcheck: false }, "Saved encrypted, and never shown again."),
+  ], "Save key", async (fields) => {
+    const title = name || fields.whose.value || fields.other.value.trim();
+    if (!title) throw new Error("Name the variable.");
+    await api(`provider-keys/${path(title)}`, "PUT", { value: fields.value.value });
+    say(`Saved ${title}`);
+  });
 }
 function accessForm(name) {
   const now = name ? data.model_groups[name] : [];
@@ -1097,28 +1210,31 @@ async function routeForm(route) {
   const providers = await api("providers");
   const now = route?.settings || { provider: providers.find((one) => one.ready)?.name || providers[0].name };
   const others = singleModels().filter((name) => name !== route?.name);
-  const price = now.prices || {};
+  const price = now.prices || now.unlisted?.prices || {};
   const known = el("datalist", { id: "known-models" });
-  const provider = field("Provider", "provider", { value: now.provider, options: providers.map((one) => [one.name, one.title + (one.ready ? "" : " (no key found)")]) });
+  const secret = field("API key", "secret", { type: "password", autocomplete: "new-password", spellcheck: false }, " ");
+  const provider = field("Provider", "provider", { value: now.provider, options: providers.map((one) => [one.name, one.title + (one.ready ? "" : " (needs a key)")]) });
   const key = field("Variable with the key", "key_env", { value: now.key_env || "", autocomplete: "off" }, " ");
   const chosen = () => providers.find((one) => one.name === $("select", provider).value);
   const follow = () => {
     known.replaceChildren(...chosen().models.map((name) => el("option", { value: name })));
     $("input", key).placeholder = chosen().key_env || "None";
-    $(".hint", key).textContent = chosen().ready ? "Leave empty to use the one that is set." : "Set it where the gateway runs. The dashboard never asks for keys.";
+    $(".hint", key).textContent = "Leave empty to use the usual one.";
+    secret.hidden = !chosen().key_env;
+    $(".hint", secret).textContent = chosen().outside ? "Set where the gateway runs. Enter one only for another account or address." : chosen().ready ? "Saved. Enter another to replace it." : "Saved encrypted, and never shown again.";
   };
   $("select", provider).addEventListener("change", follow);
   follow();
   const number = (value) => ({ type: "number", min: 0, step: "any", value: value ?? "" });
   form(route ? `Edit ${route.name}` : "Add model", [
     el("div", { className: "fields" }, provider, field("Model", "model", { required: true, value: now.model || "", list: null, autocomplete: "off" }, "As the provider names it"), known,
-      route ? null : field("Name for clients", "name", { placeholder: "Same as the model", autocomplete: "off" })),
+      route ? null : field("Name for clients", "name", { placeholder: "Same as the model", autocomplete: "off" }), secret),
     el("details", { open: Boolean(route) }, text("summary", "More settings"), el("div", { className: "fields" }, key,
       field("Address", "base_url", { type: "url", value: now.base_url || "", placeholder: "The provider's own" }, "For Azure, your own servers and proxies"),
-      field("Region", "region", { value: now.region || "" }, "For Bedrock and Vertex"), field("Project", "project", { value: now.project || "" }, "For Vertex"),
+      field("Region", "region", { value: now.region || "" }, "For Bedrock, SageMaker, Vertex and watsonx"), field("Project", "project", { value: now.project || "" }, "For Vertex and watsonx"),
       field("Same price as", "price_as", { value: now.price_as || "" }, "For Azure deployments: the model behind it"),
       field("Longest prompt, tokens", "context", number(now.context_tokens)), field("Longest answer, tokens", "output", number(now.max_output_tokens)),
-      field("Price in, $ per million", "price_in", number(price.input_micros_per_million === undefined ? "" : price.input_micros_per_million / 1e6), "Empty uses the price list"),
+      field("Price in, $ per million", "price_in", number(price.input_micros_per_million === undefined ? "" : price.input_micros_per_million / 1e6), "Empty uses the price list. With * as the model, this is what models without a known price cost"),
       field("Price out, $ per million", "price_out", number(price.output_micros_per_million === undefined ? "" : price.output_micros_per_million / 1e6)),
       field("Retries", "retries", { type: "number", min: 0, max: 5, value: now.retries ?? 1 }),
       field("Temperature", "temperature", { type: "number", min: 0, max: 2, step: "any", value: now.defaults?.temperature ?? "" }, "For requests that set none"),
@@ -1143,12 +1259,22 @@ async function routeForm(route) {
     const settings = { ...now, defaults, headers: readHeaders(fields.headers), tags: commas(fields.tags), max_file_searches: Number(fields.file_searches.value) || 0, provider: fields.provider.value, model: fields.model.value.trim(),
       key_env: fields.key_env.value.trim() || null, base_url: fields.base_url.value.trim() || null, region: fields.region.value.trim() || null,
       project: fields.project.value.trim() || null, price_as: fields.price_as.value.trim() || null, context_tokens: whole(fields.context), max_output_tokens: whole(fields.output),
-      retries: Number(fields.retries.value), fallbacks: picked("fallback").map(([model]) => model), prices: Object.keys(prices).length ? prices : null };
+      retries: Number(fields.retries.value), fallbacks: picked("fallback").map(([model]) => model), prices: Object.keys(prices).length ? prices : null, unlisted: null };
+    if (settings.model.includes("*") && settings.prices) Object.assign(settings, { unlisted: { ...now.unlisted, prices }, prices: null });
+    const info = chosen();
+    // A key typed for another provider stays in the field, which is hidden then.
+    if (info.key_env && fields.secret.value.trim()) {
+      // The usual key goes only to the provider's own servers.
+      if (!settings.key_env && (settings.base_url || info.outside)) settings.key_env = `RELAYORB_ROUTE_${name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").slice(0, 50)}_${nameHash(name)}`;
+      await api(`provider-keys/${path(settings.key_env || info.key_env)}`, "PUT", { value: fields.secret.value });
+    }
     await api(`routes/${path(name)}`, "PUT", settings);
     say(`Saved ${name}`);
   });
   $("dialog [name=model]").setAttribute("list", "known-models");
 }
+/** Tells names apart that look the same in capital letters without signs. */
+const nameHash = (name) => ([...name].reduce((hash, letter) => Math.imul(hash ^ letter.codePointAt(0), 16777619) >>> 0, 2166136261)).toString(36).toUpperCase();
 const STRATEGIES = { weighted: "By their share", fastest: "The one that answered fastest lately", cheapest: "The cheapest for the request", least_busy: "The one with the fewest requests under way" };
 function poolForm(name) {
   const pool = name ? data.pools[name] : { routes: {}, fallbacks: [] };
@@ -1499,6 +1625,9 @@ const RAILS = {
   service: ["Your own service", "Asks a program of yours, which can allow, change or block"],
   presidio: ["Presidio", "Also finds names and places, with a Presidio server that you run"],
   bedrock: ["Amazon Bedrock Guardrails", "Asks a guardrail that you made in Bedrock, whichever provider the model is from"],
+  lakera: ["Lakera Guard", "Asks Lakera, which finds prompt attacks, personal data and harmful content"],
+  azure_content_safety: ["Azure AI Content Safety", "Rates hate, violence, sexual content and self-harm, and finds prompt attacks"],
+  model_armor: ["Google Model Armor", "Asks a template that you made in Google Cloud, whichever provider the model is from"],
   moderation: ["OpenAI moderation", "Finds hate, violence, sexual content and self-harm"],
 };
 const PLACES = { prompts: "Prompts", tool_results: "Tool results", answers: "Answers", tool_calls: "Tool calls" };
@@ -1565,9 +1694,11 @@ function railForm(rail, kinds) {
     if (at < 1) throw new Error(`Write each line as ${example}.`);
     return [line.slice(0, at).trim(), line.slice(at + 1).trim()];
   }));
-  const defaults = { personal_data: ["prompts", "tool_results"], secrets: ["prompts", "tool_results"], prompt_attacks: ["prompts", "tool_results"], presidio: ["prompts", "tool_results"], moderation: ["prompts", "answers"], tools: ["tool_calls"] };
+  const defaults = { personal_data: ["prompts", "tool_results"], secrets: ["prompts", "tool_results"], prompt_attacks: ["prompts", "tool_results"], presidio: ["prompts", "tool_results"], moderation: ["prompts", "answers"], tools: ["tool_calls"], lakera: ["prompts", "tool_results", "answers"], azure_content_safety: ["prompts", "tool_results", "answers"], model_armor: ["prompts", "tool_results", "answers"] };
+  const HARMS = { Hate: "Hate", SelfHarm: "Self-harm", Sexual: "Sexual content", Violence: "Violence" };
+  const KEYS = { lakera: "LAKERA_API_KEY", azure_content_safety: "CONTENT_SAFETY_KEY" };
   const redraw = (fresh) => {
-    const kind = $("select", type).value, was = fresh ? {} : now, masks = ["personal_data", "secrets", "words", "presidio"].includes(kind), asks = ["service", "presidio", "moderation", "bedrock"].includes(kind);
+    const kind = $("select", type).value, was = fresh ? {} : now, masks = ["personal_data", "secrets", "words", "presidio", "lakera", "model_armor"].includes(kind), asks = ["service", "presidio", "moderation", "bedrock", "lakera", "azure_content_safety", "model_armor"].includes(kind);
     const reads = was.check?.length ? was.check : defaults[kind] || Object.keys(PLACES);
     about.textContent = RAILS[kind][1] + ".";
     own.replaceChildren(...[
@@ -1575,14 +1706,23 @@ function railForm(rail, kinds) {
         field("Guardrail ID", "guardrail_id", { value: was.guardrail_id || "", required: true, autocomplete: "off", placeholder: "ff6ujrregl1q" }),
         field("Version", "version", { value: was.version || "", autocomplete: "off", placeholder: "DRAFT" }),
         field("Region", "region", { value: was.region || "", required: true, autocomplete: "off", placeholder: "us-east-1" })),
-      asks && kind !== "bedrock" && field("Address", "url", { type: "url", required: kind !== "moderation", value: was.url || "", placeholder: kind === "presidio" ? "http://localhost:5002" : kind === "moderation" ? "OpenAI's own" : "https://example.com/check" }),
+      kind === "model_armor" && el("div", { className: "fields" },
+        field("Project", "project", { value: was.project || "", required: true, autocomplete: "off", placeholder: "my-project" }),
+        field("Region", "region", { value: was.region || "", required: true, autocomplete: "off", placeholder: "us-central1" }),
+        field("Template ID", "guardrail_id", { value: was.guardrail_id || "", required: true, autocomplete: "off" })),
+      asks && !["bedrock", "model_armor"].includes(kind) && field("Address", "url", { type: "url", required: !["moderation", "lakera"].includes(kind), value: was.url || "", placeholder: { presidio: "http://localhost:5002", moderation: "OpenAI's own", lakera: "https://api.lakera.ai", azure_content_safety: "https://my-resource.cognitiveservices.azure.com" }[kind] || "https://example.com/check" }),
+      kind === "lakera" && field("Project ID", "project", { value: was.project || "", autocomplete: "off", placeholder: "Lakera's default" }, "The project in Lakera whose policy decides"),
+      kind === "azure_content_safety" && el("div", { className: "fields" },
+        field("Looks for", "looks", { options: [["", "Harm and attacks"], ["harm", "Harmful content"], ["prompt_attacks", "Prompt attacks"]], value: was.only?.length === 1 ? was.only[0] : "" }),
+        pairs(HARMS).map(([name, label]) => field(label, "harm", { "data-harm": name, options: [["2", "From low"], ["4", "From medium"], ["6", "Only high"], ["", "Ignore"],
+          ...(![undefined, 2, 4, 6].includes(was.thresholds?.[name]) ? [[String(was.thresholds[name]), `From ${was.thresholds[name]}`]] : [])], value: pairs(was.thresholds).length ? String(was.thresholds[name] ?? "") : "4" }))),
       kind === "words" && field("Words", "words", { rows: 3, value: (was.words || []).join("\n"), spellcheck: false }, "One word or phrase on each line. Capitals don't matter."),
       kind === "words" && field("Patterns", "patterns", { rows: 2, value: pairs(was.patterns).map(([name, regex]) => `${name}: ${regex}`).join("\n"), spellcheck: false, placeholder: "employee_id: EMP-[0-9]{6}" }, "One regular expression on each line, with a name"),
       kind === "tools" && field("Never these tools", "blocked_tools", { value: (was.blocked_tools || []).join(", "), autocomplete: "off", placeholder: "delete_*, github/*" }, "A * stands for any text"),
       kind === "tools" && field("Only these tools", "allowed_tools", { value: (was.allowed_tools || []).join(", "), autocomplete: "off", placeholder: "All" }),
       kind === "tools" && field("Arguments", "arguments", { rows: 2, spellcheck: false, value: pairs(was.arguments).flatMap(([tool, rules]) => pairs(rules).map(([argument, regex]) => `${tool} ${argument}: ${regex}`)).join("\n"), placeholder: "send_email to: .*@example\\.com" }, "One rule on each line: the tool, its argument, and a regular expression that must fit"),
       el("div", { className: "fields" },
-        field("When it finds something", "action", { options: [...(masks ? [["mask", "Hide it"]] : []), ["block", "Block the request"], ["log", "Only note it"]], value: was.action || (masks && kind !== "words" ? "mask" : "block") }),
+        field("When it finds something", "action", { options: [...(masks ? [["mask", kind === "model_armor" ? "Do what the template says" : "Hide it"]] : []), ["block", "Block the request"], ["log", "Only note it"]], value: was.action || (masks && !["words", "lakera"].includes(kind) ? "mask" : "block") }),
         kind === "prompt_attacks" && field("Sensitivity", "sensitivity", { options: [["low", "Low: fewest false alarms"], ["normal", "Normal"], ["high", "High: catches more, with more false alarms"]], value: was.sensitivity || "normal" }),
         asks && field("If it can't be reached", "if_down", { options: [["block", "Refuse requests"], ["allow", "Let them through unchecked"]], value: was.if_down || "block" })),
       kinds[kind] && el("details", { open: Boolean(was.only?.length || pairs(was.actions).length) }, text("summary", "Choose what it looks for"),
@@ -1591,7 +1731,7 @@ function railForm(rail, kinds) {
           return field(titled(kindName(name)), "kind", { options: [["", "As above"], ["mask", "Hide"], ["block", "Block"], ["log", "Note"], ["off", "Ignore"]], value: wanted, "data-kind": name });
         }))),
       asks && el("details", { open: Boolean(was.key_env) }, text("summary", "Key and time limit"), el("div", { className: "fields" },
-        field("Variable with its key", "key_env", { value: was.key_env || "", autocomplete: "off", placeholder: "RELAYORB_GUARDRAIL_KEY" }, `Set where the gateway runs. The name starts with RELAYORB_GUARDRAIL_.${kind === "bedrock" ? " Without one, the gateway's AWS keys sign." : ""}`),
+        field("Variable with its key", "key_env", { value: was.key_env || "", autocomplete: "off", placeholder: KEYS[kind] || "RELAYORB_GUARDRAIL_KEY" }, `Set where the gateway runs. The name starts with RELAYORB_GUARDRAIL_.${kind === "bedrock" ? " Without one, the gateway's AWS keys sign." : kind === "model_armor" ? " Without one, the gateway's Google account signs in." : KEYS[kind] ? ` Without one, it is ${KEYS[kind]}.` : ""}`),
         field("Seconds to wait", "timeout", { type: "number", min: 1, max: 60, value: was.timeout_seconds || "", placeholder: "10" }))),
       kind !== "tools" && el("fieldset", {}, text("legend", "What it reads"), el("div", { className: "checks" }, pairs(PLACES).filter(([place]) => kind !== "prompt_attacks" || defaults[kind].includes(place)).map(([place, label]) =>
         el("label", {}, el("input", { type: "checkbox", name: "check", value: place, checked: reads.includes(place) }), label)))),
@@ -1623,6 +1763,14 @@ function railForm(rail, kinds) {
       }
     }
     if (kind === "bedrock") Object.assign(settings, { guardrail_id: get("guardrail_id"), version: get("version") || null, region: get("region") });
+    if (kind === "model_armor") Object.assign(settings, { project: get("project"), region: get("region"), guardrail_id: get("guardrail_id") });
+    if (kind === "lakera") settings.project = get("project") || null;
+    if (kind === "azure_content_safety") {
+      const harms = [...node.querySelectorAll("[data-harm]")].map((input) => [input.dataset.harm, input.value]).filter(([, value]) => value);
+      if (!harms.length && fields.looks.value !== "prompt_attacks") throw new Error("Choose at least one kind of harm, or look only for prompt attacks.");
+      if (fields.looks.value) settings.only = [fields.looks.value];
+      settings.thresholds = harms.every(([, value]) => value === "4") && harms.length === 4 ? {} : Object.fromEntries(harms.map(([name, value]) => [name, Number(value)]));
+    }
     if (kind === "prompt_attacks") settings.sensitivity = fields.sensitivity.value;
     if (fields.if_down) Object.assign(settings, { url: fields.url ? get("url") || null : now.url, if_down: fields.if_down.value, key_env: get("key_env") || null, timeout_seconds: whole(fields.timeout) });
     return settings;
@@ -1676,6 +1824,7 @@ async function settingsPage() {
     el("section", { className: "panel" }, text("h2", "This gateway"), facts([
       ["Version", data.version], ["Records", settings.database],
       ["Sign-in", settings.sso ? `${settings.sso.name}, ${settings.sso.issuer}` : "Admin key and sign-in links"],
+      ...(settings.scim ? [["User sync", `${plural(settings.scim.users, "user")} and ${plural(settings.scim.groups, "group")} from your directory${settings.scim.changed_ms ? `, last change ${when(settings.scim.changed_ms)}` : ""}`]] : []),
       ["Models", `${count(data.routes.length)} set up`],
       ["Keys", keysFrom(settings.secrets)],
       ["API", el("a", { href: "/admin/api-docs", textContent: "Do all this from a program" })],
@@ -1711,13 +1860,20 @@ function sinkRows({ logging, destinations }) {
 // What each kind is, and its fields: name, label, more about the control, and a hint.
 const variable = (example) => ({ required: true, placeholder: `RELAYORB_LOG_${example}`, spellcheck: false });
 const VARIABLE_HINT = "The name of a variable where the gateway runs, not the key itself. It starts with RELAYORB_LOG_.";
+const ALERTS_ONLY = ["slack", "microsoft_teams", "pagerduty", "email"];
 const DESTINATIONS = {
   langfuse: ["Langfuse", [["project", "Public key", { required: true, placeholder: "pk-lf-…" }], ["secret_key_env", "Variable with its secret key", variable("LANGFUSE"), VARIABLE_HINT], ["url", "Address", { type: "url", placeholder: "https://cloud.langfuse.com" }]]],
   opentelemetry: ["OpenTelemetry", [["endpoint", "Address", { type: "url", required: true, placeholder: "https://collector.example.com:4318" }, "For OTLP over HTTP, without /v1/traces"], ["headers_env", "Variable with its headers", { ...variable("OTEL"), required: false }, "Holds name=value, with commas in between. Its own name starts with RELAYORB_LOG_."]]],
+  tracing: ["Tracing tool", [["service", "Tool", { options: [["langsmith", "LangSmith (beta)"], ["braintrust", "Braintrust (beta)"], ["arize", "Arize (beta)"], ["phoenix", "Phoenix"], ["posthog", "PostHog (beta)"], ["mlflow", "MLflow"], ["weave", "W&B Weave (beta)"], ["opik", "Opik (beta)"]] }], ["project", "Project", {}, "Its name. For MLflow, the ID of the experiment."], ["space", "Space", {}, "Arize's space ID, Opik's workspace or Weave's entity. Leave it empty for the others."],
+    ["api_key_env", "Variable with the API key", { ...variable("TRACES"), required: false }, `${VARIABLE_HINT} Phoenix and MLflow may need none.`], ["url", "Address", { type: "url", placeholder: "https://eu.api.smith.langchain.com/otel" }, "For another region or a server of your own, without /v1/traces"]]],
   webhook: ["Webhook", [["url", "Address", { type: "url", required: true, placeholder: "https://example.com/hook" }], ["secret_env", "Variable with the signing secret", variable("HOOK"), VARIABLE_HINT]]],
   s3: ["S3 storage", [["bucket", "Bucket", { required: true }], ["region", "Region", { placeholder: "us-east-1" }], ["prefix", "Start of each file's name", { placeholder: "relayorb/" }], ["endpoint", "Address, if it isn't Amazon's", { type: "url" }],
     ["access_key_id_env", "Variable with the access key ID", variable("S3_ID"), "Its name starts with RELAYORB_LOG_."], ["secret_access_key_env", "Variable with the secret key", variable("S3_KEY"), "Its name starts with RELAYORB_LOG_."]]],
   datadog: ["Datadog (beta)", [["api_key_env", "Variable with the API key", variable("DATADOG"), VARIABLE_HINT], ["site", "Site", { placeholder: "datadoghq.com" }], ["ml_app", "Name of the application", { placeholder: "relayorb" }]]],
+  email: ["Email", [["server", "Mail server", { required: true, placeholder: "smtp.example.com:587" }], ["from", "From", { type: "email", required: true, placeholder: "relayorb@example.com" }], ["to", "To", { required: true, placeholder: "ops@example.com, ann@example.com" }, "Addresses with commas in between"],
+    ["username", "User name", {}], ["password_env", "Variable with the password", { ...variable("SMTP"), required: false }, VARIABLE_HINT]]],
+  microsoft_teams: ["Microsoft Teams (beta)", [["webhook_env", "Variable with the workflow's address", variable("TEAMS"), "Teams gets alerts about budgets, not requests. The name starts with RELAYORB_LOG_."]]],
+  pagerduty: ["PagerDuty (beta)", [["routing_key_env", "Variable with the integration key", variable("PAGERDUTY"), "From an Events API v2 integration. The variable's name starts with RELAYORB_LOG_."], ["url", "Address, if the account isn't in the US", { type: "url", placeholder: "https://events.eu.pagerduty.com/v2/enqueue" }]]],
   slack: ["Slack (beta)", [["webhook_env", "Variable with the webhook's address", variable("SLACK"), "Slack gets alerts about budgets, not requests. The name starts with RELAYORB_LOG_."]]],
 };
 async function destinationForm(one) {
@@ -1729,9 +1885,10 @@ async function destinationForm(one) {
   const own = el("div", { className: "stack" }), list = el("div", { className: "stack", id: "some" });
   const redraw = () => {
     const kind = $("select", type).value;
-    own.replaceChildren(el("div", { className: "fields" }, DESTINATIONS[kind][1].map(([name, label, props, hint]) => field(label, name, { autocomplete: "off", ...props, value: now[name] ?? "" }, hint))),
+    own.replaceChildren(el("div", { className: "fields" }, DESTINATIONS[kind][1].map(([name, label, props, hint]) => field(label, name, { autocomplete: "off", ...props, value: Array.isArray(now[name]) ? now[name].join(", ") : now[name] ?? props.options?.[0][0] ?? "" }, hint))),
       ...(kind === "webhook" ? [el("div", { className: "checks" }, [["requests", "Requests"], ["alerts", "Alerts about budgets"]].map(([name, label]) => el("label", {}, el("input", { type: "checkbox", name, checked: now[name] ?? true }), label)))] : []),
-      ...(kind === "slack" ? [] : [field("Prompts and answers", "content", { options: [["", "As the config file says"], ["yes", "Send them"], ["no", "Leave them out"]], value: now.content === undefined ? "" : now.content ? "yes" : "no" })]));
+      ...(kind === "email" ? [el("div", { className: "checks" }, el("label", {}, el("input", { type: "checkbox", name: "owners", checked: Boolean(now.owners) }), "Also write to those who have the budget"))] : []),
+      ...(ALERTS_ONLY.includes(kind) ? [] : [field("Prompts and answers", "content", { options: [["", "As the config file says"], ["yes", "Send them"], ["no", "Leave them out"]], value: now.content === undefined ? "" : now.content ? "yes" : "no" })]));
   };
   const who = field("Whose requests", "who", { options: [["some", "Those of some teams or keys"], ["all", "Everyone's"]], value: one && !now.only ? "all" : "some", onchange: (event) => { list.hidden = event.target.value === "all"; } });
   const all = [...new Set([...teams, ...chosen])];
@@ -1746,6 +1903,10 @@ async function destinationForm(one) {
     for (const [field] of DESTINATIONS[kind][1]) {
       const value = fields[field].value.trim();
       if (value) settings[field] = value; else delete settings[field];
+    }
+    if (kind === "email") {
+      settings.to = fields.to.value.split(",").map((one) => one.trim()).filter(Boolean);
+      settings.owners = fields.owners.checked;
     }
     if (kind === "webhook") Object.assign(settings, { requests: fields.requests.checked, alerts: fields.alerts.checked });
     delete settings.content;
@@ -1876,7 +2037,7 @@ const ACTIONS = { activate: "went to another version of", add: "added", change: 
 const auditView = { before: [] };
 async function auditPage() {
   const last = auditView.before.at(-1);
-  const rows = await api("audit?limit=50" + (last ? `&before_ms=${last}` : ""));
+  const rows = await api("audit?" + new URLSearchParams({ limit: 50, search: auditView.search || "", ...(last && { before_ms: last }) }));
   const say = (row) => {
     const [kind, action] = row.action.split(".");
     if (kind === "session") return ACTIONS[action];
@@ -1886,10 +2047,10 @@ async function auditPage() {
     return `${ACTIONS[action] || action} ${what} ${row.target}`;
   };
   return [
-    top("Audit log"),
+    top("Audit log", field("Search", "search", { type: "search", value: auditView.search || "", placeholder: "Who or what", onchange: (event) => { auditView.search = event.target.value; auditView.before = []; show(); } })),
     el("section", { className: "panel" }, table([["Time"], ["Who"], ["What"], [""]], rows.map((row) => [when(row.at_ms), text("span", row.actor, "name"), say(row),
       button("Details", () => { const box = dialog("Change", el("dl", {}, text("dt", "Who"), text("dd", row.actor), text("dt", "What"), text("dd", say(row)), text("dt", "Time"), text("dd", when(row.at_ms))),
-        copyable("Values", JSON.stringify(row.detail, null, 2)), el("div", { className: "end" }, button("Close", () => box.close(), "primary"))); }, "plain")]), "Nothing has been changed yet."),
+        copyable("Values", JSON.stringify(row.detail, null, 2)), el("div", { className: "end" }, button("Close", () => box.close(), "primary"))); }, "plain")]), auditView.search ? "Nothing fits. Try other words." : "Nothing has been changed yet."),
     el("div", { className: "actions" }, last ? button("Newer", () => { auditView.before.pop(); show(); }) : null,
       rows.length === 50 ? button("Older", () => { auditView.before.push(rows.at(-1).at_ms); show(); }) : null)),
   ];
@@ -1897,9 +2058,330 @@ async function auditPage() {
 
 // ---------------------------------------------------------------- moving around
 
+// ---------------------------------------------------------------- playground
+
+// It asks the gateway as any client does, with a key of its own, so limits, guardrails and the
+// list of requests see it. The page is made once and stays as it is while others are open.
+const play = { page: null, key: null, models: [], kind: "chat", columns: [], running: null, picture: null, last: null, renewing: null, team: null };
+const PLAY_KINDS = {
+  chat: ["Chat", "chat", "Ask anything"],
+  image: ["Image", "image_generation", "Describe the image"],
+  speech: ["Speech", "audio_speech", "Text to read out"],
+  transcription: ["Transcription", "audio_transcription", ""],
+  video: ["Video", "video_generation", "Describe the video"],
+};
+const PLAY_BUDGET = 5e6;
+/** The secret of the key for this tab, which is made or renewed when it's first needed, or when `refused` is the one it has. */
+async function playKey(refused = null) {
+  const kept = `relayorb-playground ${me.operator ? "" : me.name}`, has = sessionStorage.getItem(kept);
+  if (has && has !== refused) return has;
+  // Several answers can ask at once, and each new secret ends the one before.
+  play.renewing ??= playRenew(kept).finally(() => { play.renewing = null; });
+  return play.renewing;
+}
+async function playRenew(kept) {
+  data = await api("overview");
+  const start = `playground-${(me.operator ? "admin" : me.name).replace(/[^A-Za-z0-9._-]/g, "-")}`.slice(0, 56);
+  const own = data.apps.filter((key) => key.source === "key" && (key.app === start || key.app.startsWith(`${start}-`)));
+  // Someone who only manages a team can't have a key in it, but can make one for the team.
+  const member = me.member_of || [], managed = Object.keys(me.teams || {}).filter((team) => !member.includes(team));
+  const usable = own.find((key) => active(key) && !key.blocked && (me.operator ? !key.user : key.user === me.name || !key.user && managed.includes(key.team)) && (!play.team || key.team === play.team));
+  let made;
+  if (usable) {
+    made = await api(`keys/${path(usable.app)}/rotate`, "POST");
+  } else {
+    let name = data.apps.some((key) => key.app === start) ? `${start}-${crypto.randomUUID().slice(0, 6)}` : start;
+    // Without a budget of one's own, one of the teams has to have one.
+    const choices = play.team ? [play.team] : member.length === 1 ? [...member, ...managed] : [null, ...member, ...managed];
+    while (!made) {
+      try {
+        made = await api("keys", "POST", { name, settings: { allowed_routes: ["*"], allowed_mcp: [], daily_budget_micros: PLAY_BUDGET, note: "For the playground in the dashboard",
+          user: me.operator || managed.includes(choices[0]) ? null : me.name, team: choices[0] } });
+      } catch (error) {
+        // Others may have the name, or had it once.
+        if (name === start && error.message.includes("already used")) name = `${start}-${crypto.randomUUID().slice(0, 6)}`;
+        else if (choices.length > 1 && error.message.includes("budget first")) choices.shift();
+        else throw error;
+      }
+    }
+  }
+  sessionStorage.setItem(kept, made.key);
+  data = await api("overview");
+  play.key = made.name;
+  return made.key;
+}
+async function playCall(route, options = {}, again = true) {
+  const key = await playKey();
+  let response;
+  try {
+    response = await fetch(`/v1/${route}`, { ...options, credentials: "omit", headers: { ...options.headers, authorization: `Bearer ${key}` } });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new Error("The gateway doesn't answer. Check that it's running.");
+  }
+  if (response.status === 401 && again) {
+    await playKey(key);
+    return playCall(route, options, false);
+  }
+  if (!response.ok) {
+    const answer = await response.json().catch(() => ({}));
+    throw new Error(answer.error?.message || answer.message || `The gateway answered with status ${response.status}.`);
+  }
+  return response;
+}
+const playJson = (route, body, signal) => playCall(route, { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+/** Reads server-sent events and hands over the data of each, and comments under `comment`. */
+async function readEvents(response, take) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    rest += value;
+    const lines = rest.split(/\r?\n/);
+    rest = lines.pop();
+    for (const line of lines) {
+      if (line.startsWith("data:") && line.slice(5).trim() !== "[DONE]") take(JSON.parse(line.slice(5)));
+    }
+  }
+}
+const seconds = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+
+function playModels() {
+  const mode = PLAY_KINDS[play.kind][1];
+  return play.models.filter((model) => model.mode === mode || (!model.mode && play.kind === "chat")).map((model) => model.name);
+}
+function playNames(column, names, chosen) {
+  column.model.replaceChildren(...names.map((name) => el("option", { value: name, textContent: name })));
+  column.model.value = names.includes(chosen) ? chosen : names[0] ?? "";
+}
+function playColumn(model) {
+  const column = { messages: [], list: el("ol", { className: "talk" }) };
+  const names = playModels();
+  column.model = el("select", { "aria-label": "Model" });
+  playNames(column, names, model);
+  column.node = el("section", { className: "panel column", "aria-label": "Answers" }, el("div", { className: "head" }, column.model,
+    button("Remove", () => { play.columns = play.columns.filter((one) => one !== column); playDraw(); }, "plain")), column.list);
+  return column;
+}
+/** Keeps the end of the answers in view, unless someone has scrolled up to read. */
+function playFollow(always = false) {
+  const page = document.documentElement;
+  if (current() === "playground" && (always || page.scrollHeight - page.scrollTop - page.clientHeight < 120)) scrollTo(0, page.scrollHeight);
+}
+function playSaid(column, who, className = "") {
+  const body = el("div", { className: "said" }), foot = text("small", "", "muted");
+  column.list.append(el("li", { className }, text("h4", who), body, foot));
+  playFollow(true);
+  return { body, foot };
+}
+/** What an answer took and cost, as far as it's known. */
+const playFoot = ({ began, first, input, output, cost }) => [seconds(performance.now() - began), first ? `${seconds(first - began)} to the first word` : null,
+  input !== undefined ? `${count(input)} tokens in, ${count(output || 0)} out` : null, cost !== undefined && cost !== null ? usd(cost) : null].filter(Boolean).join(", ");
+const costOf = (response) => { const cost = response.headers.get("x-relayorb-cost-micros"); return cost === null ? undefined : Number(cost); };
+
+async function playChat(column, fields, signal) {
+  const words = fields.prompt.value.trim();
+  const content = play.picture ? [{ type: "text", text: words }, { type: "image_url", image_url: { url: play.picture } }] : words;
+  const asked = playSaid(column, "You");
+  asked.body.append(text("p", words));
+  if (play.picture) asked.body.append(el("img", { src: play.picture, alt: "The picture you added" }));
+  const messages = [...column.messages, { role: "user", content }];
+  const system = fields.system.value.trim();
+  const body = { model: column.model.value, messages: [...(system ? [{ role: "system", content: system }] : []), ...messages], stream: true, stream_options: { include_usage: true },
+    ...(fields.temperature.value ? { temperature: Number(fields.temperature.value) } : {}), ...(whole(fields.longest) ? { max_completion_tokens: whole(fields.longest) } : {}),
+    ...(fields.effort.value ? { reasoning_effort: fields.effort.value } : {}), ...(fields.search.checked ? { web_search_options: {} } : {}) };
+  play.last = ["chat/completions", { ...body, stream: undefined, stream_options: undefined }];
+  const answer = playSaid(column, column.model.value, "answer"), said = text("p", ""), thought = text("p", "", "muted");
+  answer.body.append(said);
+  const facts = { began: performance.now() };
+  try {
+    const response = await playJson("chat/completions", body, signal);
+    await readEvents(response, (event) => {
+      if (event.error) throw new Error(event.error.message || "The answer broke off.");
+      const delta = event.choices?.[0]?.delta || {};
+      const thinking = delta.reasoning_content ?? delta.reasoning;
+      if (typeof thinking === "string" && thinking) {
+        if (!thought.isConnected) answer.body.prepend(el("details", {}, text("summary", "Thinking"), thought));
+        thought.append(thinking);
+      }
+      if (delta.content) { facts.first ??= performance.now(); said.append(delta.content); playFollow(); }
+      if (event.usage) Object.assign(facts, { input: event.usage.prompt_tokens, output: event.usage.completion_tokens, cost: event.usage.cost === undefined ? undefined : event.usage.cost * 1e6 });
+    });
+    if (!said.textContent) said.replaceChildren(text("em", "The model answered without text.", "muted"));
+    column.messages = [...messages, { role: "assistant", content: said.textContent }];
+  } finally {
+    answer.foot.textContent = playFoot(facts);
+  }
+}
+async function playMake(column, fields, signal) {
+  const model = column.model.value, prompt = fields.prompt.value.trim(), facts = { began: performance.now() };
+  if (prompt) playSaid(column, "You").body.append(text("p", prompt));
+  const answer = playSaid(column, model, "answer");
+  const file = (blob, kind) => {
+    const url = URL.createObjectURL(blob);
+    answer.body.replaceChildren(kind === "image" ? el("img", { src: url, alt: prompt }) : el(kind, { src: url, controls: true }), el("a", { href: url, download: `relayorb.${blob.type.split("/")[1]?.split("+")[0] || "bin"}`, textContent: "Save" }));
+  };
+  answer.body.append(text("p", "Working…", "muted"));
+  if (play.kind === "image") {
+    const body = { model, prompt, ...(fields.size.value ? { size: fields.size.value } : {}) };
+    play.last = ["images/generations", body];
+    const response = await playJson("images/generations", body, signal);
+    const made = (await response.json()).data[0];
+    if (made.b64_json) {
+      const kind = { "/9j/": "jpeg", UklG: "webp", PHN2: "svg+xml" }[made.b64_json.slice(0, 4)] || "png";
+      file(new Blob([Uint8Array.from(atob(made.b64_json), (letter) => letter.charCodeAt(0))], { type: `image/${kind}` }), "image");
+    } else {
+      answer.body.replaceChildren(el("a", { href: made.url, target: "_blank", rel: "noreferrer", textContent: "Open the image" }));
+    }
+    facts.cost = costOf(response);
+  } else if (play.kind === "speech") {
+    const body = { model, input: prompt, voice: fields.voice.value.trim() || "alloy" };
+    play.last = ["audio/speech", body];
+    const response = await playJson("audio/speech", body, signal);
+    file(await response.blob(), "audio");
+    facts.cost = costOf(response);
+  } else if (play.kind === "transcription") {
+    const sound = fields.sound.files[0];
+    if (!sound) throw new Error("Choose a recording first.");
+    const body = new FormData();
+    body.append("model", model);
+    body.append("file", sound);
+    play.last = ["audio/transcriptions", null, model];
+    const response = await playCall("audio/transcriptions", { method: "POST", signal, body });
+    answer.body.replaceChildren(text("p", (await response.json()).text));
+    facts.cost = costOf(response);
+  } else {
+    const body = { model, prompt, seconds: fields.seconds.value || "4", ...(fields.shape.value ? { size: fields.shape.value } : {}) };
+    play.last = ["videos", body];
+    let video = await (await playJson("videos", body, signal)).json();
+    while (!["completed", "failed"].includes(video.status)) {
+      answer.body.replaceChildren(text("p", video.progress ? `Working, ${video.progress}%…` : "Working…", "muted"));
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      video = await (await playCall(`videos/${path(video.id)}`, { signal })).json();
+    }
+    if (video.status === "failed") throw new Error(video.error?.message || "The provider couldn't make the video.");
+    file(await (await playCall(`videos/${path(video.id)}/content`, { signal })).blob(), "video");
+  }
+  answer.foot.textContent = playFoot(facts);
+}
+async function playSend(event) {
+  event.preventDefault();
+  const fields = event.target.elements;
+  if (play.running) return play.running.abort();
+  if (!play.columns.length || (play.kind !== "transcription" && !fields.prompt.value.trim())) return null;
+  play.running = new AbortController();
+  fields.send.textContent = "Stop";
+  const { signal } = play.running;
+  const all = play.columns.map((column) => (play.kind === "chat" ? playChat : playMake)(column, fields, signal).catch((error) => {
+    const last = column.list.lastElementChild;
+    $(".said", last).querySelectorAll("p.muted").forEach((line) => line.textContent.startsWith("Working") && line.remove());
+    $(".said", last).append(text("p", error.name === "AbortError" ? "Stopped." : error.message, error.name === "AbortError" ? "muted" : "bad"));
+  }));
+  if (play.kind === "chat") { fields.prompt.value = ""; play.picture = null; $("#play-picture", play.page).textContent = "Add a picture"; }
+  await Promise.all(all);
+  play.running = null;
+  fields.send.textContent = "Send";
+  fields.prompt.focus();
+  return null;
+}
+function playCode() {
+  if (!play.last) return problem("Send something first. Then this shows the code for it.");
+  const [route, body, model] = play.last, base = location.origin;
+  const plain = body && JSON.parse(JSON.stringify(body));
+  const python = (value) => JSON.stringify(value, null, 4).replace(/^( *"[^"]+": )(true|false|null)(,?)$/gm, (_, name, word, end) => name + { true: "True", false: "False", null: "None" }[word] + end);
+  const call = { "chat/completions": "chat.completions.create", "images/generations": "images.generate", "audio/speech": "audio.speech.create", videos: "videos.create_and_poll" }[route];
+  const box = dialog("Code for the last request", text("p", "Put one of your keys in place of KEY."),
+    copyable("curl", plain ? `curl ${base}/v1/${route} \\\n  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(plain, null, 2).replaceAll("'", "'\\''")}'` : `curl ${base}/v1/${route} -H "Authorization: Bearer $KEY" \\\n  -F model=${model} -F file=@recording.mp3`),
+    copyable("Python", `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}/v1", api_key="KEY")\n` + (plain ? `answer = client.${call}(**${python(plain)})` : `answer = client.audio.transcriptions.create(model=${JSON.stringify(model)}, file=open("recording.mp3", "rb"))`)),
+    copyable("JavaScript", `import OpenAI from "openai";\n\nconst client = new OpenAI({ baseURL: "${base}/v1", apiKey: "KEY" });\n` + (plain ? `const answer = await client.${call.replace("create_and_poll", "createAndPoll")}(${JSON.stringify(plain, null, 2)});` : `const answer = await client.audio.transcriptions.create({ model: ${JSON.stringify(model)}, file: fs.createReadStream("recording.mp3") });`)),
+    el("div", { className: "end" }, button("Done", () => box.close(), "primary")));
+  return null;
+}
+/** Shows what belongs to the chosen kind. */
+function playDraw() {
+  const kind = play.kind, names = playModels();
+  play.columns.forEach((column) => { $("button", column.node).hidden = play.columns.length === 1; });
+  $("#play-columns", play.page).replaceChildren(...(names.length ? play.columns.map((column) => column.node) : [text("p", kind === "chat" ? "This key can't use any model for chat." : `None of the models that you may use is for this. Admins add them under Models.`, "nothing")]));
+  play.page.querySelectorAll("[data-for]").forEach((part) => { part.hidden = !part.dataset.for.split(" ").includes(kind); });
+  $("#play-more", play.page).hidden = play.columns.length >= 4 || names.length < 2;
+  $("[name=prompt]", play.page).placeholder = PLAY_KINDS[kind][2];
+  $("#play-key", play.page).replaceChildren(play.key ? `Counts for the key ${play.key}. ` : "", play.key ? el("a", { href: "#/keys", textContent: "Change its limits" }) : "");
+}
+function playReset() {
+  play.running?.abort();
+  play.columns = [playColumn(play.columns[0]?.model.value)];
+  play.last = null;
+  playDraw();
+}
+async function playgroundPage() {
+  const mine = me.member_of || [];
+  if (!me.needs_team || mine.length < 2) play.team = null;
+  else if (!mine.includes(play.team)) {
+    // The key in this tab may be older than the page.
+    const kept = `relayorb-playground-team ${me.name}`, last = sessionStorage.getItem(kept);
+    play.team = mine.includes(last) ? last : mine[0];
+    if (play.team !== last) sessionStorage.removeItem(`relayorb-playground ${me.name}`);
+    sessionStorage.setItem(kept, play.team);
+  }
+  const problems = await playCall("model/info").then((response) => response.json()).then(({ data: models }) => {
+    // A group has an entry for each of its routes.
+    const all = new Map(models.map((model) => [model.model_name, { name: model.model_name, mode: model.model_info.mode }]).reverse());
+    play.models = [...all.values()].reverse().filter((model) => !model.name.includes("*"));
+  }).catch((error) => error);
+  if (problems) throw problems;
+  play.key ??= data.apps.filter((key) => key.app.startsWith("playground-") && active(key) && (me.operator || key.user === me.name)).at(-1)?.app;
+  if (play.page && play.owner === me.name) {
+    if (!play.running) {
+      play.columns.forEach((column) => playNames(column, playModels(), column.model.value));
+      playDraw();
+    }
+    return [play.page];
+  }
+  play.owner = me.name;
+  const picture = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true, onchange: (event) => {
+    const [chosen] = event.target.files;
+    event.target.value = "";
+    if (!chosen) return;
+    const reader = new FileReader();
+    reader.onload = () => { play.picture = reader.result; $("#play-picture", play.page).textContent = `Without ${chosen.name}`; };
+    reader.readAsDataURL(chosen);
+  } });
+  const some = (kinds, ...parts) => el("div", { className: "fields", "data-for": kinds }, parts);
+  const controls = el("form", { className: "panel", onsubmit: playSend },
+    el("div", { className: "field", "data-for": "chat image speech video" }, el("textarea", { name: "prompt", rows: 2, "aria-label": "Your message", onkeydown: (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!play.running) event.target.form.requestSubmit(); }
+    } })),
+    some("transcription", field("Recording", "sound", { type: "file", accept: "audio/*,video/mp4,video/webm" })),
+    some("image", field("Size", "size", { options: [["", "The model's own"], ["1024x1024", "Square"], ["1536x1024", "Wide"], ["1024x1536", "Tall"]] })),
+    some("speech", field("Voice", "voice", { value: "alloy", autocomplete: "off" }, "Names differ by provider")),
+    some("video", field("Seconds", "seconds", { type: "number", min: 1, max: 60, value: 4 }), field("Size", "shape", { options: [["", "720p"], ["1280x720", "Wide, 720p"], ["720x1280", "Tall, 720p"], ["1920x1080", "Wide, 1080p"], ["1080x1920", "Tall, 1080p"]] })),
+    el("details", { "data-for": "chat" }, text("summary", "Settings"), el("div", { className: "fields one" }, field("Instructions", "system", { rows: 2 }, "Go before the conversation, as a system message")),
+      el("div", { className: "fields" }, field("Temperature", "temperature", { type: "number", min: 0, max: 2, step: "any", placeholder: "The model's own" }), field("Longest answer, tokens", "longest", { type: "number", min: 1, placeholder: "The model's own" }),
+        field("Thinking", "effort", { options: [["", "The model's own"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]] })), check("Search the web", "search", false)),
+    el("div", { className: "end" }, el("small", { id: "play-key", className: "muted" }), picture,
+      el("button", { type: "button", id: "play-picture", className: "plain", "data-for": "chat", textContent: "Add a picture", onclick: (event) => {
+        if (play.picture) { play.picture = null; event.target.textContent = "Add a picture"; } else picture.click();
+      } }), el("button", { name: "send", className: "primary", textContent: "Send" })));
+  const team = play.team ? field("Counts for", "team", { options: mine.map((name) => [name, name]), value: play.team, onchange: (event) => {
+    play.team = event.target.value;
+    sessionStorage.setItem(`relayorb-playground-team ${me.name}`, play.team);
+    // The next request gets the key of that team.
+    sessionStorage.removeItem(`relayorb-playground ${me.name}`);
+  } }) : null;
+  const kind = field("For", "kind", { options: Object.entries(PLAY_KINDS).map(([value, [label]]) => [value, label]), value: play.kind, onchange: (event) => { play.kind = event.target.value; playReset(); } });
+  play.page = el("div", { className: "play" }, top("Playground", kind, team, el("button", { type: "button", id: "play-more", textContent: "Compare with another", onclick: () => {
+    const used = play.columns.map((column) => column.model.value);
+    play.columns.push(playColumn(playModels().find((name) => !used.includes(name))));
+    playDraw();
+  } }), button("Code", playCode), button("Start over", playReset)), el("div", { id: "play-columns" }), controls);
+  playReset();
+  return [play.page];
+}
+
 const PAGES = {
-  overview: ["Overview", overviewPage], usage: ["Usage", usagePage], requests: ["Requests", requestsPage], keys: ["Keys", keysPage],
-  teams: ["Teams", teamsPage], users: ["Users", usersPage, seesAll], customers: ["Customers", customersPage, seesAll], models: ["Models", modelsPage], prompts: ["Prompts", promptsPage], mcp: ["MCP servers", toolsPage], agents: ["Agents", agentsPage], guardrails: ["Guardrails", railsPage],
+  overview: ["Overview", overviewPage], usage: ["Usage", usagePage], requests: ["Requests", requestsPage], playground: ["Playground", playgroundPage, () => canMakeKeys()], keys: ["Keys", keysPage],
+  organizations: ["Organizations", organizationsPage, () => seesAll() || !!me.organizations?.length], teams: ["Teams", teamsPage], users: ["Users", usersPage, seesAll], customers: ["Customers", customersPage, seesAll], models: ["Models", modelsPage], prompts: ["Prompts", promptsPage], mcp: ["MCP servers", toolsPage], agents: ["Agents", agentsPage], guardrails: ["Guardrails", railsPage],
   settings: ["Settings", settingsPage, seesAll], audit: ["Audit log", auditPage, seesAll],
 };
 const current = () => {
@@ -1939,6 +2421,9 @@ async function show() {
 async function signedOut(message = "") {
   me = null;
   adminKey = "";
+  play.running?.abort();
+  Object.assign(play, { page: null, key: null, columns: [], picture: null, last: null });
+  Object.keys(sessionStorage).filter((name) => name.startsWith("relayorb-playground")).forEach((name) => sessionStorage.removeItem(name));
   sessionStorage.removeItem("relayorb-admin");
   document.querySelectorAll("dialog").forEach((box) => box.remove());
   $("#app").hidden = true;
@@ -2000,7 +2485,7 @@ addEventListener("hashchange", () => {
 // Stays current by itself, except while someone is filling something in.
 setInterval(() => {
   const busy = document.querySelector("dialog[open], details[open]") || $("#view").contains(document.activeElement);
-  if (me && !document.hidden && !busy) show();
+  if (me && !document.hidden && !busy && current() !== "playground") show();
 }, 15000);
 
 async function start() {

@@ -9,8 +9,9 @@ use serde::Serialize;
 
 use super::{
     added::Added,
-    alerts::Alert,
+    alerts::{Alert, Delivery},
     deliver::{self, Advice, Call, Reply},
+    mail::Progress,
     metrics, secret,
     settings::Prometheus,
     Destinations, Env, Event,
@@ -88,12 +89,25 @@ pub async fn try_all(config: &Config, added: &Added, env: Env<'_>) -> Result<Vec
     }
     let alert = Alert::sample();
     for channel in &destinations.alerts {
-        let call = (channel.render)(&alert)?;
-        report(
-            &channel.name,
-            "sample alert",
-            ask(&client, call, channel.advice).await,
-        );
+        let result = match (channel.render)(&alert)? {
+            Delivery::Web(call) => ask(&client, call, channel.advice).await,
+            Delivery::Mail(letter) => {
+                let (host, secrets) = (letter.host().to_owned(), letter.secrets());
+                let mut progress = Progress::default();
+                let reply = letter.send(&mut progress).await;
+                match reply {
+                    Reply::Accepted(_) if progress.unsure => {
+                        Err(format!("{host} took it, but didn't confirm it"))
+                    }
+                    Reply::Accepted(_) if !progress.refused.is_empty() => {
+                        let refused = progress.refused.join(", ");
+                        Err(format!("{host} accepted it, but refused {refused}"))
+                    }
+                    reply => judge(&host, secrets, reply, channel.advice),
+                }
+            }
+        };
+        report(&channel.name, "sample alert", result);
     }
     Ok(trials)
 }
@@ -101,11 +115,16 @@ pub async fn try_all(config: &Config, added: &Added, env: Env<'_>) -> Result<Vec
 async fn ask(client: &reqwest::Client, call: Call, advice: Advice) -> Result<String, String> {
     let host = call.url.host_str().unwrap_or_default().to_owned();
     let secrets = secrets(&call);
-    match deliver::send(client, call).await {
+    judge(&host, secrets, deliver::send(client, call).await, advice)
+}
+
+fn judge(host: &str, secrets: Vec<String>, reply: Reply, advice: Advice) -> Result<String, String> {
+    match reply {
         Reply::Accepted(0) => Ok(format!("{host} accepted it")),
         Reply::Accepted(_) => Err(format!("{host} answered, but left it out")),
         Reply::Later { why, status, .. } => Err(match status {
             Some(_) => format!("{why}. It may work again later"),
+            None if why.contains(" put off ") => format!("{why}. It may work again later"),
             None => format!("{why}. Check the address, and that this machine can reach it"),
         }),
         Reply::Refused { why, status, said } => {
@@ -150,6 +169,10 @@ fn secrets(call: &Call) -> Vec<String> {
             }
         }
         secrets.push(value);
+    }
+    // PagerDuty wants its key next to the text.
+    if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&call.body) {
+        secrets.extend(body["routing_key"].as_str().map(str::to_owned));
     }
     secrets.retain(|secret| secret.len() > 1);
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));

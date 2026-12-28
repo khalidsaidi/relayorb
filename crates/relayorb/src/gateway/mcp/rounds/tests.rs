@@ -436,6 +436,37 @@ async fn the_gateway_runs_tools_until_there_is_an_answer() {
     }
 }
 
+/// The cost that the client is told has every round and every call in it.
+#[tokio::test]
+async fn the_cost_covers_all_rounds_and_tools() {
+    for (path, streams) in PATHS.iter().flat_map(|path| [(path, false), (path, true)]) {
+        let lines = vec![
+            ("Let me look.", vec![("paid-write", "{}")]),
+            ("Found it.", vec![]),
+        ];
+        let stage = stage(lines, json!({})).await;
+        let sent = request(path, json!({"stream":streams}));
+        let response = stage.post(path, &sent).await;
+        let header = response.headers().get("x-relayorb-cost-micros").cloned();
+        let text = response.text().await.unwrap();
+        let told = match streams {
+            false => header.unwrap().to_str().unwrap().to_owned(),
+            true => {
+                let notes: Vec<&str> = (text.lines())
+                    .filter_map(|line| line.strip_prefix(": x-relayorb-cost-micros: "))
+                    .collect();
+                assert_eq!(notes.len(), 1, "{path}: {text}");
+                notes[0].to_owned()
+            }
+        };
+        let rows = stage.setup.gateway.ledger.report(None, 10).unwrap();
+        assert_eq!(rows.len(), 3);
+        let spent: i64 = rows.iter().filter_map(|row| row.cost_micros).sum();
+        assert!(spent > 1000);
+        assert_eq!(told, spent.to_string(), "{path} {streams}");
+    }
+}
+
 #[tokio::test]
 async fn streams_show_everything_in_one_piece() {
     for path in PATHS {

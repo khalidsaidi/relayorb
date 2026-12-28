@@ -7,9 +7,11 @@ use super::{
     config::{Api, CacheWrites, Demand, Provider, Route, RouteSettings, Usage, Wire},
     extras,
     media::MediaUnits,
+    platforms,
     translate::{self, Translation},
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
 
 #[derive(Clone)]
@@ -119,55 +121,129 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
         .min(route.context_tokens)
 }
 
+/// Pictures and documents in a request, whose tokens don't follow from their size.
+#[derive(Default)]
+struct Media {
+    images: u64,
+    pages: u64,
+    /// Tokens of the text on them.
+    text: u64,
+    /// Bytes of the request that aren't text.
+    data: u64,
+    unbounded: bool,
+}
+
+impl Media {
+    fn look(&mut self, value: &Value) {
+        let fields = match value {
+            Value::Array(items) => return items.iter().for_each(|item| self.look(item)),
+            Value::Object(fields) => fields,
+            _ => return,
+        };
+        // A tool's arguments can look like anything.
+        let kind = fields.get("type").and_then(Value::as_str);
+        if kind.is_some_and(|kind| kind.ends_with("tool_use")) {
+            return;
+        }
+        let places = [
+            &value["source"]["data"],
+            &value["image_url"]["url"],
+            &value["image_url"],
+            &value["file"]["file_data"],
+            &value["file_data"],
+        ];
+        let data = places.into_iter().find_map(Value::as_str);
+        match kind {
+            Some("image" | "image_url" | "input_image") => {
+                self.images += 1;
+                let is_inside =
+                    |data: &&str| value["source"].is_object() || data.starts_with("data:");
+                self.data += data.filter(is_inside).map_or(0, |data| data.len() as u64);
+            }
+            Some("document")
+                if matches!(value["source"]["type"].as_str(), Some("text" | "content")) => {}
+            Some("document" | "file" | "input_file") => {
+                match data.and_then(|data| Some((data.len() as u64, measure(data)?))) {
+                    Some((size, (pages, text))) => {
+                        self.pages += pages;
+                        self.text += text;
+                        self.data += size;
+                    }
+                    None => self.unbounded = true,
+                }
+            }
+            Some("container_upload" | "input_audio" | "input_video" | "item_reference") => {
+                self.unbounded = true;
+            }
+            _ => {}
+        }
+        fields.values().for_each(|item| self.look(item));
+    }
+}
+
+/// How many pages a PDF has that a request brings along.
+pub fn pages_in(data: &str) -> Option<u64> {
+    super::pdf::pages(&decoded(data)?)
+}
+
+fn decoded(data: &str) -> Option<Vec<u8>> {
+    let data = match data.strip_prefix("data:") {
+        Some(rest) => rest.split_once(";base64,")?.1,
+        None => data,
+    };
+    STANDARD.decode(data).ok()
+}
+
+/// The pages of a PDF, and the most tokens that their text can be.
+fn measure(data: &str) -> Option<(u64, u64)> {
+    // A dense page. Some have more, and then each of their characters counts.
+    const PAGE_TEXT_TOKENS: u64 = 8_000;
+    let file = decoded(data)?;
+    let pages = super::pdf::pages(&file)?;
+    Some((
+        pages,
+        super::pdf::text(&file)?.max(pages * PAGE_TEXT_TOKENS),
+    ))
+}
+
 /// The most input tokens a request can have, if its size says so.
 fn input_bound(body: &Value, route: &Route) -> Option<u64> {
     const REQUEST_ALLOWANCE: u64 = 2_048;
     const BUILT_IN_TOOLS_ALLOWANCE: u64 = 8_192;
     const CLAUDE_IMAGE_TOKENS: u64 = 4_784;
+    // GPT-4o mini counts the most, with 5,667 for each of up to eight tiles.
+    const OPENAI_IMAGE_TOKENS: u64 = 50_000;
 
-    fn media(value: &Value, images: &mut u64, unbounded: &mut bool) {
-        match value {
-            Value::Array(items) => items.iter().for_each(|item| media(item, images, unbounded)),
-            Value::Object(fields) => {
-                match fields.get("type").and_then(Value::as_str) {
-                    Some("image") => *images += 1,
-                    Some(
-                        "image_url" | "document" | "file" | "container_upload" | "input_image"
-                        | "input_file" | "input_audio" | "input_video" | "item_reference",
-                    ) => {
-                        *unbounded = true;
-                    }
-                    _ => {}
-                }
-                fields
-                    .values()
-                    .for_each(|item| media(item, images, unbounded));
-            }
-            _ => {}
-        }
+    let mut media = Media::default();
+    for field in ["messages", "system", "input"] {
+        media.look(&body[field]);
     }
-
-    let (mut images, mut unbounded) = (0, false);
-    media(&body["messages"], &mut images, &mut unbounded);
-    media(&body["system"], &mut images, &mut unbounded);
-    media(&body["input"], &mut images, &mut unbounded);
     // These add stored context whose size isn't visible in the request.
-    unbounded |= ["previous_response_id", "conversation"]
+    media.unbounded |= ["previous_response_id", "conversation"]
         .iter()
         .any(|field| !body[*field].is_null());
     // Claude is the same model on every cloud, but a compatible server can run anything.
-    let claude = route.wire() == Wire::Anthropic && route.base_url.is_none();
-    if unbounded || (images > 0 && !claude) {
+    let per_image = if route.wire() == Wire::Anthropic && route.base_url.is_none() {
+        Some(CLAUDE_IMAGE_TOKENS)
+    } else {
+        translate::is_openai(route).then_some(OPENAI_IMAGE_TOKENS)
+    };
+    let has_media = media.images + media.pages > 0;
+    if media.unbounded || has_media && per_image.is_none() {
         return None;
     }
+    let per_image = per_image.unwrap_or(0);
     let built_in = body["tools"].as_array().is_some_and(|tools| {
         tools
             .iter()
             .any(|tool| !matches!(tool["type"].as_str(), None | Some("custom" | "function")))
     });
-    let bound = body.to_string().len() as u64
+    let bound = (body.to_string().len() as u64).saturating_sub(media.data)
         + REQUEST_ALLOWANCE
-        + images * CLAUDE_IMAGE_TOKENS
+        + media.images * per_image
+        // Each page is read as text and as a picture.
+        + media.text
+        + media.pages * per_image
         + if built_in {
             BUILT_IN_TOOLS_ALLOWANCE
         } else {
@@ -442,6 +518,9 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
             cache_writes(&body) != CacheWrites::OneHour,
             "one-hour cache writes are not priced on this route"
         );
+    }
+    if let Some(platform) = route.platform() {
+        platforms::check(platform, api, route, &body)?;
     }
     let mut request = match api {
         Api::Search => prepare_search(body, route),
@@ -1173,6 +1252,25 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
     } else {
         default_output
     };
+    // Marks for Claude's cache, which clients also send to other models.
+    let is_claude = route.model.to_ascii_lowercase().contains("claude");
+    if route.wire() == Wire::Openai && !route.on_openrouter() && !is_claude {
+        for field in ["messages", "tools"] {
+            let items = data.get_mut(field).and_then(Value::as_array_mut);
+            for item in items.into_iter().flatten() {
+                let parts = item.get_mut("content").and_then(Value::as_array_mut);
+                for part in parts.into_iter().flatten().filter_map(Value::as_object_mut) {
+                    part.remove("cache_control");
+                }
+                if let Some(item) = item.as_object_mut() {
+                    item.remove("cache_control");
+                    if let Some(Value::Object(function)) = item.get_mut("function") {
+                        function.remove("cache_control");
+                    }
+                }
+            }
+        }
+    }
     for message in data
         .get_mut("messages")
         .and_then(Value::as_array_mut)
@@ -1195,11 +1293,16 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
     for message in messages {
         let fields = message.as_object().context("invalid message")?;
         ensure!(
-            fields.keys().all(
-                |key| ["role", "content", "name", "tool_calls", "tool_call_id"]
-                    .contains(&key.as_str())
-                    || REASONING_FIELDS.contains(&key.as_str())
-            ),
+            fields.keys().all(|key| [
+                "role",
+                "content",
+                "name",
+                "tool_calls",
+                "tool_call_id",
+                "cache_control"
+            ]
+            .contains(&key.as_str())
+                || REASONING_FIELDS.contains(&key.as_str())),
             "unsupported message field"
         );
         let role = message["role"]
@@ -1215,7 +1318,7 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
                 "message content is required"
             );
         } else if role == "user" {
-            user_content(&message["content"])?;
+            user_content(&message["content"], route.wire() == Wire::Anthropic)?;
         } else {
             text(&message["content"])?;
         }
@@ -1365,26 +1468,98 @@ fn text(value: &Value) -> Result<String> {
     Ok(joined)
 }
 
-/// Converts user content to Claude blocks, which also validates it for either provider.
-fn user_content(value: &Value) -> Result<Vec<Value>> {
-    let Some(parts) = value.as_array() else {
-        let text = text(value)?;
-        return Ok(if text.is_empty() {
-            Vec::new()
+/// Keeps a mark for Claude's prompt cache, which clients of chat completions put on a part.
+fn cached(mut block: Value, part: &Value) -> Value {
+    if part["cache_control"].is_object() {
+        block["cache_control"] = part["cache_control"].clone();
+    }
+    block
+}
+
+/// Text as Claude's blocks. They stay apart only where a mark for its cache does.
+fn text_blocks(content: &Value) -> Result<Vec<Value>> {
+    let marked = |part: &Value| part["cache_control"].is_object();
+    let whole = text(content)?;
+    let parts = content.as_array().filter(|parts| parts.iter().any(marked));
+    let Some(parts) = parts else {
+        let is_empty = whole.is_empty();
+        return Ok((!is_empty)
+            .then(|| json!({"type":"text","text":whole}))
+            .into_iter()
+            .collect());
+    };
+    let parts = parts.iter().filter(|part| part["text"] != "");
+    Ok(parts
+        .map(|part| cached(json!({"type":"text","text":part["text"]}), part))
+        .collect())
+}
+
+/// Checks a file in a message, and writes it as Claude has it.
+fn file_block(part: &Value, for_claude: bool) -> Result<Value> {
+    let file = &part["file"];
+    let block = if let Some(data) = file["file_data"].as_str() {
+        let (kind, data) = data
+            .strip_prefix("data:")
+            .and_then(|data| data.split_once(";base64,"))
+            .context("file_data must be a data URL, as in data:application/pdf;base64,...")?;
+        if !for_claude {
+            return Ok(Value::Null);
+        }
+        if kind == "application/pdf" {
+            json!({"type":"document","source":{"type":"base64","media_type":kind,"data":data}})
+        } else if kind.starts_with("image/") {
+            json!({"type":"image","source":{"type":"base64","media_type":kind,"data":data}})
         } else {
-            vec![json!({"type":"text","text":text})]
-        });
+            let text = STANDARD.decode(data).ok();
+            let text = text
+                .and_then(|text| String::from_utf8(text).ok())
+                .with_context(|| {
+                    format!("Claude can't read files of the type {kind}. Send a PDF or text")
+                })?;
+            let source = json!({"type":"text","media_type":"text/plain","data":text});
+            json!({"type":"document","source":source})
+        }
+    } else if let Some(url) = file["file_url"].as_str() {
+        ensure!(
+            for_claude,
+            "send the file itself in file_data, because this model can't open links"
+        );
+        ensure!(url.starts_with("https://"), "file URLs must use https");
+        json!({"type":"document","source":{"type":"url","url":url}})
+    } else {
+        ensure!(file["file_id"].is_string(), "a file needs file_data");
+        ensure!(
+            !for_claude,
+            "a file_id works only with the provider that has the file. Send the file in file_data"
+        );
+        return Ok(Value::Null);
+    };
+    let mut block = block;
+    if let Some(name) = file["filename"]
+        .as_str()
+        .filter(|_| block["type"] == "document")
+    {
+        block["title"] = json!(name);
+    }
+    Ok(block)
+}
+
+/// Converts user content to Claude blocks, which also validates it for either provider.
+fn user_content(value: &Value, for_claude: bool) -> Result<Vec<Value>> {
+    let Some(parts) = value.as_array() else {
+        return text_blocks(value);
     };
     let mut blocks = Vec::new();
     for part in parts {
-        match part["type"].as_str() {
+        let block = match part["type"].as_str() {
             Some("text") => {
                 let text = part["text"]
                     .as_str()
                     .context("invalid text content block")?;
-                if !text.is_empty() {
-                    blocks.push(json!({"type":"text","text":text}));
+                if text.is_empty() {
+                    continue;
                 }
+                json!({"type":"text","text":text})
             }
             Some("image_url") => {
                 let url = string(&part["image_url"]["url"], "image URL")?;
@@ -1397,10 +1572,12 @@ fn user_content(value: &Value) -> Result<Vec<Value>> {
                     ensure!(url.starts_with("https://"), "image URLs must use https");
                     json!({"type":"url","url":url})
                 };
-                blocks.push(json!({"type":"image","source":source}));
+                json!({"type":"image","source":source})
             }
-            _ => bail!("only text and image content is supported"),
-        }
+            Some("file") => file_block(part, for_claude)?,
+            _ => bail!("only text, images and files are supported in messages"),
+        };
+        blocks.push(cached(block, part));
     }
     Ok(blocks)
 }
@@ -1506,6 +1683,19 @@ impl OnlyJson {
 }
 
 /// Has Claude think as a chat completion asks for: with Claude's own `thinking`, or with a
+/// What a client hears when a provider's stream ends too early.
+pub fn cut_off(api: Api) -> Value {
+    let message = "The model provider's answer was cut off. Try again.";
+    match api {
+        Api::Messages => json!({"type":"error","error":{"type":"api_error","message":message}}),
+        Api::Responses => json!({"type":"error","code":"upstream_connection","message":message,
+            "param":null}),
+        Api::Gemini => json!({"error":{"code":502,"status":"UNAVAILABLE","message":message}}),
+        _ => json!({"error":{"message":message,"type":"upstream_connection",
+            "code":"upstream_connection"}}),
+    }
+}
+
 /// `reasoning_effort` for a model that knows only budgets.
 fn think(data: &Map<String, Value>, asked: Option<Value>, body: &mut Value, route: &Route) {
     const LEAST: u64 = 1_024;
@@ -1515,25 +1705,30 @@ fn think(data: &Map<String, Value>, asked: Option<Value>, body: &mut Value, rout
         Some("high" | "xhigh" | "max") => 4_096,
         _ => 0,
     };
+    // A forced tool leaves no room for thoughts.
+    let is_forced = ["any", "tool"]
+        .iter()
+        .any(|kind| body["tool_choice"]["type"] == *kind);
     let by_effort = budget > 0
         && body["output_config"]["effort"].is_null()
         && translate::claude_takes_budgets(route);
     let mut wanted = match asked {
         Some(asked) => asked,
         None if by_effort => json!({"type":"enabled","budget_tokens":budget}),
+        // Newer models think by themselves, and leave out what they thought unless asked for it.
+        None if budget > 0 && translate::claude_decides(route) && !is_forced => {
+            json!({"type":"adaptive","display":"summarized"})
+        }
         None => return,
     };
     if wanted["type"] == "enabled" {
         // Claude wants its earlier thoughts back between a tool's call and its result, and chat
-        // completions have no place for them. A forced tool leaves no room for thoughts either.
+        // completions have no place for them.
         let messages = body["messages"].as_array();
         let last = messages.and_then(|messages| messages.last());
         let is_result = last
             .and_then(|last| last["content"].as_array())
             .is_some_and(|parts| parts.iter().any(|part| part["type"] == "tool_result"));
-        let is_forced = ["any", "tool"]
-            .iter()
-            .any(|kind| body["tool_choice"]["type"] == *kind);
         // Part of the limit has to be left for the answer.
         let most = body["max_tokens"].as_u64().unwrap_or(0);
         let budget = wanted["budget_tokens"].as_u64().unwrap_or(LEAST);
@@ -1574,21 +1769,29 @@ fn claude_body(
                 messages.is_empty(),
                 "Claude requires system messages before the conversation"
             );
-            system.push(json!({"type":"text","text":text(content)?}));
+            let mut blocks = text_blocks(content)?;
+            if let Some(last) = blocks.pop() {
+                blocks.push(cached(last, message));
+            }
+            system.extend(blocks);
             continue;
         }
         let mut blocks = Vec::new();
         let target_role = if role == "tool" {
             blocks.push(json!({"type":"tool_result","tool_use_id":message["tool_call_id"],"content":text(content)?}));
+            let marked = content
+                .as_array()
+                .and_then(|parts| parts.iter().rfind(|part| part["cache_control"].is_object()));
+            blocks = blocks
+                .into_iter()
+                .map(|block| cached(block, marked.unwrap_or(&Value::Null)))
+                .collect();
             "user"
         } else {
             if role == "user" {
-                blocks = user_content(content)?;
+                blocks = user_content(content, true)?;
             } else if !content.is_null() {
-                let value = text(content)?;
-                if !value.is_empty() {
-                    blocks.push(json!({"type":"text","text":value}));
-                }
+                blocks = text_blocks(content)?;
             }
             if let Some(calls) = message["tool_calls"].as_array() {
                 for call in calls {
@@ -1598,6 +1801,9 @@ fn claude_body(
             role
         };
         ensure!(!blocks.is_empty(), "Claude message content cannot be empty");
+        if let Some(last) = blocks.pop() {
+            blocks.push(cached(last, message));
+        }
         if let Some(previous) = messages
             .last_mut()
             .filter(|previous| previous["role"] == target_role)
@@ -1690,7 +1896,10 @@ fn claude_body(
                 if !function["strict"].is_null() {
                     definition["strict"] = function["strict"].clone();
                 }
-                definition
+                let marked = [tool, function]
+                    .into_iter()
+                    .find(|it| it["cache_control"].is_object());
+                cached(definition, marked.unwrap_or(&Value::Null))
             })
             .collect();
         body["tools"] = json!(converted);
@@ -1801,6 +2010,15 @@ pub fn client_usage(usage: Usage) -> Value {
         "prompt_tokens_details":{"cached_tokens":usage.cache_read}})
 }
 
+/// Adds how many of the tokens Claude spent on thinking, if it says so.
+fn with_thoughts(mut usage: Value, claude: &Value) -> Value {
+    let thoughts = &claude["output_tokens_details"]["thinking_tokens"];
+    if thoughts.is_u64() {
+        usage["completion_tokens_details"] = json!({"reasoning_tokens":thoughts});
+    }
+    usage
+}
+
 fn finish_reason(reason: &Value) -> Value {
     match reason.as_str() {
         Some("max_tokens" | "model_context_window_exceeded") => json!("length"),
@@ -1843,7 +2061,7 @@ pub fn claude_completion(value: &Value, usage: Option<Usage>, only_json: bool) -
     Ok(json!({
         "id":value["id"],"object":"chat.completion","created":crate::store::now_ms()/1000,
         "model":value["model"],"choices":[{"index":0,"message":message,"finish_reason":finish_reason(&value["stop_reason"])}],
-        "usage":usage.map(client_usage)
+        "usage":usage.map(|usage| with_thoughts(client_usage(usage), &value["usage"]))
     }))
 }
 
@@ -2258,7 +2476,7 @@ impl Stream {
             Some("message_stop") => {
                 if let Some(usage) = self.usage.filter(|_| self.include_usage) {
                     let mut chunk = self.envelope();
-                    chunk["usage"] = client_usage(usage);
+                    chunk["usage"] = with_thoughts(client_usage(usage), &json!(self.claude_usage));
                     output.push(chunk.to_string());
                 }
                 output.push("[DONE]".into());

@@ -1239,7 +1239,7 @@ fn config(edit: impl FnOnce(&mut Value)) -> anyhow::Result<Config> {
     edit(&mut value);
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), value.to_string()).unwrap();
-    Config::read(file.path())
+    Config::read_with(file.path(), None, false)
 }
 
 #[test]
@@ -1296,7 +1296,7 @@ fn reservations_follow_the_prompt_size() {
 
     let image = json!([{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},
         {"type":"text","text":"what is this?"}]);
-    assert_eq!(chat(image.clone(), openai).demand.input_tokens, 1_000_000);
+    assert!((50_000..53_000).contains(&chat(image.clone(), openai).demand.input_tokens));
     let prepared = chat(image, claude);
     assert!((4_784..8_000).contains(&prepared.demand.input_tokens));
     assert_eq!(

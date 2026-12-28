@@ -22,6 +22,7 @@ use super::{
     media::{MediaPrices, MediaUnits},
     observe::settings::Logging,
     pass_through::PassThrough,
+    platforms::{self, Platform},
     prices::Listing,
     prompts::Prompt,
     providers::{self, Named},
@@ -76,12 +77,15 @@ pub enum Api {
     Search,
     Images,
     ImageEdits,
+    Videos,
     Speech,
     Transcriptions,
     Translations,
     /// Cohere's first version of the endpoint, which Jina and others copied.
     Rerank,
     RerankV2,
+    /// Mistral's endpoint that reads documents.
+    Ocr,
     /// A conversation over a WebSocket.
     Realtime,
     /// A path that is passed on as it is.
@@ -110,11 +114,13 @@ impl Api {
             Self::Realtime
             | Self::Images
             | Self::ImageEdits
+            | Self::Videos
             | Self::Speech
             | Self::Transcriptions
             | Self::Translations
             | Self::Rerank
-            | Self::RerankV2 => true,
+            | Self::RerankV2
+            | Self::Ocr => true,
         }
     }
 }
@@ -132,6 +138,7 @@ impl Api {
             Self::Search => "search",
             Self::Images => "images",
             Self::ImageEdits => "image_edits",
+            Self::Videos => "videos",
             Self::Speech => "speech",
             Self::Tool => "tool",
             Self::Agent => "agent",
@@ -140,6 +147,7 @@ impl Api {
             Self::Transcriptions => "transcriptions",
             Self::Translations => "translations",
             Self::Rerank | Self::RerankV2 => "rerank",
+            Self::Ocr => "ocr",
         }
     }
 }
@@ -168,6 +176,9 @@ pub struct Config {
     /// Lets people sign in to the dashboard with an OpenID Connect provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sso: Option<Sso>,
+    /// Lets the company's directory add users and put them in teams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scim: Option<super::scim::Scim>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, App>,
     #[serde(default)]
@@ -423,10 +434,12 @@ pub struct RouteSettings {
     /// Lets the key go to `base_url` over plain HTTP, also outside a private network.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_http: bool,
-    /// The Bedrock region, or the Vertex location (`global` by default).
+    /// The region of Bedrock or SageMaker, the Vertex location (`global` by default), or IBM
+    /// Cloud's region for watsonx (`us-south` by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
-    /// The Google Cloud project for Vertex.
+    /// The Google Cloud project for Vertex. For watsonx, a project's ID, or `space:` and that of
+    /// a deployment space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// Extra attempts on this route after a temporary provider failure.
@@ -492,6 +505,44 @@ pub struct RouteSettings {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Mirror>,
+    /// For a pattern: what its models that aren't on the price list cost and can do. Without it,
+    /// they are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<Unlisted>,
+}
+
+/// What counts for models that nobody has published a price for yet.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unlisted {
+    pub prices: Prices,
+    #[serde(default = "unlisted_context")]
+    pub context_tokens: u32,
+    #[serde(default = "unlisted_output")]
+    pub max_output_tokens: u32,
+}
+
+fn unlisted_context() -> u32 {
+    200_000
+}
+
+fn unlisted_output() -> u32 {
+    32_000
+}
+
+impl RouteSettings {
+    /// The route for a model that this pattern covers and the price list doesn't have.
+    pub fn for_unlisted(&self, pattern: &str, name: &str) -> Option<Self> {
+        let (part, unlisted) = (matched(pattern, name)?, self.unlisted.as_ref()?);
+        Some(Self {
+            model: self.model.replacen('*', part, 1),
+            prices: Some(unlisted.prices.clone()),
+            context_tokens: Some(self.context_tokens.unwrap_or(unlisted.context_tokens)),
+            max_output_tokens: Some(self.max_output_tokens.unwrap_or(unlisted.max_output_tokens)),
+            unlisted: None,
+            ..self.clone()
+        })
+    }
 }
 
 pub fn is_provider(name: &str) -> bool {
@@ -719,6 +770,15 @@ impl RouteSettings {
         self.named().and_then(|named| named.format)
     }
 
+    pub fn platform(&self) -> Option<Platform> {
+        self.named().and_then(|named| named.platform)
+    }
+
+    /// Whether the gateway's AWS account signs its requests.
+    pub fn uses_aws(&self) -> bool {
+        self.provider == Provider::Bedrock || self.platform() == Some(Platform::Sagemaker)
+    }
+
     /// A server on the user's own hardware.
     pub fn is_local(&self) -> bool {
         self.named().is_some_and(Named::is_local)
@@ -761,6 +821,9 @@ impl RouteSettings {
         if let Some(format) = self.format() {
             return format.offers(api);
         }
+        if let Some(platform) = self.platform() {
+            return platform.offers(api);
+        }
         match api {
             Api::Chat => true,
             // Every route takes these as chat completions.
@@ -789,7 +852,7 @@ impl RouteSettings {
                 Provider::Openai | Provider::Azure | Provider::Named(_)
             ),
             // OpenAI and Azure OpenAI have no such endpoint.
-            Api::Rerank | Api::RerankV2 => match self.provider {
+            Api::Rerank | Api::RerankV2 | Api::Ocr => match self.provider {
                 Provider::Openai => !self.first_party(),
                 Provider::Named(_) => true,
                 _ => false,
@@ -797,6 +860,8 @@ impl RouteSettings {
             Api::Realtime => matches!(self.provider, Provider::Openai | Provider::Azure),
             // These are at other servers.
             Api::Tool | Api::Agent | Api::PassThrough => false,
+            // The price decides, which isn't known here.
+            Api::Videos => false,
         }
     }
 
@@ -828,6 +893,9 @@ impl RouteSettings {
     }
 
     pub fn endpoint(&self, api: Api, stream: bool) -> String {
+        if let Some(platform) = self.platform() {
+            return platforms::endpoint(platform, self, api, stream);
+        }
         let base = self
             .base_url
             .as_deref()
@@ -843,6 +911,7 @@ impl RouteSettings {
             Api::Speech => "/audio/speech",
             Api::Transcriptions => "/audio/transcriptions",
             Api::Translations => "/audio/translations",
+            Api::Ocr => "/ocr",
             Api::Rerank => return self.rerank_endpoint("v1"),
             Api::RerankV2 => return self.rerank_endpoint("v2"),
             Api::Chat
@@ -851,6 +920,7 @@ impl RouteSettings {
             | Api::Messages
             | Api::Tool
             | Api::Agent
+            | Api::Videos
             | Api::PassThrough => "/chat/completions",
         };
         let region = self.region.as_deref().unwrap_or("global");
@@ -917,7 +987,7 @@ impl RouteSettings {
         }
     }
 
-    fn validate_connection(&self) -> Result<()> {
+    pub fn validate_connection(&self) -> Result<()> {
         let name_like = |value: &Option<String>| {
             value.as_ref().is_some_and(|value| {
                 !value.is_empty()
@@ -928,11 +998,28 @@ impl RouteSettings {
         };
         match self.provider {
             Provider::Openai | Provider::Anthropic => {}
+            Provider::Named(Named {
+                platform: Some(platform),
+                ..
+            }) => {
+                platforms::validate(*platform, self)?;
+                ensure!(
+                    *platform == Platform::Sagemaker || self.key_variable().is_some(),
+                    "set key_env, because the usual key is only sent to {}'s own servers",
+                    self.provider.title()
+                );
+            }
             Provider::Named(named) => {
+                let example = match named.name {
+                    "databricks" => "address, such as https://WORKSPACE_HOST/ai-gateway/mlflow/v1",
+                    _ => {
+                        "account ID, such as \
+                         https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1"
+                    }
+                };
                 ensure!(
                     self.base_url.is_some() || !named.base_url.is_empty(),
-                    "{} needs a base_url with your account ID, such as \
-                     https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1",
+                    "{} needs a base_url with your {example}",
                     named.name
                 );
                 if named.is_local() {
@@ -983,12 +1070,17 @@ impl RouteSettings {
             }
         }
         ensure!(
-            self.region.is_none() || matches!(self.provider, Provider::Bedrock | Provider::Vertex),
-            "region applies only to bedrock and vertex"
+            self.region.is_none()
+                || self.uses_aws()
+                || self.provider == Provider::Vertex
+                || self.platform() == Some(Platform::Watsonx),
+            "region applies only to bedrock, sagemaker, vertex and watsonx"
         );
         ensure!(
-            self.project.is_none() || self.provider == Provider::Vertex,
-            "project applies only to vertex"
+            self.project.is_none()
+                || self.provider == Provider::Vertex
+                || self.platform() == Some(Platform::Watsonx),
+            "project applies only to vertex and watsonx"
         );
         let Some(base) = &self.base_url else {
             return Ok(());
@@ -1005,7 +1097,8 @@ impl RouteSettings {
         let is_near = is_private(&url) || self.allow_http;
         let sends_credential = self.key_variable().is_some()
             || !self.headers.is_empty()
-            || matches!(self.provider, Provider::Bedrock | Provider::Vertex);
+            || self.uses_aws()
+            || self.provider == Provider::Vertex;
         ensure!(
             url.scheme() == "https" || (url.scheme() == "http" && (is_near || !sends_credential)),
             "base_url must use https when it sends a key outside your own network. If you trust the \
@@ -1198,6 +1291,18 @@ impl Limits {
 
     pub fn any(&self) -> bool {
         *self != Self::default()
+    }
+
+    pub fn has_budget(&self) -> bool {
+        self.budgets().iter().any(Option::is_some)
+    }
+
+    /// Whether these budgets allow anything that the others didn't.
+    pub fn may_spend_more(&self, than: &Self) -> bool {
+        let mut each = self.budgets().into_iter().zip(than.budgets());
+        self.has_budget() && !than.has_budget()
+            || each.any(|(now, was)| was.is_some_and(|was| now.is_none_or(|now| now > was)))
+            || self.temporary_budget.is_some() && self.temporary_budget != than.temporary_budget
     }
 
     /// The lower of each limit.
@@ -1720,11 +1825,11 @@ impl Prices {
         self.output_rate().is_some()
     }
 
-    fn input_rate(&self) -> Option<i64> {
+    pub fn input_rate(&self) -> Option<i64> {
         Some(self.input_micros_per_million).filter(|rate| *rate != UNSET)
     }
 
-    fn output_rate(&self) -> Option<i64> {
+    pub fn output_rate(&self) -> Option<i64> {
         Some(self.output_micros_per_million).filter(|rate| *rate != UNSET)
     }
 
@@ -1962,7 +2067,8 @@ impl Config {
     }
 
     pub fn read(path: &Path) -> Result<Self> {
-        Self::read_with(path, None, false)
+        // Only a gateway that listens needs leave to be reached from elsewhere.
+        Self::read_with(path, None, true)
     }
 
     fn parse(path: &Path) -> Result<Self> {
@@ -2018,6 +2124,9 @@ impl Config {
         }
         if let Some(sso) = &self.sso {
             sso.validate()?;
+        }
+        if let Some(scim) = &self.scim {
+            scim.validate()?;
         }
         if let Some(logging) = &self.logging {
             logging.validate()?;
@@ -2151,6 +2260,22 @@ impl Config {
                 fallback == name
             })?;
             self.validate_mirror(&format!("route {name}"), route.mirror.as_ref())?;
+            if let Some(one) = route.for_unlisted(name, &name.replacen('*', "x", 1)) {
+                let hand_set = Route::new(
+                    one.clone(),
+                    one.context_tokens.unwrap_or_default(),
+                    one.max_output_tokens.unwrap_or_default(),
+                    one.prices.clone().unwrap_or_else(|| Prices::flat(0)),
+                    None,
+                );
+                hand_set
+                    .validate()
+                    .with_context(|| format!("unlisted of route {name}"))?;
+            }
+            ensure!(
+                route.unlisted.is_none() || name.contains('*'),
+                "route {name} has no * in its name, so give it prices instead of unlisted"
+            );
             if name.contains('*') || route.model.contains('*') {
                 ensure!(
                     name.matches('*').count() == 1 && route.model.matches('*').count() == 1,
@@ -2251,6 +2376,11 @@ impl Config {
     }
 
     /// Whether a route has this name, or a pattern such as `openai/*` that covers it.
+    /// Whether a route or pool has exactly this name.
+    pub fn has_target(&self, name: &str) -> bool {
+        self.routes.contains_key(name) || self.pools.contains_key(name)
+    }
+
     pub fn has_route(&self, name: &str) -> bool {
         if name.contains('*') {
             return false;
@@ -2550,6 +2680,17 @@ pub fn keep_secrets(values: BTreeMap<String, String>) {
     *FROM_STORES.write().unwrap_or_else(PoisonError::into_inner) = values;
 }
 
+/// Keys that admins entered in the dashboard.
+static SAVED: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
+
+pub fn keep_saved<'a>(gone: impl Iterator<Item = &'a String>, values: BTreeMap<String, String>) {
+    let mut saved = SAVED.write().unwrap_or_else(PoisonError::into_inner);
+    for name in gone {
+        saved.remove(name);
+    }
+    saved.extend(values);
+}
+
 /// The value in the file that `NAME_FILE` names, which is how containers get secrets.
 fn from_named_file(name: &str) -> Option<String> {
     let path = env::var_os(format!("{name}_FILE"))?;
@@ -2562,8 +2703,17 @@ fn from_named_file(name: &str) -> Option<String> {
     }
 }
 
-/// A variable from the secret manager that the config names for it, or else from this machine.
+/// A variable from the secret manager that the config names for it, from this machine, or else the
+/// key that an admin saved under this name.
 pub fn variable(name: &str) -> Option<String> {
+    set_outside(name).or_else(|| {
+        let saved = SAVED.read().unwrap_or_else(PoisonError::into_inner);
+        saved.get(name).cloned()
+    })
+}
+
+/// A variable that is set where the gateway runs, and not in the dashboard.
+pub fn set_outside(name: &str) -> Option<String> {
     let stored = FROM_STORES.read().unwrap_or_else(PoisonError::into_inner);
     let stored = stored.get(name).filter(|value| !value.is_empty()).cloned();
     stored.or_else(|| own_variable(name))
@@ -2584,7 +2734,7 @@ pub fn own_variable(name: &str) -> Option<String> {
 
 pub fn secret(name: &str) -> Result<String> {
     let value = variable(name).with_context(|| {
-        format!("{name} isn't set. Export it, or add {name}=… to the file next to the config that has the same name and ends in .env")
+        format!("{name} isn't set. Enter the key in the dashboard under Models, export it, or add {name}=… to the file next to the config that has the same name and ends in .env")
     })?;
     ensure!(
         value.bytes().all(|byte| byte.is_ascii_graphic()),

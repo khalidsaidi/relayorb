@@ -18,6 +18,7 @@ use super::{
     http::database,
     ledger::{Caller, Ledger},
     people::{Team, User},
+    scim,
     sso::{is_safe, Sso},
 };
 use crate::store::now_ms;
@@ -294,6 +295,7 @@ impl Outside {
             .collect();
         let (settings, file, ledger) = (jwt.clone(), config.clone(), ledger.clone());
         let caller = database(move || {
+            let name = ledger.read(move |db| Ok(scim::who(db, &name)?.0))?;
             if !ledger.has_group::<User>(&name)? {
                 if !settings.create_users {
                     eprintln!("relayorb gateway: a token names {name}, who is no user here");

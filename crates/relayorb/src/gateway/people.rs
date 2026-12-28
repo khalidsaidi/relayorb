@@ -11,7 +11,7 @@ use super::{
     hidden,
     keys::{generate, KeyRecord},
     ledger::{self, Ledger, Scope, Totals},
-    mcp,
+    mcp, scim,
 };
 use crate::store::now_ms;
 
@@ -89,6 +89,37 @@ pub struct Team {
     /// Users whose share differs from `per_member`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub members: BTreeMap<String, Limits>,
+    /// The organization that it's in, whose limits hold for it as well.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+}
+
+/// Several teams that share limits, with people who run them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Organization {
+    pub limits: Limits,
+    /// Routes and pools that its teams may use. Empty means all.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allowed_routes: Vec<String>,
+    /// MCP servers and tools that its teams may use. Without a list, what each team's own says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_mcp: Option<Vec<String>>,
+    /// Agents that its teams may use. Without a list, what each team's own says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_agents: Option<Vec<String>>,
+    /// Guardrails that check their requests, besides those that check everyone's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guardrails: Vec<String>,
+    /// Limits on single routes, pools or model groups.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_model: BTreeMap<String, Limits>,
+    /// Stops the keys of all its teams without deleting anything.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+    /// For people.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 fn is_unlimited(limits: &Limits) -> bool {
@@ -117,6 +148,15 @@ pub struct User {
     pub per_model: BTreeMap<String, Limits>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub teams: BTreeMap<String, TeamRole>,
+    /// Organizations whose teams they manage.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub organizations: BTreeSet<String>,
+    /// The teams in those, which are looked up when they sign in or ask for something.
+    #[serde(skip)]
+    pub runs: BTreeSet<String>,
+    /// Lets someone who is in teams also have keys that count toward none of them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal_keys: bool,
     /// Stops the user's keys and sessions without deleting anything.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
@@ -167,10 +207,50 @@ pub trait Group:
     fn scope(name: &str) -> Scope;
     /// Checks a change. Routes that were there before may have left the config since.
     fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()>;
-    /// Whether it has a list of MCP servers that bounds its keys.
+    /// Whether it has a list of MCP servers that bounds its keys, and one of agents.
     fn lists(&self) -> [bool; 2] {
         [false; 2]
     }
+    /// The same, with those of what it's in.
+    fn all_lists(&self, _: &mut Db) -> Result<[bool; 2]> {
+        Ok(self.lists())
+    }
+    /// Checks what depends on others in the ledger, and whether this actor may change it so.
+    fn check_place(&self, _: &mut Db, _: &str, _: Option<&Self>, actor: &Actor) -> Result<()> {
+        ensure!(actor.is_admin(), "only an admin can change this");
+        Ok(())
+    }
+}
+
+/// Whether someone has a list, or whoever is above them.
+fn either(one: [bool; 2], other: [bool; 2]) -> [bool; 2] {
+    [one[0] || other[0], one[1] || other[1]]
+}
+
+impl Team {
+    /// The organization that it's in.
+    pub fn above(&self, db: &mut Db) -> Result<Option<Organization>> {
+        match &self.organization {
+            Some(name) => group(db, name),
+            None => Ok(None),
+        }
+    }
+}
+
+/// The teams in some organizations.
+fn teams_in(db: &mut Db, organizations: &BTreeSet<String>) -> Result<BTreeMap<String, Team>> {
+    if organizations.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let is_in = |team: &Team| {
+        let mut of = team.organization.iter();
+        of.any(|name| organizations.contains(name))
+    };
+    let all = groups::<Team>(db)?.into_iter();
+    Ok(all
+        .filter(|(_, team, _)| is_in(team))
+        .map(|(name, team, _)| (name, team))
+        .collect())
 }
 
 pub(super) fn check_routes(routes: &[String], known: &[String], config: &Config) -> Result<()> {
@@ -203,6 +283,90 @@ impl Group for Team {
     fn lists(&self) -> [bool; 2] {
         [self.allowed_mcp.is_some(), self.allowed_agents.is_some()]
     }
+    fn all_lists(&self, db: &mut Db) -> Result<[bool; 2]> {
+        let above = self.above(db)?.unwrap_or_default();
+        Ok(either(self.lists(), above.lists()))
+    }
+    fn check_place(
+        &self,
+        db: &mut Db,
+        name: &str,
+        before: Option<&Self>,
+        actor: &Actor,
+    ) -> Result<()> {
+        let above = self.above(db)?;
+        if let Some(organization) = &self.organization {
+            ensure!(above.is_some(), "no organization is named {organization}");
+        }
+        let has = above.as_ref().map_or([false; 2], Group::lists);
+        if actor.is_admin() {
+            // Those who run the old one may have chosen the team's lists within its own.
+            let old = before.map_or(Ok(None), |before| before.above(db))?;
+            let lost = lost(old.map(|old| old.lists()), has);
+            let was = before.cloned().unwrap_or_default();
+            for (lost, same, what) in [
+                (lost[0], was.allowed_mcp == self.allowed_mcp, "MCP servers"),
+                (lost[1], was.allowed_agents == self.allowed_agents, "agents"),
+            ] {
+                ensure!(
+                    !(lost && same && self.lists()[usize::from(what == "agents")]),
+                    "the organization of team {name} held its own list of {what} within bounds; \
+                     take that list off or choose another one to move the team"
+                );
+            }
+            return Ok(());
+        }
+        // One that was removed goes on as it was.
+        let removed = match before {
+            Some(_) => None,
+            None => removed::<Self>(db, name)?,
+        };
+        let before = before.or(removed.as_ref());
+        // Whoever runs an organization divides what it has, and can't give more than that.
+        let is_theirs =
+            |team: &Self| (team.organization.as_ref()).is_some_and(|name| actor.runs(name));
+        ensure!(
+            before.is_none_or(is_theirs),
+            "team {name} isn't in an organization that you run"
+        );
+        ensure!(
+            is_theirs(self),
+            "choose an organization that you run for this team"
+        );
+        let nothing = Self::default();
+        let was = before.unwrap_or(&nothing);
+        let has_budget = above.is_some_and(|above| above.limits.has_budget());
+        ensure!(
+            has_budget || !self.limits.may_spend_more(&was.limits),
+            "only an admin can give this team a budget, because its organization has none"
+        );
+        let stays = was.organization == self.organization;
+        for (has, list, same, what) in [
+            (
+                has[0],
+                &self.allowed_mcp,
+                was.allowed_mcp == self.allowed_mcp,
+                "MCP servers",
+            ),
+            (
+                has[1],
+                &self.allowed_agents,
+                was.allowed_agents == self.allowed_agents,
+                "agents",
+            ),
+        ] {
+            ensure!(
+                has || list.as_ref().is_none_or(Vec::is_empty) || same && stays,
+                "only an admin can give this team {what}, because its organization has no list of \
+                 them"
+            );
+        }
+        let mut rails = was.guardrails.iter();
+        if let Some(rail) = rails.find(|rail| !self.guardrails.contains(rail)) {
+            bail!("only an admin can take the guardrail {rail} off this team");
+        }
+        Ok(())
+    }
     fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()> {
         ensure!(
             super::keys::valid_name(name),
@@ -214,6 +378,69 @@ impl Group for Team {
             ensure!(valid_user(user), "{user} is no name of a user");
             limits.check(&format!("{user}'s"))?;
         }
+        config.check_per_model(
+            &self.per_model,
+            before.map_or(&BTreeMap::new(), |before| &before.per_model),
+        )?;
+        let known = before.map_or(&[][..], |before| &before.allowed_routes);
+        check_routes(&self.allowed_routes, known, config)?;
+        config.check_tools(
+            self.allowed_mcp.as_deref(),
+            before.and_then(|before| before.allowed_mcp.as_deref()),
+        )?;
+        config.check_agents(
+            self.allowed_agents.as_deref(),
+            before.and_then(|before| before.allowed_agents.as_deref()),
+        )?;
+        config.check_guardrails(
+            &self.guardrails,
+            before.map_or(&[][..], |before| &before.guardrails),
+        )
+    }
+}
+
+impl Group for Organization {
+    const KIND: &'static str = "organization";
+    fn scope(name: &str) -> Scope {
+        Scope::Organization(name.to_owned())
+    }
+    fn lists(&self) -> [bool; 2] {
+        [self.allowed_mcp.is_some(), self.allowed_agents.is_some()]
+    }
+    fn check_place(
+        &self,
+        db: &mut Db,
+        name: &str,
+        before: Option<&Self>,
+        actor: &Actor,
+    ) -> Result<()> {
+        ensure!(actor.is_admin(), "only an admin can change this");
+        let lost = lost(before.map(Self::lists), self.lists());
+        if lost == [false; 2] {
+            return Ok(());
+        }
+        // Those who run it chose from these lists for their teams, so they relied on them.
+        for (team, settings) in teams_in(db, &BTreeSet::from([name.to_owned()]))? {
+            for (at, what) in ["MCP servers", "agents"].into_iter().enumerate() {
+                ensure!(
+                    !(lost[at] && settings.lists()[at]),
+                    "team {team} has its own list of {what}, which this one holds within bounds; \
+                     take that off first, or keep a list here"
+                );
+            }
+        }
+        Ok(())
+    }
+    fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()> {
+        ensure!(
+            super::keys::valid_name(name),
+            "an organization's name needs 1 to 64 letters, digits, dots, dashes or underscores"
+        );
+        ensure!(
+            self.note.len() <= 2_000,
+            "the note can have at most 2000 bytes"
+        );
+        self.limits.check("the organization's")?;
         config.check_per_model(
             &self.per_model,
             before.map_or(&BTreeMap::new(), |before| &before.per_model),
@@ -249,7 +476,7 @@ impl Group for User {
     fn check(&self, name: &str, before: Option<&Self>, config: &Config) -> Result<()> {
         ensure!(
             valid_user(name),
-            "a user needs an email address or a name of up to 128 letters, digits and . _ - + @"
+            "a user needs an email address or a name of up to 128 letters, digits and . _ - + ' @"
         );
         self.limits.check("the user's")?;
         config.check_per_model(
@@ -336,11 +563,14 @@ impl Group for Tag {
     }
 }
 
+/// Whether a user's name can have this in it.
+pub fn fits_user(letter: char) -> bool {
+    letter.is_ascii_alphanumeric() || "-_.+@'".contains(letter)
+}
+
 fn valid_user(name: &str) -> bool {
     (1..=128).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.+@".contains(&byte))
+        && name.chars().all(fits_user)
         // One person must not become two by typing their address differently.
         && name == name.to_ascii_lowercase()
 }
@@ -398,6 +628,17 @@ pub fn group<G: Group>(db: &mut Db, name: &str) -> Result<Option<G>> {
     .transpose()
 }
 
+/// The last settings of one that was removed.
+pub fn removed<G: Group>(db: &mut Db, name: &str) -> Result<Option<G>> {
+    db.query(
+        "SELECT settings FROM gateway_groups WHERE kind=?1 AND name=?2 AND removed_ms IS NOT NULL",
+        args![G::KIND, name],
+    )?
+    .first()
+    .map(|row| Ok(serde_json::from_str(&row.get::<String>(0)?)?))
+    .transpose()
+}
+
 fn put<G: Group>(db: &mut Db, name: &str, settings: &G) -> Result<()> {
     // Someone who comes back continues with what they had spent, so removing and adding a user or
     // team doesn't renew a budget.
@@ -434,6 +675,7 @@ pub fn check_owner(db: &mut Db, name: &str, app: &App) -> Result<()> {
     if let Some(team) = &app.team {
         let team: Team = group(db, team)?.with_context(|| format!("no team is named {team}"))?;
         budgets.extend(team.limits.budgets());
+        budgets.extend(team.above(db)?.unwrap_or_default().limits.budgets());
     }
     if let Some(name) = &app.user {
         let user: User = group(db, name)?.with_context(|| format!("no user is named {name}"))?;
@@ -470,6 +712,16 @@ pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) 
             || before.is_some_and(|before| before.user == app.user && before.team == app.team),
         "only an admin can make keys for another person; leave the user out"
     );
+    // The budgets of their teams would mean nothing for someone who can leave them out.
+    if let Actor::User(_, user) = actor {
+        let leaves_out = app.team.is_none() && !user.teams.is_empty() && !user.personal_keys;
+        ensure!(
+            !leaves_out || before.is_some_and(|before| before.team.is_none()),
+            "name one of your teams for this key: {}. Only an admin can let you have keys outside \
+             your teams",
+            user.teams.keys().cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
     if let Some(name) = before.and_then(|before| {
         let mut names = before.guardrails.iter();
         names.find(|name| !app.guardrails.contains(name))
@@ -507,7 +759,8 @@ pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) 
         ensure!(actor.belongs_to(team), "you aren't a member of team {team}");
         let team: Team = group(db, team)?.unwrap_or_default();
         budgets.extend(team.limits.budgets());
-        bound(team.lists());
+        budgets.extend(team.above(db)?.unwrap_or_default().limits.budgets());
+        bound(team.all_lists(db)?);
     }
     if let Some(user) = &app.user {
         let user: User = group(db, user)?.unwrap_or_default();
@@ -570,7 +823,10 @@ fn unbind(db: &mut Db, lost: [bool; 2], matches: impl Fn(&App) -> bool) -> Resul
             Some(user) => group(db, user)?,
             None => None,
         };
-        let of_team = team.map(|team| team.lists()).unwrap_or_default();
+        let of_team = match team {
+            Some(team) => team.all_lists(db)?,
+            None => [false; 2],
+        };
         let of_user = user.map(|user| user.lists()).unwrap_or_default();
         let mut is_changed = false;
         let lists = [&mut app.allowed_mcp, &mut app.allowed_agents];
@@ -600,7 +856,7 @@ fn lost(before: Option<[bool; 2]>, after: [bool; 2]) -> [bool; 2] {
 }
 
 /// Adds or changes a user, and stops their keys in teams that they left.
-fn change_user(
+pub fn change_user(
     db: &mut Db,
     actor: &str,
     config: &Config,
@@ -617,19 +873,38 @@ fn change_user(
             "no team is named {team}"
         );
     }
+    for organization in &after.organizations {
+        ensure!(
+            group::<Organization>(db, organization)?.is_some(),
+            "no organization is named {organization}"
+        );
+    }
     if before.as_ref() == Some(&after) {
         return Ok(());
     }
     put(db, name, &after)?;
-    let revoked = revoke(db, |app| {
-        app.user.as_deref() == Some(name)
-            && app
-                .team
-                .as_ref()
-                .is_some_and(|team| !after.teams.contains_key(team))
-    })?;
+    // This reads every key, so not without need.
+    let has_left = before.as_ref().is_none_or(|before| {
+        let mut teams = before.teams.keys();
+        teams.any(|team| !after.teams.contains_key(team))
+    });
+    let revoked = if has_left {
+        revoke(db, |app| {
+            app.user.as_deref() == Some(name)
+                && app
+                    .team
+                    .as_ref()
+                    .is_some_and(|team| !after.teams.contains_key(team))
+        })?
+    } else {
+        Vec::new()
+    };
     if after.disabled {
         end_sessions(db, name)?;
+    }
+    let was_disabled = before.as_ref().is_some_and(|before| before.disabled);
+    if actor != scim::ACTOR && was_disabled != after.disabled {
+        scim::note_admins_choice(db, name)?;
     }
     let lost = lost(before.as_ref().map(User::lists), after.lists());
     let unbound = unbind(db, lost, |app| app.user.as_deref() == Some(name))?;
@@ -643,8 +918,73 @@ fn change_user(
     )
 }
 
+/// Adds a team without limits of its own.
+pub fn add_team(db: &mut Db, actor: &str, config: &Config, name: &str) -> Result<()> {
+    let team = Team::default();
+    team.check(name, None, config)?;
+    put(db, name, &team)?;
+    let detail = serde_json::json!({"before":null,"after":team});
+    record(db, actor, "team.add", name, &detail)
+}
+
+/// Removes a team or user and revokes its keys. What it spent stays in the ledger.
+pub fn remove<G: Group>(db: &mut Db, actor: &str, name: &str) -> Result<()> {
+    if G::KIND == Organization::KIND {
+        // Without it, they would have no limits.
+        let teams = teams_in(db, &BTreeSet::from([name.to_owned()]))?;
+        let teams: Vec<String> = teams.into_keys().collect();
+        ensure!(
+            teams.is_empty(),
+            "move or remove its teams first: {}",
+            teams.join(", ")
+        );
+        for (user, mut settings, _) in groups::<User>(db)? {
+            if settings.organizations.remove(name) {
+                put(db, &user, &settings)?;
+            }
+        }
+    }
+    let changed = db.execute(
+        "UPDATE gateway_groups SET removed_ms=?3
+         WHERE kind=?1 AND name=?2 AND removed_ms IS NULL",
+        args![G::KIND, name, now_ms()],
+    )?;
+    ensure!(changed == 1, "no {} is named {name}", G::KIND);
+    let team = G::KIND == Team::KIND;
+    let user = G::KIND == User::KIND;
+    let revoked = revoke(db, |app| {
+        team && app.team.as_deref() == Some(name) || user && app.user.as_deref() == Some(name)
+    })?;
+    if team {
+        for (member, mut user, _) in groups::<User>(db)? {
+            if user.teams.remove(name).is_some() {
+                put(db, &member, &user)?;
+            }
+        }
+    } else if user {
+        end_sessions(db, name)?;
+        mcp::oauth::forget_owner(db, &format!("user:{name}"))?;
+    }
+    record(
+        db,
+        actor,
+        &format!("{}.remove", G::KIND),
+        name,
+        &serde_json::json!({"revoked_keys":revoked}),
+    )
+}
+
+/// Whether a name was ever given to one of these.
+pub fn was_there<G: Group>(db: &mut Db, name: &str) -> Result<bool> {
+    let found = db.query(
+        "SELECT 1 FROM gateway_groups WHERE kind=?1 AND name=?2",
+        args![G::KIND, name],
+    )?;
+    Ok(!found.is_empty())
+}
+
 /// Refuses to add someone again whom an admin removed.
-fn check_not_removed(db: &mut Db, name: &str) -> Result<()> {
+pub(super) fn check_not_removed(db: &mut Db, name: &str) -> Result<()> {
     let removed = db.query(
         "SELECT 1 FROM gateway_groups WHERE kind=?1 AND name=?2 AND removed_ms IS NOT NULL",
         args![User::KIND, name],
@@ -687,12 +1027,25 @@ impl Ledger {
             let is_new = before.is_none();
             let after = change(before.clone())?;
             after.check(&name, before.as_ref(), &config)?;
+            after.check_place(db, &name, before.as_ref(), actor)?;
             if before.as_ref() == Some(&after) {
                 return Ok(());
             }
+            let had = match &before {
+                Some(before) => Some(before.all_lists(db)?),
+                None => None,
+            };
             put(db, &name, &after)?;
-            let lost = lost(before.as_ref().map(G::lists), after.lists());
-            let unbound = unbind(db, lost, |app| app.team.as_ref() == Some(&name))?;
+            let lost = lost(had, after.all_lists(db)?);
+            let teams: BTreeSet<String> = match G::KIND {
+                Organization::KIND if lost != [false; 2] => {
+                    let of = BTreeSet::from([name.clone()]);
+                    teams_in(db, &of)?.into_keys().collect()
+                }
+                _ => BTreeSet::from([name.clone()]),
+            };
+            let of_these = |app: &App| app.team.as_ref().is_some_and(|team| teams.contains(team));
+            let unbound = unbind(db, lost, of_these)?;
             let action = match (G::KIND, is_new) {
                 (Whole::KIND, _) => "limits.change".to_owned(),
                 (kind, true) => format!("{kind}.add"),
@@ -724,22 +1077,45 @@ impl Ledger {
     }
 
     /// Lets in someone whom the sign-in provider vouched for, and returns the session's secret.
-    /// `change` gets their current settings, if they have any.
+    /// `change` gets their name here, their current settings if they have any, and whether the
+    /// company's directory decides about their teams and role.
     pub fn sign_in_with_sso(
         &self,
         config: &Config,
         name: &str,
-        change: impl FnOnce(Option<User>) -> Result<User> + Send + 'static,
+        change: impl FnOnce(&str, Option<User>, bool) -> Result<User> + Send + 'static,
     ) -> Result<String> {
         const HOW: &str = "single sign-on";
         let secret = generate();
         let (digest, name, config) = (digest(&secret), name.to_owned(), config.clone());
         self.write(move |db| {
+            let (name, is_synced) = scim::who(db, &name)?;
             check_not_removed(db, &name)?;
-            change_user(db, HOW, &config, &name, change)?;
+            change_user(db, HOW, &config, &name, |user| {
+                change(&name, user, is_synced && config.scim.is_some())
+            })?;
             start_session(db, &digest, &name, HOW)
         })?;
         Ok(secret)
+    }
+
+    /// Adds someone without limits of their own, but nobody whom an admin removed.
+    pub fn bring_in(&self, actor: &Actor, config: &Config, name: &str) -> Result<()> {
+        ensure!(
+            config.scim.is_none(),
+            "{name} isn't in your directory, which adds the people here. Add them there first"
+        );
+        let (name, config) = (name.to_owned(), config.clone());
+        let limits = config.sso.as_ref().map(|sso| sso.new_user_limits.clone());
+        self.write_as(actor, move |db, actor| {
+            check_not_removed(db, &name)?;
+            change_user(db, actor.name(), &config, &name, |user| {
+                Ok(user.unwrap_or(User {
+                    limits: limits.unwrap_or_default(),
+                    ..User::default()
+                }))
+            })
+        })
     }
 
     /// Adds someone whom a token of the identity provider names for the first time.
@@ -764,36 +1140,7 @@ impl Ledger {
     /// Removes a team or user and revokes its keys. What it spent stays in the ledger.
     pub fn remove_group<G: Group>(&self, actor: &Actor, name: &str) -> Result<()> {
         let name = name.to_owned();
-        self.write_as(actor, move |db, actor| {
-            let changed = db.execute(
-                "UPDATE gateway_groups SET removed_ms=?3
-                 WHERE kind=?1 AND name=?2 AND removed_ms IS NULL",
-                args![G::KIND, &name, now_ms()],
-            )?;
-            ensure!(changed == 1, "no {} is named {name}", G::KIND);
-            let team = G::KIND == Team::KIND;
-            let user = G::KIND == User::KIND;
-            let revoked = revoke(db, |app| {
-                team && app.team.as_ref() == Some(&name) || user && app.user.as_ref() == Some(&name)
-            })?;
-            if team {
-                for (member, mut user, _) in groups::<User>(db)? {
-                    if user.teams.remove(&name).is_some() {
-                        put(db, &member, &user)?;
-                    }
-                }
-            } else if user {
-                end_sessions(db, &name)?;
-                mcp::oauth::forget_owner(db, &format!("user:{name}"))?;
-            }
-            record(
-                db,
-                actor.name(),
-                &format!("{}.remove", G::KIND),
-                &name,
-                &serde_json::json!({"revoked_keys":revoked}),
-            )
-        })
+        self.write_as(actor, move |db, actor| remove::<G>(db, actor.name(), &name))
     }
 
     pub fn groups<G: Group>(&self) -> Result<Vec<GroupRecord<G>>> {
@@ -826,12 +1173,23 @@ impl Ledger {
     }
 
     /// Changes, newest first.
-    pub fn audit(&self, before_ms: Option<i64>, limit: u32) -> Result<Vec<AuditRow>> {
+    pub fn audit(
+        &self,
+        before_ms: Option<i64>,
+        search: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<AuditRow>> {
+        let search = search.unwrap_or_default().trim().to_lowercase();
+        let search = search.replace('\\', "\\\\");
+        let search = search.replace('%', "\\%").replace('_', "\\_");
+        let like = format!("%{search}%");
         self.read(move |db| {
             db.query(
                 "SELECT id, at_ms, actor, action, target, detail FROM gateway_audit
-                 WHERE at_ms < ?1 ORDER BY at_ms DESC, id DESC LIMIT ?2",
-                args![before_ms.unwrap_or(i64::MAX), limit],
+                 WHERE at_ms < ?1 AND LOWER(actor || ' ' || action || ' ' || target)
+                    LIKE ?3 ESCAPE '\\'
+                 ORDER BY at_ms DESC, id DESC LIMIT ?2",
+                args![before_ms.unwrap_or(i64::MAX), limit, &like],
             )?
             .iter()
             .map(|row| {
@@ -901,7 +1259,7 @@ impl Ledger {
             let Some(name) = found.first().map(|row| row.get::<String>(0)).transpose()? else {
                 return Ok(None);
             };
-            let user: Option<User> = group(db, &name)?;
+            let user = with_runs(db, &name)?;
             Ok(user.filter(|user| !user.disabled).map(|user| (name, user)))
         })
     }
@@ -913,6 +1271,15 @@ impl Ledger {
             Ok(())
         })
     }
+}
+
+/// A user with the teams of the organizations that they run.
+fn with_runs(db: &mut Db, name: &str) -> Result<Option<User>> {
+    let mut user: Option<User> = group(db, name)?;
+    if let Some(user) = &mut user {
+        user.runs = teams_in(db, &user.organizations)?.into_keys().collect();
+    }
+    Ok(user)
 }
 
 fn session(db: &mut Db, digest: &[u8; 32], kind: &str, member: &str, lifetime: i64) -> Result<()> {
@@ -969,10 +1336,12 @@ impl Actor {
     /// Refuses a change by someone whose role, teams or access changed after they were identified.
     pub(super) fn check_unchanged(&self, db: &mut Db) -> Result<()> {
         if let Self::User(name, before) = self {
-            let now: Option<User> = group(db, name)?;
+            let now = with_runs(db, name)?;
             ensure!(
                 now.is_some_and(|now| !now.disabled
                     && now.role == before.role
+                    && now.organizations == before.organizations
+                    && now.runs == before.runs
                     && now.teams == before.teams),
                 "your access has changed; reload the page and try again"
             );
@@ -994,14 +1363,29 @@ impl Actor {
         }
     }
 
-    pub fn leads(&self, team: &str) -> bool {
+    /// Whether they manage the teams of this organization.
+    pub fn runs(&self, organization: &str) -> bool {
         self.is_admin()
+            || matches!(self, Self::User(_, user) if user.role == Role::Member
+                && user.organizations.contains(organization))
+    }
+
+    /// Whether they may change a team itself, and not only who is in it.
+    pub fn runs_team(&self, team: &str) -> bool {
+        self.is_admin()
+            || matches!(self, Self::User(_, user) if user.role == Role::Member
+                && user.runs.contains(team))
+    }
+
+    pub fn leads(&self, team: &str) -> bool {
+        self.runs_team(team)
             || matches!(self, Self::User(_, user) if user.role == Role::Member
                 && user.teams.get(team) == Some(&TeamRole::Lead))
     }
 
     pub fn belongs_to(&self, team: &str) -> bool {
         self.sees_everything()
+            || self.runs_team(team)
             || matches!(self, Self::User(_, user) if user.teams.contains_key(team))
     }
 
@@ -1045,7 +1429,8 @@ impl Actor {
         }
         args.push(name.into());
         let mut condition = format!("member=?{}", args.len());
-        let led: BTreeSet<_> = user.teams.keys().filter(|team| self.leads(team)).collect();
+        let teams = user.teams.keys().chain(&user.runs);
+        let led: BTreeSet<_> = teams.filter(|team| self.leads(team)).collect();
         for team in led {
             args.push(team.into());
             condition += &format!(" OR team=?{}", args.len());
@@ -1070,7 +1455,7 @@ pub fn who_limits(db: &mut Db, name: &str) -> Result<Option<String>> {
     }
     for row in db.query(
         "SELECT kind, name, settings FROM gateway_groups
-         WHERE kind IN ('team','user',?1) AND removed_ms IS NULL ORDER BY kind, name",
+         WHERE kind IN ('team','user','organization',?1) AND removed_ms IS NULL ORDER BY kind, name",
         args![Whole::KIND],
     )? {
         let (kind, owner, settings): (String, String, String) =
@@ -1086,7 +1471,7 @@ pub fn who_limits(db: &mut Db, name: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// A key, team or user whose settings name this guardrail.
+/// A key, team, user or organization whose settings name this guardrail.
 pub fn who_names_guardrail(db: &mut Db, name: &str) -> Result<Option<String>> {
     let has = |list: &[String]| list.iter().any(|other| other == name);
     let keys = super::keys::list(db)?;
@@ -1096,7 +1481,7 @@ pub fn who_names_guardrail(db: &mut Db, name: &str) -> Result<Option<String>> {
     }
     for row in db.query(
         "SELECT kind, name, settings FROM gateway_groups
-         WHERE kind IN ('team','user') AND removed_ms IS NULL ORDER BY kind, name",
+         WHERE kind IN ('team','user','organization') AND removed_ms IS NULL ORDER BY kind, name",
         args![],
     )? {
         let (kind, owner, settings): (String, String, String) =

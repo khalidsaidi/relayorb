@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{atomic::AtomicI64, Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -136,6 +136,8 @@ pub struct Visitor {
     /// Empty without one.
     pub session: String,
     pub headers: HeaderMap,
+    /// What its calls have cost so far, in millionths of a dollar.
+    pub spent: Arc<AtomicI64>,
 }
 
 impl Visitor {

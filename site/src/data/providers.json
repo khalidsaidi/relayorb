@@ -1,5 +1,54 @@
 [
  {
+  "name": "black_forest_labs",
+  "title": "Black Forest Labs",
+  "key": "BFL_API_KEY",
+  "docs": "https://docs.bfl.ai",
+  "base_url": "https://api.bfl.ai/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "flux-2-pro",
+  "only": [
+   "Images"
+  ],
+  "ask": "image",
+  "not_live": "no account was available. We followed its documentation",
+  "notes": [
+   "Beta. The FLUX models make one image for each request. A size decides the price. `response_format` can be `b64_json` or `url`, and the addresses of images work for 10 minutes."
+  ]
+ },
+ {
+  "name": "nebius",
+  "title": "Nebius Token Factory",
+  "key": "NEBIUS_API_KEY",
+  "docs": "https://docs.tokenfactory.nebius.com",
+  "base_url": "https://api.tokenfactory.nebius.com/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "openai/gpt-oss-120b",
+  "not_live": "no account was available. We followed its documentation",
+  "notes": [
+   "Beta. Nebius shows its prices only to people who sign in, so copy those of your models to `prices` on their routes."
+  ]
+ },
+ {
+  "name": "nvidia_nim",
+  "title": "NVIDIA NIM",
+  "key": "NVIDIA_API_KEY",
+  "docs": "https://docs.api.nvidia.com/nim/reference/llm-apis",
+  "base_url": "https://integrate.api.nvidia.com/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "openai/gpt-oss-120b",
+  "not_live": "no account was available. We followed its documentation",
+  "notes": [
+   "Beta. This is NVIDIA's hosted API. It has no public prices, so set `prices` on each route, which can be `0` for its free tier. For NIM on your own servers, add `base_url`."
+  ]
+ },
+ {
   "name": "openai",
   "title": "OpenAI",
   "key": "OPENAI_API_KEY",
@@ -48,6 +97,38 @@
    "Claude models are covered. Set `region` and give AWS access keys in the environment, or name a variable with a Bedrock API key in `key_env`.",
    "Plain names are for global inference profiles. Other regions and profiles cost more and have their own prices. For an application inference profile, name its model in `price_as`."
   ]
+ },
+ {
+  "name": "replicate",
+  "title": "Replicate",
+  "key": "REPLICATE_API_TOKEN",
+  "docs": "https://replicate.com/docs",
+  "base_url": "https://api.replicate.com/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "meta/meta-llama-3-70b-instruct",
+  "not_live": "no account was available. We followed its documentation",
+  "notes": [
+   "Beta. Language models chat and stream, and image models work with `/v1/images/generations`. RelayOrb reads which settings a model has. It leaves out those that only tune an answer, such as `temperature`, and refuses a request that needs others. Replicate has no tool calls.",
+   "Your own deployments work as `deployments/OWNER/NAME`. Models that Replicate bills by the second need `prices` that you set yourself."
+  ]
+ },
+ {
+  "name": "sagemaker",
+  "title": "Amazon SageMaker",
+  "key": null,
+  "docs": "https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints.html",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "YOUR-ENDPOINT",
+  "not_live": "no account was available. We followed its documentation, and signing is checked against AWS’s own test vector",
+  "notes": [
+   "Beta. For endpoints whose container has a chat API like OpenAI's, such as vLLM, SGLang, DJL or TGI. `model` is the endpoint's name, or `ENDPOINT/COMPONENT` for an inference component.",
+   "AWS bills an endpoint by the hour, so its tokens have the price you set, and `0` is fine."
+  ],
+  "base_url": ""
  },
  {
   "name": "vertex",
@@ -739,6 +820,22 @@
   ]
  },
  {
+  "name": "watsonx",
+  "title": "IBM watsonx.ai",
+  "key": "WATSONX_API_KEY",
+  "docs": "https://www.ibm.com/docs/en/watsonx/saas",
+  "base_url": "https://us-south.ml.cloud.ibm.com/ml/v1",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "ibm/granite-4-h-small",
+  "not_live": "no account was available. We followed its documentation",
+  "notes": [
+   "Beta. `project` is the ID of your project, or `space:ID` for a deployment space. `region` is `us-south` if left out. The key is an IBM Cloud API key, and RelayOrb gets the short-lived tokens for it.",
+   "Chat, embeddings and reranking work. A model that you deployed yourself is `deployment/ID`, with `prices` of its own."
+  ]
+ },
+ {
   "name": "xai",
   "title": "xAI",
   "key": "XAI_API_KEY",
@@ -765,5 +862,42 @@
   "example": "glm-5.3",
   "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
   "notes": []
+ },
+ {
+  "name": "assemblyai",
+  "title": "AssemblyAI",
+  "key": "ASSEMBLYAI_API_KEY",
+  "docs": "https://www.assemblyai.com/docs/sync-stt/getting-started/quickstart",
+  "base_url": "https://sync.assemblyai.com/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "universal-3-6-pro",
+  "only": [
+   "Transcription"
+  ],
+  "ask": "transcription",
+  "not_live": "no account was available. We followed its documentation and reached its server",
+  "notes": [
+   "Recordings can be up to 20 minutes long.",
+   "To keep them in Europe or the US, set `base_url` to `https://sync.eu.assemblyai.com/v1` or `https://sync.us.assemblyai.com/v1`."
+  ]
+ },
+ {
+  "name": "databricks",
+  "title": "Databricks",
+  "key": "DATABRICKS_TOKEN",
+  "docs": "https://docs.databricks.com/aws/en/machine-learning/model-serving/score-foundation-models",
+  "base_url": "",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "databricks-kimi-k3",
+  "not_live": "no account was available. We followed its documentation and reached its server",
+  "notes": [
+   "Every workspace has its own address, so set `base_url` with yours. An address that ends in `/serving-endpoints` works too.",
+   "The list has the open models, priced by the token at Databricks' rate for its usual regions, $0.07 a unit. If your region or contract has another, set `prices` on the route.",
+   "For models of OpenAI, Anthropic and Google, and for endpoints of your own, add `price_as` or `prices`."
+  ]
  }
 ]

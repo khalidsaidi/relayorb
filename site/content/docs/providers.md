@@ -1,12 +1,22 @@
 ---
 title: Providers
-description: The 54 providers that RelayOrb knows by name, the variable each key is read from, and how to add any other server with an OpenAI-compatible API.
+description: The 62 providers that RelayOrb knows by name, the variable each key is read from, and how to add any other server with an OpenAI-compatible API.
 ---
 Set a provider's key and run `relayorb start`, or add the provider in the dashboard. Each has a page with its setup, its models and their prices.
 
 {{providers}}
 
 `relayorb gateway providers` prints this list and says which keys are set on your machine.
+
+## Keys without a restart {#keys}
+
+A provider's key usually comes from a variable. You can also enter it in the dashboard under **Provider keys**, or in a terminal, which asks for it:
+
+```sh
+relayorb gateway provider-key set OPENAI_API_KEY
+```
+
+The gateway uses it within a second. It's stored encrypted with the admin key, so a new admin key means entering it again. Nobody can read it back. A variable that is set where the gateway runs wins. `list` shows the names, and `remove` forgets one. For a route with a key of its own, choose a name that starts with `RELAYORB_ROUTE_`.
 
 ## Another server {#compatible}
 

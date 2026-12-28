@@ -16,13 +16,14 @@ RelayOrb serves the OpenAI, Anthropic and Gemini APIs on the same address. A cli
 | `/v1/moderations` | OpenAI's check of a text, which is free |
 | `/v1/vector_stores` | [Vector stores](#vector-stores) for file search |
 | `/v1/images/generations`, `/v1/images/edits` | Making and changing images |
+| `/v1/videos` | [Making videos](#videos) |
 | `/v1/audio/speech` | Text to speech |
 | `/v1/audio/transcriptions`, `/v1/audio/translations` | Speech to text |
 | `/v1/rerank`, `/v2/rerank` | Cohere's reranking API |
 | `/v1/search` | [Web search](/docs/tools#web) without a model |
 | `/v1/files`, `/v1/batches` | OpenAI's batch API |
 | `/v1/messages/batches` | Anthropic's batch API |
-| `/v1/models` | The models the key may use, with their limits and prices. `/v1/model/info` has the same in dollars per token |
+| `/v1/models` | The models the key may use, with their limits and prices. `/v1/models/MODEL` has one of them, and `/v1/model/info` has all in dollars per token |
 
 Send the key as `Authorization: Bearer`, `x-api-key`, `api-key` or `x-goog-api-key`. Base URLs are `http://127.0.0.1:8787/v1` for OpenAI SDKs and `http://127.0.0.1:8787` for Anthropic SDKs.
 
@@ -32,13 +33,28 @@ The endpoints for these are OpenAI's, whichever provider answers. OpenAI's SDKs 
 
 | For | Providers |
 |---|---|
-| Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft) |
+| Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft), [Replicate](/docs/providers/replicate), [Black Forest Labs](/docs/providers/black_forest_labs) |
+| [Videos](#videos) | [xAI](/docs/providers/xai), [fal](/docs/providers/fal), [Google](/docs/providers/gemini) |
 | Text to speech | OpenAI, Azure, [ElevenLabs](/docs/providers/elevenlabs), [Deepgram](/docs/providers/deepgram), [Groq](/docs/providers/groq) |
-| Transcription, also as SRT and VTT subtitles | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [Groq](/docs/providers/groq) |
-| Embeddings | OpenAI, Azure, [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [Mistral](/docs/providers/mistral) and [others](/docs/providers) |
-| Reranking | [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere) |
+| Transcription, also as SRT and VTT subtitles (not with Groq) | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [AssemblyAI](/docs/providers/assemblyai), [Groq](/docs/providers/groq) |
+| Embeddings | OpenAI, Azure, [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [Mistral](/docs/providers/mistral), [watsonx.ai](/docs/providers/watsonx) and [others](/docs/providers) |
+| [Reading documents](#ocr) (beta) | [Mistral](/docs/providers/mistral) |
+| Reranking | [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [watsonx.ai](/docs/providers/watsonx) |
 
 A request for something that a provider can't do is refused with the reason, or goes to the route's fallback.
+
+### PDFs and scans as text {#ocr}
+
+`/v1/ocr` takes the requests of Mistral's OCR and answers with the text of each page as Markdown:
+
+```sh
+curl http://127.0.0.1:8787/v1/ocr \
+  -H "Authorization: Bearer $RELAYORB_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"mistral/mistral-ocr-latest","pages":"0-4",
+       "document":{"type":"document_url","document_url":"https://example.com/report.pdf"}}'
+```
+
+A document can also be inside the request, as `data:application/pdf;base64,...`. The price is for each page. Until the answer says how many there were, the budget holds the `pages` that you name, or 1,000 if you name none. So name them when a budget is small. A PNG, JPEG or WebP image counts as one page. It's in beta: the format is Mistral's, but we have not run it with a paid account yet.
 
 ## Model names {#models}
 
@@ -88,11 +104,16 @@ Any text model works, with tools, images and streaming. Google Search, code exec
 Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and Codex works on Claude and others. Some things only exist at the original provider:
 
 - **Claude Code's web search** needs a Claude model or a [search service](/docs/tools#web). Without either, start it with `--disallowedTools WebSearch`.
-- **PDFs** in user messages, uploaded files, containers and hosted MCP servers of the Messages API are refused on other providers.
+- **PDFs** inside a message work on Claude, OpenAI and Gemini models, in the format of any of their APIs. Other models refuse them.
+- **Uploaded files**, containers and hosted MCP servers of the Messages API are refused on other providers.
 - **Codex's web search** works on OpenAI. A search can read a lot, so RelayOrb reserves a full context window for it. When the budget is too short for that, it's left out of the request, and everything else works. Other models search with a [search service](/docs/tools#web), or go without.
 - **Stored conversations** of the Responses API (`previous_response_id`, `conversation`) work on OpenAI and Azure. RelayOrb can't see how long they are, so it reserves a full context window. `background` is refused.
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.
+
+## Reasoning {#reasoning}
+
+`reasoning_effort` works on every model that reasons. Chat answers have a summary of Claude's reasoning in `reasoning_content`, also in streams, and `usage.completion_tokens_details.reasoning_tokens` says how much there was.
 
 ## Settings that a model doesn't take {#left-out}
 
@@ -107,7 +128,7 @@ A field that a provider doesn't have is left out when that is harmless, such as 
 
 ## What an answer cost {#cost}
 
-The header `x-relayorb-cost-micros` has the cost in millionths of a dollar, over all attempts. A stream can't have it in its headers, so a comment comes before the last event:
+The header `x-relayorb-cost-micros` has the cost in millionths of a dollar, over all attempts, with the tools and searches that RelayOrb ran for it. A stream can't have it in its headers, so a comment comes before the last event:
 
 ```txt
 : x-relayorb-cost-micros: 1520
@@ -126,6 +147,37 @@ text = client.audio.transcriptions.create(model="gpt-4o-transcribe", file=open("
 ```
 
 Limits: 25 MB of audio, 50 MB of images. A streamed image request makes one image. Links to audio files are refused, because their length can't be known in advance.
+
+## Videos {#videos}
+
+`/v1/videos` is OpenAI's API for videos. OpenAI turned its own video models off, and here the same SDK calls work with those of xAI, fal and Google:
+
+```python
+video = client.videos.create_and_poll(
+    model="xai/grok-imagine-video-1.5", prompt="A lighthouse at dawn", seconds="4", size="1280x720"
+)
+client.videos.download_content(video.id).write_to_file("lighthouse.mp4")
+```
+
+| Field | Meaning |
+|---|---|
+| `seconds` | How long it is. 4 if you leave it out |
+| `size` | Such as `1280x720`, `720x1280` or `1920x1080`. You can send `resolution` and `aspect_ratio` instead, such as `720p` and `9:16` |
+| `input_reference` | A picture to begin with, as a file or as `{"image_url": "https://…"}` |
+
+- The price of the whole video is held from the budget until it's done, also when the gateway restarts in between. A video that fails is free, unless the provider charges for it.
+- Download it soon. Providers keep videos only for a while, and `/content` gets them from there.
+- Only the key that began a video can see it. The prompt isn't kept.
+- Google also charges for the prompt and for what the model thinks. If the route has prices for input and output, those count too.
+- fal and Google are beta: they're tested against stand-ins, not with paid accounts. A model that isn't in the [price list](/prices) needs `micros_per_video_second` on its route, by resolution or as `any`:
+
+```json
+"kling": {
+  "provider": "fal",
+  "model": "fal-ai/kling-video/v3/standard/text-to-video",
+  "prices": { "media": { "micros_per_video_second": { "any": 126000 } } }
+}
+```
 
 ## Voice conversations {#realtime}
 

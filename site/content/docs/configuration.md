@@ -30,7 +30,7 @@ A route is a model name that clients can use. It needs a `provider` and a `model
 | `key_env` | The variable with the provider's key |
 | `base_url` | Another server with the same API. For OpenAI-style servers it includes `/v1` |
 | `allow_http` | A key is only sent over HTTPS, or to this machine and private networks. `true` also allows plain HTTP to a public address |
-| `region`, `project` | For Bedrock and Vertex. Bedrock uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the role of the pod, task or instance |
+| `region`, `project` | For Bedrock, SageMaker, Vertex and watsonx.ai. Bedrock and SageMaker use `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the role of the pod, task or instance |
 | `retries` | Extra attempts after a temporary failure. 1 by default |
 | `timeout_seconds` | How long to wait for an answer to begin |
 | `fallbacks` | Routes to try, in order, when this one fails, refuses the prompt for its content, or can't fit it |
@@ -42,7 +42,7 @@ A route is a model name that clients can use. It needs a `provider` and a `model
 | `cache_prompt` | Asks Claude to cache long prompts |
 | `defaults`, `headers`, `forward_headers`, `extra_fields` | See [what a route adds](#defaults) |
 | `tags`, `mirror` | See [load balancing](#routing) |
-| `prices`, `price_as` | See [prices](#prices) |
+| `prices`, `price_as`, `unlisted` | See [prices](#prices) |
 
 ## What a route adds to requests {#defaults}
 
@@ -152,7 +152,19 @@ Your own `prices` on a route win. Use them for negotiated rates and models that 
 | `long_context` | Other rates once the input passes `above_input_tokens` |
 | `batch` | A whole price table for batches, which `service_tier: "flex"` uses too |
 | `priority` | A whole price table for `service_tier: "priority"`. Without it, OpenAI is asked for its default tier |
-| `media` | `micros_per_image`, `image_input_micros_per_million`, `image_output_micros_per_million`, `image_output_tokens`, `audio_input_micros_per_million`, `audio_output_micros_per_million`, `characters_micros_per_million`, `audio_micros_per_hour`, `minimum_audio_seconds`, `rerank_micros_per_search` |
+| `media` | `micros_per_image`, `image_input_micros_per_million`, `image_output_micros_per_million`, `image_output_tokens`, `audio_input_micros_per_million`, `audio_output_micros_per_million`, `characters_micros_per_million`, `audio_micros_per_hour`, `minimum_audio_seconds`, `rerank_micros_per_search`, `micros_per_video_second`, `micros_per_video_picture`, `micros_per_page`, `micros_per_annotated_page` |
+
+A route with `*` only takes models with a known price. With `unlisted`, it also takes new ones, at the price that you give. Choose a high one, because budgets count with it:
+
+```json
+"openai/*": {
+  "provider": "openai",
+  "model": "*",
+  "unlisted": { "prices": { "input_micros_per_million": 10000000, "output_micros_per_million": 50000000 } }
+}
+```
+
+Once a model is on the list, its own price counts. `context_tokens` is 200,000 and `max_output_tokens` 32,000 there, unless `unlisted` says otherwise.
 
 On Azure, `price_as` names the model that a deployment runs, such as `gpt-6-luna`, or `gpt-6-luna:data-zone-us`.
 
@@ -221,6 +233,7 @@ Clients can reach any HTTP API through RelayOrb, with their RelayOrb key. The AP
 | `drain_seconds` | How long to go on after being [told to stop](/docs/scale#updates) |
 | `admin_key_env` | The variable with the dashboard's admin key, at least 32 characters. Without it there is no dashboard |
 | `sso` | [Single sign-on](/docs/teams#sso) |
+| `scim` | [Users and teams from your directory](/docs/teams#scim) |
 | `jwt` | [Tokens of an identity provider as keys](/docs/teams#jwt) |
 | `key_webhook` | [Another service that knows keys](/docs/teams#webhook) |
 | `cache` | [Where answers are kept](/docs/cache#store) |

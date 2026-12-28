@@ -92,7 +92,9 @@ pub async fn connect(
         )
         .await;
         let status = response.status();
-        if status != StatusCode::SWITCHING_PROTOCOLS {
+        if status == StatusCode::SWITCHING_PROTOCOLS {
+            watch.dismiss();
+        } else {
             watch.answered(status);
         }
         response

@@ -14,6 +14,7 @@ mod config;
 mod db;
 mod extras;
 mod files;
+mod flux;
 mod gemini;
 mod guard;
 mod health;
@@ -33,13 +34,18 @@ mod observe;
 mod outside;
 mod own_key;
 mod pass_through;
+mod pdf;
 mod people;
+mod platforms;
 mod prices;
 mod prompts;
 mod provider;
 mod providers;
 mod realtime;
+mod replicate;
 mod routing;
+mod saved_keys;
+mod scim;
 mod secrets;
 mod similar;
 mod specialists;
@@ -49,6 +55,7 @@ mod translate;
 mod uploads;
 mod upstream;
 mod vector_stores;
+mod videos;
 
 use std::{
     fs,
@@ -62,7 +69,10 @@ use clap::{Args, Subcommand};
 
 use config::Config;
 use ledger::Ledger;
-use manage::{CustomerAction, KeyAction, TagAction, TeamAction, UserAction, WholeArgs, TERMINAL};
+use manage::{
+    CustomerAction, KeyAction, OrganizationAction, TagAction, TeamAction, UserAction, WholeArgs,
+    TERMINAL,
+};
 use prices::{List, Priced};
 
 /// What the gateway calls itself to providers. Some, such as Nous Research, refuse a caller without a name.
@@ -110,6 +120,18 @@ enum Action {
     },
     /// List the providers a route can name, and which of their keys are set
     Providers,
+    /// Save providers' keys encrypted in the ledger, in place of variables. They work at once
+    ProviderKey {
+        #[command(subcommand)]
+        action: Option<manage::ProviderKeyAction>,
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
+        config: PathBuf,
+    },
     /// List guardrails, or try them on a text
     Guardrail {
         #[command(subcommand)]
@@ -183,6 +205,19 @@ enum Action {
     Team {
         #[command(subcommand)]
         action: TeamAction,
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
+        config: PathBuf,
+    },
+    /// Manage organizations, whose teams share their limits
+    #[command(alias = "org")]
+    Organization {
+        #[command(subcommand)]
+        action: OrganizationAction,
         #[arg(
             long,
             env = "RELAYORB_CONFIG",
@@ -338,8 +373,8 @@ enum LoggingAction {
     /// Add or change a destination, which running gateways use within seconds
     Set {
         name: String,
-        /// The same JSON as in the config, with a type: opentelemetry, langfuse, datadog, webhook,
-        /// s3 or slack. Use - to read it from standard input
+        /// The same JSON as in the config, with a type: opentelemetry, langfuse, tracing, datadog, webhook,
+        /// s3, slack, microsoft_teams, pagerduty or email. Use - to read it from standard input
         settings: String,
         /// Only for this team. Repeat it for more
         #[arg(long = "team", value_name = "NAME")]
@@ -520,6 +555,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "agent_denied" => "RelayOrb rejected the message because the key can't use this agent.",
         "route_denied" => "RelayOrb rejected the request because this app cannot use the requested model or route.",
         "unsupported_request" => "RelayOrb rejected the request because a parameter was invalid or unsupported for this route. The client response contains the details.",
+        "missing_provider_key" => "RelayOrb rejected the request because the provider's key for this route isn't set.",
         "unpriced_request" => "RelayOrb could not estimate a reliable reservation and rejected the request.",
         "rate_limited" => "RelayOrb rejected the request because the app reached its rolling 60-second request limit.",
         "blocked" => "RelayOrb rejected the request because an admin blocked the customer it is for.",
@@ -535,6 +571,8 @@ fn explain_outcome(outcome: &str) -> &str {
         "unresolved" => "This is a batch that the provider hasn't finished. Its reservation is held until RelayOrb settles it to the usage in the results.",
         "pending" => "The request is awaiting settlement and its reservation is held.",
         "batch_file" => "RelayOrb checked a batch file against the budget before it uploaded it. Nothing was charged.",
+        "video_failed_estimate" => "The video failed, and the provider didn't say whether it charges for it. RelayOrb charged the most it could cost. Use reconcile to correct it.",
+        "video_failed" => "The provider couldn't make the video.",
         "batch_failed" | "batch_cancelled" | "batch_expired" => "The batch ended early. RelayOrb charged the requests that had finished.",
         "completed" => "RelayOrb recorded this request as completed and settled its usage.",
         "over_reservation" => "The estimated charge exceeded the reservation. RelayOrb recorded the reported usage.",
@@ -647,12 +685,21 @@ async fn serve(
     if !address.ip().is_loopback() {
         eprintln!("Other machines can reach this address over plain HTTP. Put TLS in front of it on untrusted networks.");
     }
+    if server.file.scim.is_some() {
+        let server = server.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = scim::catch_up(&server.ledger, &server.config()) {
+                eprintln!("relayorb gateway: user sync: {err:#}");
+            }
+        });
+    }
     tokio::spawn(server.clone().keep_settings_current());
     tokio::spawn(server.clone().keep_prices_current());
     let signing_in = server.clone();
     tokio::spawn(async move { sso::check(&signing_in).await });
     tokio::spawn(observe::run(server.clone()));
     tokio::spawn(batches::follow(server.clone()));
+    tokio::spawn(videos::follow(server.clone()));
     tokio::spawn(a2a::push::run(server.clone()));
     tokio::spawn(health::run(server.clone()));
     tokio::spawn(secrets::follow(server.clone()));
@@ -846,8 +893,12 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
         }
         Action::Key { action, config } => manage::keys(action, &config, &db)?,
         Action::Team { action, config } => manage::teams(action, &config, &db)?,
+        Action::Organization { action, config } => {
+            manage::organizations(action, &config, &db)?;
+        }
         Action::User { action, config } => manage::users(action, &config, &db)?,
         Action::Customer { action, config } => manage::customers(action, &config, &db)?,
+        Action::ProviderKey { action, config } => manage::provider_keys(action, &config, &db)?,
         Action::Tag { action, config } => manage::tags(action, &config, &db)?,
         Action::Limits { limits, config } => manage::whole(limits, &config, &db)?,
         Action::Audit { limit, json } => manage::audit(limit, json, &db)?,
@@ -984,7 +1035,12 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                         println!("  Reserved  {}", usd(reserve));
                     }
                     if let Some(batch) = request.batch {
-                        println!("  Batch  {batch}");
+                        let kind = if batch.starts_with("video_") {
+                            "Video"
+                        } else {
+                            "Batch"
+                        };
+                        println!("  {kind}  {batch}");
                     }
                     if let Some(first) = request.retry_of {
                         println!("  Retry of  {first}");
@@ -1054,6 +1110,8 @@ mod live_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
+mod organization_tests;
+#[cfg(test)]
 mod own_tests;
 #[cfg(test)]
 mod people_tests;
@@ -1073,3 +1131,5 @@ mod tests;
 mod translate_tests;
 #[cfg(test)]
 mod vector_store_tests;
+#[cfg(test)]
+mod video_tests;

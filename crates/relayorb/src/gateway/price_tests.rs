@@ -430,7 +430,7 @@ async fn a_bad_refresh_keeps_the_last_good_list() {
         (StatusCode::OK, " ".repeat(9 * 1024 * 1024), "too large"),
         (
             StatusCode::OK,
-            edited(|list| list["format"] = json!(3)),
+            edited(|list| list["format"] = json!(4)),
             "can't read",
         ),
         (
@@ -1288,7 +1288,7 @@ async fn accepting_takes_only_what_a_person_was_told_about() {
     prices::refresh_unattended(&config, &ledger).await.unwrap();
     let second = prices::refresh(&config, &ledger, true).await.unwrap();
     assert!(second.accepted.len() == 2 && second.waiting.is_empty());
-    let audit = ledger.audit(None, 10).unwrap();
+    let audit = ledger.audit(None, None, 10).unwrap();
     assert_eq!(audit[0].action, "prices.change");
     assert_eq!(audit[0].actor, "command line");
     assert_eq!(audit[0].detail["accepted"].as_array().unwrap().len(), 2);

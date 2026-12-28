@@ -7,7 +7,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
 
 use super::{
-    chat::{self, image_part, short_name, text_part, Conversation, Tools},
+    chat::{self, file_part, image_part, short_name, text_part, Conversation, Tools},
     effort, new_id, Block, End, Reasoning, Tool, Translation,
 };
 use crate::gateway::config::{Api, Route, Usage, Wire};
@@ -213,11 +213,18 @@ fn image(part: &Value) -> Result<Value> {
         if kind.starts_with("image/") {
             return Ok(image_part(&format!("data:{kind};base64,{bytes}")));
         }
-        bail!("{kind} can't be sent to this model here. Send text or images");
+        if kind == "application/pdf" {
+            let data = format!("data:{kind};base64,{bytes}");
+            return Ok(file_part("file_data", &data, None));
+        }
+        bail!("{kind} can't be sent to this model here. Send text, images or PDFs");
     }
     let file = field(part, "fileData");
     let kind = field(file, "mimeType").as_str().unwrap_or("image/");
     match field(file, "fileUri").as_str() {
+        Some(url) if url.starts_with("https://") && kind == "application/pdf" => {
+            Ok(file_part("file_url", url, None))
+        }
         Some(url) if url.starts_with("https://") && kind.starts_with("image/") => {
             Ok(image_part(url))
         }

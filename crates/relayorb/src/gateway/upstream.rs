@@ -26,15 +26,17 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::{
     balance::{Running, Traffic},
     cache,
-    cloud::{AwsAccount, EventStream, GoogleTokens, ToSign},
+    cloud::{AwsAccount, EventStream, GoogleTokens, IbmTokens, ToSign},
     config::{self, Api, Config, Demand, Prices, Provider, Route, RouteSettings, Usage, Wire},
-    extras,
+    extras, flux,
     guard::{self, Guard},
     http::{error, internal, Gateway},
     ledger::{Finish, Grant, Ledger},
     media_requests,
     observe::{self, Listener},
+    platforms::{self, Platform},
     provider::{self, against_policy, prompt_too_long, Estimate, Step},
+    replicate,
     specialists::{self, Content},
     translate,
     uploads::Upload,
@@ -45,6 +47,7 @@ pub struct Credentials {
     keys: BTreeMap<String, HeaderValue>,
     aws: Option<Arc<AwsAccount>>,
     google: Option<Arc<GoogleTokens>>,
+    ibm: Option<Arc<IbmTokens>>,
 }
 
 impl Credentials {
@@ -53,6 +56,7 @@ impl Credentials {
             keys: BTreeMap::new(),
             aws: None,
             google: None,
+            ibm: None,
         };
         for (alias, route) in &config.routes {
             all.add(route, client).with_context(|| {
@@ -71,13 +75,33 @@ impl Credentials {
                 key.set_sensitive(true);
                 self.keys.insert(name.to_owned(), key);
             }
-        } else if route.provider == Provider::Bedrock && self.aws.is_none() {
+            if route.platform() == Some(Platform::Watsonx) && self.ibm.is_none() {
+                self.ibm = Some(Arc::new(IbmTokens::new(client.clone())));
+            }
+        } else if route.uses_aws() && self.aws.is_none() {
             self.aws = Some(Arc::new(AwsAccount::from_env(client.clone())?));
         } else if route.provider == Provider::Vertex && self.google.is_none() {
             self.google = Some(Arc::new(GoogleTokens::from_env(client.clone())?));
         }
         // A missing variable shows now, and not with the first request.
         extras::add_headers(&route.headers, &mut HeaderMap::new())
+    }
+
+    /// The same credentials after keys were saved or removed in the dashboard.
+    pub fn after_change<'a>(
+        &self,
+        gone: impl Iterator<Item = &'a String>,
+        client: &reqwest::Client,
+    ) -> Self {
+        let mut all = self.renewed(client).unwrap_or_else(|| self.clone());
+        for name in gone {
+            all.keys.remove(name);
+            if name.starts_with("AWS_") && all.aws.is_some() {
+                // The machine can have a role of its own.
+                all.aws = AwsAccount::from_env(client.clone()).ok().map(Arc::new);
+            }
+        }
+        all
     }
 
     /// The same credentials with what their variables hold now, if that is something else.
@@ -105,10 +129,13 @@ impl Credentials {
 
     #[cfg(test)]
     pub fn for_test(keys: BTreeMap<String, HeaderValue>) -> Self {
+        let client = reqwest::Client::new();
+        let aws = AwsAccount::fixed(client, "id".to_owned(), "secret".to_owned());
         Self {
             keys,
-            aws: None,
+            aws: Some(Arc::new(aws)),
             google: None,
+            ibm: None,
         }
     }
 
@@ -133,6 +160,28 @@ impl Credentials {
             headers.insert(name, value);
             return extras::add_headers(&route.headers, headers);
         }
+        let is_own_format = route.provider.name() == "gemini"
+            && ["/v1beta/interactions", "/v1beta/files"]
+                .iter()
+                .any(|part| url.path().contains(part));
+        if let Some(key) = key.filter(|_| is_own_format) {
+            // The part of Google's API that isn't in OpenAI's format.
+            headers.insert("x-goog-api-key", key.clone());
+            return extras::add_headers(&route.headers, headers);
+        }
+        if let (Some(Platform::Watsonx), Some(key), Some(ibm)) = (route.platform(), key, &self.ibm)
+        {
+            // IBM's software on a server of one's own takes its key or token as it is.
+            let host = url.host_str().unwrap_or_default();
+            if route.named().is_some_and(|named| named.has_host(host)) {
+                headers.insert(header::AUTHORIZATION, ibm.authorization(key).await?);
+                return extras::add_headers(&route.headers, headers);
+            }
+        }
+        if let Some(key) = key.filter(|_| route.platform() == Some(Platform::Flux)) {
+            headers.insert("x-key", key.clone());
+            return extras::add_headers(&route.headers, headers);
+        }
         match (route.provider, key) {
             (Provider::Openai | Provider::Bedrock | Provider::Named(_), Some(key)) => {
                 headers.insert(header::AUTHORIZATION, bearer(key)?);
@@ -143,16 +192,23 @@ impl Credentials {
             (Provider::Azure, Some(key)) => {
                 headers.insert("api-key", key.clone());
             }
-            (Provider::Bedrock, None) => {
-                if let Some(aws) = &self.aws {
+            (_, None) if route.uses_aws() => {
+                let aws = self.aws.as_ref();
+                let aws = aws.context("the gateway has no AWS credentials")?;
+                {
                     let region = route.region.as_deref().unwrap_or_default();
+                    let is_bedrock = route.provider == Provider::Bedrock;
+                    let (_, component) = platforms::sagemaker_model(&route.model);
+                    let component = component
+                        .filter(|_| !is_bedrock)
+                        .map(|name| (platforms::COMPONENT_HEADER, name.to_owned()));
                     let request = ToSign {
                         method: "POST",
                         url,
                         region,
-                        service: "bedrock",
+                        service: if is_bedrock { "bedrock" } else { "sagemaker" },
                         body,
-                        more: &[],
+                        more: component.as_slice(),
                     };
                     let keys = aws.keys().await?;
                     headers.extend(keys.sign(&request, crate::store::now_ms())?);
@@ -267,7 +323,11 @@ impl Charge {
         usage: Option<Usage>,
         estimate: Estimate,
     ) -> Result<()> {
-        let exact = usage.and_then(|usage| Some((usage, self.route.prices.cost(usage).ok()?)));
+        let exact = usage.and_then(|usage| {
+            let exact = self.route.prices.exact_cost(usage).ok()?;
+            let scopes = &self.grant.counts_for;
+            Some((usage, self.ledger.whole_micros(scopes, exact).ok()?))
+        });
         let (outcome, usage, cost) = match exact {
             Some((usage, cost)) if cost > self.reserve => ("over_reservation", Some(usage), cost),
             Some((usage, cost)) => (outcome, Some(usage), cost),
@@ -349,7 +409,7 @@ impl Charge {
         self.observed.status(status.as_u16());
         let field = match self.route.provider {
             Provider::Anthropic => "request-id",
-            Provider::Bedrock => "x-amzn-requestid",
+            _ if self.route.uses_aws() => "x-amzn-requestid",
             _ => "x-request-id",
         };
         let upstream_id = headers
@@ -525,6 +585,12 @@ async fn send(
         let Ok(sent) = specialists::request(format, api, route, &body, &files) else {
             return Err(NOT_BUILT);
         };
+        if format == specialists::Format::Assemblyai {
+            let Ok(model) = route.model.parse() else {
+                return Err(NOT_BUILT);
+            };
+            headers.insert("x-aai-model", model);
+        }
         url = route.openai_root() + &sent.path;
         query = sent.query;
         files = Cow::Borrowed(&[]);
@@ -536,6 +602,33 @@ async fn send(
             }
             Content::File(file) => whole = Some(file),
         }
+    }
+    let http = if waits_for_whole_reply {
+        &state.patient_client
+    } else {
+        &state.client
+    };
+    let platform = route.platform();
+    let asked = platform.map(|_| body.clone());
+    match platform {
+        Some(platform @ (Platform::Flux | Platform::Replicate)) => {
+            let address = reqwest::Url::parse(&url).map_err(|_| NOT_BUILT)?;
+            headers.remove(header::CONTENT_TYPE);
+            state
+                .live()
+                .credentials
+                .authorize(route, &address, &[], &mut headers)
+                .await
+                .map_err(|_| NO_CREDENTIALS)?;
+            if platform == Platform::Flux {
+                return flux::run(http, &url, route, &body, headers).await;
+            }
+            return replicate::run(http, &state.replicate, route, api, &body, headers).await;
+        }
+        Some(platform) => {
+            body = platforms::request(platform, api, route, body).map_err(|_| NOT_BUILT)?;
+        }
+        None => {}
     }
     let (Ok(mut url), Ok(bytes)) = (reqwest::Url::parse(&url), serde_json::to_vec(&body)) else {
         return Err(NOT_BUILT);
@@ -552,11 +645,6 @@ async fn send(
         eprintln!("relayorb gateway: {err}");
         return Err(NO_CREDENTIALS);
     }
-    let http = if waits_for_whole_reply {
-        &state.patient_client
-    } else {
-        &state.client
-    };
     let request = if let Some(file) = whole {
         let kind = file.content_type.and_then(|kind| kind.parse().ok());
         let kind = kind.unwrap_or(HeaderValue::from_static("application/octet-stream"));
@@ -570,7 +658,11 @@ async fn send(
             .headers(headers)
             .multipart(form(body, &files))
     };
-    request.send().await.map_err(SendError::from)
+    let response = request.send().await?;
+    match platform.zip(asked) {
+        Some((platform, asked)) => platforms::answer(platform, api, &asked, response).await,
+        None => Ok(response),
+    }
 }
 
 /// Calls another endpoint of a route's provider, such as the ones for files and batches.
@@ -632,7 +724,12 @@ fn form(body: Value, files: &[Upload]) -> Form {
     for file in files {
         let length = file.data.len() as u64;
         let part = |name: &str| {
-            Part::stream_with_length(file.data.clone(), length).file_name(name.to_owned())
+            let part = Part::stream_with_length(file.data.clone(), length);
+            // Settings that go as JSON next to a file have no name.
+            match name.is_empty() && file.content_type.as_deref() == Some("application/json") {
+                true => part,
+                false => part.file_name(name.to_owned()),
+            }
         };
         let typed = file
             .content_type
@@ -731,11 +828,8 @@ pub async fn attempt(
                     charge.settle(
                         "interrupted",
                         None,
-                        if same_route {
-                            Estimate::hidden(&charge.route, started, prepared.demand)
-                        } else {
-                            Estimate::all(prepared.demand)
-                        },
+                        // It can't have written more than it had time for.
+                        Estimate::hidden(&charge.route, started, prepared.demand),
                     ),
                     if same_route {
                         "RelayOrb lost the connection to the model provider."
@@ -748,7 +842,15 @@ pub async fn attempt(
                 return internal(api).into();
             }
             return Attempt {
-                response: error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
+                response: match same_route {
+                    true => error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
+                    false => error(
+                        api,
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "upstream_timeout",
+                        message,
+                    ),
+                },
                 retry: retry(same_route),
                 needs_bridge: false,
                 unwanted: None,
@@ -887,7 +989,7 @@ pub async fn attempt(
     let unwanted = json
         .as_ref()
         .filter(|_| status == StatusCode::BAD_REQUEST && api == Api::Chat && translation.is_none())
-        .and_then(|reply| translate::unwanted_sampling(reply, &charge.route));
+        .and_then(|reply| translate::unwanted_setting(reply, &charge.route));
     let settlement = if status.is_success() {
         let mut estimate = Estimate::hidden(&charge.route, started, prepared.demand);
         estimate.output_tokens = estimate.output_tokens.max(bytes.len() as u64);
@@ -1004,7 +1106,7 @@ pub async fn attempt(
     let needs_bridge = status == StatusCode::BAD_REQUEST
         && api == Api::Chat
         && translation.is_none()
-        && translate::is_openai(&charge.route)
+        && translate::may_be_openai(&charge.route)
         && message.is_some_and(translate::tools_conflict);
     // Keep a provider's error as it is when it has the shape clients expect.
     let mut output = match json {
@@ -1313,9 +1415,10 @@ fn stream(
             let _ = send.send(Ok(error_event(api, name).data(event))).await;
             return;
         }
-        let _ = send
-            .send(Err(io::Error::other("upstream stream interrupted")))
-            .await;
+        // SDKs raise this with its words. A stream that only broke off would tell nothing.
+        let event = provider::cut_off(api).to_string();
+        let name = translate::event_name(&event);
+        let _ = send.send(Ok(error_event(api, name).data(event))).await;
     });
     Sse::new(ReceiverStream::new(receive)).into_response()
 }

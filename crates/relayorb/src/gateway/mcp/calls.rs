@@ -1,6 +1,12 @@
 //! One call of a tool, from the budget's yes to the ledger's last entry.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use axum::http::{HeaderName, StatusCode};
 use serde_json::{json, Value};
@@ -45,12 +51,14 @@ struct Bill {
     price: i64,
     paid: bool,
     follow: Try,
+    spent: Arc<AtomicI64>,
 }
 
 impl Bill {
     fn settle(&mut self, outcome: &'static str, cost: i64) {
         self.paid = true;
         self.follow.settled(outcome, None, cost);
+        self.spent.fetch_add(cost, Ordering::Relaxed);
         let _ = self.ledger.finish(Finish {
             id: self.id.clone(),
             outcome,
@@ -323,6 +331,7 @@ async fn guard(
         watch.caller(&visitor.caller);
         watch.answered(StatusCode::OK);
         let served = Served {
+            advice: "",
             provider: TOOLS,
             model: model.clone(),
         };
@@ -358,6 +367,7 @@ async fn reserve(
         retry_of: None,
         alias: work.name.clone(),
         served: Served {
+            advice: "",
             provider: TOOLS,
             model: model.clone(),
         },
@@ -378,6 +388,7 @@ async fn reserve(
                 id: grant.id,
                 price,
                 paid: false,
+                spent: visitor.spent.clone(),
             })
         }
         Ok(Admission::RateLimited(id, message)) => {

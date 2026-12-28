@@ -95,7 +95,7 @@ The database is `gateway.db` in the same folder. If you imported keys and teams,
 | `max_budget` of the proxy | A limit on everything together |
 | Prices of your own | Prices on the route |
 | `generic_api` callbacks | [Webhooks](/docs/logging), signed with a secret that the import makes |
-| Langfuse, OpenTelemetry, Prometheus, S3, Datadog (beta), Slack (beta), a Langfuse project per team | [Logging](/docs/logging) |
+| Langfuse, LangSmith, Braintrust, Arize, Phoenix, PostHog, MLflow, Weave, Opik, OpenTelemetry, Prometheus, S3, Datadog (beta), Slack (beta), a Langfuse project per team | [Logging](/docs/logging) |
 | `key_management_system` for AWS, Google, Azure and Vault | [Secrets](/docs/deploy#secrets) |
 | `mcp_servers`, also with `spec_path` or `is_byok`, and `mcp_semantic_tool_filter` | [MCP gateway](/docs/tools). Tools of a REST API keep the names in its file, with capital letters |
 | Agents that speak A2A, from the config and the database, with prices, limits, headers and who may use them | [Agents](/docs/agents). LangGraph's are reached over A2A, which its server speaks too. Agents that speak only an API of their own are listed as not converted |
@@ -110,7 +110,7 @@ The database is `gateway.db` in the same folder. If you imported keys and teams,
 - **Small budgets.** The last cents of a budget often stay unspent, because a request has to fit in full.
 - **The admin API.** `/key/generate` is `POST /admin/api/keys`, `/team/new` is `PUT /admin/api/teams/NAME`, `/user/new` is `PUT /admin/api/users/NAME`, `/model/new` is `PUT /admin/api/routes/NAME`, and `/global/spend` is `GET /admin/api/usage`. `/openapi.json` describes [all of it](/docs/api).
 - **Budget periods.** The old periods roll from when a key was made. RelayOrb uses UTC days, weeks from Monday and calendar months. The import picks the nearest one.
-- **Unknown prices.** RelayOrb refuses a model without a known price until you set one, also under a `*` such as `openai/*`. That can be a dated version or a `-latest` name. `GET /v1/models` lists what is covered. The import tells you which models of your config need a price.
+- **Unknown prices.** RelayOrb refuses a model without a known price until you set one, also under a `*` such as `openai/*`, unless that route has a price for [models that aren't listed](/docs/configuration#prices). That can be a dated version or a `-latest` name. `GET /v1/models` lists what is covered. The import tells you which models of your config need a price.
 - **Reservations.** A request that could cost more than the rest of the budget is refused, also when it would probably cost less. Set `max_tokens` to what you need. See [how budgets hold](/docs/budgets#how).
 - **Difficulty.** Routers with four levels, or that ask a model, become two levels, easy and hard, with fixed rules.
 - **A limit on everything.** Without a budget in the old config, the import sets $100 a month for everything together, or what the budgets of your teams, users and keys add up to if that is more. Choose another with `--monthly-usd`.

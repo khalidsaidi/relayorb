@@ -22,6 +22,7 @@ use super::{
     guard::{self, Guard},
     http::{error, internal},
     media::{MediaPrices, MediaUnits},
+    platforms,
     provider::{self, Estimate, Request},
     specialists::{self, Format, USUAL_SIZE},
     translate,
@@ -84,6 +85,27 @@ const RERANK_FIELDS: [&str; 11] = [
     "truncation",
 ];
 
+const OCR_FIELDS: [&str; 15] = [
+    "bbox_annotation_format",
+    "confidence_scores_granularity",
+    "document",
+    "document_annotation_format",
+    "document_annotation_prompt",
+    "extract_footer",
+    "extract_header",
+    "id",
+    "image_limit",
+    "image_min_size",
+    "include_blocks",
+    "include_image_base64",
+    "model",
+    "pages",
+    "table_format",
+];
+
+/// What is held for a document when the client doesn't say which pages to read.
+const MOST_PAGES: u64 = 1_000;
+
 /// Input tokens of one image. No page publishes a limit for the current GPT Image models, which
 /// billed at most 1,521 for images of any size in December 2026. Earlier ones could reach 7,400.
 const IMAGE_INPUT_TOKENS: u64 = 10_000;
@@ -108,12 +130,22 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
     if !api.is_media() {
         return provider::prepare_for(api, body, route);
     }
+    if let Some(platform) = route.platform().filter(|_| route.supports(api)) {
+        let media = route.prices.media.as_deref();
+        let by_size = media.is_some_and(|media| !media.micros_per_image.contains_key("any"));
+        let has_no_size = matches!(&body["size"], Value::Null) || body["size"] == "auto";
+        if platform == platforms::Platform::Flux && by_size && has_no_size {
+            body["size"] = json!(USUAL_SIZE);
+        }
+        platforms::check(platform, api, route, &body)?;
+    }
     ensure!(
         route.supports(api),
         "{}",
         match api {
             Api::Rerank | Api::RerankV2 =>
                 "reranking requires an openai route with the base_url of a server that offers it",
+            Api::Ocr => "reading documents requires a mistral route",
             _ => "images and audio require an openai or azure route",
         }
     );
@@ -126,6 +158,7 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
         Api::Speech => speech(data, prices, route)?,
         Api::Transcriptions | Api::Translations => transcription(data, files, prices, route)?,
         Api::Rerank | Api::RerankV2 => rerank(data, prices, route)?,
+        Api::Ocr => ocr(data, prices, route)?,
         _ => bail!("unsupported request"),
     };
     Ok(Request {
@@ -414,6 +447,97 @@ fn rerank(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Res
     Ok((demand(0, 0, media)?, false, false))
 }
 
+/// How many pages a request names, as `[0, 2]` or as `"0,2-4"`.
+fn pages(asked: &Value) -> Result<Option<u64>> {
+    const WRONG: &str = "pages must be a list of numbers, or text such as 0,2-4";
+    let count = match asked {
+        Value::Null => None,
+        Value::Array(list) => {
+            ensure!(list.iter().all(Value::is_u64), WRONG);
+            Some(list.len() as u64)
+        }
+        Value::String(text) if text.trim().is_empty() => None,
+        Value::String(text) => {
+            let mut count = 0_u64;
+            for part in text.split(',') {
+                let (first, last) = part.split_once('-').unwrap_or((part, part));
+                let (first, last): (u64, u64) = (
+                    first.trim().parse().context(WRONG)?,
+                    last.trim().parse().context(WRONG)?,
+                );
+                let more = last.checked_sub(first).context(WRONG)?;
+                count = count.saturating_add(more).saturating_add(1);
+            }
+            Some(count)
+        }
+        _ => bail!(WRONG),
+    };
+    // An empty list may mean all of them.
+    Ok(count.filter(|count| *count > 0))
+}
+
+/// Whether an address is of a kind of picture that can't have pages, as a PDF or a TIFF can.
+fn has_one_page(url: &str) -> bool {
+    const KINDS: [&str; 7] = ["png", "jpeg", "jpg", "webp", "gif", "bmp", "avif"];
+    let url = url.to_ascii_lowercase();
+    if let Some(kind) = url.strip_prefix("data:image/") {
+        return KINDS.contains(&kind.split([';', ',']).next().unwrap_or_default());
+    }
+    let path = reqwest::Url::parse(&url).map(|url| url.path().to_owned());
+    path.is_ok_and(|path| {
+        path.rsplit_once('.')
+            .is_some_and(|(_, kind)| KINDS.contains(&kind))
+    })
+}
+
+fn ocr(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result<Bounds> {
+    known_fields(data, &OCR_FIELDS, route)?;
+    let document = &data.get("document").context("document is required")?;
+    let kind = document["type"].as_str().unwrap_or_default();
+    // Files belong to the provider's account, which all keys share.
+    ensure!(
+        document["file_id"].is_null() && kind != "file",
+        "send the document as document_url or image_url, which can hold the file itself as \
+         data:application/pdf;base64,..."
+    );
+    let image = &document["image_url"];
+    let is_image = !image.is_null();
+    ensure!(
+        is_image == document["document_url"].is_null(),
+        "document needs either a document_url or an image_url"
+    );
+    let annotated = ["bbox_annotation_format", "document_annotation_format"]
+        .iter()
+        .any(|name| data.get(*name).is_some_and(|format| !format.is_null()));
+    let price = if annotated {
+        prices.micros_per_annotated_page
+    } else {
+        prices.micros_per_page
+    };
+    let price = price.with_context(|| {
+        format!(
+            "this route has no price for reading documents{}",
+            if annotated { " with annotations" } else { "" }
+        )
+    })?;
+    let asked = pages(data.get("pages").unwrap_or(&Value::Null))?;
+    let inside = document["document_url"].as_str();
+    let inside = inside
+        .filter(|url| url.starts_with("data:"))
+        .and_then(provider::pages_in);
+    let media = MediaUnits {
+        pages: match image.as_str().or(image["url"].as_str()) {
+            Some(url) if has_one_page(url) => 1,
+            _ => asked
+                .unwrap_or(MOST_PAGES)
+                .min(inside.unwrap_or(MOST_PAGES)),
+        },
+        page_micros: u64::try_from(price).context("invalid price of a page")?,
+        ..MediaUnits::default()
+    };
+    Ok((demand(0, 0, media)?, false, false))
+}
+
 /// What a finished reply says it used, or what is known without it.
 pub fn usage(api: Api, route: &Route, demand: &Demand, reply: &Value) -> Option<Usage> {
     let nothing = MediaPrices::default();
@@ -500,6 +624,13 @@ pub fn usage(api: Api, route: &Route, demand: &Demand, reply: &Value) -> Option<
                 ..Usage::default()
             })
         }
+        Api::Ocr => {
+            let listed = reply["pages"].as_array().map(|pages| pages.len() as u64);
+            known(MediaUnits {
+                pages: amount(&reply["usage_info"]["pages_processed"]).or(listed)?,
+                ..demand.media
+            })
+        }
         _ => None,
     }
 }
@@ -513,7 +644,8 @@ pub async fn respond(
     guard: Option<&Arc<Guard>>,
 ) -> Response {
     // Only these answers are texts.
-    let guard = guard.filter(|_| matches!(api, Api::Transcriptions | Api::Translations));
+    let has_text = matches!(api, Api::Transcriptions | Api::Translations | Api::Ocr);
+    let guard = guard.filter(|_| has_text);
     let mut content_type = response
         .headers()
         .get(header::CONTENT_TYPE)

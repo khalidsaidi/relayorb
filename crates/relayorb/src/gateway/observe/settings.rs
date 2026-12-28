@@ -33,6 +33,13 @@ pub struct Logging {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub langfuse: Vec<Langfuse>,
+    /// Other tools for traces of AI, by name.
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub tracing: Vec<Tracing>,
     #[serde(
         default,
         deserialize_with = "one_or_more",
@@ -54,6 +61,24 @@ pub struct Logging {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub slack: Vec<Slack>,
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub microsoft_teams: Vec<MicrosoftTeams>,
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub pagerduty: Vec<PagerDuty>,
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub email: Vec<Email>,
     #[serde(default)]
     pub alerts: Alerts,
 }
@@ -94,6 +119,43 @@ pub struct Langfuse {
     /// The project ID, or the public key.
     pub project: String,
     pub secret_key_env: String,
+    /// Overrides `logging.content` for this destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Service {
+    Arize,
+    Braintrust,
+    Langsmith,
+    Mlflow,
+    Opik,
+    Phoenix,
+    Posthog,
+    Weave,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tracing {
+    pub service: Service,
+    /// For another region, or a server of your own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The project's name. MLflow wants the ID of an experiment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Arize's space, Opik's workspace or Weave's entity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
     /// Overrides `logging.content` for this destination.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<bool>,
@@ -238,17 +300,23 @@ macro_rules! audience {
         }
     )*};
 }
-audience!(OpenTelemetry, Langfuse, Datadog, Webhook, S3);
+audience!(OpenTelemetry, Langfuse, Tracing, Datadog, Webhook, S3);
 
-impl Slack {
-    pub fn audience(&self) -> Audience {
-        Audience {
-            content: None,
-            only: self.only.clone(),
-            except: self.except.clone(),
+/// These get alerts, which have no prompts.
+macro_rules! alert_audience {
+    ($($kind:ty),*) => {$(
+        impl $kind {
+            pub fn audience(&self) -> Audience {
+                Audience {
+                    content: None,
+                    only: self.only.clone(),
+                    except: self.except.clone(),
+                }
+            }
         }
-    }
+    )*};
 }
+alert_audience!(Slack, MicrosoftTeams, PagerDuty, Email);
 
 /// Reads one destination, or a list of them.
 fn one_or_more<'de, D, T>(reader: D) -> Result<Vec<T>, D::Error>
@@ -279,6 +347,62 @@ pub struct Slack {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct MicrosoftTeams {
+    /// Names the variable with the address that a workflow of the channel gave, which is a secret.
+    pub webhook_env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PagerDuty {
+    /// Names the variable with the integration key of a service, from its Events API v2.
+    pub routing_key_env: String,
+    /// Another address, as accounts in Europe have.
+    #[serde(default = "pagerduty", skip_serializing_if = "is_pagerduty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Email {
+    /// The mail server, with a port unless that is 587. On 465 all of it is encrypted.
+    pub server: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_env: Option<String>,
+    pub from: String,
+    #[serde(deserialize_with = "one_or_more")]
+    pub to: Vec<String>,
+    /// Whether whoever has a key or a budget also hears about it, if their name is an address. The
+    /// budget of a team goes to its leads and, once it's used up, to all members. That of an
+    /// organization goes to its admins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owners: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
+}
+
+fn pagerduty() -> String {
+    "https://events.pagerduty.com/v2/enqueue".to_owned()
+}
+
+fn is_pagerduty(url: &String) -> bool {
+    *url == pagerduty()
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Alerts {
     /// The shares of a budget to announce, in percent.
     #[serde(default = "default_percents")]
@@ -300,10 +424,14 @@ impl Default for Logging {
             prometheus: None,
             opentelemetry: Vec::new(),
             langfuse: Vec::new(),
+            tracing: Vec::new(),
             datadog: Vec::new(),
             webhooks: Vec::new(),
             s3: Vec::new(),
             slack: Vec::new(),
+            microsoft_teams: Vec::new(),
+            pagerduty: Vec::new(),
+            email: Vec::new(),
             alerts: Alerts::default(),
         }
     }
@@ -357,10 +485,14 @@ impl Logging {
         let mut all: Vec<Audience> = Vec::new();
         all.extend(self.opentelemetry.iter().map(OpenTelemetry::audience));
         all.extend(self.langfuse.iter().map(Langfuse::audience));
+        all.extend(self.tracing.iter().map(Tracing::audience));
         all.extend(self.datadog.iter().map(Datadog::audience));
         all.extend(self.webhooks.iter().map(Webhook::audience));
         all.extend(self.s3.iter().map(S3::audience));
         all.extend(self.slack.iter().map(Slack::audience));
+        all.extend(self.microsoft_teams.iter().map(MicrosoftTeams::audience));
+        all.extend(self.pagerduty.iter().map(PagerDuty::audience));
+        all.extend(self.email.iter().map(Email::audience));
         all
     }
 
@@ -397,6 +529,7 @@ impl Logging {
                 address("logging.opentelemetry.endpoint", endpoint)?;
             }
         }
+        self.tracing.iter().try_for_each(Tracing::validate)?;
         for settings in &self.langfuse {
             address("logging.langfuse.url", &settings.url)?;
         }
@@ -446,6 +579,12 @@ impl Logging {
                 (1..=3_600).contains(&settings.every_seconds),
                 "logging.s3.every_seconds must be between 1 and 3600"
             );
+        }
+        for settings in &self.pagerduty {
+            address("logging.pagerduty.url", &settings.url)?;
+        }
+        for settings in &self.email {
+            settings.validate()?;
         }
         for audience in self.audiences() {
             for whose in [audience.only, audience.except].into_iter().flatten() {

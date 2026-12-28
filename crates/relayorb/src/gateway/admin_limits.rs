@@ -22,12 +22,17 @@ use super::{
     ledger::{Ledger, Scope, UsageRow},
     live::ModelGroup,
     observe::alerts,
-    people::{Actor, Customer, Group, Tag, Team, User},
+    people::{Actor, Customer, Group, GroupRecord, Organization, Tag, Team, User},
 };
 use crate::show::format_utc;
 
 pub fn router() -> Router<Arc<Gateway>> {
     Router::new()
+        .route("/admin/api/organizations", get(organizations))
+        .route(
+            "/admin/api/organizations/{name}",
+            put(put_organization).delete(remove_organization),
+        )
         .route("/admin/api/customers", get(customers))
         .route(
             "/admin/api/customers/{name}",
@@ -82,6 +87,50 @@ async fn list<G: Group + Serialize + Send + 'static>(
         return forbidden();
     }
     read(move || state.ledger.groups::<G>()).await
+}
+
+/// Those who run one see it with its limits, so that they know what they can divide.
+async fn organizations(
+    State(state): State<Arc<Gateway>>,
+    Extension(actor): Extension<Actor>,
+) -> Response {
+    read(move || {
+        let mut all = state.ledger.groups::<Organization>()?;
+        all.retain(|one| actor.sees_everything() || actor.runs(&one.name));
+        if all.is_empty() {
+            return Ok(Vec::new());
+        }
+        let teams = state.ledger.groups::<Team>()?;
+        let users = state.ledger.groups::<User>()?;
+        let shown = all.into_iter().map(|one| {
+            let is_in = |team: &&GroupRecord<Team>| {
+                team.settings.organization.as_deref() == Some(one.name.as_str())
+            };
+            let teams: Vec<_> = teams.iter().filter(is_in).map(|team| &team.name).collect();
+            let runs = |user: &&GroupRecord<User>| user.settings.organizations.contains(&one.name);
+            let admins: Vec<_> = users.iter().filter(runs).map(|user| &user.name).collect();
+            json!({"organization":one,"teams":teams,"admins":admins})
+        });
+        Ok(shown.collect::<Vec<_>>())
+    })
+    .await
+}
+
+async fn put_organization(
+    State(state): State<Arc<Gateway>>,
+    Extension(actor): Extension<Actor>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    put_group::<Organization>(state, actor, name, body).await
+}
+
+async fn remove_organization(
+    State(state): State<Arc<Gateway>>,
+    Extension(actor): Extension<Actor>,
+    Path(name): Path<String>,
+) -> Response {
+    remove::<Organization>(state, actor, name).await
 }
 
 async fn customers(
@@ -164,6 +213,10 @@ pub fn scope(ledger: &Ledger, kind: &str, name: &str, in_config: bool) -> Result
         ),
         "user" => (Scope::User(owned), ledger.has_group::<User>(name)?),
         "team" => (Scope::Team(owned), ledger.has_group::<Team>(name)?),
+        "organization" => (
+            Scope::Organization(owned),
+            ledger.has_group::<Organization>(name)?,
+        ),
         // These two spend without settings of their own.
         "customer" => (Scope::Customer(owned), !name.is_empty()),
         "tag" => (Scope::Tag(owned), !name.is_empty()),
@@ -176,7 +229,7 @@ pub fn scope(ledger: &Ledger, kind: &str, name: &str, in_config: bool) -> Result
         },
         "provider" => (Scope::Provider(owned), super::config::is_provider(name)),
         "gateway" => (Scope::Everything, true),
-        _ => bail!("kind must be key, user, team, team_member, customer, tag, provider or gateway"),
+        _ => bail!("kind must be key, user, team, team_member, organization, customer, tag, provider or gateway"),
     };
     ensure!(exists, "there is no {kind} named {name}");
     Ok(scope)

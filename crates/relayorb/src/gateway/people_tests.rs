@@ -16,8 +16,8 @@ use super::{
     routing_tests::Harness,
 };
 
-/// Two routes whose requests reserve about 230 micros and cost 14.
-async fn start(extra: Value) -> Harness {
+/// Two routes whose requests reserve about 2,300 micros and cost 14.
+pub(super) async fn start(extra: Value) -> Harness {
     Harness::start_with(
         extra,
         json!({"requests_per_minute":1000}),
@@ -30,7 +30,7 @@ async fn start(extra: Value) -> Harness {
 }
 
 impl Harness {
-    async fn chat_as(&self, key: &str, model: &str) -> (StatusCode, Value) {
+    pub(super) async fn chat_as(&self, key: &str, model: &str) -> (StatusCode, Value) {
         let response = self
             .client
             .post(format!("{}/v1/chat/completions", self.url))
@@ -380,7 +380,7 @@ async fn tokens_per_minute_and_parallel_requests_are_limited() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         body["error"]["message"],
-        "This key has reached its tokens-per-minute limit."
+        "This key has reached its tokens-per-minute limit of 20. It counts the last 60 seconds."
     );
 }
 
@@ -1028,7 +1028,7 @@ async fn a_key_keeps_only_the_tools_that_someone_still_bounds() {
     };
     grant(&given).unwrap();
     let refused = grant(&moved).unwrap_err().to_string();
-    assert!(refused.contains("MCP"), "{refused}");
+    assert!(refused.contains("one of your teams"), "{refused}");
 }
 
 #[tokio::test]
@@ -1047,4 +1047,75 @@ async fn groups_at_the_provider_give_roles() {
     assert_eq!(role(json!(["finance", "other"])).await, Role::Viewer);
     assert_eq!(role(json!(["finance", "platform"])).await, Role::Admin);
     assert_eq!(role(json!(["other"])).await, Role::Member);
+}
+
+#[tokio::test]
+async fn nobody_leaves_the_budget_of_their_team() {
+    let gateway = start(json!({})).await;
+    let limits = json!({"budget_micros":1_000_000});
+    for team in ["web", "ops"] {
+        let team = format!("teams/{team}");
+        gateway.ok("PUT", &team, json!({"limits":limits})).await;
+    }
+    let eve = |more: Value| {
+        let mut eve = json!({"limits":limits,"teams":{"web":"member"}});
+        eve.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        eve
+    };
+    gateway.ok("PUT", "users/eve", eve(json!({}))).await;
+    let lead = json!({"teams":{"web":"lead"}});
+    gateway.ok("PUT", "users/lee", lead).await;
+    let eves = gateway.sign_in("eve").await;
+    let lees = gateway.sign_in("lee").await;
+    let make = |name: &str, team: Value| json!({"name":name,"settings":{"user":"eve","team":team,"allowed_routes":["*"]}});
+    let ask = async |who: &str, method: &str, path: &str, body: Value| {
+        gateway.as_user(who, method, path, body).await
+    };
+
+    let me = ask(&eves, "GET", "me", Value::Null).await.1;
+    assert_eq!(me["needs_team"], true);
+    let (status, body) = ask(&eves, "POST", "keys", make("own", Value::Null)).await;
+    assert!(!status.is_success(), "{body}");
+    assert!(body.to_string().contains("one of your teams"), "{body}");
+    let (status, body) = ask(&eves, "POST", "keys", make("k", json!("web"))).await;
+    assert!(status.is_success(), "{body}");
+    let out = json!({"team":null});
+    let (status, _) = ask(&eves, "PATCH", "keys/k", out.clone()).await;
+    assert!(!status.is_success());
+
+    // What the lead sets on the key holds, and can only get lower.
+    let set = |micros: Value| json!({"budget_micros":micros});
+    let (status, body) = ask(&lees, "PATCH", "keys/k", set(json!(1_000))).await;
+    assert!(status.is_success(), "{body}");
+    for more in [json!(5_000), Value::Null] {
+        let (status, body) = ask(&eves, "PATCH", "keys/k", set(more)).await;
+        assert!(!status.is_success(), "{body}");
+        assert!(body.to_string().contains("lee set the limits"), "{body}");
+    }
+    for (who, micros) in [(&eves, 500), (&eves, 1_000), (&lees, 9_000), (&eves, 8_000)] {
+        let (status, body) = ask(who, "PATCH", "keys/k", set(json!(micros))).await;
+        assert!(status.is_success(), "{body}");
+    }
+
+    // The same goes for what an admin sets when they make the key for her.
+    let mut given = make("given", json!("web"));
+    given["settings"]["requests_per_minute"] = json!(10);
+    gateway.ok("POST", "keys", given).await;
+    let lift = json!({"requests_per_minute":null});
+    let (status, body) = ask(&eves, "PATCH", "keys/given", lift.clone()).await;
+    assert!(!status.is_success(), "{body}");
+    // A lead isn't above the limits of a key of their own.
+    let own = json!({"name":"lees","settings":{"user":"lee","team":"web","allowed_routes":["*"],
+        "requests_per_minute":10}});
+    gateway.ok("POST", "keys", own).await;
+    let (status, body) = ask(&lees, "PATCH", "keys/lees", lift.clone()).await;
+    assert!(!status.is_success(), "{body}");
+    gateway.ok("PATCH", "keys/lees", lift).await;
+
+    let may = eve(json!({"personal_keys":true}));
+    gateway.ok("PUT", "users/eve", may).await;
+    let (status, body) = ask(&eves, "PATCH", "keys/k", out).await;
+    assert!(status.is_success(), "{body}");
 }

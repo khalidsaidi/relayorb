@@ -24,7 +24,7 @@ use super::{
     manage::TERMINAL,
     parse_usd,
     pass_through::PassThrough,
-    people::{record, Customer, Role, Tag, Team, TeamRole, User, Whole},
+    people::{record, Customer, Organization, Role, Tag, Team, TeamRole, User, Whole},
     prices::List,
     prompts::Prompt,
     short_usd,
@@ -171,11 +171,33 @@ const PROVIDERS: &[(&str, &str, &[&str])] = &[
     ("synthetic", "synthetic", &["SYNTHETIC_API_KEY"]),
     ("wandb", "wandb", &["WANDB_API_KEY"]),
     ("zai", "zai", &["ZAI_API_KEY"]),
+    ("assemblyai", "assemblyai", &["ASSEMBLYAI_API_KEY"]),
+    (
+        "databricks",
+        "databricks",
+        &["DATABRICKS_API_KEY", "DATABRICKS_TOKEN"],
+    ),
     ("deepgram", "deepgram", &["DEEPGRAM_API_KEY"]),
     ("elevenlabs", "elevenlabs", &["ELEVENLABS_API_KEY"]),
     ("fal_ai", "fal", &["FAL_AI_API_KEY", "FAL_KEY"]),
     ("recraft", "recraft", &["RECRAFT_API_KEY"]),
     ("voyage", "voyage", &["VOYAGE_API_KEY"]),
+    ("black_forest_labs", "black_forest_labs", &["BFL_API_KEY"]),
+    ("nebius", "nebius", &["NEBIUS_API_KEY"]),
+    ("nvidia_nim", "nvidia_nim", &["NVIDIA_NIM_API_KEY"]),
+    (
+        "replicate",
+        "replicate",
+        &["REPLICATE_API_KEY", "REPLICATE_API_TOKEN"],
+    ),
+    ("sagemaker", "sagemaker", &[]),
+    ("sagemaker_chat", "sagemaker", &[]),
+    ("sagemaker_nova", "sagemaker", &[]),
+    (
+        "watsonx",
+        "watsonx",
+        &["WX_API_KEY", "WATSONX_API_KEY", "WATSONX_APIKEY"],
+    ),
 ];
 
 /// Providers without a name here that speak OpenAI's format, with the address LiteLLM uses.
@@ -196,16 +218,6 @@ const COMPATIBLE: &[(&str, &str, &str)] = &[
         "HYPERBOLIC_API_KEY",
     ),
     ("lambda_ai", "https://api.lambda.ai/v1", "LAMBDA_API_KEY"),
-    (
-        "nebius",
-        "https://api.studio.nebius.ai/v1",
-        "NEBIUS_API_KEY",
-    ),
-    (
-        "nvidia_nim",
-        "https://integrate.api.nvidia.com/v1",
-        "NVIDIA_NIM_API_KEY",
-    ),
     (
         "volcengine",
         "https://ark.cn-beijing.volces.com/api/v3",
@@ -451,6 +463,11 @@ impl<'a> Converter<'a> {
         }
     }
 
+    /// The first of these variables that is set.
+    fn first(&self, names: &[&str]) -> Option<String> {
+        names.iter().find_map(|name| self.value(name))
+    }
+
     /// A variable that is set here or in the config's `environment_variables`.
     fn value(&self, name: &str) -> Option<String> {
         let found = self.secrets.get(name).cloned();
@@ -616,6 +633,9 @@ impl<'a> Converter<'a> {
                     None => self.resolve(format!("os.environ/{named}"))?,
                 })
             }
+            None if from == "databricks" => {
+                self.resolve("os.environ/DATABRICKS_API_BASE".to_owned())
+            }
             None if from == "azure_ai" => self.resolve("os.environ/AZURE_AI_API_BASE".to_owned()),
             None if from == "cloudflare" => {
                 let account = self.resolve("os.environ/CLOUDFLARE_ACCOUNT_ID".to_owned())?;
@@ -635,7 +655,7 @@ impl<'a> Converter<'a> {
             "elevenlabs" | "recraft" if base.matches('/').count() == 2 => format!("{base}/v1"),
             _ => base,
         });
-        if matches!(provider, "bedrock" | "vertex") {
+        if matches!(provider, "bedrock" | "sagemaker" | "vertex") {
             for field in [
                 "aws_access_key_id",
                 "aws_secret_access_key",
@@ -699,6 +719,52 @@ impl<'a> Converter<'a> {
                     .and_then(|region| self.resolve(region));
                 route["region"] = json!(region?);
             }
+            "sagemaker" => {
+                if let Some(component) = text(&mut params, "model_id") {
+                    model = format!("{model}/{component}");
+                }
+                let region = text(&mut params, "aws_region_name")
+                    .or_else(|| Some("os.environ/AWS_REGION".to_owned()))
+                    .and_then(|region| self.resolve(region));
+                route["region"] = json!(region?);
+            }
+            "watsonx" => {
+                params.shift_remove("api_version");
+                let space = text(&mut params, "space_id")
+                    .or_else(|| text(&mut params, "deployment_space_id"));
+                let project = text(&mut params, "project_id");
+                let is_deployed = model.starts_with("deployment/");
+                let place = match (project, space) {
+                    (Some(project), _) => Some(self.resolve(project)?),
+                    (None, Some(space)) => Some(format!("space:{}", self.resolve(space)?)),
+                    (None, None) => self
+                        .first(&["WATSONX_PROJECT_ID", "WX_PROJECT_ID"])
+                        .or_else(|| {
+                            let spaces = [
+                                "WATSONX_DEPLOYMENT_SPACE_ID",
+                                "WATSONX_SPACE_ID",
+                                "WX_SPACE_ID",
+                            ];
+                            self.first(&spaces).map(|space| format!("space:{space}"))
+                        }),
+                };
+                match place {
+                    Some(place) => route["project"] = json!(place),
+                    None if is_deployed => {}
+                    None => {
+                        let id = self.resolve("os.environ/WATSONX_PROJECT_ID".to_owned())?;
+                        route["project"] = json!(id);
+                    }
+                }
+                if let Some(region) = text(&mut params, "region_name") {
+                    route["region"] = json!(self.resolve(region)?);
+                } else if route["base_url"].is_null() {
+                    let base = self.first(&["WATSONX_API_BASE", "WATSONX_URL", "WX_URL"]);
+                    if let Some(base) = base {
+                        route["base_url"] = json!(base.trim_end_matches('/'));
+                    }
+                }
+            }
             "vertex" => {
                 let project = text(&mut params, "vertex_project")
                     .unwrap_or_else(|| "os.environ/VERTEXAI_PROJECT".to_owned());
@@ -717,6 +783,8 @@ impl<'a> Converter<'a> {
         }
         route["model"] = json!(model);
 
+        let mode = info.get("mode").and_then(Value::as_str);
+        let is_video = mode == Some("video_generation") || model.contains("video");
         for (index, source) in [&mut params, info].into_iter().enumerate() {
             if let Some(tokens) = whole(source, "max_input_tokens") {
                 route["context_tokens"] = json!(tokens);
@@ -774,6 +842,40 @@ impl<'a> Converter<'a> {
                 }
                 route["prices"] = prices;
             }
+            // `output_cost_per_second`, and `output_cost_per_second_1080p` for some resolutions.
+            if is_video && matches!(provider, "xai" | "fal" | "gemini") {
+                let mut seconds = serde_json::Map::new();
+                let names: Vec<String> = source.keys().cloned().collect();
+                for name in names {
+                    let rest = name
+                        .strip_prefix("output_cost_per_second")
+                        .or(name.strip_prefix("output_cost_per_video_per_second"));
+                    let resolution = match rest {
+                        Some("") => "any",
+                        Some(rest) => rest.trim_start_matches('_'),
+                        None => continue,
+                    };
+                    if let Some(cost) = number(source, &name) {
+                        seconds.insert(resolution.to_owned(), json!(micros(cost)));
+                    }
+                }
+                if !seconds.is_empty() {
+                    if route["prices"].is_null() {
+                        route["prices"] = json!({});
+                    }
+                    route["prices"]["media"] = json!({"micros_per_video_second":seconds});
+                }
+            }
+            let page = number(source, "ocr_cost_per_page");
+            let annotated = number(source, "annotation_cost_per_page");
+            if let Some(page) = page.filter(|_| provider == "mistral") {
+                // Some have their prices as zero tokens too, which says nothing.
+                route["prices"] = json!({"media":{"micros_per_page":micros(page)}});
+                if let Some(annotated) = annotated {
+                    route["prices"]["media"]["micros_per_annotated_page"] =
+                        json!(micros(annotated));
+                }
+            }
             let costs: Vec<String> = source
                 .iter()
                 .filter(|(field, value)| field.contains("cost") && !value.is_null())
@@ -814,9 +916,10 @@ impl<'a> Converter<'a> {
                     "prices on other servers",
                     name,
                     format!(
-                        "are those of {provider}, by the model's name, as in LiteLLM. They stay as \
+                        "are those of {}, by the model's name, as in LiteLLM. They stay as \
                          they are now; change `prices` on the route if this server charges something \
-                         else"
+                         else",
+                        route["model"].as_str().unwrap_or(provider)
                     ),
                 );
             }
@@ -1599,7 +1702,7 @@ impl<'a> Converter<'a> {
             );
         }
         let mut logging = Fields::new();
-        let mut webhooks = Vec::new();
+        let (mut webhooks, mut tracing) = (Vec::new(), Vec::new());
         for name in names {
             let mut custom = match own.get(&name).map(|it| &it["callback_type"]) {
                 Some(kind) if kind == "generic_api" => section(own, &name),
@@ -1611,6 +1714,21 @@ impl<'a> Converter<'a> {
                 let headers = !section(&mut custom, "headers").is_empty()
                     || self.value("GENERIC_LOGGER_HEADERS").is_some();
                 webhooks.extend(self.webhook(url, headers, &name));
+                continue;
+            }
+            if let Some((value, missing)) = self.tracing(&name) {
+                if missing.is_empty() {
+                    tracing.push(value);
+                } else {
+                    let missing = missing.join(" and ");
+                    self.notes.add(
+                        &name,
+                        "",
+                        format!(
+                            "was left out, because it needs {missing}. Set it and import again"
+                        ),
+                    );
+                }
                 continue;
             }
             let (field, value, missing) = match name.as_str() {
@@ -1660,7 +1778,52 @@ impl<'a> Converter<'a> {
                 "slack alerts" => {
                     let missing = self.value("SLACK_WEBHOOK_URL").is_none();
                     let missing = missing.then_some("SLACK_WEBHOOK_URL");
-                    ("slack", json!({"webhook_env":"SLACK_WEBHOOK_URL"}), missing)
+                    // LiteLLM posts to Teams with the same setting.
+                    let address = self.value("SLACK_WEBHOOK_URL").unwrap_or_default();
+                    let is_teams = ["office.com", "logic.azure.com", "powerplatform.com"]
+                        .iter()
+                        .any(|host| address.contains(host));
+                    let field = if is_teams { "microsoft_teams" } else { "slack" };
+                    (field, json!({"webhook_env":"SLACK_WEBHOOK_URL"}), missing)
+                }
+                "pagerduty alerts" | "pagerduty" => {
+                    let missing = self.value("PAGERDUTY_API_KEY").is_none();
+                    let missing = missing.then_some("PAGERDUTY_API_KEY");
+                    (
+                        "pagerduty",
+                        json!({"routing_key_env":"PAGERDUTY_API_KEY"}),
+                        missing,
+                    )
+                }
+                "email alerts" | "smtp_email" => {
+                    let (host, from) = (self.value("SMTP_HOST"), self.value("SMTP_SENDER_EMAIL"));
+                    // It can be `Name <address>`.
+                    let from = from.map(|from| match from.trim().strip_suffix('>') {
+                        Some(named) => named.rsplit('<').next().unwrap_or_default().to_owned(),
+                        None => from.trim().to_owned(),
+                    });
+                    let port = self.value("SMTP_PORT").unwrap_or_else(|| "587".to_owned());
+                    let is_set = host.is_some() && from.is_some();
+                    let mut value = json!({"server":format!("{}:{port}", host.unwrap_or_default()),
+                        "from":from,"to":[from],"owners":true});
+                    let user = self.value("SMTP_USERNAME");
+                    if let Some(user) = user.filter(|_| self.value("SMTP_PASSWORD").is_some()) {
+                        value["username"] = json!(user);
+                        value["password_env"] = json!("SMTP_PASSWORD");
+                    }
+                    let read =
+                        serde_json::from_value::<super::observe::settings::Email>(value.clone());
+                    let ready = is_set && read.is_ok_and(|email| email.validate().is_ok());
+                    if ready {
+                        self.notes.add(
+                            "email",
+                            "",
+                            "alerts go to whoever has the budget and to the sender's address. \
+                             Set `logging.email.to` to those who should hear of all of them",
+                        );
+                    }
+                    let missing = "SMTP_HOST and SMTP_SENDER_EMAIL, as a name and an address";
+                    ("email", value, (!ready).then_some(missing))
                 }
                 _ => {
                     self.notes.add(
@@ -1684,8 +1847,11 @@ impl<'a> Converter<'a> {
         if !webhooks.is_empty() {
             logging.insert("webhooks".to_owned(), json!(webhooks));
         }
+        if !tracing.is_empty() {
+            logging.insert("tracing".to_owned(), json!(tracing));
+        }
         self.team_logging(settings, &mut logging);
-        if ["langfuse", "datadog", "webhooks"]
+        if ["langfuse", "tracing", "datadog", "webhooks"]
             .iter()
             .any(|name| logging.contains_key(*name))
         {
@@ -1696,6 +1862,140 @@ impl<'a> Converter<'a> {
             );
         }
         logging
+    }
+
+    /// A tool for traces that has a name of its own here, and what it needs that isn't set.
+    fn tracing(&self, name: &str) -> Option<(Value, Vec<&'static str>)> {
+        // The service, then variables with its key, project, space and address.
+        let (service, key, project, space, url) = match name {
+            "langsmith" => (
+                "langsmith",
+                "LANGSMITH_API_KEY",
+                "LANGSMITH_PROJECT",
+                "",
+                "LANGSMITH_BASE_URL",
+            ),
+            "braintrust" => (
+                "braintrust",
+                "BRAINTRUST_API_KEY",
+                "",
+                "",
+                "BRAINTRUST_API_BASE",
+            ),
+            "arize" => (
+                "arize",
+                "ARIZE_API_KEY",
+                "ARIZE_PROJECT_NAME",
+                "ARIZE_SPACE_ID",
+                "ARIZE_HTTP_ENDPOINT",
+            ),
+            "arize_phoenix" => (
+                "phoenix",
+                "PHOENIX_API_KEY",
+                "PHOENIX_PROJECT_NAME",
+                "",
+                "PHOENIX_COLLECTOR_HTTP_ENDPOINT",
+            ),
+            "posthog" => ("posthog", "POSTHOG_API_KEY", "", "", "POSTHOG_API_URL"),
+            "mlflow" => (
+                "mlflow",
+                "MLFLOW_TRACKING_TOKEN",
+                "MLFLOW_EXPERIMENT_ID",
+                "",
+                "MLFLOW_TRACKING_URI",
+            ),
+            "weave_otel" | "weave" => (
+                "weave",
+                "WANDB_API_KEY",
+                "WANDB_PROJECT_ID",
+                "",
+                "WANDB_HOST",
+            ),
+            "opik" => (
+                "opik",
+                "OPIK_API_KEY",
+                "OPIK_PROJECT_NAME",
+                "OPIK_WORKSPACE",
+                "OPIK_URL_OVERRIDE",
+            ),
+            _ => return None,
+        };
+        let mut missing = Vec::new();
+        let mut value = json!({"service":service});
+        let or = |name: &str, other: &str| self.value(name).or_else(|| self.value(other));
+        let (project_id, space_id, address) = match service {
+            "arize" => (
+                self.value(project),
+                or(space, "ARIZE_SPACE_KEY"),
+                self.value(url),
+            ),
+            "phoenix" => (
+                or(project, "ARIZE_PROJECT_NAME"),
+                None,
+                or(url, "PHOENIX_COLLECTOR_ENDPOINT"),
+            ),
+            _ => (self.value(project), self.value(space), self.value(url)),
+        };
+        // These speak gRPC, and traces go over HTTP here.
+        let is_grpc = |url: &str| {
+            url.starts_with("grpc://") || url.contains(":4317") && !url.contains("/v1/traces")
+        };
+        match service {
+            "phoenix" if address.as_deref().is_some_and(is_grpc) => missing.push(url),
+            "arize" if address.is_none() && self.value("ARIZE_ENDPOINT").is_some() => {
+                missing.push(url);
+            }
+            _ => {}
+        }
+        if let Some(project) = project_id {
+            value["project"] = json!(project);
+        }
+        if let Some(space) = space_id {
+            value["space"] = json!(space);
+        }
+        if let Some(url) = address {
+            let url = url.trim_end_matches('/');
+            value["url"] = json!(match service {
+                "langsmith" if !url.ends_with("/otel") => format!("{url}/otel"),
+                "opik" if !url.ends_with("/otel") => format!("{url}/v1/private/otel"),
+                "braintrust" => format!("{}/otel", url.trim_end_matches("/v1")),
+                "weave" if url.starts_with("http") => format!("{url}/otel"),
+                "weave" => format!("https://{url}/otel"),
+                "phoenix" => url.trim_end_matches("/v1").to_owned(),
+                _ => url.to_owned(),
+            });
+        }
+        let read = |value: &Value| {
+            serde_json::from_value::<super::observe::settings::Tracing>(value.clone()).ok()
+        };
+        let is_open = read(&value).is_some_and(|it| it.is_open());
+        if self.value(key).is_some() {
+            value["api_key_env"] = json!(key);
+        } else if !is_open {
+            missing.push(key);
+        }
+        match service {
+            // Its projects are chosen for each request there, with this one for the rest.
+            "braintrust" => value["project"] = json!("RelayOrb"),
+            "weave" => match self
+                .value(project)
+                .as_deref()
+                .and_then(|it| it.split_once('/'))
+            {
+                Some((entity, project)) => {
+                    value["space"] = json!(entity);
+                    value["project"] = json!(project);
+                }
+                None => missing.push("WANDB_PROJECT_ID as entity/project"),
+            },
+            "mlflow" if value.get("project").is_none() => missing.push("MLFLOW_EXPERIMENT_ID"),
+            "arize" | "opik" if value.get("space").is_none() && !is_open => missing.push(space),
+            _ => {}
+        }
+        if missing.is_empty() && read(&value).is_none_or(|it| it.validate().is_err()) {
+            missing.push("a valid address that starts with https");
+        }
+        Some((value, missing))
     }
 
     /// Where requests are kept, and whether the keys for it are set.
@@ -2451,7 +2751,9 @@ struct Tables {
     members: Vec<Fields>,
     customers: Vec<Fields>,
     tags: Vec<Fields>,
-    organizations: usize,
+    organizations: Vec<Fields>,
+    /// Who has which role in an organization.
+    organization_members: Vec<Fields>,
 }
 
 fn read_tables(url: String) -> Result<Tables> {
@@ -2490,6 +2792,7 @@ fn read_tables(url: String) -> Result<Tables> {
                 groups: maybe("LiteLLM_AccessGroupTable")?,
             };
             let tags = maybe("LiteLLM_TagTable")?;
+            let organization_members = maybe("LiteLLM_OrganizationMembership")?;
             Ok(Tables {
                 permissions,
                 mcp_servers,
@@ -2506,7 +2809,8 @@ fn read_tables(url: String) -> Result<Tables> {
                 members: rows("LiteLLM_TeamMembership", "WHERE budget_id IS NOT NULL")?,
                 customers: rows("LiteLLM_EndUserTable", "ORDER BY user_id")?,
                 tags,
-                organizations: rows("LiteLLM_OrganizationTable", "")?.len(),
+                organizations: rows("LiteLLM_OrganizationTable", "ORDER BY created_at")?,
+                organization_members,
             })
         })
     })
@@ -2519,6 +2823,7 @@ fn read_tables(url: String) -> Result<Tables> {
 struct People {
     keys: Vec<ImportedKey>,
     teams: Vec<(String, Team, i64)>,
+    organizations: Vec<(String, Organization, i64)>,
     users: Vec<(String, User, i64)>,
     customers: Vec<(String, Customer, i64)>,
     tags: Vec<(String, Tag, i64)>,
@@ -2548,10 +2853,24 @@ fn budgets_a_month(people: &People) -> i64 {
         ];
         all.into_iter().flatten().min().unwrap_or(0)
     };
-    let teams = people
-        .teams
-        .iter()
-        .map(|(_, team, _)| month(team.limits.clone()));
+    let of = |organization: Option<&String>| {
+        let teams = people.teams.iter();
+        let teams = teams.filter(move |(_, team, _)| team.organization.as_ref() == organization);
+        teams
+            .map(|(_, team, _)| month(team.limits.clone()))
+            .collect::<Vec<_>>()
+    };
+    let organizations = people.organizations.iter().map(|(name, one, _)| {
+        let (whole, teams) = (month(one.limits.clone()), of(Some(name)));
+        let sum = teams.iter().copied().fold(0, i64::saturating_add);
+        // A team without a budget can use all that the organization has.
+        match whole {
+            0 => sum,
+            whole if teams.contains(&0) || teams.is_empty() => whole,
+            whole => whole.min(sum),
+        }
+    });
+    let teams = of(None).into_iter().chain(organizations);
     let users = people
         .users
         .iter()
@@ -2923,6 +3242,49 @@ impl PeopleConverter<'_> {
                 shares.entry(team).or_default().push(row);
             }
         }
+        let (mut organizations, mut taken) = (BTreeMap::new(), BTreeSet::new());
+        for mut row in tables.organizations {
+            let Some(id) = text(&mut row, "organization_id") else {
+                continue;
+            };
+            self.fill(&mut row);
+            let alias = text(&mut row, "organization_alias").unwrap_or_else(|| id.clone());
+            let name = unused(simple_name(&alias), &mut taken);
+            let place = format!("organization {name}");
+            let disabled = Self::is_stopped(&row);
+            Self::without_zeros(&mut row);
+            let one = Organization {
+                per_model: self.per_model(&mut row, &place),
+                limits: self.limits(&mut row, &place),
+                allowed_routes: self.routes(&mut row, &place),
+                allowed_mcp: self.grants(&row, &tables.permissions, &place),
+                allowed_agents: self.agents(&row, &tables.permissions, &place),
+                guardrails: self.rails(&row, &place),
+                disabled,
+                ..Organization::default()
+            };
+            let spent = micros(number(&mut row, "spend").unwrap_or_default());
+            organizations.insert(id, name.clone());
+            people.organizations.push((name, one, spent));
+        }
+        let mut runs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for mut row in tables.organization_members {
+            let organization = text(&mut row, "organization_id");
+            let organization = organization.and_then(|id| organizations.get(&id));
+            let (Some(name), Some(user)) = (organization, text(&mut row, "user_id")) else {
+                continue;
+            };
+            if row.get("user_role").and_then(Value::as_str) == Some("org_admin") {
+                runs.entry(user.clone()).or_default().insert(name.clone());
+            }
+            if row.get("budget_id").is_some_and(|budget| !budget.is_null()) {
+                self.notes.add(
+                    "budgets of people within an organization",
+                    name,
+                    "have no equivalent. Give the person a budget, or a share of a team",
+                );
+            }
+        }
         // A person's share needs their name here, which comes later.
         let mut own_shares = Vec::new();
         for mut row in tables.teams {
@@ -2962,8 +3324,11 @@ impl PeopleConverter<'_> {
             people
                 .left_out
                 .push((name.clone(), self.converted.known.left_out(&row)));
+            let organization = row.get("organization_id").and_then(Value::as_str);
+            let organization = organization.and_then(|id| organizations.get(id).cloned());
             let team = Team {
                 per_model,
+                organization,
                 per_member,
                 limits: self.limits(&mut row, &format!("team {name}")),
                 allowed_routes: self.routes(&mut row, &format!("team {name}")),
@@ -3001,10 +3366,9 @@ impl PeopleConverter<'_> {
                 continue;
             }
             let name = text(&mut row, "user_email").unwrap_or_else(|| id.clone());
-            let name = name.to_ascii_lowercase().replace(
-                |letter: char| !letter.is_ascii_alphanumeric() && !"-_.+@".contains(letter),
-                "-",
-            );
+            let name = name
+                .to_ascii_lowercase()
+                .replace(|letter: char| !super::people::fits_user(letter), "-");
             let name = unused(name, &mut user_names);
             let place = format!("user {name}");
             let role = match text(&mut row, "user_role").as_deref() {
@@ -3040,6 +3404,7 @@ impl PeopleConverter<'_> {
                     .map(|(_, team, role)| (team.clone(), *role))
                     .collect(),
                 disabled,
+                organizations: runs.remove(&id).unwrap_or_default(),
                 ..User::default()
             };
             let spent = micros(number(&mut row, "spend").unwrap_or_default());
@@ -3163,6 +3528,18 @@ impl PeopleConverter<'_> {
             if app.allowed_routes.is_empty() {
                 app.allowed_routes.push("*".to_owned());
             }
+            let alone = row.get("organization_id").and_then(Value::as_str);
+            if let Some(above) = alone.and_then(|id| organizations.get(id)) {
+                if app.team.is_none() {
+                    self.notes.add(
+                        "keys of an organization without a team",
+                        &name,
+                        format!(
+                            "isn't held to the limits of {above}, which hold for teams. Put it in a team there"
+                        ),
+                    );
+                }
+            }
             app.set_limits(&limits);
             let of_team = app.team.as_ref().and_then(|team| {
                 let (_, team, _) = people.teams.iter().find(|(name, ..)| name == team)?;
@@ -3217,16 +3594,6 @@ impl PeopleConverter<'_> {
                     "have their secrets encrypted there; add them by hand",
                 );
             }
-        }
-        if tables.organizations > 0 {
-            self.notes.add(
-                "organizations",
-                "",
-                format!(
-                    "{} have no equivalent; their teams were kept",
-                    tables.organizations
-                ),
-            );
         }
         if !tables.models.is_empty() {
             let names: Vec<_> = tables
@@ -3387,6 +3754,11 @@ fn fit(
             clashes.push(format!("team {name}"));
         }
     }
+    for (name, one, _) in &people.organizations {
+        if differs("organization", name, serde_json::to_string(one)?) {
+            clashes.push(format!("organization {name}"));
+        }
+    }
     for (name, user, _) in &people.users {
         if differs("user", name, serde_json::to_string(user)?) {
             clashes.push(format!("user {name}"));
@@ -3442,6 +3814,9 @@ fn save(ledger: &Ledger, people: People, whole: Option<Whole>) -> Result<()> {
         if let Some(whole) = whole {
             put("all", "", serde_json::to_string(&whole)?)?;
         }
+        for (name, one, _) in &people.organizations {
+            put("organization", name, serde_json::to_string(one)?)?;
+        }
         for (name, team, _) in &people.teams {
             put("team", name, serde_json::to_string(team)?)?;
         }
@@ -3485,10 +3860,11 @@ fn save(ledger: &Ledger, people: People, whole: Option<Whole>) -> Result<()> {
             let rest = (spent - in_users.get(name).copied().unwrap_or_default()).max(0);
             carry(db, &format!("litellm-user-{name}"), "(earlier keys)", None, Some(name), rest)?;
         }
-        // The keys above have paid already, so this counts only for the customers and tags.
+        // The keys above have paid already, so this counts only for these.
+        let above = people.organizations.iter().map(|(name, _, spent)| (format!("organization:{name}"), spent));
         let customers = people.customers.iter().map(|(name, _, spent)| (format!("customer:{name}"), spent));
         let tags = people.tags.iter().map(|(name, _, spent)| (format!("tag:{name}"), spent));
-        for (label, spent) in customers.chain(tags).filter(|(_, spent)| **spent > 0) {
+        for (label, spent) in customers.chain(tags).chain(above).filter(|(_, spent)| **spent > 0) {
             // A second import on another day must not count the same money again.
             let known = db.execute(
                 "UPDATE gateway_label_usage SET spent_micros=?2
@@ -3890,6 +4266,39 @@ mod tests {
     }
 
     #[test]
+    fn platforms_convert_with_their_places() {
+        let (_, _, config) = convert(
+            r#"
+model_list:
+  - model_name: granite
+    litellm_params: {model: watsonx/ibm/granite-4-h-small, project_id: p-1, region_name: eu-de}
+  - model_name: tuned
+    litellm_params: {model: watsonx/deployment/abc, space_id: s-1, api_base: "https://eu-gb.ml.cloud.ibm.com/"}
+    model_info: {max_input_tokens: 8000, max_output_tokens: 800, input_cost_per_token: 0.000001, output_cost_per_token: 0.000001}
+  - model_name: own
+    litellm_params: {model: sagemaker_chat/my-endpoint, model_id: part-1, aws_region_name: us-west-2}
+    model_info: {max_input_tokens: 8000, max_output_tokens: 800, input_cost_per_token: 0.000001, output_cost_per_token: 0.000001}
+  - model_name: llama
+    litellm_params: {model: replicate/meta/meta-llama-3-8b-instruct}
+"#,
+        );
+        let route = |name: &str| {
+            let route = &config.routes[name];
+            let place = route.project.as_deref().or(route.region.as_deref());
+            (route.provider.name(), route.model.as_str(), place)
+        };
+        let granite = ("watsonx", "ibm/granite-4-h-small", Some("p-1"));
+        assert_eq!(route("granite"), granite);
+        assert_eq!(config.routes["granite"].region.as_deref(), Some("eu-de"));
+        let tuned = ("watsonx", "deployment/abc", Some("space:s-1"));
+        assert_eq!(route("tuned"), tuned);
+        let own = ("sagemaker", "my-endpoint/part-1", Some("us-west-2"));
+        assert_eq!(route("own"), own);
+        let llama = ("replicate", "meta/meta-llama-3-8b-instruct", None);
+        assert_eq!(route("llama"), llama);
+    }
+
+    #[test]
     fn named_providers_logging_the_cache_and_sign_in_convert() {
         let (converted, notes, config) = convert(include_str!("../../tests/litellm/startup.yaml"));
         let route = |name: &str| {
@@ -3903,7 +4312,7 @@ mod tests {
             ("together", "deepseek-ai/DeepSeek-V4.1-Flash")
         );
         assert_eq!(route("hf"), ("huggingface", "openai/gpt-oss-120b:cerebras"));
-        assert_eq!(route("nim"), ("openai", "meta/llama-4-maverick"));
+        assert_eq!(route("nim"), ("nvidia_nim", "meta/llama-4-maverick"));
         assert_eq!(
             config.routes["nim"].key_env.as_deref(),
             Some("NVIDIA_NIM_API_KEY")
@@ -3920,6 +4329,10 @@ mod tests {
         assert_eq!(logging.langfuse[0].project, "pk-lf-example");
         assert!(logging.prometheus.is_some() && !logging.slack.is_empty());
         assert!(logging.datadog.is_empty());
+        let email = &logging.email[0];
+        assert_eq!(email.server, "smtp.example.com:587");
+        assert!(email.owners && email.password_env.as_deref() == Some("SMTP_PASSWORD"));
+        assert_eq!(logging.pagerduty.len(), 1);
         assert!(notes.open["datadog"].0.contains("DD_API_KEY"));
         let sso = config.sso.as_ref().unwrap();
         assert_eq!(sso.issuer, "https://accounts.google.com");
@@ -4183,6 +4596,21 @@ router_settings:
             ..People::default()
         };
         assert_eq!(budgets_a_month(&people), 610);
+        // Teams of an organization share its budget, whatever they have themselves.
+        let mut people = people;
+        for (_, team, _) in &mut people.teams {
+            team.organization = Some("o".to_owned());
+        }
+        let one = |limits: Value| {
+            let one: Organization = serde_json::from_value(json!({"limits":limits})).unwrap();
+            vec![("o".to_owned(), one, 0)]
+        };
+        people.organizations = one(json!({"monthly_budget_micros":5_000}));
+        assert_eq!(budgets_a_month(&people), 5_000);
+        people.teams.pop();
+        assert_eq!(budgets_a_month(&people), 610);
+        people.organizations = one(json!({"monthly_budget_micros":500}));
+        assert_eq!(budgets_a_month(&people), 500);
     }
 
     #[test]
@@ -4202,6 +4630,103 @@ router_settings:
         // This one can't work, and the rest of the import does.
         let (converted, ..) = convert(&file("http://logs.example.com/in"));
         assert!(converted.config["logging"]["webhooks"].is_null());
+    }
+
+    #[test]
+    fn tracing_tools_keep_their_projects_and_addresses() {
+        let (_, notes, config) = convert(
+            r#"
+environment_variables:
+  LANGSMITH_API_KEY: ls
+  LANGSMITH_PROJECT: shop
+  LANGSMITH_BASE_URL: https://eu.api.smith.langchain.com
+  ARIZE_API_KEY: az
+  PHOENIX_COLLECTOR_HTTP_ENDPOINT: http://localhost:6006/v1/traces
+  WANDB_API_KEY: wb
+  WANDB_PROJECT_ID: team/shop
+  OPIK_API_KEY: op
+  OPIK_WORKSPACE: space
+  OPIK_URL_OVERRIDE: http://insecure.example.com/api
+model_list:
+  - model_name: a
+    litellm_params: { model: openai/gpt-6-luna, api_key: sk-1 }
+litellm_settings:
+  callbacks: ["langsmith", "arize", "arize_phoenix", "weave_otel", "opik"]
+"#,
+        );
+        let logging = config.logging.unwrap();
+        let addresses: Vec<String> = logging
+            .tracing
+            .iter()
+            .map(|it| it.address().unwrap().into())
+            .collect();
+        assert_eq!(
+            addresses,
+            [
+                "http://localhost:6006/v1/traces",
+                "https://eu.api.smith.langchain.com/otel/v1/traces",
+                "https://trace.wandb.ai/otel/v1/traces"
+            ]
+        );
+        let weave = &logging.tracing[2];
+        assert_eq!(weave.space.as_deref(), Some("team"));
+        assert_eq!(weave.project.as_deref(), Some("shop"));
+        assert!(notes.open["arize"].0.contains("ARIZE_SPACE_ID"));
+        assert!(notes.open["opik"].0.contains("valid address"));
+    }
+
+    #[test]
+    fn tracing_tools_of_your_own_and_mail_settings_come_along() {
+        let file = |variables: &str, callbacks: &str| {
+            format!(
+                "environment_variables:\n{variables}\nmodel_list:\n  - model_name: a\n    \
+                 litellm_params: {{ model: openai/gpt-6-luna, api_key: sk-1 }}\n\
+                 general_settings:\n  alerting: [\"email\"]\n\
+                 litellm_settings:\n  callbacks: {callbacks}\n"
+            )
+        };
+        let all = r#"["arize_phoenix", "braintrust", "opik", "weave_otel"]"#;
+        let own = file(
+            "  PHOENIX_COLLECTOR_ENDPOINT: https://phoenix.example.com/v1\n  \
+             ARIZE_PROJECT_NAME: shop\n  BRAINTRUST_API_KEY: bt\n  \
+             BRAINTRUST_API_BASE: https://api-eu.braintrust.dev/v1\n  \
+             OPIK_URL_OVERRIDE: http://localhost:5173/api\n  WANDB_API_KEY: wb\n  \
+             WANDB_PROJECT_ID: team/shop\n  WANDB_HOST: own.wandb.io/traces\n  \
+             SMTP_HOST: smtp.example.com\n  \
+             SMTP_SENDER_EMAIL: \"Gateway <relay@example.com>\"",
+            all,
+        );
+        let (_, _, config) = convert(&own);
+        let logging = config.logging.unwrap();
+        let mut addresses: Vec<String> = logging
+            .tracing
+            .iter()
+            .map(|it| it.address().unwrap().into())
+            .collect();
+        addresses.sort();
+        assert_eq!(
+            addresses,
+            [
+                "http://localhost:5173/api/v1/private/otel/v1/traces",
+                "https://api-eu.braintrust.dev/otel/v1/traces",
+                "https://own.wandb.io/traces/otel/v1/traces",
+                "https://phoenix.example.com/v1/traces",
+            ]
+        );
+        assert_eq!(logging.email[0].from, "relay@example.com");
+
+        // What can't work is left out, and the rest of the import does.
+        let bad = file(
+            "  PHOENIX_COLLECTOR_ENDPOINT: http://localhost:4317\n  \
+             SMTP_HOST: smtp.example.com\n  SMTP_SENDER_EMAIL: nobody",
+            r#"["arize_phoenix"]"#,
+        );
+        let (_, notes, config) = convert(&bad);
+        assert!(config
+            .logging
+            .is_none_or(|it| it.tracing.is_empty() && it.email.is_empty()));
+        assert!(notes.open["arize_phoenix"].0.contains("HTTP_ENDPOINT"));
+        assert!(notes.open["email alerts"].0.contains("SMTP_SENDER_EMAIL"));
     }
 
     #[test]
@@ -4233,7 +4758,7 @@ litellm_settings:
         let tables = Tables {
             teams: rows(
                 json!([{"team_id":"t1","team_alias":"shut","budget_id":"none"},
-                {"team_id":"t2","team_alias":"open"}]),
+                {"team_id":"t2","team_alias":"open","organization_id":"o1"}]),
             ),
             users: rows(json!([{"user_id":"u1","user_email":"a@example.com","budget_id":"none"}])),
             keys: rows(
@@ -4249,7 +4774,12 @@ litellm_settings:
             members: rows(json!([{"user_id":"u1","team_id":"t2","budget_id":"none"}])),
             customers: rows(json!([{"user_id":"carl","budget_id":"none"}])),
             tags: rows(json!([{"tag_name":"shop","budget_id":"none"}])),
-            organizations: 0,
+            organizations: rows(
+                json!([{"organization_id":"o1","organization_alias":"Big Co","budget_id":"none","models":[],"spend":2.0}]),
+            ),
+            organization_members: rows(
+                json!([{"user_id":"u1","organization_id":"o1","user_role":"org_admin"}]),
+            ),
         };
         let people = PeopleConverter {
             converted: &converted,
@@ -4258,6 +4788,11 @@ litellm_settings:
         }
         .run(tables);
         assert_eq!(people.teams.len(), 1);
+        let (name, above, spent) = &people.organizations[0];
+        assert_eq!((name.as_str(), *spent), ("Big-Co", 2_000_000));
+        assert!(above.disabled);
+        assert_eq!(people.teams[0].1.organization.as_deref(), Some("Big-Co"));
+        assert!(people.users[0].1.organizations.contains("Big-Co"));
         assert_eq!(people.keys.len(), 1);
         assert!(people.users[0].1.disabled);
         assert!(people.customers[0].1.blocked);
@@ -4306,7 +4841,9 @@ litellm_settings:
                model_info: {input_cost_per_token: 0.000001, output_cost_per_token: 0.000002, \
                input_cost_per_token_above_200k_tokens: 0.000003, output_cost_per_token_above_200k_tokens: 0.000004, \
                input_cost_per_audio_token: 0.1}}\n\
-            - {model_name: vectors, litellm_params: {model: openai/e, api_base: 'https://h.example/v1', api_key: sk-3, input_cost_per_token: 0.000001}}\n";
+            - {model_name: vectors, litellm_params: {model: openai/e, api_base: 'https://h.example/v1', api_key: sk-3, input_cost_per_token: 0.000001}}\n\
+            - {model_name: film, litellm_params: {model: fal_ai/fal-ai/a/video, api_key: sk-4}, \
+               model_info: {mode: video_generation, output_cost_per_second: 0.1, output_cost_per_second_1080p: 0.15}}\n";
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
         fs::write(&path, yaml).unwrap();
@@ -4332,8 +4869,11 @@ litellm_settings:
         let refused = refused.err().unwrap().to_string();
         assert!(refused.contains("LM_STUDIO_API_BASE"), "{refused}");
         let names: Vec<_> = config.routes.keys().map(String::as_str).collect();
-        assert_eq!(names, ["good", "tiers", "vectors"]);
+        assert_eq!(names, ["film", "good", "tiers", "vectors"]);
         assert!(notes.open["inside"].0.contains("https"));
+        let film = config.routes["film"].prices.as_ref().unwrap();
+        let film = &film.media.as_ref().unwrap().micros_per_video_second;
+        assert_eq!((film["any"], film["1080p"]), (100_000, 150_000));
         let long = config.routes["tiers"].prices.as_ref().unwrap();
         let long = long.long_context.as_ref().unwrap();
         assert_eq!(
@@ -4493,7 +5033,8 @@ agents:
                 members: Vec::new(),
                 customers: Vec::new(),
                 tags: Vec::new(),
-                organizations: 0,
+                organizations: Vec::new(),
+                organization_members: Vec::new(),
             };
             let mut people = PeopleConverter {
                 converted: &converted,
@@ -4628,7 +5169,8 @@ agents:
                 customers: rows(json!([{"user_id":"carl","alias":"Carl","spend":0.4,
                     "blocked":false,"budget_id":"b2"},{"user_id":"mallory","blocked":true}])),
                 tags: rows(json!([{"tag_name":"shop","spend":0.3,"budget_id":"b2"}])),
-                organizations: 0,
+                organizations: Vec::new(),
+                organization_members: Vec::new(),
             };
             let budgets = tables.budgets.clone();
             PeopleConverter {

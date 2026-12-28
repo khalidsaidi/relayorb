@@ -28,6 +28,7 @@ relayorb gateway diagnose
 | 402 | `storage_limit` | [Vector stores](/docs/clients#vector-stores) could grow beyond `vector_store_gb` |
 | 429 | `rate_limited` | The key's own limit. Raise `--rpm`, `--tpm` or `--parallel` |
 | 400 | `unpriced_request` | No known price. Run `relayorb gateway prices update`, or [set one](/docs/configuration#prices) |
+| 400 | `missing_provider_key` | The provider's key isn't set. Set its variable, or [enter it](/docs/providers#keys) while the gateway runs |
 | 400 | `unsupported_request` | The message names the field that [can't be priced](/docs/clients#refused) |
 | 502 | `upstream_connection` | The provider couldn't be reached, also after retries and fallbacks |
 

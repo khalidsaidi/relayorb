@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 
-use super::settings::{Audience, Datadog, Langfuse, Logging, OpenTelemetry, Slack, Webhook, S3};
+use super::settings::{
+    Audience, Datadog, Email, Langfuse, Logging, MicrosoftTeams, OpenTelemetry, PagerDuty, Slack,
+    Tracing, Webhook, S3,
+};
 use crate::gateway::{
     config::Config,
     live::{Addition, Managed},
@@ -20,10 +23,15 @@ pub const KEY_PREFIX: &str = "RELAYORB_LOG_";
 pub enum Destination {
     OpenTelemetry(OpenTelemetry),
     Langfuse(Langfuse),
+    Tracing(Tracing),
     Datadog(Datadog),
     Webhook(Webhook),
     S3(S3),
     Slack(Slack),
+    #[serde(rename = "microsoft_teams")]
+    MicrosoftTeams(MicrosoftTeams),
+    PagerDuty(PagerDuty),
+    Email(Email),
 }
 
 pub type Added = BTreeMap<String, Destination>;
@@ -38,10 +46,14 @@ impl Destination {
         match self.clone() {
             Self::OpenTelemetry(it) => logging.opentelemetry.push(it),
             Self::Langfuse(it) => logging.langfuse.push(it),
+            Self::Tracing(it) => logging.tracing.push(it),
             Self::Datadog(it) => logging.datadog.push(it),
             Self::Webhook(it) => logging.webhooks.push(it),
             Self::S3(it) => logging.s3.push(it),
             Self::Slack(it) => logging.slack.push(it),
+            Self::MicrosoftTeams(it) => logging.microsoft_teams.push(it),
+            Self::PagerDuty(it) => logging.pagerduty.push(it),
+            Self::Email(it) => logging.email.push(it),
         }
         logging
     }
@@ -50,10 +62,14 @@ impl Destination {
         match self {
             Self::OpenTelemetry(_) => "opentelemetry",
             Self::Langfuse(_) => "langfuse",
+            Self::Tracing(_) => "tracing",
             Self::Datadog(_) => "datadog",
             Self::Webhook(_) => "webhook",
             Self::S3(_) => "s3",
             Self::Slack(_) => "slack",
+            Self::MicrosoftTeams(_) => "microsoft_teams",
+            Self::PagerDuty(_) => "pagerduty",
+            Self::Email(_) => "email",
         }
     }
 
@@ -62,10 +78,14 @@ impl Destination {
         match self {
             Self::OpenTelemetry(it) => it.audience(),
             Self::Langfuse(it) => it.audience(),
+            Self::Tracing(it) => it.audience(),
             Self::Datadog(it) => it.audience(),
             Self::Webhook(it) => it.audience(),
             Self::S3(it) => it.audience(),
             Self::Slack(it) => it.audience(),
+            Self::MicrosoftTeams(it) => it.audience(),
+            Self::PagerDuty(it) => it.audience(),
+            Self::Email(it) => it.audience(),
         }
     }
 
@@ -78,6 +98,10 @@ impl Destination {
                 it.headers_env.iter().collect(),
             ),
             Self::Langfuse(it) => (clean(&it.url), vec![&it.secret_key_env]),
+            Self::Tracing(it) => (
+                it.address().map(String::from).unwrap_or_default(),
+                it.api_key_env.iter().collect(),
+            ),
             Self::Datadog(it) => (it.site.clone(), vec![&it.api_key_env]),
             Self::Webhook(it) => (clean(&it.url), vec![&it.secret_env]),
             Self::S3(it) => (
@@ -94,6 +118,9 @@ impl Destination {
             ),
             // The variable holds the address itself.
             Self::Slack(it) => (String::new(), vec![&it.webhook_env]),
+            Self::MicrosoftTeams(it) => (String::new(), vec![&it.webhook_env]),
+            Self::PagerDuty(it) => (clean(&it.url), vec![&it.routing_key_env]),
+            Self::Email(it) => (it.server.clone(), it.password_env.iter().collect()),
         }
     }
 
@@ -104,10 +131,15 @@ impl Destination {
         let mut all = Vec::new();
         all.extend(logging.opentelemetry.into_iter().map(Self::OpenTelemetry));
         all.extend(logging.langfuse.into_iter().map(Self::Langfuse));
+        all.extend(logging.tracing.into_iter().map(Self::Tracing));
         all.extend(logging.datadog.into_iter().map(Self::Datadog));
         all.extend(logging.webhooks.into_iter().map(Self::Webhook));
         all.extend(logging.s3.into_iter().map(Self::S3));
         all.extend(logging.slack.into_iter().map(Self::Slack));
+        let teams = logging.microsoft_teams.into_iter();
+        all.extend(teams.map(Self::MicrosoftTeams));
+        all.extend(logging.pagerduty.into_iter().map(Self::PagerDuty));
+        all.extend(logging.email.into_iter().map(Self::Email));
         all
     }
 }

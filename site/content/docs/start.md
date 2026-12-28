@@ -2,7 +2,7 @@
 title: Get started
 description: Install RelayOrb, start it with the provider keys you already have, and run Claude Code, Codex or your own app through it.
 ---
-RelayOrb is one address for all your AI: models from 54 providers, MCP tools and A2A agents. Your apps use one key. RelayOrb holds the provider keys, and handles fallbacks, access, budgets and logs.
+RelayOrb is one address for all your AI: models from 62 providers, MCP tools and A2A agents. Your apps use one key. RelayOrb holds the provider keys, and handles fallbacks, access, budgets and logs.
 
 ## Start it {#gateway}
 
@@ -117,6 +117,8 @@ relayorb gateway usage
 The first command prints a key for Alice. The second shows what each key has spent and has left. Once a request could cost more than what is left, it is refused with status 402 before it reaches the provider. Read [how budgets hold](/docs/budgets).
 
 The dashboard at [127.0.0.1:8787/admin](http://127.0.0.1:8787/admin) does all of this too. Sign in with the admin key that `relayorb start` printed. It is also in `~/.relayorb/relayorb.env`.
+
+Its **Playground** tries your models without code: chat with up to four side by side, or make images, speech, transcripts and videos. Each answer says what it took and cost, and **Code** shows the same request for curl, Python and JavaScript. It has a key of its own with $5 a day, so budgets and guardrails count there too.
 
 ## Docker {#docker}
 

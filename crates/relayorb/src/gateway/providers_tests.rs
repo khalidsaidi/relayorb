@@ -34,8 +34,12 @@ fn listed(provider: &str) -> Value {
     let chat = |model: &Value| model["max_output_tokens"].as_u64() > Some(1);
     let (model, _) = models.iter().find(|(_, model)| chat(model)).unwrap();
     let mut route = json!({"provider":provider,"model":model});
-    if provider == "cloudflare" {
-        route["base_url"] = json!(CLOUDFLARE);
+    match provider {
+        "cloudflare" => route["base_url"] = json!(CLOUDFLARE),
+        "databricks" => {
+            route["base_url"] = json!("https://abc.cloud.databricks.com/ai-gateway/mlflow/v1");
+        }
+        _ => {}
     }
     route
 }
@@ -51,16 +55,24 @@ fn chat(extra: Value) -> Value {
 fn every_provider_makes_a_route_from_its_name_and_a_model() {
     assert!(NAMED.iter().filter(|named| !named.is_local()).count() >= 25);
     assert!(NAMED.windows(2).all(|pair| pair[0].name < pair[1].name));
-    // Those with a format of their own have no chat.
-    for named in NAMED.iter().filter(|named| named.format.is_none()) {
+    // Those with a format of their own have no chat, and platforms have tests of their own.
+    for named in NAMED
+        .iter()
+        .filter(|named| named.format.is_none() && named.platform.is_none())
+    {
         let value = if named.is_local() {
             json!({"provider":named.name,"model":"m"})
+        } else if ["nebius", "nvidia_nim"].contains(&named.name) {
+            // These show their prices to customers only.
+            json!({"provider":named.name,"model":"m","context_tokens":8_000,"max_output_tokens":100,
+                "prices":{"input_micros_per_million":1,"output_micros_per_million":1}})
         } else {
             listed(named.name)
         };
         let route = route(value.clone());
         assert_eq!(route.key_variable(), named.key, "{}", named.name);
-        assert_eq!(route.listing.is_some(), !named.is_local(), "{}", named.name);
+        let priced = value["prices"].is_object() || named.is_local();
+        assert_eq!(route.listing.is_some(), !priced, "{}", named.name);
         let base = value["base_url"].as_str().unwrap_or(named.base_url);
         let url = route.endpoint(Api::Chat, false);
         assert_eq!(url, format!("{base}/chat/completions"));
@@ -329,6 +341,8 @@ fn only_model_apis_belong_to_a_cloud() {
         ("generativelanguage.googleapis.com", Some("gemini")),
         ("internal-llm-1.us-east-1.elb.amazonaws.com", None),
         ("vm.westeurope.cloudapp.azure.com", None),
+        ("abc.cloud.databricks.com", Some("databricks")),
+        ("cloud.databricks.com", None),
     ] {
         assert_eq!(hosted_at(host), provider, "{host}");
     }

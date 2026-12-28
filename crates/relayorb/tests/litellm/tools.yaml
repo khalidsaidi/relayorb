@@ -119,3 +119,43 @@ guardrails:
     litellm_params:
       guardrail: lakera_v2
       mode: pre_call
+      project_id: project-1
+      breakdown: true
+  - guardrail_name: azure-harm
+    litellm_params:
+      guardrail: azure/text_moderations
+      mode: pre_call
+      api_base: https://x.cognitiveservices.azure.com
+      severity_threshold: 4
+      severity_threshold_by_category: { Hate: 2 }
+      categories: [Hate, Violence]
+  - guardrail_name: azure-shield
+    litellm_params:
+      guardrail: azure/prompt_shield
+      mode: pre_call
+      api_base: https://x.cognitiveservices.azure.com
+  - guardrail_name: armor-both
+    litellm_params:
+      guardrail: model_armor
+      mode: [pre_call, post_call]
+      template_id: t2
+      project_id: p1
+      mask_request_content: true
+  - guardrail_name: azure-quoted
+    litellm_params:
+      guardrail: azure/text_moderations
+      mode: pre_call
+      api_base: https://x.cognitiveservices.azure.com
+      severity_threshold: "3"
+      categories: [Hate]
+  - guardrail_name: armor
+    litellm_params:
+      guardrail: model_armor
+      mode: pre_call
+      template_id: t1
+      project_id: p1
+      location: europe-west4
+  - guardrail_name: unknown-guard
+    litellm_params:
+      guardrail: aporia
+      mode: pre_call

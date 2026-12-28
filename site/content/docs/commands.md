@@ -18,7 +18,9 @@ These manage a gateway while it runs. They use `relayorb.json` in this folder, o
 |---|---|
 | `relayorb gateway serve --config FILE [--listen ADDRESS] [--allow-remote]` | Run a gateway from a configuration file |
 | `relayorb gateway key create NAME` | Make a key. `update`, `rotate`, `block`, `allow`, `reset`, `revoke` and `list` go with it |
+| `relayorb gateway provider-key set NAME` | [Save a provider's key](/docs/providers#keys) while the gateway runs. Also `list` and `remove` |
 | `relayorb gateway team set NAME` | Add or change a team. Also `reset`, `remove` and `list` |
+| `relayorb gateway organization set NAME` | Add or change an organization, which holds teams. Also `reset`, `remove` and `list` |
 | `relayorb gateway user set EMAIL` | Add or change a user. Also `link`, `reset`, `remove` and `list` |
 | `relayorb gateway customer set NAME` | Limits for one [customer](/docs/budgets#customers). Also `block`, `allow`, `reset`, `remove` and `list` |
 | `relayorb gateway tag set NAME` | Limits for one [tag](/docs/budgets#tags). Also `reset`, `remove` and `list` |

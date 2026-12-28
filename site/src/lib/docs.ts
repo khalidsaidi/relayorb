@@ -53,7 +53,7 @@ export const docs = files.map(read);
 
 export const docPath = (slug: string) => (slug ? `/docs/${slug}` : "/docs");
 
-const MANUAL = ["azure", "bedrock", "cloudflare", "vertex"];
+const MANUAL = ["azure", "bedrock", "cloudflare", "databricks", "nebius", "nvidia_nim", "sagemaker", "vertex", "watsonx"];
 const wholeConfig = (alias: string, route: object) =>
   JSON.stringify({ admin_key_env: "RELAYORB_ADMIN_KEY", routes: { [alias]: route } }, null, 2);
 
@@ -63,11 +63,11 @@ export function providerSteps(provider: Provider) {
   const keys =
     provider.name === "azure"
       ? ["AZURE_OPENAI_API_KEY"]
-      : provider.name === "bedrock"
-        ? [provider.key, "AWS_SECRET_ACCESS_KEY"]
+      : provider.name === "bedrock" || provider.name === "sagemaker"
+        ? ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]
         : [provider.key];
   return {
-    key: needsKey || provider.name === "azure" ? keys.map(name => `export ${name}=...`).join("\n") : null,
+    key: needsKey || ["azure", "sagemaker"].includes(provider.name) ? keys.map(name => `export ${name}=...`).join("\n") : null,
     config: `"routes": {\n  "${alias}": ${JSON.stringify(route, null, 2).replaceAll("\n", "\n  ")}\n}`,
     alias,
     // `relayorb start` finds one key for the others. These also need a region, project or address.

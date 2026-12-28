@@ -441,8 +441,9 @@ Standard
         self.assertEqual(old.keys(), {"openai", "groq"})
         self.assertEqual(old["openai"]["models"].keys(), {"a", "b"})
         self.assertNotIn("batch", json.dumps(old))
-        new = json.loads((self.folder / "site/v2.json").read_text())
-        self.assertEqual(new["format"], 2)
+        new = json.loads((self.folder / "site/v3.json").read_text())
+        self.assertEqual(new["format"], 3)
+        self.assertEqual(json.loads((self.folder / "site/v2.json").read_text())["format"], 2)
         self.assertEqual(json.loads((self.folder / "site/v1.json").read_text())["format"], 1)
         self.assertIn("batch", new["providers"]["openai"]["models"]["a"]["prices"])
         self.assertEqual(new["providers"]["cohere"]["models"]["r"], reranker)
@@ -574,6 +575,58 @@ class Specialists(unittest.TestCase):
         table = {name: entry["prices"]["media"]["micros_per_image"]["any"] for name, entry in found.items()}
         self.assertEqual(table, {"recraftv4_1": 35_000, "recraftv4_1_pro_vector": 300_000})
 
+    def test_replicate_lists_models_with_one_price_for_what_a_prompt_makes(self):
+        def page(rows, required=("prompt",)):
+            schema = {"components": {"schemas": {"Input": {"properties": {"prompt": {}}, "required": list(required)}}}}
+            tiers = [{"prices": [{"metric": metric, "price": price, "title": title} for metric, price, title in rows]}]
+            return f'<x>{{"dereferenced_openapi_schema": {json.dumps(schema)}, "billingConfig": {json.dumps({"current_tiers": tiers})}}}</x>'
+
+        image = [("image_output_count", "$3", "per thousand output images")]
+        tokens = [("token_input_count", "$2.50", "per million input tokens"), ("token_output_count", "$0.01", "per thousand output tokens")]
+        pages = {
+            "a/flux": page(image), "a/edit": page(image, ("prompt", "image")), "openai/gpt-4o": page(tokens),
+            "a/unknown-size": page(tokens), "a/second": page([("run_time", "$0.001", "per second")]),
+        }
+        links = "".join(f'<a href="/{name}">' for name in [*pages, "a/flux-lora"])
+        with unittest.mock.patch.object(prices, "need", lambda *_: None):
+            found = self.read(prices.replicate, {"collections/": links, **pages})
+        self.assertEqual(found, {
+            "a/flux": {"prices": {"media": {"micros_per_image": {"any": 3_000}}}},
+            "openai/gpt-4o": {"context_tokens": 128_000, "max_output_tokens": 16_384, "prices": {
+                "input_micros_per_million": 2_500_000, "output_micros_per_million": 10_000_000}},
+        })
+
+    def test_flux_costs_by_size(self):
+        def product(name, *rows):
+            rows = [{"name": label, "price": price} for label, price in rows]
+            return {"name": name, "offers": {"priceSpecification": rows if len(rows) > 1 else rows[0]}}
+
+        tiers = [("768 × 768 image", 0.041), ("1K image", 0.048), ("1.5K image", 0.07), ("2K image", 0.1), ("4K image", 0.607)]
+        first = [("First megapixel", 0.03), ("Additional megapixels", 0.015)]
+        products = [product(name, *first) for name in prices.FLUX_MODELS if name.startswith("FLUX.2") and "flex" not in name]
+        products += [product("FLUX.2 [flex]", ("Per megapixel", 0.05)), product("FLUX 3 Image", *tiers), product("FLUX 3 Image Klein", *tiers), product("FLUX Erase", *first)]
+        data = json.dumps({"@graph": products})
+        found = self.read(prices.black_forest_labs, {"pricing": f'<script type="application/ld+json">{data}</script>'})
+        price = lambda name, size: found[name]["prices"]["media"]["micros_per_image"][size]
+        sizes = ("768x768", "1024x1024", "1536x1024", "2048x2048")
+        self.assertEqual([price("flux-2-pro", size) for size in sizes], [30_000, 30_000, 45_000, 75_000])
+        self.assertEqual([price("flux-2-flex", size) for size in sizes], [50_000, 50_000, 100_000, 200_000])
+        self.assertEqual([price("flux-3-image", size) for size in sizes], [41_000, 48_000, 70_000, 100_000])
+
+    def test_watsonx_joins_ibms_prices_and_models(self):
+        rows = [("granite-4h-small", "<td>IBM</td><td>USD 0.0636 per 1M tokens input</td><td>USD 0.265 per 1M tokens output</td>"),
+                ("llama-3-3-70b-instruct", "<td>Meta</td><td>USD 0.7526</td>"), ("gone", "<td>IBM</td><td>Not available</td>"),
+                ("slate", "<td>USD 0.106 per million tokens</td>")]
+        spec = lambda name, *does: {"model_id": name, "functions": [{"id": kind} for kind in does], "model_limits": {"max_sequence_length": 512}}
+        models = [spec("ibm/granite-4-h-small", "text_chat"), spec("meta-llama/llama-3-3-70b-instruct", "text_chat"), spec("ibm/slate", "embedding", "rerank"), spec("ibm/gone", "text_chat")]
+        with unittest.mock.patch.object(prices, "need", lambda *_: None):
+            found = self.read(prices.watsonx, {
+                "pricing": "".join(f"<tr><td>{name}</td>{cells}</tr>" for name, cells in rows),
+                "foundation_model_specs": json.dumps({"resources": models}),
+            })
+        self.assertEqual({name: entry["prices"]["input_micros_per_million"] for name, entry in found.items()}, {
+            "ibm/granite-4-h-small": 63_600, "meta-llama/llama-3-3-70b-instruct": 752_600, "ibm/slate": 106_000})
+        self.assertEqual(found["ibm/granite-4-h-small"]["prices"]["output_micros_per_million"], 265_000)
 
 
 if __name__ == "__main__":

@@ -22,13 +22,13 @@ use super::{
     http::{database, sent_key, Gateway},
     ledger::{Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
     observe::kept,
-    people::{self, Actor, Group, Team, TeamRole, User, Whole},
+    people::{self, Actor, Group, Role, Team, TeamRole, User, Whole},
     prompts, sso,
 };
 use crate::store::now_ms;
 
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
-    style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; \
+    style-src 'self'; img-src data: blob:; media-src blob:; connect-src 'self'; base-uri 'none'; \
     form-action 'none'; frame-ancestors 'none'";
 /// Browsers send a page's own headers across sites only after asking, which this server refuses.
 const SAME_SITE_PROOF: &str = "x-relayorb-request";
@@ -391,15 +391,28 @@ async fn sign_out(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Resp
 }
 
 async fn me(Extension(actor): Extension<Actor>) -> Response {
-    let (role, teams) = match &actor {
-        Actor::Operator(_) => ("admin".into(), json!({})),
-        Actor::User(_, user) => (json!(user.role), json!(user.teams)),
+    let mut needs_team = false;
+    // Without the teams that they manage from above.
+    let mut member_of = Vec::new();
+    let (role, teams, organizations) = match &actor {
+        Actor::Operator(_) => ("admin".into(), json!({}), json!([])),
+        Actor::User(_, user) => {
+            needs_team = !actor.is_admin() && !user.teams.is_empty() && !user.personal_keys;
+            let mut teams = user.teams.clone();
+            member_of.extend(teams.keys().cloned());
+            // They can do there what a lead can.
+            teams.extend(user.runs.iter().map(|team| (team.clone(), TeamRole::Lead)));
+            (json!(user.role), json!(teams), json!(user.organizations))
+        }
     };
     Json(json!({
         "name":actor.name(),
         "operator":matches!(actor, Actor::Operator(_)),
         "role":role,
         "teams":teams,
+        "member_of":member_of,
+        "organizations":organizations,
+        "needs_team":needs_team,
         "version":env!("CARGO_PKG_VERSION"),
     }))
     .into_response()
@@ -524,6 +537,13 @@ async fn create(
     Extension(actor): Extension<Actor>,
     body: Bytes,
 ) -> Response {
+    let sent = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    if sent["settings"].is_object() && sent["settings"]["allowed_routes"].is_null() {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            r#"settings.allowed_routes is missing. Name the models of this key, or send ["*"] for all"#,
+        );
+    }
     let new: NewKey = match parse(&body) {
         Ok(new) => new,
         Err(refused) => return *refused,
@@ -553,8 +573,10 @@ async fn create(
 /// Refuses a chosen key that already belongs to an app in the config file, or to the admin.
 fn chosen(state: &Gateway, key: Option<String>) -> Result<Option<String>> {
     if let Some(key) = &key {
+        let digest = config::digest(key);
+        let directory = state.file.scim.as_ref().and_then(|scim| scim.key().ok());
         ensure!(
-            !state.has_fixed_key(&config::digest(key)),
+            !state.has_fixed_key(&digest) && directory != Some(digest),
             "this key was already used; choose another"
         );
     }
@@ -661,6 +683,16 @@ pub async fn put_group<G: Group>(
     if !actor.is_admin() {
         return forbidden();
     }
+    save_group::<G>(state, actor, name, body).await
+}
+
+/// The same for those who may change some of them, which the ledger checks.
+async fn save_group<G: Group>(
+    state: Arc<Gateway>,
+    actor: Actor,
+    name: String,
+    body: Bytes,
+) -> Response {
     let settings: G = match parse(&body) {
         Ok(settings) => settings,
         Err(refused) => return *refused,
@@ -680,7 +712,13 @@ async fn put_team(
     Path(name): Path<String>,
     body: Bytes,
 ) -> Response {
-    put_group::<Team>(state, actor, name, body).await
+    // Someone who runs an organization can make teams in it.
+    let runs_one = matches!(&actor, Actor::User(_, user)
+        if user.role == Role::Member && !user.organizations.is_empty());
+    match runs_one {
+        true => save_group::<Team>(state, actor, name, body).await,
+        false => put_group::<Team>(state, actor, name, body).await,
+    }
 }
 
 async fn put_limits(
@@ -692,7 +730,7 @@ async fn put_limits(
 }
 
 pub async fn remove<G: Group>(state: Arc<Gateway>, actor: Actor, name: String) -> Response {
-    if !actor.is_admin() {
+    if !(actor.is_admin() || G::KIND == Team::KIND && actor.runs_team(&name)) {
         return forbidden();
     }
     change(StatusCode::OK, move || {
@@ -758,8 +796,21 @@ async fn member(
     if !actor.leads(&team) {
         return forbidden();
     }
+    // Someone who runs the team's organization can also bring people in.
+    let brings = role.is_some() && !actor.is_admin() && actor.runs_team(&team);
     change(StatusCode::OK, move || {
+        // The directory may know them by an earlier address.
+        let name = match role.is_some() && !state.ledger.has_group::<User>(&name)? {
+            true => {
+                let ledger = &state.ledger;
+                ledger.read(move |db| Ok(super::scim::who(db, &name)?.0))?
+            }
+            false => name,
+        };
         let changed = name.clone();
+        if brings && !state.ledger.has_group::<User>(&name)? {
+            state.ledger.bring_in(&actor, &state.config(), &name)?;
+        }
         state
             .ledger
             .save_user(&actor, &state.config(), &name, move |user| {
@@ -858,6 +909,8 @@ async fn limits(State(state): State<Arc<Gateway>>, Extension(actor): Extension<A
 #[derive(Deserialize)]
 struct AuditFilter {
     before_ms: Option<i64>,
+    /// Words in who did it, what they did or to what.
+    search: Option<String>,
     limit: Option<u32>,
 }
 
@@ -870,5 +923,5 @@ async fn audit(
         return forbidden();
     }
     let limit = filter.limit.unwrap_or(50).min(MAX_REQUESTS);
-    read(move || state.ledger.audit(filter.before_ms, limit)).await
+    read(move || state.ledger.audit(filter.before_ms, filter.search, limit)).await
 }

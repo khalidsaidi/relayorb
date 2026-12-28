@@ -1,7 +1,7 @@
 //! Keys created while the gateway runs. The ledger keeps only their digests.
 
 use anyhow::{ensure, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -118,6 +118,9 @@ impl Ledger {
             )?;
             // Names stay taken after revocation, so a new key can't inherit old spending.
             ensure!(added == 1, "the key name {name} was already used");
+            if app.user.as_deref().is_some_and(|user| !actor.is(user)) {
+                remember_cap(db, actor, &name, Some(app.limits()))?;
+            }
             let detail = serde_json::json!({"after":app,"expires_ms":expires_ms});
             record(db, actor.name(), "key.add", &name, &detail)
         })?;
@@ -138,6 +141,7 @@ impl Ledger {
             let before = active(db, &name)?;
             let after = change(db, before.clone())?;
             check_owner(db, &name, &after)?;
+            hold_cap(db, actor, &name, &before, &after)?;
             db.execute(
                 "UPDATE gateway_keys SET settings=?2 WHERE name=?1",
                 args![&name, serde_json::to_string(&after)?],
@@ -209,6 +213,62 @@ impl Ledger {
     pub fn keys(&self) -> Result<Vec<KeyRecord>> {
         self.read(list)
     }
+}
+
+/// Limits that an admin or lead set on someone's key, which that person can only lower.
+#[derive(Serialize, Deserialize)]
+struct Cap {
+    by: String,
+    limits: Limits,
+}
+
+fn remember_cap(db: &mut Db, actor: &Actor, name: &str, limits: Option<Limits>) -> Result<()> {
+    let cap = limits.filter(Limits::any).map(|limits| Cap {
+        by: actor.name().to_owned(),
+        limits: Limits {
+            temporary_budget: None,
+            ..limits
+        },
+    });
+    let cap = cap.map(|cap| serde_json::to_string(&cap)).transpose()?;
+    db.execute(
+        "UPDATE gateway_keys SET cap=?2 WHERE name=?1",
+        args![name, cap],
+    )?;
+    Ok(())
+}
+
+/// Keeps the owner of a key within the limits that others set on it, and remembers new ones.
+fn hold_cap(db: &mut Db, actor: &Actor, name: &str, before: &App, after: &App) -> Result<()> {
+    let limits = Limits {
+        temporary_budget: None,
+        ..after.limits()
+    };
+    let was = Limits {
+        temporary_budget: None,
+        ..before.limits()
+    };
+    if limits == was {
+        return Ok(());
+    }
+    // Nobody is above themselves, except an admin.
+    let is_own = before.user.as_deref().is_some_and(|user| actor.is(user));
+    let leads = before.team.as_ref().is_some_and(|team| actor.leads(team));
+    if actor.is_admin() || leads && !is_own {
+        let has_owner = before.user.is_some() && !is_own;
+        return remember_cap(db, actor, name, has_owner.then_some(limits));
+    }
+    let row = db.query_one("SELECT cap FROM gateway_keys WHERE name=?1", args![name])?;
+    if let Some(cap) = row.get::<Option<String>>(0)? {
+        let cap: Cap = serde_json::from_str(&cap)?;
+        ensure!(
+            limits.tighter(&cap.limits) == limits,
+            "{} set the limits of this key. You can lower them, and only an admin or a lead can \
+             raise them",
+            cap.by
+        );
+    }
+    Ok(())
 }
 
 /// The budgets of its own that an admin gave a key, as stored. None if a member made the key.

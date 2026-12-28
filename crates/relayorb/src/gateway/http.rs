@@ -9,7 +9,7 @@ use std::{
 use anyhow::{ensure, Result};
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State},
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post, MethodRouter},
@@ -29,7 +29,7 @@ use super::{
     guard::{Guard, Stop, Who},
     health,
     labels::{self, Wish},
-    ledger::{Admission, Caller, Claim, Finish, Headroom, Ledger},
+    ledger::{Admission, Caller, Claim, Finish, Headroom, Ledger, Served},
     live::Live,
     mcp::{self, settings::Access},
     media_requests,
@@ -37,7 +37,7 @@ use super::{
     outside::Outside,
     own_key, pass_through,
     prices::{self, Priced},
-    prompts, providers, realtime, routing, secrets, similar, translate,
+    prompts, providers, realtime, routing, scim, secrets, similar, translate,
     uploads::{self, Held, Refusal, Room, Upload, MIB},
     upstream::{self, CacheSlot, Charge},
     vector_stores,
@@ -73,6 +73,8 @@ pub struct Gateway {
     bridged: Mutex<BTreeSet<String>>,
     /// The models and efforts that refuse a sampling setting, which is left out for them.
     unsampled: Mutex<BTreeSet<String>>,
+    /// What the models on Replicate take.
+    pub(super) replicate: super::replicate::Models,
     #[cfg(test)]
     pub endpoints: Option<BTreeMap<&'static str, String>>,
 }
@@ -130,6 +132,8 @@ impl Gateway {
                 Ok(digest)
             })
             .transpose()?;
+        let others: Vec<[u8; 32]> = keys.values().chain(&admin_key).copied().collect();
+        scim::check(&config, &others)?;
         let observer = Observer::start(&config, admin_key.is_some(), config::variable)?;
         let (client, patient_client) = (to_providers(300)?, to_providers(600)?);
         let live = Live::load(&config, &ledger, &client, None, None)?;
@@ -157,6 +161,7 @@ impl Gateway {
             freshness: secrets::Freshness::default(),
             bridged: Mutex::default(),
             unsampled: Mutex::default(),
+            replicate: Default::default(),
             reloading: Mutex::default(),
             file: config,
             #[cfg(test)]
@@ -209,6 +214,7 @@ impl Gateway {
             freshness: secrets::Freshness::default(),
             bridged: Mutex::default(),
             unsampled: Mutex::default(),
+            replicate: Default::default(),
             reloading: Mutex::default(),
             endpoints: None,
         }
@@ -228,6 +234,28 @@ impl Gateway {
 
     pub(super) fn priced(&self) -> Arc<Priced> {
         self.live().priced.clone()
+    }
+
+    /// Like `live`, with a route for this model if it isn't on the price list and a pattern takes
+    /// such models.
+    pub(super) fn live_for(&self, app: &App, model: Option<&str>) -> Arc<Live> {
+        let live = self.live();
+        let Some(model) = model.filter(|model| live.config.target(app, model).is_none()) else {
+            return live;
+        };
+        let mut current = self.live.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(learned) = current.learn(app, model, prices::today()) {
+            *current = Arc::new(learned);
+        }
+        current.clone()
+    }
+
+    /// Drops a model that `live_for` took in, once its provider says that it doesn't exist.
+    fn forget(&self, alias: &str) {
+        let mut current = self.live.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(less) = current.forget(alias) {
+            *current = Arc::new(less);
+        }
     }
 
     /// Adopts what changed in the ledger: a new price list, routes that were added in the
@@ -320,6 +348,7 @@ impl Gateway {
         let admin = state.admin_key.is_some() || state.file.sso.is_some();
         let api = Router::new()
             .route("/models", get(models))
+            .route("/models/{*id}", get(one_model))
             .route("/chat/completions", post(complete))
             .route("/completions", post(completions))
             .route("/moderations", post(moderations))
@@ -334,11 +363,13 @@ impl Gateway {
             .route("/audio/transcriptions", unlimited(post(transcriptions)))
             .route("/audio/translations", unlimited(post(translations)))
             .route("/rerank", post(rerank))
+            .route("/ocr", post(ocr))
             .route("/realtime", get(realtime::connect))
             .merge(own_key::router())
             .merge(files::router())
             .merge(vector_stores::router())
-            .merge(batches::router());
+            .merge(batches::router())
+            .merge(super::videos::router());
         // Clients of LiteLLM often leave /v1 out of their base URL.
         let router = Router::new()
             .merge(health::router())
@@ -357,6 +388,11 @@ impl Gateway {
             .is_some_and(|it| it.serves_metrics())
         {
             router.route("/metrics", get(observe::metrics_page))
+        } else {
+            router
+        };
+        let router = if state.file.scim.is_some() {
+            router.merge(scim::router())
         } else {
             router
         };
@@ -529,7 +565,7 @@ async fn limit_passes(request: Request, next: axum::middleware::Next) -> Respons
 }
 
 fn takes_passes(path: &str) -> bool {
-    const MODELS: [&str; 17] = [
+    const MODELS: [&str; 18] = [
         "/models",
         "/chat/completions",
         "/completions",
@@ -545,6 +581,7 @@ fn takes_passes(path: &str) -> bool {
         "/audio/transcriptions",
         "/audio/translations",
         "/rerank",
+        "/ocr",
         "/realtime",
         "/agents",
     ];
@@ -607,7 +644,28 @@ fn native_api(route: &RouteSettings) -> &'static str {
     }
 }
 
-async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+async fn models(state: State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+    list_models(state, None, headers).await
+}
+
+async fn one_model(
+    state: State<Arc<Gateway>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    list_models(state, Some(id), headers).await
+}
+
+fn claude_model(id: &str) -> Value {
+    json!({"type":"model","id":id,"display_name":id,"created_at":"1970-01-01T00:00:00Z"})
+}
+
+/// The models that a key can use, or what is known about one of them.
+async fn list_models(
+    State(state): State<Arc<Gateway>>,
+    only: Option<String>,
+    headers: HeaderMap,
+) -> Response {
     let caller = match state.app(&headers).await {
         Ok(Some(caller)) => caller,
         Ok(None) => return unauthorized(Api::Chat),
@@ -615,7 +673,12 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
     };
     let searches = mcp::rounds::native::engine(&state, &caller).is_some();
     let app = caller.app;
-    let live = state.live();
+    let mut live = state.live();
+    // Asking about a model doesn't take it in.
+    let named = only.as_ref();
+    if let Some(found) = named.and_then(|id| live.learn(&app, id, prices::today())) {
+        live = Arc::new(found);
+    }
     let mut models: BTreeMap<&String, Value> = BTreeMap::new();
     let own_names = live.config.own_model_names;
     for (alias, routes) in granted_routes(&live, &app) {
@@ -657,12 +720,22 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
             }
         }
     }
-    if headers.contains_key("anthropic-version") {
+    let is_claude = headers.contains_key("anthropic-version");
+    if let Some(id) = only {
+        let Some((id, model)) = models.remove_entry(&id) else {
+            let api = if is_claude { Api::Messages } else { Api::Chat };
+            let message = cannot_use(&live, &app, &id.chars().take(200).collect::<String>());
+            return error(api, StatusCode::NOT_FOUND, "model_not_found", &message);
+        };
+        if is_claude {
+            return Json(claude_model(id)).into_response();
+        }
+        return Json(model).into_response();
+    }
+    if is_claude {
         // Claude's clients list models too, in a form of their own.
         let ids: Vec<&String> = models.keys().copied().collect();
-        let all = ids.iter().map(|id| {
-            json!({"type":"model","id":id,"display_name":id,"created_at":"1970-01-01T00:00:00Z"})
-        });
+        let all = ids.iter().map(|id| claude_model(id));
         return Json(json!({"data":all.collect::<Vec<_>>(),"has_more":false,
             "first_id":ids.first(),"last_id":ids.last()}))
         .into_response();
@@ -806,6 +879,10 @@ async fn rerank(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Byt
     serve(state, headers, body, Api::Rerank).await
 }
 
+async fn ocr(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    serve(state, headers, body, Api::Ocr).await
+}
+
 async fn rerank_v2(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
     serve(state, headers, body, Api::RerankV2).await
 }
@@ -848,23 +925,28 @@ async fn serve_upload(state: Arc<Gateway>, request: Request, api: Api, limit: us
         Err(_) => return internal(api),
     };
     let mut held = state.uploads.hold(&caller.name);
-    let read = async {
-        if !is_form(&headers) {
-            let body = uploads::read_body(request.into_body(), limit, &mut held).await?;
-            let value = serde_json::from_slice(&body)
-                .map_err(|_| Refusal::invalid("Expected a form or a JSON request body."))?;
-            return Ok((value, Vec::new()));
-        }
-        let form = Multipart::from_request(request, &())
-            .await
-            .map_err(|err| Refusal::invalid(err.body_text()))?;
-        let form = uploads::read_form(form, limit, &mut held).await?;
-        Ok(form.joined())
-    };
-    match read.await {
+    match read_input(request, limit, &mut held).await {
         Ok((fields, files)) => serve(state, headers, Input::Form(fields, files, held), api).await,
         Err(refusal) => refuse(&state, api, &caller, refusal),
     }
+}
+
+/// Reads a form or JSON.
+pub(super) async fn read_input(
+    request: Request,
+    limit: usize,
+    held: &mut Held,
+) -> Result<(Value, Vec<Upload>), Refusal> {
+    if !is_form(request.headers()) {
+        let body = uploads::read_body(request.into_body(), limit, held).await?;
+        let value = serde_json::from_slice(&body)
+            .map_err(|_| Refusal::invalid("Expected a form or a JSON request body."))?;
+        return Ok((value, Vec::new()));
+    }
+    let form = Multipart::from_request(request, &())
+        .await
+        .map_err(|err| Refusal::invalid(err.body_text()))?;
+    Ok(uploads::read_form(form, limit, held).await?.joined())
 }
 
 pub(super) fn is_form(headers: &HeaderMap) -> bool {
@@ -1036,7 +1118,7 @@ async fn count_tokens(
         );
     };
     // The provider reads the text to count it.
-    let live = state.live();
+    let live = state.live_for(&caller.app, value["model"].as_str());
     let model = value["model"].as_str().unwrap_or_default().to_owned();
     let checked = match guard_for(&state, &live, &caller, &headers, model, &mut value) {
         Ok(Some(guard)) => guard.request(&mut value).await,
@@ -1122,7 +1204,7 @@ pub(super) async fn run_request(
     };
     let mut value: Value = value;
     // What guardrails may have to hide isn't for the logs yet.
-    let live = state.live();
+    let live = state.live_for(&caller.app, value["model"].as_str());
     let has_guards = !live.guards.is_empty();
     if !has_guards {
         watch.request(&value);
@@ -1357,7 +1439,11 @@ pub(super) async fn run_request(
         let route = match priced.routes.get(alias) {
             Some(Ok(route)) => route,
             Some(Err(message)) => {
-                refusal.get_or_insert((alias, settings, "unpriced_request", message.clone()));
+                let code = match live.keyless.contains(alias) {
+                    true => "missing_provider_key",
+                    false => "unpriced_request",
+                };
+                refusal.get_or_insert((alias, settings, code, message.clone()));
                 continue;
             }
             None => continue,
@@ -1375,8 +1461,8 @@ pub(super) async fn run_request(
         extras::apply_defaults(api, &mut body, route);
         if let Some(fields) = body.as_object_mut().filter(|_| api == Api::Chat) {
             let known = unsampled();
-            for field in translate::SAMPLING {
-                if known.contains(&translate::sampling_key(&value, route, field)) {
+            for field in translate::HARMLESS {
+                if known.contains(&translate::setting_key(&value, route, field)) {
                     fields.remove(field);
                 }
             }
@@ -1436,7 +1522,7 @@ pub(super) async fn run_request(
                 let claim = Claim {
                     retry_of: first_id.clone(),
                     alias: alias.to_owned(),
-                    served: route.settings().into(),
+                    served: Served::by(route.settings(), api),
                     reserve,
                     record_shortfall: is_last && !waits,
                     least,
@@ -1527,7 +1613,7 @@ pub(super) async fn run_request(
             }
             if let Some(field) = attempted.unwanted {
                 // Refused before it ran, too. Only a field that was still there starts it over.
-                if unsampled().insert(translate::sampling_key(&value, route, field)) {
+                if unsampled().insert(translate::setting_key(&value, route, field)) {
                     queue.push_front((alias, settings));
                     break;
                 }
@@ -1549,6 +1635,9 @@ pub(super) async fn run_request(
                 state
                     .traffic
                     .answered(alias, prepared.stream, began.elapsed());
+            }
+            if response.status() == StatusCode::NOT_FOUND {
+                state.forget(alias);
             }
             let Some(retry) = attempted.retry else {
                 if response.status().is_success() {
@@ -1931,22 +2020,23 @@ fn cannot_use(live: &Live, app: &App, model: &str) -> String {
         .collect();
     let mut text = format!("This key cannot use the model or route {model}.");
     let near = providers::nearest(model, names.iter().copied());
+    let mut patterns = live.patterns.keys();
+    let pattern = patterns.find(|pattern| config::matched(pattern, model).is_some());
     if names.is_empty() {
         text += " No model is set up for it.";
     } else if names.len() <= MOST {
         let names: Vec<&str> = names.into_iter().collect();
         text += &format!(" It can use: {}.", names.join(", "));
     } else {
-        if !near.is_empty() {
+        if !near.is_empty() && pattern.is_none() {
             text += &format!(" Did you mean {}?", near.join(" or "));
         }
         text += " GET /v1/models lists the ones it can use.";
     }
-    let mut patterns = live.patterns.keys();
-    if let Some(pattern) = patterns.find(|pattern| config::matched(pattern, model).is_some()) {
+    if let Some(pattern) = pattern {
         text += &format!(
             " {pattern} covers the models whose price is known. An admin can add a route for this \
-             one, with its price."
+             one, with its price, or set `unlisted` on {pattern} to take them all."
         );
     }
     text

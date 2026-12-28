@@ -14,9 +14,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    config::{self, Api, Limits},
+    config::{self, Api, Limits, Route},
     http::{database, error, granted_routes, internal, sent_key, unauthorized, Gateway},
     ledger::{totals_with, Caller, Ledger, Scope, Totals},
+    media::MediaPrices,
     people::{self, Team, User},
 };
 use crate::{show::format_utc, store::now_ms};
@@ -34,6 +35,53 @@ pub fn router_for_litellm() -> Router<Arc<Gateway>> {
 }
 
 /// The models that a key can use, as LiteLLM describes them. Prices are in dollars per token.
+/// What a model of a provider that offers everything is for, as its prices tell.
+fn by_price(route: &Route) -> Option<&'static str> {
+    if super::videos::offers(route) {
+        return Some("video_generation");
+    }
+    if route.format().is_some() {
+        return None;
+    }
+    // The price list gives models for embeddings an output of one token.
+    let is_listed = route.listing.is_some() && route.prices.media.is_none();
+    let embeds = route.model.contains("embed") || is_listed && route.max_output_tokens == 1;
+    if embeds && route.supports(Api::Embeddings) {
+        return Some("embedding");
+    }
+    let writes = route.prices.output_rate().is_some_and(|rate| rate > 0);
+    let media = route.prices.media.as_deref();
+    let has = |rate: fn(&MediaPrices) -> bool| media.is_some_and(rate);
+    if has(|media| media.audio_micros_per_hour.is_some())
+        || has(|media| media.audio_input_micros_per_million.is_some())
+            && route.model.contains("transcribe")
+    {
+        return Some("audio_transcription");
+    }
+    if writes {
+        return None;
+    }
+    if has(|media| {
+        !media.micros_per_image.is_empty() || media.image_output_micros_per_million.is_some()
+    }) {
+        return Some("image_generation");
+    }
+    if has(|media| {
+        media.characters_micros_per_million.is_some()
+            || media.audio_output_micros_per_million.is_some()
+    }) {
+        return Some("audio_speech");
+    }
+    if has(|media| media.micros_per_page.is_some()) {
+        return Some("ocr");
+    }
+    if has(|media| media.rerank_micros_per_search.is_some()) {
+        return Some("rerank");
+    }
+    let reads = route.prices.input_rate().is_some_and(|rate| rate > 0);
+    (reads && route.supports(Api::Embeddings)).then_some("embedding")
+}
+
 async fn model_info(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
     let app = match state.app(&headers).await {
         Ok(Some(caller)) => caller.app,
@@ -69,7 +117,8 @@ async fn model_info(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Re
                 let mode = mode
                     .iter()
                     .find(|(api, _)| priced.supports(*api) && suits(*api));
-                info["mode"] = json!(mode.map(|(_, name)| name));
+                let mode = mode.map(|(_, name)| *name);
+                info["mode"] = json!(by_price(priced).or(mode));
                 let tokens = |count: u32| (count > 0).then_some(count);
                 info["max_input_tokens"] = json!(tokens(priced.context_tokens));
                 info["max_output_tokens"] = json!(tokens(priced.max_output_tokens));

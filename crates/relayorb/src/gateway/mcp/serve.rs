@@ -230,6 +230,7 @@ async fn rest_visitor(
         .map_err(|message| rest_error(StatusCode::NOT_FOUND, "unknown_server", &message))?;
     Ok(Call {
         visitor: Visitor {
+            spent: Arc::default(),
             caller,
             client: Client::default(),
             session: String::new(),
@@ -595,6 +596,7 @@ async fn one(
     };
     let call = Call {
         visitor: Visitor {
+            spent: Arc::default(),
             caller,
             client,
             session: if modern { String::new() } else { session },
@@ -1088,6 +1090,7 @@ impl Call {
                 .collect();
             let _ = database(move || {
                 let served = Served {
+                    advice: "",
                     provider: TOOLS,
                     model,
                 };

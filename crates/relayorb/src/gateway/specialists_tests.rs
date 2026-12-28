@@ -62,6 +62,13 @@ async fn answers(
             "words":[{"text":"Hi","type":"word","start":0.1,"end":0.2},{"text":" ","type":"spacing","start":0.2,"end":0.3},
                 {"text":"you","type":"word","start":3661.5,"end":3662.0}]}))
         .into_response(),
+        "/v1/transcribe" => Json(json!({"text":"Hi there. Bye","audio_duration_ms":2_400,"session_id":"s",
+            "words":[{"text":"Hi","start":100,"end":200},{"text":"there.","confidence":0.9},
+                {"text":"Bye","start":2_000,"end":2_300}]}))
+        .into_response(),
+        "/v1/ocr" => Json(json!({"model":"mistral-ocr-latest","pages":[{"index":0,"markdown":"# Hi"}],
+            "usage_info":{"pages_processed":3,"doc_size_bytes":9}}))
+        .into_response(),
         "/v1/images/generations" => Json(json!({"created":1,"credits":35,"data":[{"url":"https://img/1"}]}))
             .into_response(),
         "/v1/fal-ai/flux/dev" => {
@@ -113,7 +120,9 @@ impl Harness {
             "deep-ear": route("deepgram", "nova-3", hour.clone()),
             "deep-ears": diarizes,
             "eleven-voice": route("elevenlabs", "eleven_v4", letters),
-            "eleven-ear": route("elevenlabs", "scribe_v3", hour),
+            "eleven-ear": route("elevenlabs", "scribe_v3", hour.clone()),
+            "ocr": route("mistral", "mistral-ocr-latest", json!({"media":{"micros_per_page":4_000,"micros_per_annotated_page":5_000}})),
+            "assembly-ear": route("assemblyai", "universal-3-6-pro", hour),
             "fal": route("fal", "fal-ai/flux/dev", json!({"media":{"micros_per_image":{"1024x1024":25_000,"1536x1024":50_000}}})),
             "recraft": route("recraft", "recraftv4_1", json!({"media":{"micros_per_image":{"any":35_000}}})),
             "embed": embed,
@@ -232,6 +241,110 @@ async fn speech_goes_out_in_each_format() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(read(body.as_bytes())["error"]["message"], "No such voice.");
     assert_eq!(gateway.cost(), 0);
+}
+
+#[tokio::test]
+async fn documents_are_paid_by_the_page_that_was_read() {
+    let gateway = Harness::start().await;
+    let ask = |more: Value| {
+        let mut body = json!({"model":"ocr",
+            "document":{"type":"document_url","document_url":"https://example.com/a.pdf"}});
+        let fields = more.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(fields);
+        body
+    };
+    let held = || {
+        gateway.ledger.report(None, 1).unwrap()[0]
+            .reserved_micros
+            .unwrap()
+    };
+    for (more, reserved, cost) in [
+        (json!({}), 4_000_000, 12_000),
+        (json!({"pages":[0, 4]}), 8_000, 12_000),
+        (json!({"pages":"0, 2-4"}), 16_000, 12_000),
+        (
+            json!({"pages":"7","document_annotation_format":{"type":"json_object"}}),
+            5_000,
+            15_000,
+        ),
+    ] {
+        let (status, _, body) = gateway.post("/v1/ocr", ask(more)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(read(body.as_bytes())["pages"][0]["markdown"], "# Hi");
+        assert_eq!((held(), gateway.cost()), (reserved, cost));
+        let usage = gateway.ledger.report(None, 1).unwrap()[0].usage.unwrap();
+        assert_eq!(usage.media.pages, 3);
+    }
+    let picture = json!({"document":{"type":"image_url","image_url":"https://example.com/a.png"}});
+    assert_eq!(
+        gateway.post("/v1/ocr", ask(picture)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(held(), 4_000);
+    // This may have any number of pages.
+    let hidden =
+        json!({"document":{"type":"image_url","image_url":"data:application/pdf;base64,JVBERg=="}});
+    assert_eq!(gateway.post("/v1/ocr", ask(hidden)).await.0, StatusCode::OK);
+    assert_eq!(held(), 4_000_000);
+
+    let before = gateway.calls.lock().unwrap().len();
+    for more in [
+        json!({"pages":"4-2"}),
+        json!({"pages":"all"}),
+        json!({"pages":[-1]}),
+        json!({"document":{"type":"file","file_id":"someone-elses"}}),
+        json!({"document":{}}),
+    ] {
+        let (status, _, body) = gateway.post("/v1/ocr", ask(more)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (status, ..) = gateway
+        .post("/v1/ocr", {
+            let mut body = ask(json!({}));
+            body["model"] = json!("embed");
+            body
+        })
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(gateway.calls.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn assemblyai_gets_the_model_in_a_header_and_settings_next_to_the_sound() {
+    let gateway = Harness::start().await;
+    let (status, _, body) = gateway.hear("assembly-ear", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let usage = json!({"type":"duration","seconds":3});
+    assert_eq!(
+        read(body.as_bytes()),
+        json!({"text":"Hi there. Bye","usage":usage})
+    );
+    let (url, headers, sent) = gateway.sent();
+    assert_eq!(url, "/v1/transcribe");
+    assert_eq!(headers["authorization"], "secret");
+    assert_eq!(headers["x-aai-model"], "universal-3-6-pro");
+    let sent = String::from_utf8_lossy(&sent).to_lowercase();
+    assert!(sent.contains("name=\"config\"\r\ncontent-type: application/json\r\n"));
+    assert!(sent.contains("\r\n\r\n{}\r\n") && sent.contains("name=\"audio\"; filename="));
+    assert!(sent.contains("content-type: audio/"));
+
+    let fields = [("response_format", "srt"), ("language", "en")];
+    let (_, _, body) = gateway.hear("assembly-ear", &fields).await;
+    assert!(
+        body.contains("00:00:02,000 --> 00:00:02,300\nBye"),
+        "{body}"
+    );
+    // The provider had no times for this word.
+    assert!(body.contains("\nHi there.\n"), "{body}");
+    let (_, _, sent) = gateway.sent();
+    let sent = String::from_utf8_lossy(&sent).into_owned();
+    assert!(
+        sent.contains(r#"{"language_codes":["en"],"timestamps":true}"#),
+        "{sent}"
+    );
+    // It would cost more.
+    let (status, ..) = gateway.hear("assembly-ear", &[("prompt", "A call")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

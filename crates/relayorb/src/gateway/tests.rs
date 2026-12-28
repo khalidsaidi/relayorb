@@ -372,7 +372,11 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert!(response.text().await.is_err());
+    let text = response.text().await.unwrap();
+    assert!(
+        text.contains("was cut off") && !text.contains("[DONE]"),
+        "{text}"
+    );
     let row = ledger.report(Some("client"), 1).unwrap().pop().unwrap();
     assert_eq!(row.id, id);
     assert_eq!(row.outcome, "interrupted");
@@ -405,7 +409,11 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert!(broken.text().await.is_err());
+    let text = broken.text().await.unwrap();
+    assert!(
+        text.contains("was cut off") && !text.contains("[DONE]"),
+        "{text}"
+    );
     gateway_server.abort();
     mock_server.abort();
     let reopened = Ledger::open(&path).unwrap();

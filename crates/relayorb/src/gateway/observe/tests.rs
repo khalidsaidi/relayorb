@@ -190,7 +190,8 @@ impl Setup {
             .write(move |db| {
                 db.batch(
                     "INSERT INTO gateway_groups (kind, name, settings, created_ms)
-                     VALUES ('team','ml','{\"limits\":{\"monthly_budget_micros\":500000000}}',1), ('user','ana','{\"teams\":{\"ml\":\"member\"}}',1)
+                     VALUES ('team','ml','{\"limits\":{\"monthly_budget_micros\":500000000}}',1), ('user','ana','{\"teams\":{\"ml\":\"member\"}}',1),
+                         ('user','zoe@example.com','{\"teams\":{\"ml\":\"member\"}}',1)
                      ON CONFLICT (kind, name) DO NOTHING",
                 )?;
                 db.execute(
@@ -984,6 +985,150 @@ async fn gateways_that_share_a_ledger_send_an_alert_once() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(alerts(&destination).len(), 2);
     assert_eq!(destination.calls("slack").len(), 2);
+}
+
+/// A mail server that takes everything except what comes for `gone@`, and remembers each line.
+async fn post_office() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufStream};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let place = listener.local_addr().unwrap().to_string();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = lines.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut wire = BufStream::new(stream);
+                let (mut answer, mut is_text) = ("220 hello", false);
+                let is_later = seen.lock().unwrap().iter().any(|line| line == ".");
+                loop {
+                    if !answer.is_empty() {
+                        wire.write_all(format!("{answer}\r\n").as_bytes())
+                            .await
+                            .unwrap();
+                        wire.flush().await.unwrap();
+                    }
+                    let mut line = String::new();
+                    if wire.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let line = line.trim_end().to_owned();
+                    answer = match line.split([' ', ':']).next().unwrap() {
+                        _ if is_text && line != "." => "",
+                        "." => "250 queued",
+                        "EHLO" => "250-office\r\n250-8BITMIME\r\n250 AUTH LOGIN PLAIN",
+                        "AUTH" => "235 welcome",
+                        "RCPT" if line.contains("gone@") => "550 nobody here",
+                        "RCPT" if line.contains("slow@") && !is_later => "451 try later",
+                        "DATA" => "354 go on",
+                        // It hangs, and the letter counts as delivered.
+                        "QUIT" => "",
+                        _ => "250 fine",
+                    };
+                    is_text = !matches!(line.as_str(), "." | "QUIT") && (is_text || line == "DATA");
+                    seen.lock().unwrap().push(line);
+                }
+            });
+        }
+    });
+    (place, lines)
+}
+
+#[tokio::test]
+async fn alerts_go_to_mail_teams_and_pagerduty() {
+    let (destination, url) = Destination::start().await;
+    let (office, letters) = post_office().await;
+    let logging = json!({
+        "email":{"server":office,"username":"ann","password_env":"HOOK_SECRET",
+            "from":"relay@example.com","to":["gone@example.com","ops@example.com","slow@example.com"],"owners":true},
+        "microsoft_teams":{"webhook_env":format!("{url}/teams")},
+        "pagerduty":{"url":format!("{url}/pager"),"routing_key_env":"HOOK_SECRET"},
+        "alerts":{"budget_percent":[100]}});
+    let app = json!({"daily_budget_micros":25_000,"user":"zoe@example.com"});
+    let setup = Setup::new(logging, app).await;
+    while !setup.ask("main", false).await.contains("over_budget") {}
+    let (_, card) = destination.first("teams").await;
+    let text = &card["attachments"][0]["content"]["body"][0]["text"];
+    assert!(text.as_str().unwrap().starts_with("Key app has used"));
+    until(
+        || {
+            let calls = destination.calls("pager");
+            calls
+                .last()
+                .is_some_and(|(_, page)| page["payload"]["severity"] == "critical")
+        },
+        "page",
+    )
+    .await;
+    let (_, page) = destination.calls("pager").pop().unwrap();
+    assert_eq!(page["event_action"], "trigger");
+    assert_eq!(page["payload"]["custom_details"]["kind"], "budget");
+    until(
+        || letters.lock().unwrap().iter().any(|line| line == "."),
+        "letter",
+    )
+    .await;
+    let lines = letters.lock().unwrap().clone();
+    let has = |line: &str| lines.iter().any(|one| one == line);
+    // The team hears of it even though one address is gone, and so does whoever has the key.
+    assert!(has("RCPT TO:<ops@example.com>") && has("RCPT TO:<zoe@example.com>"));
+    assert!(has("To: zoe@example.com") && has("From: RelayOrb <relay@example.com>"));
+    assert!(lines
+        .iter()
+        .any(|line| line.starts_with("Subject: Key app has used")));
+    // Whoever was put off gets it a little later, and the others don't get it again.
+    let count = |line: &str| {
+        let lines = letters.lock().unwrap();
+        lines.iter().filter(|one| *one == line).count()
+    };
+    until(|| count("RCPT TO:<slow@example.com>") >= 2, "second try").await;
+    until(|| count(".") >= 2, "letter for the last one").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(count("RCPT TO:<gone@example.com>"), 1);
+    assert_eq!(count("RCPT TO:<ops@example.com>"), 1);
+}
+
+#[tokio::test]
+async fn a_team_hears_that_its_budget_is_used_up() {
+    let (office, letters) = post_office().await;
+    let logging = json!({"email":{"server":office,"username":"ann","password_env":"HOOK_SECRET",
+            "from":"relay@example.com","to":"ops@example.com","owners":true},
+        "alerts":{"budget_percent":[100]}});
+    let app = json!({"user":null,"weekly_budget_micros":null});
+    let setup = Setup::new(logging, app).await;
+    let people = [
+        (
+            "team",
+            "ml",
+            json!({"limits":{"daily_budget_micros":25_000}}),
+        ),
+        ("user", "lea@example.com", json!({"teams":{"ml":"lead"}})),
+        ("user", "max@example.com", json!({"teams":{"ml":"member"}})),
+        (
+            "user",
+            "off@example.com",
+            json!({"teams":{"ml":"member"},"disabled":true}),
+        ),
+    ];
+    let write = move |db: &mut crate::gateway::db::Db| {
+        for (kind, name, settings) in people {
+            db.execute(
+                "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,1)
+                 ON CONFLICT (kind, name) DO UPDATE SET settings=excluded.settings",
+                args![kind, name, settings.to_string()],
+            )?;
+        }
+        Ok(())
+    };
+    setup.ledger.write(write).unwrap();
+    while !setup.ask("main", false).await.contains("over_budget") {}
+    let has = |line: &str| letters.lock().unwrap().iter().any(|one| one == line);
+    until(|| has("."), "letter").await;
+    for name in ["ops", "lea", "max"] {
+        assert!(has(&format!("RCPT TO:<{name}@example.com>")), "{name}");
+    }
+    assert!(!has("RCPT TO:<off@example.com>"));
+    assert!(has("To: undisclosed-recipients:;"));
 }
 
 #[tokio::test]

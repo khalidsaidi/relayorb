@@ -2,7 +2,7 @@
 
 use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{config::Provider, specialists::Format};
+use super::{config::Provider, platforms::Platform, specialists::Format};
 
 /// What sets a provider apart. Each fact comes from its own API reference, or from its own replies
 /// in December 2026.
@@ -25,6 +25,8 @@ pub struct Named {
     pub embeddings: bool,
     /// Set when it doesn't speak OpenAI's format, and offers only some of the endpoints.
     pub format: Option<Format>,
+    /// Set when its requests differ a little, or its way to sign in does.
+    pub platform: Option<Platform>,
     pub docs: &'static str,
 }
 
@@ -39,6 +41,7 @@ const HOSTED: Named = Named {
     responses: false,
     embeddings: false,
     format: None,
+    platform: None,
     docs: "",
 };
 
@@ -63,11 +66,31 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "assemblyai",
+        title: "AssemblyAI",
+        base_url: "https://sync.assemblyai.com/v1",
+        other_hosts: &["sync.us.assemblyai.com", "sync.eu.assemblyai.com"],
+        key: Some("ASSEMBLYAI_API_KEY"),
+        format: Some(Format::Assemblyai),
+        docs: "https://www.assemblyai.com/docs/sync-stt/getting-started/quickstart",
+        ..HOSTED
+    },
+    Named {
         name: "baseten",
         title: "Baseten",
         base_url: "https://inference.baseten.co/v1",
         key: Some("BASETEN_API_KEY"),
         docs: "https://docs.baseten.co/development/model-apis/overview",
+        ..HOSTED
+    },
+    Named {
+        name: "black_forest_labs",
+        title: "Black Forest Labs",
+        base_url: "https://api.bfl.ai/v1",
+        other_hosts: &["*.bfl.ai"],
+        key: Some("BFL_API_KEY"),
+        platform: Some(Platform::Flux),
+        docs: "https://docs.bfl.ai",
         ..HOSTED
     },
     Named {
@@ -115,6 +138,19 @@ pub static NAMED: &[Named] = &[
         embeddings: true,
         docs:
             "https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions",
+        ..HOSTED
+    },
+    Named {
+        name: "databricks",
+        title: "Databricks",
+        other_hosts: &[
+            "*.cloud.databricks.com",
+            "*.azuredatabricks.net",
+            "*.gcp.databricks.com",
+        ],
+        key: Some("DATABRICKS_TOKEN"),
+        embeddings: true,
+        docs: "https://docs.databricks.com/aws/en/machine-learning/model-serving/score-foundation-models",
         ..HOSTED
     },
     Named {
@@ -303,6 +339,16 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "nebius",
+        title: "Nebius Token Factory",
+        base_url: "https://api.tokenfactory.nebius.com/v1",
+        other_hosts: &["*.tokenfactory.nebius.com", "api.studio.nebius.ai"],
+        key: Some("NEBIUS_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.tokenfactory.nebius.com",
+        ..HOSTED
+    },
+    Named {
         name: "nous",
         title: "Nous Research",
         base_url: "https://inference-api.nousresearch.com/v1",
@@ -316,6 +362,15 @@ pub static NAMED: &[Named] = &[
         base_url: "https://api.novita.ai/openai/v1",
         key: Some("NOVITA_API_KEY"),
         docs: "https://novita.ai/docs/api-reference/model-apis-llm-create-chat-completion",
+        ..HOSTED
+    },
+    Named {
+        name: "nvidia_nim",
+        title: "NVIDIA NIM",
+        base_url: "https://integrate.api.nvidia.com/v1",
+        key: Some("NVIDIA_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.api.nvidia.com/nim/reference/llm-apis",
         ..HOSTED
     },
     Named {
@@ -380,12 +435,30 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "replicate",
+        title: "Replicate",
+        base_url: "https://api.replicate.com/v1",
+        key: Some("REPLICATE_API_TOKEN"),
+        stream_options: false,
+        platform: Some(Platform::Replicate),
+        docs: "https://replicate.com/docs/reference/http",
+        ..HOSTED
+    },
+    Named {
         name: "requesty",
         title: "Requesty",
         base_url: "https://router.requesty.ai/v1",
         key: Some("REQUESTY_API_KEY"),
         embeddings: true,
         docs: "https://docs.requesty.ai",
+        ..HOSTED
+    },
+    Named {
+        name: "sagemaker",
+        title: "Amazon SageMaker",
+        embeddings: true,
+        platform: Some(Platform::Sagemaker),
+        docs: "https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints-test-endpoints.html",
         ..HOSTED
     },
     Named {
@@ -468,6 +541,19 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "watsonx",
+        title: "IBM watsonx.ai",
+        base_url: "https://us-south.ml.cloud.ibm.com/ml/v1",
+        other_hosts: &["*.ml.cloud.ibm.com", "ap-south-1.aws.wxai.ibm.com"],
+        key: Some("WATSONX_API_KEY"),
+        limit: "max_completion_tokens",
+        stream_options: false,
+        embeddings: true,
+        platform: Some(Platform::Watsonx),
+        docs: "https://cloud.ibm.com/apidocs/watsonx-ai",
+        ..HOSTED
+    },
+    Named {
         name: "xai",
         title: "xAI",
         base_url: "https://api.x.ai/v1",
@@ -502,11 +588,18 @@ const NATIVE: [(Provider, &str, &str); 5] = [
 
 impl Named {
     pub fn is_local(&self) -> bool {
-        self.key.is_none()
+        // Amazon SageMaker takes signatures instead of a key.
+        self.key.is_none() && self.platform.is_none()
     }
 
     pub fn has_host(&self, host: &str) -> bool {
-        self.other_hosts.contains(&host)
+        // A star stands for the part that each account has for itself.
+        self.other_hosts
+            .iter()
+            .any(|known| match known.strip_prefix('*') {
+                Some(end) => host.len() > end.len() && host.ends_with(end),
+                None => *known == host,
+            })
             || reqwest::Url::parse(self.base_url).is_ok_and(|url| url.host_str() == Some(host))
     }
 }

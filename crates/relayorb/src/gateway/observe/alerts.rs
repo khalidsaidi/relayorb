@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use super::{
     deliver::{self, Advice, Call, Reply},
     lock,
+    mail::Progress,
     metrics::Health,
     settings::Audience,
     Observer, RouteInfo, Spender,
@@ -28,7 +29,7 @@ use crate::{
             month_start, scopes, totals_with, week_start, Ledger, Scope, AGENTS, AGENT_PREFIX,
         },
         live::Live,
-        people::{self, Customer, Tag, Team, User, Whole},
+        people::{self, Customer, Organization, Tag, Team, User, Whole},
         prices::today,
     },
     store::now_ms,
@@ -39,7 +40,8 @@ const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 1_440 * MINUTE_MS;
 /// How long a gateway has to deliver an alert before another one may try.
 const LEASE_MS: i64 = 5 * MINUTE_MS;
-const TRY_FOR: Duration = Duration::from_secs(240);
+/// With the longest wait for a mail server, this has to end before the lease does.
+const TRY_FOR: Duration = Duration::from_secs(180);
 const ASK_AGAIN_MS: i64 = MINUTE_MS;
 /// How long after a problem ends it counts as a new one.
 const QUIET_MS: i64 = 60 * MINUTE_MS;
@@ -59,6 +61,8 @@ pub struct Alert {
     pub title: String,
     pub text: String,
     details: Value,
+    /// When it was first sent, which tells it from an earlier one with the same ID.
+    pub told_ms: i64,
     /// When the same ID may be told again.
     expires_ms: i64,
     /// Facts that say more than this one. Once one was told, this isn't news.
@@ -67,6 +71,10 @@ pub struct Alert {
     scope: Option<Scope>,
     /// The team of the key that this is about.
     team: Option<String>,
+    /// The users behind the budget, or whoever leads them.
+    owners: Vec<String>,
+    /// The dashboard.
+    pub link: Option<String>,
 }
 
 impl Alert {
@@ -77,10 +85,13 @@ impl Alert {
             title,
             text,
             details: json!({}),
+            told_ms: now_ms(),
             expires_ms: now_ms() + QUIET_MS,
             beyond: Vec::new(),
             scope: None,
             team: None,
+            owners: Vec::new(),
+            link: None,
         }
     }
 
@@ -91,6 +102,17 @@ impl Alert {
             "RelayOrb test alert".to_owned(),
             "Alerts from RelayOrb arrive here. Nothing is wrong.".to_owned(),
         )
+    }
+
+    /// The addresses of the people whom the budget concerns, as far as their names are such.
+    pub fn owners(&self) -> impl Iterator<Item = &String> {
+        let owners = self.owners.iter();
+        owners.filter(|name| super::mail::is_address(name))
+    }
+
+    /// Whether something doesn't work at the moment.
+    pub fn is_urgent(&self) -> bool {
+        self.kind == "provider_failing" || self.details["percent"] == 100
     }
 
     pub fn json(&self) -> Value {
@@ -104,7 +126,22 @@ impl Alert {
     }
 }
 
-type Render = dyn Fn(&Alert) -> Result<Call> + Send + Sync;
+/// An alert on its way.
+pub enum Delivery {
+    Web(Call),
+    Mail(super::mail::Letter),
+}
+
+impl Delivery {
+    pub async fn send(self, client: &reqwest::Client, progress: &mut Progress) -> Reply {
+        match self {
+            Self::Web(call) => deliver::send(client, call).await,
+            Self::Mail(letter) => letter.send(progress).await,
+        }
+    }
+}
+
+type Render = dyn Fn(&Alert) -> Result<Delivery> + Send + Sync;
 
 /// Where alerts go.
 #[derive(Clone)]
@@ -134,6 +171,11 @@ pub struct Budget {
     pub scope: Scope,
     /// The team of a key.
     team: Option<String>,
+    /// The user who has it or whose key has it, the leads of the team, or the organization's
+    /// admins.
+    owners: Vec<String>,
+    /// Everyone else who can't go on once it's used up.
+    others: Vec<String>,
     pub period: &'static str,
     /// The UTC day the period began. Zero for a lifetime budget.
     start: i64,
@@ -202,6 +244,10 @@ impl Budget {
         let mut alert = Alert::new(id(percent), "budget", title, text);
         alert.scope = Some(self.scope.clone());
         alert.team = self.team.clone();
+        alert.owners = self.owners.clone();
+        if percent == 100 {
+            alert.owners.extend(self.others.iter().cloned());
+        }
         alert.expires_ms = self.end_ms();
         alert.beyond = percents
             .iter()
@@ -256,6 +302,16 @@ pub fn budgets(
         )
         .collect();
     let active: Vec<_> = active.collect();
+    let owners: HashMap<String, String> = config
+        .apps
+        .iter()
+        .filter_map(|(name, app)| Some((name.clone(), app.user.clone()?)))
+        .chain(
+            active
+                .iter()
+                .filter_map(|key| Some((key.name.clone(), key.settings.user.clone()?))),
+        )
+        .collect();
     let models = |of: Scope, limits: BTreeMap<String, Limits>| {
         let models = limits.into_iter();
         models.map(move |(name, limits)| (Scope::Model(Box::new(of.clone()), name), limits))
@@ -277,12 +333,33 @@ pub fn budgets(
             && only.is_none_or(|only| only.contains(scope.owner_of_limits()))
     };
     limited.retain(wanted);
-    let only_groups = only.cloned();
+    let mut only_groups = only.cloned();
     let names = config.names();
     ledger.read(move |db| {
         let mut all: Vec<(Scope, Limits)> = Vec::new();
         let users = people::groups::<User>(db)?;
+        // Leads and members of teams, and the admins of organizations.
+        let (mut leads, mut members) = (HashMap::new(), HashMap::new());
+        let mut admins: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, user, _) in users.iter().filter(|(_, user, _)| !user.disabled) {
+            for (team, role) in &user.teams {
+                let list = match role {
+                    people::TeamRole::Lead => &mut leads,
+                    people::TeamRole::Member => &mut members,
+                };
+                let list: &mut Vec<String> = list.entry(team.clone()).or_default();
+                list.push(name.clone());
+            }
+            for above in &user.organizations {
+                admins.entry(above.clone()).or_default().push(name.clone());
+            }
+        }
         for (name, team, _) in people::groups::<Team>(db)? {
+            if let (Some(only), Some(above)) = (&mut only_groups, &team.organization) {
+                if only.contains(&Scope::Team(name.clone())) {
+                    only.insert(Scope::Organization(above.clone()));
+                }
+            }
             let members = users
                 .iter()
                 .filter(|(_, user, _)| user.teams.contains_key(&name));
@@ -304,6 +381,10 @@ pub fn budgets(
             for (provider, limits) in whole.per_provider {
                 all.push((Scope::Provider(provider), limits));
             }
+        }
+        for (name, above, _) in people::groups::<Organization>(db)? {
+            all.extend(models(Scope::Organization(name.clone()), above.per_model));
+            all.push((Scope::Organization(name), above.limits));
         }
         for (name, tag, _) in people::groups::<Tag>(db)? {
             all.push((Scope::Tag(name), tag.limits));
@@ -331,6 +412,17 @@ pub fn budgets(
                     team: match scope.whose() {
                         Scope::Key(key) => teams.get(key).cloned(),
                         _ => None,
+                    },
+                    owners: match scope.whose() {
+                        Scope::Key(key) => owners.get(key).cloned().into_iter().collect(),
+                        Scope::User(user) | Scope::Member(_, user) => vec![user.clone()],
+                        Scope::Team(team) => leads.get(team).cloned().unwrap_or_default(),
+                        Scope::Organization(name) => admins.get(name).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
+                    },
+                    others: match scope {
+                        Scope::Team(ref team) => members.get(team).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
                     },
                     period,
                     start: match period {
@@ -597,6 +689,10 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
                 }
             }
         }
+        let link = gateway.config().address().map(|url| url + "/admin");
+        for alert in &mut alerts {
+            alert.link.clone_from(&link);
+        }
         {
             let mut current = lock(&told.current);
             current.retain(|_, alert| alert.expires_ms > now);
@@ -744,9 +840,15 @@ async fn tell(
         Turn::Wait => return Ok(false),
     }
     let began = Instant::now();
+    let alert = &Alert {
+        told_ms: now_ms(),
+        ..alert.clone()
+    };
+    let mut progress = Progress::default();
     let mut attempt = 0;
     loop {
-        let (why, wait) = match deliver::send(client, (channel.render)(alert)?).await {
+        let delivery = (channel.render)(alert)?;
+        let (why, wait) = match delivery.send(client, &mut progress).await {
             Reply::Accepted(_) => break,
             Reply::Refused { why, status, .. } => {
                 let advice = (channel.advice)(status);
@@ -754,6 +856,9 @@ async fn tell(
                     "Could not send an alert to {}: {why}. {advice}",
                     channel.name
                 );
+                if progress.reached {
+                    break;
+                }
                 return Ok(false);
             }
             Reply::Later { why, after, .. } => (why, deliver::wait(after, attempt)),
@@ -761,9 +866,26 @@ async fn tell(
         attempt += 1;
         if began.elapsed() + wait > TRY_FOR {
             eprintln!("Could not send an alert to {}: {why}", channel.name);
+            // Another round would tell the others again.
+            if progress.reached {
+                break;
+            }
             return Ok(false);
         }
         tokio::time::sleep(wait).await;
+    }
+    if progress.unsure {
+        eprintln!(
+            "The server of {} took an alert, but didn't confirm it",
+            channel.name
+        );
+    }
+    if !progress.refused.is_empty() {
+        let refused = progress.refused.join(", ");
+        eprintln!(
+            "An alert reached {}, but its server refused {refused}",
+            channel.name
+        );
     }
     let (state, id) = (ledger.clone(), format!("{}>{}", alert.id, channel.name));
     database(move || {
@@ -786,6 +908,8 @@ mod tests {
         Budget {
             scope: Scope::Team("ml".to_owned()),
             team: None,
+            owners: Vec::new(),
+            others: Vec::new(),
             period,
             start,
             limit: 1_000_000,

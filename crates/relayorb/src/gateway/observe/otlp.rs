@@ -30,10 +30,10 @@ const USAGE: [&str; 2] = ["relayorb.tokens", "relayorb.request.duration"];
 
 /// Where one signal goes.
 #[derive(Clone)]
-struct Target {
-    url: reqwest::Url,
-    headers: HeaderMap,
-    timeout: Duration,
+pub struct Target {
+    pub url: reqwest::Url,
+    pub headers: HeaderMap,
+    pub timeout: Duration,
 }
 
 impl Target {
@@ -107,7 +107,7 @@ impl Target {
         }))
     }
 
-    fn call(&self, body: Vec<u8>) -> Call {
+    pub fn call(&self, body: Vec<u8>) -> Call {
         Call {
             method: Method::POST,
             url: self.url.clone(),
@@ -297,7 +297,7 @@ pub fn langfuse(settings: &Langfuse, env: Env) -> Result<Sink<Event>> {
 }
 
 /// The value of an attribute, borrowed from its event where possible.
-enum Field<'a> {
+pub enum Field<'a> {
     /// Leaves the attribute out.
     Missing,
     Flag(bool),
@@ -376,16 +376,16 @@ impl Serialize for Field<'_> {
 }
 
 #[derive(Serialize)]
-struct Attribute<'a> {
-    key: &'static str,
-    value: Field<'a>,
+pub struct Attribute<'a> {
+    pub key: &'static str,
+    pub value: Field<'a>,
 }
 
 /// The attributes that have a value.
-struct Attributes<'a>(Vec<Attribute<'a>>);
+pub struct Attributes<'a>(Vec<Attribute<'a>>);
 
 impl<'a> Attributes<'a> {
-    fn add(&mut self, key: &'static str, value: impl Into<Field<'a>>) {
+    pub fn add(&mut self, key: &'static str, value: impl Into<Field<'a>>) {
         let value = value.into();
         if !matches!(value, Field::Missing) {
             self.0.push(Attribute { key, value });
@@ -397,7 +397,7 @@ fn attribute(name: &str, value: &str) -> Value {
     json!({"key":name,"value":{"stringValue":value}})
 }
 
-fn own_resource(service: &str) -> Vec<Value> {
+pub fn own_resource(service: &str) -> Vec<Value> {
     vec![
         attribute("service.name", service),
         attribute("service.version", env!("CARGO_PKG_VERSION")),
@@ -434,26 +434,26 @@ fn scope() -> Value {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Span<'a> {
-    trace_id: String,
-    span_id: String,
+pub struct Span<'a> {
+    pub trace_id: String,
+    pub span_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    parent_span_id: Option<&'a str>,
+    pub parent_span_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    flags: Option<u32>,
-    name: String,
-    kind: u8,
-    start_time_unix_nano: String,
-    end_time_unix_nano: String,
-    attributes: Vec<Attribute<'a>>,
+    pub flags: Option<u32>,
+    pub name: String,
+    pub kind: u8,
+    pub start_time_unix_nano: String,
+    pub end_time_unix_nano: String,
+    pub attributes: Vec<Attribute<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<Status>,
+    pub status: Option<Status>,
 }
 
 #[derive(Serialize)]
-struct Status {
-    code: u8,
-    message: String,
+pub struct Status {
+    pub code: u8,
+    pub message: String,
 }
 
 type Describe = for<'a> fn(&'a Event, &mut Attributes<'a>);
@@ -469,7 +469,7 @@ fn spans(resource: &[Value], events: &[Arc<Event>], describe: Describe) -> Resul
     )
 }
 
-fn span<'a>(event: &'a Event, describe: Describe) -> Span<'a> {
+pub fn span<'a>(event: &'a Event, describe: impl Fn(&'a Event, &mut Attributes<'a>)) -> Span<'a> {
     let mut attributes = Attributes(Vec::with_capacity(32));
     describe(event, &mut attributes);
     let nanos = |time: Duration| u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
@@ -506,9 +506,11 @@ fn operation(api: Api) -> &'static str {
         Api::Embeddings => "embeddings",
         Api::Search => "web_search",
         Api::Images | Api::ImageEdits => "image_generation",
+        Api::Videos => "video_generation",
         Api::Speech => "text_to_speech",
         Api::Transcriptions | Api::Translations => "speech_to_text",
         Api::Rerank | Api::RerankV2 => "rerank",
+        Api::Ocr => "ocr",
         Api::Tool => "execute_tool",
         Api::Agent => "invoke_agent",
         Api::PassThrough => "pass_through",
@@ -543,11 +545,11 @@ pub fn provider_name(route: &RouteInfo) -> &str {
     }
 }
 
-fn dollars(micros: i64) -> f64 {
+pub fn dollars(micros: i64) -> f64 {
     micros as f64 / 1_000_000.0
 }
 
-fn genai_attributes<'a>(event: &'a Event, all: &mut Attributes<'a>) {
+pub fn genai_attributes<'a>(event: &'a Event, all: &mut Attributes<'a>) {
     let (retries, fallbacks) = event.retries_and_fallbacks();
     let route = event.route.as_deref();
     let server = route.and_then(|route| route.server.as_ref());

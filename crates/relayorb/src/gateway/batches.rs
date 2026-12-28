@@ -41,7 +41,6 @@ use super::{
     media_requests,
     observe::Watch,
     people::{self, Customer, Whole},
-    prices::Priced,
     provider, routing,
     uploads::{self, Refusal, MIB},
     upstream::{self, SendError},
@@ -82,7 +81,6 @@ pub struct Checker {
     state: Arc<Gateway>,
     caller: Caller,
     headers: HeaderMap,
-    priced: Arc<Priced>,
     /// The model that the client named, and the route that serves it.
     chosen: Option<(String, String, Route)>,
     /// The tags of the request before, which the route suits.
@@ -107,7 +105,6 @@ pub struct Ask {
 impl Checker {
     pub fn new(state: Arc<Gateway>, caller: Caller, headers: HeaderMap) -> Self {
         Self {
-            priced: state.priced(),
             state,
             caller,
             headers,
@@ -311,25 +308,10 @@ impl Checker {
     }
 
     fn choose(&self, api: Api, model: &str, tags: &[String]) -> Result<(String, Route)> {
-        let config = self.state.config();
-        let mut target = config
-            .target(&self.caller.app, model)
-            .with_context(|| format!("this app cannot use the model or route {model}"))?;
-        let tags = tags.iter().cloned().collect();
-        routing::choose_by_tags(&mut target, &config, &self.caller.app.tags, &tags)?;
-        let mut refusal = None;
-        for (alias, _) in &target.primary {
-            match self.priced.routes.get(*alias) {
-                Some(Ok(route)) if offers_batches(route, api) => {
-                    return Ok(((*alias).to_owned(), route.clone()));
-                }
-                Some(Err(reason)) => refusal = Some(reason.clone()),
-                _ => {}
-            }
-        }
-        bail!(refusal.unwrap_or_else(|| {
+        let fits = |route: &Route| offers_batches(route, api);
+        choose(&self.state, &self.caller, model, tags, fits)?.with_context(|| {
             format!("{model} has no route to a provider that takes these requests in batches")
-        }))
+        })
     }
 
     /// The route, its settings with the prices of a batch, the most the batch can cost, and whom
@@ -394,6 +376,36 @@ impl Said {
             )),
             Err(_) => Err(internal(api)),
         }
+    }
+}
+
+/// The first route for a model that fits.
+pub fn choose(
+    state: &Gateway,
+    caller: &Caller,
+    model: &str,
+    tags: &[String],
+    fits: impl Fn(&Route) -> bool,
+) -> Result<Option<(String, Route)>> {
+    let (config, priced) = (state.config(), state.priced());
+    let mut target = config
+        .target(&caller.app, model)
+        .with_context(|| format!("this app cannot use the model or route {model}"))?;
+    let tags = tags.iter().cloned().collect();
+    routing::choose_by_tags(&mut target, &config, &caller.app.tags, &tags)?;
+    let mut refusal = None;
+    for (alias, _) in &target.primary {
+        match priced.routes.get(*alias) {
+            Some(Ok(route)) if fits(route) => {
+                return Ok(Some(((*alias).to_owned(), route.clone())));
+            }
+            Some(Err(reason)) => refusal = Some(reason.clone()),
+            _ => {}
+        }
+    }
+    match refusal {
+        Some(reason) => bail!(reason),
+        None => Ok(None),
     }
 }
 
@@ -794,13 +806,23 @@ async fn submit(
         .unwrap_or_else(|_| internal(api))
 }
 
-async fn reserve_and_send(
-    state: Arc<Gateway>,
-    headers: HeaderMap,
-    caller: Caller,
-    new: Submission,
-    api: Api,
-) -> Response {
+/// Work that goes on at a provider after the answer, and the most that it can cost.
+pub struct Sending {
+    pub route: String,
+    pub settings: RouteSettings,
+    pub reserve: i64,
+    pub notes: Option<Value>,
+    pub api: Api,
+}
+
+/// Reserves what work can cost. If the gateway stops before the work is recorded, this is charged
+/// in full.
+pub async fn hold(
+    state: &Gateway,
+    headers: &HeaderMap,
+    caller: &Caller,
+    new: &Sending,
+) -> Result<String, Response> {
     let claim = Claim {
         retry_of: None,
         alias: new.route.clone(),
@@ -809,22 +831,93 @@ async fn reserve_and_send(
         record_shortfall: true,
         least: None,
     };
-    // If the gateway stops before the batch is recorded, this is charged in full.
-    let request_id = match admit(&state.ledger, &caller, claim).await {
+    let request_id = match admit(&state.ledger, caller, claim).await {
         Ok(Admission::Accepted(grant)) => grant.id,
         Ok(denied) => {
-            let watch = Watch::open(state.observer.as_ref(), api, &headers);
-            watch.caller(&caller);
-            let response = denial(&watch, api, &new.route, denied);
+            let watch = Watch::open(state.observer.as_ref(), new.api, headers);
+            watch.caller(caller);
+            let response = denial(&watch, new.api, &new.route, denied);
             watch.answered(response.status());
-            return response;
+            return Err(response);
         }
-        Err(_) => return internal(api),
+        Err(_) => return Err(internal(new.api)),
     };
     if let Some(notes) = &new.notes {
         state.ledger.note_guardrails(&request_id, notes);
     }
-    let url = batches_url(&new.settings, &new.endpoint);
+    Ok(request_id)
+}
+
+/// Settles work that the provider didn't take. `failed` has its status, whether nothing was sent,
+/// and the answer to the client.
+pub fn fail_held(
+    state: &Gateway,
+    headers: &HeaderMap,
+    caller: &Caller,
+    new: &Sending,
+    request_id: &str,
+    failed: (Option<StatusCode>, bool, Option<Response>),
+) -> Response {
+    let (status, not_sent, refused) = failed;
+    let (outcome, cost) = match status {
+        Some(status) if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT => {
+            ("provider_rejected", 0)
+        }
+        None if not_sent => ("upstream_error", 0),
+        // The provider may have started.
+        _ => ("interrupted_estimate", new.reserve),
+    };
+    let finish = Finish {
+        id: request_id.to_owned(),
+        outcome,
+        usage: None,
+        tokens: 0,
+        cost,
+        counts_for: Vec::new(),
+    };
+    if state.ledger.finish(finish).is_err() {
+        return internal(new.api);
+    }
+    let response = refused.unwrap_or_else(|| unavailable(new.api));
+    let watch = Watch::open(state.observer.as_ref(), new.api, headers);
+    watch.caller(caller);
+    let attempt = watch.attempt(request_id, &new.route, &new.settings, new.reserve);
+    if let Some(status) = status {
+        attempt.status(status.as_u16());
+    }
+    attempt.settled(outcome, None, cost);
+    watch.answered(response.status());
+    with_request_id(response, request_id)
+}
+
+async fn reserve_and_send(
+    state: Arc<Gateway>,
+    headers: HeaderMap,
+    caller: Caller,
+    new: Submission,
+    api: Api,
+) -> Response {
+    let Submission {
+        route,
+        settings,
+        endpoint,
+        reserve,
+        input_file,
+        body,
+        notes,
+    } = new;
+    let new = Sending {
+        route,
+        settings,
+        reserve,
+        notes,
+        api,
+    };
+    let request_id = match hold(&state, &headers, &caller, &new).await {
+        Ok(id) => id,
+        Err(refused) => return refused,
+    };
+    let url = batches_url(&new.settings, &endpoint);
     let sent = upstream::call(
         &state,
         &new.settings,
@@ -834,47 +927,17 @@ async fn reserve_and_send(
         |request| {
             request
                 .header("content-type", "application/json")
-                .body(new.body.clone())
+                .body(body.clone())
         },
     )
     .await;
     let status = sent.as_ref().ok().map(reqwest::Response::status);
     let not_sent = matches!(sent, Err(SendError::NotSent(_)));
-    let answered = answer(sent, api).await;
-    let object = match answered {
+    let object = match answer(sent, api).await {
         Ok(object) if object["id"].is_string() => object,
         answered => {
-            let (outcome, cost) = match status {
-                Some(status)
-                    if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT =>
-                {
-                    ("provider_rejected", 0)
-                }
-                None if not_sent => ("upstream_error", 0),
-                // The provider may have started the batch.
-                _ => ("interrupted_estimate", new.reserve),
-            };
-            let finish = Finish {
-                id: request_id.clone(),
-                outcome,
-                usage: None,
-                tokens: 0,
-                cost,
-                counts_for: Vec::new(),
-            };
-            if state.ledger.finish(finish).is_err() {
-                return internal(api);
-            }
-            let response = answered.err().unwrap_or_else(|| unavailable(api));
-            let watch = Watch::open(state.observer.as_ref(), api, &headers);
-            watch.caller(&caller);
-            let attempt = watch.attempt(&request_id, &new.route, &new.settings, new.reserve);
-            if let Some(status) = status {
-                attempt.status(status.as_u16());
-            }
-            attempt.settled(outcome, None, cost);
-            watch.answered(response.status());
-            return with_request_id(response, &request_id);
+            let failed = (status, not_sent, answered.err());
+            return fail_held(&state, &headers, &caller, &new, &request_id, failed);
         }
     };
     let mut batch = Batch {
@@ -882,7 +945,7 @@ async fn reserve_and_send(
         app: caller.name,
         settings: new.settings,
         route: new.route,
-        endpoint: new.endpoint,
+        endpoint,
         request_id: request_id.clone(),
         reserve: new.reserve,
         created_ms: now_ms(),
@@ -892,7 +955,7 @@ async fn reserve_and_send(
     batch.set(object);
     let object = batch.object.clone();
     let ledger = state.ledger.clone();
-    let saved = database(move || ledger.write(move |db| record(db, &batch, new.input_file)));
+    let saved = database(move || ledger.write(move |db| record(db, &batch, input_file)));
     if saved.await.is_err() {
         return internal(api);
     }
@@ -1195,9 +1258,12 @@ async fn due(state: &Gateway, now: i64) -> Result<Vec<Batch>> {
 /// routes may be gone.
 pub fn still_needed(ledger: &Ledger) -> Result<Vec<RouteSettings>> {
     ledger.read(|db: &mut Db| {
+        // Some providers want their key when a finished video is fetched.
         let sql = "SELECT settings FROM gateway_batches WHERE settled_ms IS NULL
-                   UNION SELECT settings FROM gateway_files";
-        let rows = db.query(sql, args![])?;
+                   UNION SELECT settings FROM gateway_files
+                   UNION SELECT settings FROM gateway_videos
+                        WHERE settled_ms IS NULL OR created_ms > ?1";
+        let rows = db.query(sql, args![now_ms() - 48 * HOUR_MS])?;
         rows.iter()
             .map(|row| Ok(serde_json::from_str(&row.get::<String>(0)?)?))
             .collect()

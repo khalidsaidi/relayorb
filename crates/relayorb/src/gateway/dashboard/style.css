@@ -229,3 +229,17 @@ dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .talk p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow-y: auto; }
 .talk pre { margin: 0; padding: 10px 12px; background: var(--page); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .step { padding-left: calc(var(--depth, 0) * 1.25rem); }
+.play { display: grid; gap: 20px; }
+#play-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 20px; align-items: start; }
+.column .head { display: flex; justify-content: space-between; gap: 12px; }
+.column select { min-width: 0; font-weight: 600; }
+.column .talk:empty::before { content: "Answers appear here."; color: var(--muted); }
+.column .talk p { max-height: none; }
+.column .said { display: grid; gap: 8px; justify-items: start; }
+.column .said img, .column .said video { max-width: 100%; border-radius: 6px; }
+.column .said audio { width: 100%; }
+.play form { position: sticky; bottom: 0; border: 1px solid var(--line); }
+.play form textarea { font: inherit; }
+.play .end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; }
+#play-key { margin-right: auto; font-size: 13px; }
+@media (max-width: 860px) { .play form { position: static; } }
