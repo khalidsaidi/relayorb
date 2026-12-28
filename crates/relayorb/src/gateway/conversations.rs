@@ -21,7 +21,8 @@ use tokio::sync::oneshot;
 use super::{
     config::{digest, Api},
     db::{args, Db},
-    http::{database, error, internal, serve, unauthorized, Gateway},
+    http::{database, error, internal, serve, unauthorized, with_header, Gateway},
+    prompts,
 };
 use crate::store::now_ms;
 
@@ -31,6 +32,7 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_conversations (
         input TEXT NOT NULL,
         response TEXT NOT NULL,
         alive_ms INTEGER,
+        beyond TEXT,
         expires_ms INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS gateway_conversations_end ON gateway_conversations(expires_ms);";
@@ -78,6 +80,8 @@ pub(super) fn mark(app: &str, id: &str) -> Vec<u8> {
 
 pub(super) struct Kept {
     previous: Option<Vec<u8>>,
+    /// The provider's ID for it, if only the provider knows what was said before.
+    beyond: Option<String>,
     input: Vec<Value>,
     response: Value,
     bytes: usize,
@@ -85,7 +89,7 @@ pub(super) struct Kept {
 
 pub(super) fn find(db: &mut Db, mark: &[u8]) -> Result<Option<Kept>> {
     let rows = db.query(
-        "SELECT previous, input, response, alive_ms FROM gateway_conversations
+        "SELECT previous, input, response, alive_ms, beyond FROM gateway_conversations
          WHERE digest=?1 AND expires_ms > ?2",
         args![mark.to_vec(), now_ms()],
     )?;
@@ -102,6 +106,7 @@ pub(super) fn find(db: &mut Db, mark: &[u8]) -> Result<Option<Kept>> {
     }
     Ok(Some(Kept {
         previous: row.get(0)?,
+        beyond: row.get(4)?,
         input: serde_json::from_str(&input)?,
         response,
         bytes,
@@ -117,8 +122,16 @@ fn fail(response: &mut Value, code: &str, message: &str) {
     response["error"] = json!({"code":code,"message":message});
 }
 
-/// Everything that was said up to a response, oldest first. None if it isn't kept here.
-fn history(db: &mut Db, last: &[u8]) -> Result<Option<Result<Vec<Value>, &'static str>>> {
+/// What a request goes on from.
+enum Before {
+    /// Everything that was said, oldest first.
+    Items(Vec<Value>),
+    /// A response with this ID at the provider, which has the rest.
+    Beyond(String),
+}
+
+/// What was said up to a response. None if it isn't kept here.
+fn history(db: &mut Db, last: &[u8]) -> Result<Option<Result<Before, &'static str>>> {
     let (mut turns, mut bytes) = (Vec::new(), 0);
     let mut next = Some(last.to_vec());
     while let Some(mark) = next {
@@ -135,6 +148,10 @@ fn history(db: &mut Db, last: &[u8]) -> Result<Option<Result<Vec<Value>, &'stati
             return Ok(Some(Err(
                 "This response isn't done yet. Wait until its status is completed.",
             )));
+        }
+        if let Some(beyond) = kept.beyond {
+            // Whatever goes on from such a response has one too, so it's the first one here.
+            return Ok(Some(Ok(Before::Beyond(beyond))));
         }
         bytes += kept.bytes;
         if turns.len() == MOST_ANSWERS || bytes > MOST_BYTES {
@@ -153,7 +170,7 @@ fn history(db: &mut Db, last: &[u8]) -> Result<Option<Result<Vec<Value>, &'stati
             items.extend(output);
         }
     }
-    Ok(Some(Ok(items)))
+    Ok(Some(Ok(Before::Items(items))))
 }
 
 /// What is needed to keep an answer.
@@ -164,6 +181,8 @@ struct Keeper {
     previous: Option<Vec<u8>>,
     previous_id: Value,
     input: Vec<Value>,
+    /// Whether the request goes on from something that only the provider has.
+    is_beyond: bool,
     days: u32,
 }
 
@@ -177,7 +196,7 @@ impl Keeper {
             response["status"].as_str(),
             Some("completed" | "incomplete")
         );
-        if response["store"] != false || !is_done {
+        if response["store"] != false || !is_done || self.is_beyond {
             return false;
         }
         self.save(id, response.clone(), None).await
@@ -194,7 +213,9 @@ impl Keeper {
         database(move || {
             ledger.write(move |db| {
                 db.execute(
-                    "INSERT INTO gateway_conversations VALUES (?1,?2,?3,?4,?5,?6)
+                    "INSERT INTO gateway_conversations
+                         (digest, previous, input, response, alive_ms, expires_ms)
+                     VALUES (?1,?2,?3,?4,?5,?6)
                      ON CONFLICT (digest) DO UPDATE
                      SET previous=excluded.previous, input=excluded.input,
                          response=excluded.response, alive_ms=excluded.alive_ms,
@@ -239,12 +260,26 @@ impl Keeper {
 
     /// Keeps how a response in the background ended, unless it was cancelled or deleted.
     async fn end(&self, id: &str, mut response: Value) {
-        if !self.pulse(id).await {
-            return;
-        }
+        let is_theirs = self.is_beyond && response["store"] == true;
+        let beyond = response["id"].as_str().filter(|_| is_theirs);
+        let beyond = beyond.map(str::to_owned);
         response["id"] = json!(id);
         response["background"] = json!(true);
-        self.save(id, response, None).await;
+        response["store"] = json!(true);
+        response["previous_response_id"] = self.previous_id.clone();
+        let (ledger, mark) = (self.state.ledger.clone(), mark(&self.app, id));
+        let text = response.to_string();
+        // If this fails, which is logged, the response soon counts as failed.
+        let _ = database(move || {
+            ledger.write(move |db| {
+                db.execute(
+                    "UPDATE gateway_conversations SET response=?2, beyond=?3, alive_ms=NULL
+                     WHERE digest=?1 AND alive_ms IS NOT NULL",
+                    args![mark, text, beyond],
+                )
+            })
+        })
+        .await;
     }
 
     async fn forget(&self, id: &str) {
@@ -379,6 +414,19 @@ pub async fn create(state: Arc<Gateway>, headers: HeaderMap, body: Bytes) -> Res
     let Some(days) = state.config().stored_responses.as_ref().map(|it| it.days) else {
         return serve(state, headers, body, Api::Responses).await;
     };
+    // What a prompt says is part of the conversation.
+    let prompts = state.live().prompts.clone();
+    match prompts::expand(&prompts, Api::Responses, &body) {
+        Ok(Some(ready)) => {
+            let response = go_on(state, headers, ready.body, days).await;
+            with_header(response, "x-relayorb-prompt", &ready.used)
+        }
+        // The usual way says what is wrong with a prompt.
+        _ => go_on(state, headers, body, days).await,
+    }
+}
+
+async fn go_on(state: Arc<Gateway>, headers: HeaderMap, body: Bytes, days: u32) -> Response {
     let Ok(mut request) = serde_json::from_slice::<Value>(&body) else {
         return serve(state, headers, body, Api::Responses).await;
     };
@@ -397,6 +445,7 @@ pub async fn create(state: Arc<Gateway>, headers: HeaderMap, body: Bytes) -> Res
         previous: None,
         previous_id: Value::Null,
         input: items(request["input"].clone()),
+        is_beyond: !request["conversation"].is_null(),
         days,
     };
     let mut body = body;
@@ -407,7 +456,14 @@ pub async fn create(state: Arc<Gateway>, headers: HeaderMap, body: Bytes) -> Res
         match found {
             Err(_) => return internal(Api::Responses),
             Ok(Some(Err(message))) => return bad(message),
-            Ok(Some(Ok(mut all))) => {
+            Ok(Some(Ok(Before::Beyond(theirs)))) => {
+                request["previous_response_id"] = theirs.into();
+                keeper.is_beyond = true;
+                keeper.previous = Some(last);
+                keeper.previous_id = previous_id;
+                body = request.to_string().into();
+            }
+            Ok(Some(Ok(Before::Items(mut all)))) => {
                 all.extend(keeper.input.iter().cloned());
                 request["input"] = json!(all);
                 if let Some(fields) = request.as_object_mut() {
@@ -418,7 +474,10 @@ pub async fn create(state: Arc<Gateway>, headers: HeaderMap, body: Bytes) -> Res
                 body = request.to_string().into();
             }
             // Its provider may have it.
-            Ok(None) => return serve(state, headers, body, Api::Responses).await,
+            Ok(None) => {
+                keeper.is_beyond = true;
+                keeper.previous_id = previous_id;
+            }
         }
     }
     if keeps && request["background"] == true {
@@ -619,9 +678,16 @@ async fn input_items(
             return Ok(None);
         };
         let before = match kept.previous {
-            Some(previous) => history(db, &previous)?.unwrap_or(Ok(Vec::new())),
-            None => Ok(Vec::new()),
+            Some(previous) => history(db, &previous)?,
+            None => None,
         };
+        let before = before.map_or(Ok(Vec::new()), |found| {
+            found.map(|before| match before {
+                Before::Items(items) => items,
+                // The provider has them.
+                Before::Beyond(_) => Vec::new(),
+            })
+        });
         Ok(Some(before.map(|mut all| {
             all.extend(kept.input);
             all

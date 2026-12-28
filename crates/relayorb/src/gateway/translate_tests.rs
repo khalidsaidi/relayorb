@@ -1045,6 +1045,21 @@ async fn a_conversation_goes_on_from_a_kept_response_on_any_model() {
     };
     assert!(found("app", &id) && !found("other", &id));
 
+    // What a prompt says is part of the conversation.
+    let greeting = json!({"messages":[{"role":"user","content":"Hi {{name}}"}]});
+    let (status, body) = gateway.admin("PUT", "prompts/greet", greeting).await;
+    assert!(status.is_success(), "{body}");
+    let asked = json!({"prompt_id":"greet","prompt_variables":{"name":"Bo"},"input":"a"});
+    let sent = send(asked).await;
+    assert!(sent.headers().contains_key("x-relayorb-prompt"));
+    let greeted: Value = sent.json().await.unwrap();
+    send(json!({"input":"b","previous_response_id":greeted["id"]})).await;
+    let all = said(&last_body(&gateway)).join(" ");
+    assert!(
+        all.contains("Hi Bo") && all.ends_with("one two three b"),
+        "{all}"
+    );
+
     let url = format!("{}/v1/responses/{id}", gateway.url);
     let gone = gateway.client.delete(url).bearer_auth("app-key").send();
     assert_eq!(gone.await.unwrap().status(), 200);

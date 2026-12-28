@@ -2154,7 +2154,7 @@ fn with_left_out(response: Response, fields: Option<&str>) -> Response {
     }
 }
 
-fn with_header(mut response: Response, name: &'static str, value: &str) -> Response {
+pub(super) fn with_header(mut response: Response, name: &'static str, value: &str) -> Response {
     if let Ok(value) = HeaderValue::from_str(value) {
         response.headers_mut().insert(name, value);
     }
