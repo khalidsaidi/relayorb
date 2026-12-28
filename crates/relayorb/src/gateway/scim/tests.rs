@@ -213,6 +213,19 @@ async fn groups_name_leads_and_admins_of_organizations() {
     assert_eq!(user().teams["lab"], TeamRole::Lead);
     assert!(user().organizations.contains("science"));
 
+    // A team that an admin removed doesn't come back without its limits.
+    gateway
+        .ok(
+            "PUT",
+            "teams/old",
+            json!({"limits":{"daily_budget_micros":5}}),
+        )
+        .await;
+    gateway.ok("DELETE", "teams/old", Value::Null).await;
+    gateway.synced("POST", "Groups", group("old")).await;
+    assert!(!gateway.ledger.has_group::<Team>("old").unwrap());
+    assert!(gateway.ledger.has_group::<Team>("old-2").unwrap());
+
     // Without the groups, both end.
     for group in [&leads, &heads] {
         gateway.synced("DELETE", &place(group), Value::Null).await;

@@ -605,6 +605,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("role", "string", "admin, viewer or member"),
             ("teams", "{string}", "The role in each team: lead or member"),
             ("organizations", "[string]", "Those whose teams they manage"),
+            ("member_of", "[string]", "The teams they are in themselves, without those of organizations they manage"),
             ("needs_team", "boolean", "Whether each of their keys has to name one of their teams"),
             ("version", "string", ""),
         ]],

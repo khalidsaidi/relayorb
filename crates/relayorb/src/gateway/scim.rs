@@ -549,6 +549,8 @@ fn make_team(db: &mut Db, config: &Config, scim: &Scim, group: &mut Record) -> R
         };
         if !records(db, "kind='group' AND member=?1", args![&name])?.is_empty()
             || scim.team_groups.values().any(|team| *team == name)
+            // Coming back this way, it would have lost its limits.
+            || people::removed::<Team>(db, &name)?.is_some()
         {
             continue;
         }

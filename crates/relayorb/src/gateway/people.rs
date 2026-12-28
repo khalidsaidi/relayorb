@@ -629,7 +629,7 @@ pub fn group<G: Group>(db: &mut Db, name: &str) -> Result<Option<G>> {
 }
 
 /// The last settings of one that was removed.
-fn removed<G: Group>(db: &mut Db, name: &str) -> Result<Option<G>> {
+pub fn removed<G: Group>(db: &mut Db, name: &str) -> Result<Option<G>> {
     db.query(
         "SELECT settings FROM gateway_groups WHERE kind=?1 AND name=?2 AND removed_ms IS NOT NULL",
         args![G::KIND, name],

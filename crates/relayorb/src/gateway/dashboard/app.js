@@ -2083,18 +2083,20 @@ async function playRenew(kept) {
   data = await api("overview");
   const start = `playground-${(me.operator ? "admin" : me.name).replace(/[^A-Za-z0-9._-]/g, "-")}`.slice(0, 56);
   const own = data.apps.filter((key) => key.source === "key" && (key.app === start || key.app.startsWith(`${start}-`)));
-  const usable = own.find((key) => active(key) && !key.blocked && (key.user ?? null) === (me.operator ? null : me.name) && (!play.team || key.team === play.team));
+  // Someone who only manages a team can't have a key in it, but can make one for the team.
+  const member = me.member_of || [], managed = Object.keys(me.teams || {}).filter((team) => !member.includes(team));
+  const usable = own.find((key) => active(key) && !key.blocked && (me.operator ? !key.user : key.user === me.name || !key.user && managed.includes(key.team)) && (!play.team || key.team === play.team));
   let made;
   if (usable) {
     made = await api(`keys/${path(usable.app)}/rotate`, "POST");
   } else {
     let name = data.apps.some((key) => key.app === start) ? `${start}-${crypto.randomUUID().slice(0, 6)}` : start;
     // Without a budget of one's own, one of the teams has to have one.
-    const teams = Object.keys(me.teams || {}), choices = play.team ? [play.team] : teams.length === 1 ? teams : [null, ...teams];
+    const choices = play.team ? [play.team] : member.length === 1 ? [...member, ...managed] : [null, ...member, ...managed];
     while (!made) {
       try {
         made = await api("keys", "POST", { name, settings: { allowed_routes: ["*"], allowed_mcp: [], daily_budget_micros: PLAY_BUDGET, note: "For the playground in the dashboard",
-          user: me.operator ? null : me.name, team: choices[0] } });
+          user: me.operator || managed.includes(choices[0]) ? null : me.name, team: choices[0] } });
       } catch (error) {
         // Others may have the name, or had it once.
         if (name === start && error.message.includes("already used")) name = `${start}-${crypto.randomUUID().slice(0, 6)}`;
@@ -2313,7 +2315,7 @@ function playReset() {
   playDraw();
 }
 async function playgroundPage() {
-  const mine = Object.keys(me.teams || {});
+  const mine = me.member_of || [];
   if (!me.needs_team || mine.length < 2) play.team = null;
   else if (!mine.includes(play.team)) {
     // The key in this tab may be older than the page.
