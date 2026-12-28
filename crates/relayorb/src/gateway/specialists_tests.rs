@@ -209,9 +209,10 @@ impl Harness {
         self.calls.lock().unwrap().last().unwrap().clone()
     }
 
+    /// What the newest request cost. Refused ones are written later, so they don't count.
     fn cost(&self) -> i64 {
-        let rows = self.ledger.report(None, 1).unwrap();
-        rows[0].cost_micros.unwrap_or(0)
+        let rows = self.ledger.report(None, 20).unwrap();
+        rows.iter().find_map(|row| row.cost_micros).unwrap()
     }
 }
 
@@ -731,8 +732,6 @@ async fn ranking_looks_the_same_at_every_provider() {
             let (status, _, body) = gateway.post("/v1/rerank", ask(model, wrong)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{model} {body}");
         }
-        // `cost` reads the newest row, by the millisecond.
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     let sent = |model: &'static str| {
         let body = ask(model, json!({"top_n":1}));
@@ -768,7 +767,6 @@ async fn ranking_looks_the_same_at_every_provider() {
         .await;
     assert!(gateway.cost() > 4_000);
     // A long question doesn't make every letter a search.
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let long = json!({"query":"q".repeat(1_000),"documents":vec!["a".repeat(1_000); 100]});
     gateway.post("/v1/rerank", ask("bedrock", long)).await;
     assert_eq!(gateway.cost(), 2_000);
