@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "relayorb-gateway-replay",
-  "version": "1.2.2",
+  "version": "1.6.0",
   "description": "Replay a real denial from your RelayOrb gateway and check whether different app limits would have admitted the request.",
   "author": {
     "name": "Khalid Saidi",
@@ -89,7 +89,7 @@
         }
       },
       "publication": {
-        "release_notes": "Brings the skill up to RelayOrb 1.2.2: teams and users, sharing MCP tools, guardrails, A2A agents with one budget for a whole chain, and importing an existing setup. New icon. The hosted tools are the same three read-only ones."
+        "release_notes": "Brings the skill up to RelayOrb 1.6.0: web search for every model, provider keys entered in the dashboard, organizations, user sync, sign-in with OpenID Connect or SAML, stored and background responses, and keys without a budget. The hosted tools are the same three read-only ones."
       }
     }
   }

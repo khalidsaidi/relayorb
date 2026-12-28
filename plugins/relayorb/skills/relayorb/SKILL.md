@@ -13,7 +13,7 @@ description: >-
 # RelayOrb
 
 Use the [docs](https://relayorb.com/docs), also as [one Markdown file](https://relayorb.com/llms-full.txt),
-for RelayOrb 1.2.2. Give the user a command to run locally, or their specific config.
+for RelayOrb 1.6.0. Give the user a command to run locally, or their specific config.
 Ask for `relayorb --version` when it matters. Keep credentials in environment variables
 and use sanitized excerpts of logs, configuration, and usage output.
 
@@ -41,12 +41,23 @@ A route needs a provider and a model, for example
 `"claude-haiku": { "provider": "anthropic", "model": "claude-haiku-5-5" }`. The
 [provider pages](https://relayorb.com/docs/providers) show each one. Leave out prices and
 limits when the [price list](https://relayorb.com/prices) covers the model. On `azure`, set
-`price_as` to the model the deployment runs. For other models, take prices from the
-provider's own pages. `relayorb gateway prices` shows what each route uses.
+`price_as` to the model the deployment runs. A model server on the user's own network needs
+only its `base_url`. For other models, take prices from the provider's own pages.
+`relayorb gateway prices` shows what each route uses.
 
 OpenAI SDKs use `http://127.0.0.1:8787/v1`, and Anthropic SDKs `http://127.0.0.1:8787`,
-with a RelayOrb key. Gemini SDKs use `http://127.0.0.1:8787` too. Any text model works through all of them. Sending a request can incur
-provider charges; `GET /v1/models` does not.
+with a RelayOrb key. Gemini SDKs use `http://127.0.0.1:8787` too. Any text model works
+through all of them. Sending a request can incur provider charges; `GET /v1/models` does not.
+[Clients](https://relayorb.com/docs/clients) has guides for editors and chat apps, and covers
+images, speech, transcripts, videos, PDFs, embeddings and reranking.
+
+Provider keys come from environment variables, or the user enters them in the dashboard or
+with `relayorb gateway provider-key set`, which stores them encrypted and needs no restart.
+They should type a key there themselves, not in the chat.
+
+Models without a search of their own can search the web through a search service in the
+config. An admin can turn on `stored_responses`, so `previous_response_id` and background
+responses work on every text model.
 
 ## Import an existing setup
 
@@ -61,12 +72,16 @@ also brings keys, teams, users, budgets and spending. The old setup is only read
 new key once. `key update`, `key revoke` and `key list` take effect without a restart.
 Budgets can be daily, weekly, monthly (all UTC) and lifetime. `gateway team set` and
 `gateway user set` give teams and users limits, and `gateway limits` the whole gateway. A
-request must fit every one that is set.
+request must fit every one that is set. A key needs a budget of its own, its
+team's, its user's or the gateway's, unless it was created with `--no-budget`.
+`gateway organization` puts limits above several teams.
 
 The gateway answers only its own machine unless started with `--listen` and
 `--allow-remote`. Recommend those only when the user wants to share it, with TLS in
 front. Several gateways can share a PostgreSQL ledger with `--db`. The dashboard at `/admin`
-needs the admin key, or single sign-on once it is set up.
+needs the admin key, or [single sign-on](https://relayorb.com/docs/teams#sso) with OpenID
+Connect or SAML once it is set up. A company directory can add people and teams with
+[SCIM](https://relayorb.com/docs/teams#scim).
 
 ## Share MCP servers and add guardrails
 
@@ -108,13 +123,15 @@ behind `/a2a/NAME`, with the same keys. See [agents](https://relayorb.com/docs/a
   named in the message. That amount covers the prompt size, output cap and allowed web
   searches. Requests still in flight count too. Lowering the requested output helps, and
   so does lowering `max_output_tokens` or `max_web_searches` on the route.
+- `missing_provider_key` means the route's provider has no key yet.
 - 400 with `unpriced_request` means the route has no known price. Run
   `relayorb gateway prices update`, or set `context_tokens`, `max_output_tokens` and
   `prices` on the route.
 - If the dashboard or `relayorb gateway prices` warns about a large price change, the
   higher price counts until someone accepts it. Have the user check the provider's page before `prices update --accept`.
 - 400 with `unsupported_request` means the request asks for something the gateway can't
-  price, such as a hosted tool other than web search.
+  price or the route doesn't allow. `max_web_fetches` and `run_code` on a route turn on web
+  fetch and code that runs at the provider.
 - Cancelled requests settle themselves. An outcome ending in `_estimate` is a high
   estimate. After the owner checks the provider's charge and asks for the change, correct
   it with `relayorb gateway reconcile <request-id> --cost-micros <amount>`, on the same
