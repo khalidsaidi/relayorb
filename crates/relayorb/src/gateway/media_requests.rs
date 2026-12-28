@@ -478,7 +478,7 @@ fn ocr(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result
     );
     let is_image = !document["image_url"].is_null();
     ensure!(
-        is_image != !document["document_url"].is_null(),
+        is_image == document["document_url"].is_null(),
         "document needs either a document_url or an image_url"
     );
     let annotated = ["bbox_annotation_format", "document_annotation_format"]

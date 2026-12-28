@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use super::{
     deliver::{self, Advice, Call, Reply},
     lock,
+    mail::Progress,
     metrics::Health,
     settings::Audience,
     Observer, RouteInfo, Spender,
@@ -59,6 +60,8 @@ pub struct Alert {
     pub title: String,
     pub text: String,
     details: Value,
+    /// When it was first sent, which tells it from an earlier one with the same ID.
+    pub told_ms: i64,
     /// When the same ID may be told again.
     expires_ms: i64,
     /// Facts that say more than this one. Once one was told, this isn't news.
@@ -79,6 +82,7 @@ impl Alert {
             title,
             text,
             details: json!({}),
+            told_ms: now_ms(),
             expires_ms: now_ms() + QUIET_MS,
             beyond: Vec::new(),
             scope: None,
@@ -125,10 +129,10 @@ pub enum Delivery {
 }
 
 impl Delivery {
-    pub async fn send(self, client: &reqwest::Client) -> Reply {
+    pub async fn send(self, client: &reqwest::Client, progress: &mut Progress) -> Reply {
         match self {
             Self::Web(call) => deliver::send(client, call).await,
-            Self::Mail(letter) => letter.send().await,
+            Self::Mail(letter) => letter.send(progress).await,
         }
     }
 }
@@ -800,9 +804,15 @@ async fn tell(
         Turn::Wait => return Ok(false),
     }
     let began = Instant::now();
+    let alert = &Alert {
+        told_ms: now_ms(),
+        ..alert.clone()
+    };
+    let mut progress = Progress::default();
     let mut attempt = 0;
     loop {
-        let (why, wait) = match (channel.render)(alert)?.send(client).await {
+        let delivery = (channel.render)(alert)?;
+        let (why, wait) = match delivery.send(client, &mut progress).await {
             Reply::Accepted(_) => break,
             Reply::Refused { why, status, .. } => {
                 let advice = (channel.advice)(status);
@@ -810,6 +820,9 @@ async fn tell(
                     "Could not send an alert to {}: {why}. {advice}",
                     channel.name
                 );
+                if progress.reached {
+                    break;
+                }
                 return Ok(false);
             }
             Reply::Later { why, after, .. } => (why, deliver::wait(after, attempt)),
@@ -817,9 +830,20 @@ async fn tell(
         attempt += 1;
         if began.elapsed() + wait > TRY_FOR {
             eprintln!("Could not send an alert to {}: {why}", channel.name);
+            // Another round would tell the others again.
+            if progress.reached {
+                break;
+            }
             return Ok(false);
         }
         tokio::time::sleep(wait).await;
+    }
+    if !progress.refused.is_empty() {
+        let refused = progress.refused.join(", ");
+        eprintln!(
+            "An alert reached {}, but its server refused {refused}",
+            channel.name
+        );
     }
     let (state, id) = (ledger.clone(), format!("{}>{}", alert.id, channel.name));
     database(move || {

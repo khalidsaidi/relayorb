@@ -11,6 +11,7 @@ use super::{
     added::Added,
     alerts::{Alert, Delivery},
     deliver::{self, Advice, Call, Reply},
+    mail::Progress,
     metrics, secret,
     settings::Prometheus,
     Destinations, Env, Event,
@@ -92,7 +93,15 @@ pub async fn try_all(config: &Config, added: &Added, env: Env<'_>) -> Result<Vec
             Delivery::Web(call) => ask(&client, call, channel.advice).await,
             Delivery::Mail(letter) => {
                 let (host, secrets) = (letter.host().to_owned(), letter.secrets());
-                judge(&host, secrets, letter.send().await, channel.advice)
+                let mut progress = Progress::default();
+                let reply = letter.send(&mut progress).await;
+                match reply {
+                    Reply::Accepted(_) if !progress.refused.is_empty() => {
+                        let refused = progress.refused.join(", ");
+                        Err(format!("{host} accepted it, but refused {refused}"))
+                    }
+                    reply => judge(&host, secrets, reply, channel.advice),
+                }
             }
         };
         report(&channel.name, "sample alert", result);
@@ -112,6 +121,7 @@ fn judge(host: &str, secrets: Vec<String>, reply: Reply, advice: Advice) -> Resu
         Reply::Accepted(_) => Err(format!("{host} answered, but left it out")),
         Reply::Later { why, status, .. } => Err(match status {
             Some(_) => format!("{why}. It may work again later"),
+            None if why.contains(" put off ") => format!("{why}. It may work again later"),
             None => format!("{why}. Check the address, and that this machine can reach it"),
         }),
         Reply::Refused { why, status, said } => {

@@ -1000,6 +1000,7 @@ async fn post_office() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
             tokio::spawn(async move {
                 let mut wire = BufStream::new(stream);
                 let (mut answer, mut is_text) = ("220 hello", false);
+                let is_later = seen.lock().unwrap().iter().any(|line| line == ".");
                 loop {
                     if !answer.is_empty() {
                         wire.write_all(format!("{answer}\r\n").as_bytes())
@@ -1018,8 +1019,10 @@ async fn post_office() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
                         "EHLO" => "250-office\r\n250-8BITMIME\r\n250 AUTH LOGIN PLAIN",
                         "AUTH" => "235 welcome",
                         "RCPT" if line.contains("gone@") => "550 nobody here",
+                        "RCPT" if line.contains("slow@") && !is_later => "451 try later",
                         "DATA" => "354 go on",
-                        "QUIT" => "221 bye",
+                        // It hangs, and the letter counts as delivered.
+                        "QUIT" => "",
                         _ => "250 fine",
                     };
                     is_text = !matches!(line.as_str(), "." | "QUIT") && (is_text || line == "DATA");
@@ -1037,7 +1040,7 @@ async fn alerts_go_to_mail_teams_and_pagerduty() {
     let (office, letters) = post_office().await;
     let logging = json!({
         "email":{"server":office,"username":"ann","password_env":"HOOK_SECRET",
-            "from":"relay@example.com","to":["gone@example.com","ops@example.com"],"owners":true},
+            "from":"relay@example.com","to":["gone@example.com","ops@example.com","slow@example.com"],"owners":true},
         "microsoft_teams":{"webhook_env":format!("{url}/teams")},
         "pagerduty":{"url":format!("{url}/pager"),"routing_key_env":"HOOK_SECRET"},
         "alerts":{"budget_percent":[80,100]}});
@@ -1073,6 +1076,16 @@ async fn alerts_go_to_mail_teams_and_pagerduty() {
     assert!(lines
         .iter()
         .any(|line| line.starts_with("Subject: Key app has used")));
+    // Whoever was put off gets it a little later, and the others don't get it again.
+    let count = |line: &str| {
+        let lines = letters.lock().unwrap();
+        lines.iter().filter(|one| *one == line).count()
+    };
+    until(|| count("RCPT TO:<slow@example.com>") >= 2, "second try").await;
+    until(|| count(".") >= 2, "letter for the last one").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(count("RCPT TO:<gone@example.com>"), 1);
+    assert_eq!(count("RCPT TO:<ops@example.com>"), 1);
 }
 
 #[tokio::test]

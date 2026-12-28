@@ -253,7 +253,11 @@ async fn documents_are_paid_by_the_page_that_was_read() {
         body.as_object_mut().unwrap().extend(fields);
         body
     };
-    let held = || gateway.ledger.report(None, 1).unwrap()[0].reserved_micros.unwrap();
+    let held = || {
+        gateway.ledger.report(None, 1).unwrap()[0]
+            .reserved_micros
+            .unwrap()
+    };
     for (more, reserved, cost) in [
         (json!({}), 4_000_000, 12_000),
         (json!({"pages":[0, 4]}), 8_000, 12_000),
@@ -325,6 +329,8 @@ async fn assemblyai_gets_the_model_in_a_header_and_settings_next_to_the_sound() 
         body.contains("00:00:02,000 --> 00:00:02,300\nBye"),
         "{body}"
     );
+    // The provider had no times for this word.
+    assert!(body.contains("\nHi there.\n"), "{body}");
     let (_, _, sent) = gateway.sent();
     let sent = String::from_utf8_lossy(&sent).into_owned();
     assert!(

@@ -65,11 +65,6 @@ impl Service {
         }
     }
 
-    /// Servers of your own may let everyone in.
-    fn needs_key(self) -> bool {
-        !matches!(self, Self::Mlflow | Self::Phoenix)
-    }
-
     fn needs_project(self) -> bool {
         matches!(self, Self::Braintrust | Self::Mlflow | Self::Weave)
     }
@@ -84,11 +79,23 @@ impl Tracing {
         address("logging.tracing.url", &format!("{base}{}", service.path()))
     }
 
+    /// Servers of your own may let everyone in. An Opik of your own has no workspaces either.
+    pub fn is_open(&self) -> bool {
+        match self.service {
+            Service::Mlflow | Service::Phoenix => true,
+            Service::Opik => self.address().is_ok_and(|url| {
+                let host = url.host_str().unwrap_or_default();
+                host != "comet.com" && !host.ends_with(".comet.com")
+            }),
+            _ => false,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         let (service, name) = (self.service, self.service.name());
         self.address()?;
         ensure!(
-            self.api_key_env.is_some() || !service.needs_key(),
+            self.api_key_env.is_some() || self.is_open(),
             "logging.tracing for {name} needs api_key_env"
         );
         ensure!(
@@ -102,7 +109,7 @@ impl Tracing {
         );
         match service.space() {
             Some(what) => ensure!(
-                self.space.is_some(),
+                self.space.is_some() || self.is_open(),
                 "logging.tracing for {name} needs space, {what}"
             ),
             None => ensure!(
@@ -425,6 +432,20 @@ mod tests {
     fn only(bytes: &[u8], number: u64) -> Vec<u8> {
         let mut found = fields(bytes).into_iter().filter(|it| it.0 == number);
         found.next().unwrap().1
+    }
+
+    #[test]
+    fn an_opik_of_your_own_needs_no_key() {
+        let check = |url: Option<&str>| {
+            let settings = json!({"service":"opik","url":url,"project":"shop"});
+            let settings: Tracing = serde_json::from_value(settings).unwrap();
+            settings.validate().is_ok()
+        };
+        assert!(check(Some("http://localhost:5173/api/v1/private/otel")));
+        assert!(!check(None));
+        assert!(!check(Some(
+            "https://www.comet.com/opik/api/v1/private/otel"
+        )));
     }
 
     #[test]

@@ -1739,8 +1739,13 @@ impl<'a> Converter<'a> {
                 }
                 "email alerts" | "smtp_email" => {
                     let (host, from) = (self.value("SMTP_HOST"), self.value("SMTP_SENDER_EMAIL"));
+                    // It can be `Name <address>`.
+                    let from = from.map(|from| match from.trim().strip_suffix('>') {
+                        Some(named) => named.rsplit('<').next().unwrap_or_default().to_owned(),
+                        None => from.trim().to_owned(),
+                    });
                     let port = self.value("SMTP_PORT").unwrap_or_else(|| "587".to_owned());
-                    let ready = host.is_some() && from.is_some();
+                    let is_set = host.is_some() && from.is_some();
                     let mut value = json!({"server":format!("{}:{port}", host.unwrap_or_default()),
                         "from":from,"to":[from],"owners":true});
                     let user = self.value("SMTP_USERNAME");
@@ -1748,6 +1753,9 @@ impl<'a> Converter<'a> {
                         value["username"] = json!(user);
                         value["password_env"] = json!("SMTP_PASSWORD");
                     }
+                    let read =
+                        serde_json::from_value::<super::observe::settings::Email>(value.clone());
+                    let ready = is_set && read.is_ok_and(|email| email.validate().is_ok());
                     if ready {
                         self.notes.add(
                             "email",
@@ -1756,7 +1764,7 @@ impl<'a> Converter<'a> {
                              Set `logging.email.to` to those who should hear of all of them",
                         );
                     }
-                    let missing = "SMTP_HOST and SMTP_SENDER_EMAIL";
+                    let missing = "SMTP_HOST and SMTP_SENDER_EMAIL, as a name and an address";
                     ("email", value, (!ready).then_some(missing))
                 }
                 _ => {
@@ -1809,7 +1817,13 @@ impl<'a> Converter<'a> {
                 "",
                 "LANGSMITH_BASE_URL",
             ),
-            "braintrust" => ("braintrust", "BRAINTRUST_API_KEY", "", "", ""),
+            "braintrust" => (
+                "braintrust",
+                "BRAINTRUST_API_KEY",
+                "",
+                "",
+                "BRAINTRUST_API_BASE",
+            ),
             "arize" => (
                 "arize",
                 "ARIZE_API_KEY",
@@ -1832,7 +1846,13 @@ impl<'a> Converter<'a> {
                 "",
                 "MLFLOW_TRACKING_URI",
             ),
-            "weave_otel" | "weave" => ("weave", "WANDB_API_KEY", "WANDB_PROJECT_ID", "", ""),
+            "weave_otel" | "weave" => (
+                "weave",
+                "WANDB_API_KEY",
+                "WANDB_PROJECT_ID",
+                "",
+                "WANDB_HOST",
+            ),
             "opik" => (
                 "opik",
                 "OPIK_API_KEY",
@@ -1844,24 +1864,57 @@ impl<'a> Converter<'a> {
         };
         let mut missing = Vec::new();
         let mut value = json!({"service":service});
-        if self.value(key).is_some() {
-            value["api_key_env"] = json!(key);
-        } else if !matches!(service, "phoenix" | "mlflow") {
-            missing.push(key);
+        let or = |name: &str, other: &str| self.value(name).or_else(|| self.value(other));
+        let (project_id, space_id, address) = match service {
+            "arize" => (
+                self.value(project),
+                or(space, "ARIZE_SPACE_KEY"),
+                self.value(url),
+            ),
+            "phoenix" => (
+                or(project, "ARIZE_PROJECT_NAME"),
+                None,
+                or(url, "PHOENIX_COLLECTOR_ENDPOINT"),
+            ),
+            _ => (self.value(project), self.value(space), self.value(url)),
+        };
+        // These speak gRPC, and traces go over HTTP here.
+        let is_grpc = |url: &str| {
+            url.starts_with("grpc://") || url.contains(":4317") && !url.contains("/v1/traces")
+        };
+        match service {
+            "phoenix" if address.as_deref().is_some_and(is_grpc) => missing.push(url),
+            "arize" if address.is_none() && self.value("ARIZE_ENDPOINT").is_some() => {
+                missing.push(url);
+            }
+            _ => {}
         }
-        if let Some(project) = self.value(project) {
+        if let Some(project) = project_id {
             value["project"] = json!(project);
         }
-        if let Some(space) = self.value(space) {
+        if let Some(space) = space_id {
             value["space"] = json!(space);
         }
-        if let Some(url) = self.value(url) {
+        if let Some(url) = address {
             let url = url.trim_end_matches('/');
             value["url"] = json!(match service {
                 "langsmith" if !url.ends_with("/otel") => format!("{url}/otel"),
                 "opik" if !url.ends_with("/otel") => format!("{url}/v1/private/otel"),
+                "braintrust" => format!("{}/otel", url.trim_end_matches("/v1")),
+                "weave" if url.starts_with("http") => format!("{url}/otel"),
+                "weave" => format!("https://{url}/otel"),
+                "phoenix" => url.trim_end_matches("/v1").to_owned(),
                 _ => url.to_owned(),
             });
+        }
+        let read = |value: &Value| {
+            serde_json::from_value::<super::observe::settings::Tracing>(value.clone()).ok()
+        };
+        let is_open = read(&value).is_some_and(|it| it.is_open());
+        if self.value(key).is_some() {
+            value["api_key_env"] = json!(key);
+        } else if !is_open {
+            missing.push(key);
         }
         match service {
             // Its projects are chosen for each request there, with this one for the rest.
@@ -1878,12 +1931,11 @@ impl<'a> Converter<'a> {
                 None => missing.push("WANDB_PROJECT_ID as entity/project"),
             },
             "mlflow" if value.get("project").is_none() => missing.push("MLFLOW_EXPERIMENT_ID"),
-            "arize" | "opik" if value.get("space").is_none() => missing.push(space),
+            "arize" | "opik" if value.get("space").is_none() && !is_open => missing.push(space),
             _ => {}
         }
         if missing.is_empty() {
-            let read = serde_json::from_value::<super::observe::settings::Tracing>(value.clone());
-            if read.map_or(true, |it| it.validate().is_err()) {
+            if read(&value).is_none_or(|it| it.validate().is_err()) {
                 missing.push("a valid address that starts with https");
             }
         }
@@ -4532,6 +4584,60 @@ litellm_settings:
         assert_eq!(weave.project.as_deref(), Some("shop"));
         assert!(notes.open["arize"].0.contains("ARIZE_SPACE_ID"));
         assert!(notes.open["opik"].0.contains("valid address"));
+    }
+
+    #[test]
+    fn tracing_tools_of_your_own_and_mail_settings_come_along() {
+        let file = |variables: &str, callbacks: &str| {
+            format!(
+                "environment_variables:\n{variables}\nmodel_list:\n  - model_name: a\n    \
+                 litellm_params: {{ model: openai/gpt-6-luna, api_key: sk-1 }}\n\
+                 general_settings:\n  alerting: [\"email\"]\n\
+                 litellm_settings:\n  callbacks: {callbacks}\n"
+            )
+        };
+        let all = r#"["arize_phoenix", "braintrust", "opik", "weave_otel"]"#;
+        let own = file(
+            "  PHOENIX_COLLECTOR_ENDPOINT: https://phoenix.example.com/v1\n  \
+             ARIZE_PROJECT_NAME: shop\n  BRAINTRUST_API_KEY: bt\n  \
+             BRAINTRUST_API_BASE: https://api-eu.braintrust.dev/v1\n  \
+             OPIK_URL_OVERRIDE: http://localhost:5173/api\n  WANDB_API_KEY: wb\n  \
+             WANDB_PROJECT_ID: team/shop\n  WANDB_HOST: own.wandb.io/traces\n  \
+             SMTP_HOST: smtp.example.com\n  \
+             SMTP_SENDER_EMAIL: \"Gateway <relay@example.com>\"",
+            all,
+        );
+        let (_, _, config) = convert(&own);
+        let logging = config.logging.unwrap();
+        let mut addresses: Vec<String> = logging
+            .tracing
+            .iter()
+            .map(|it| it.address().unwrap().into())
+            .collect();
+        addresses.sort();
+        assert_eq!(
+            addresses,
+            [
+                "http://localhost:5173/api/v1/private/otel/v1/traces",
+                "https://api-eu.braintrust.dev/otel/v1/traces",
+                "https://own.wandb.io/traces/otel/v1/traces",
+                "https://phoenix.example.com/v1/traces",
+            ]
+        );
+        assert_eq!(logging.email[0].from, "relay@example.com");
+
+        // What can't work is left out, and the rest of the import does.
+        let bad = file(
+            "  PHOENIX_COLLECTOR_ENDPOINT: http://localhost:4317\n  \
+             SMTP_HOST: smtp.example.com\n  SMTP_SENDER_EMAIL: nobody",
+            r#"["arize_phoenix"]"#,
+        );
+        let (_, notes, config) = convert(&bad);
+        assert!(config
+            .logging
+            .is_none_or(|it| it.tracing.is_empty() && it.email.is_empty()));
+        assert!(notes.open["arize_phoenix"].0.contains("HTTP_ENDPOINT"));
+        assert!(notes.open["email alerts"].0.contains("SMTP_SENDER_EMAIL"));
     }
 
     #[test]

@@ -1,7 +1,12 @@
 //! Alerts by email, over SMTP. Mail services such as Amazon SES, SendGrid, Resend, Gmail and
 //! Microsoft 365 all speak it.
 
-use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{bail, ensure, Context, Result};
 use axum::http::StatusCode;
@@ -22,6 +27,8 @@ use crate::gateway::{config::digest, db};
 
 /// A server that checks for spam can take a while.
 const PATIENCE: Duration = Duration::from_secs(45);
+/// The same once the message is delivered.
+const GOODBYE: Duration = Duration::from_secs(2);
 /// The most text of one reply.
 const MOST: u64 = 16 * 1024;
 
@@ -42,6 +49,17 @@ pub struct Letter {
     from: String,
     to: Vec<String>,
     message: String,
+}
+
+/// How far one message got, over all attempts.
+#[derive(Default)]
+pub struct Progress {
+    /// Addresses that need no further attempt.
+    settled: BTreeSet<String>,
+    /// Whether anyone has it.
+    pub reached: bool,
+    /// Addresses that won't get it, each with the reason.
+    pub refused: Vec<String>,
 }
 
 /// Whether this can stand in an envelope and a header as it is.
@@ -80,12 +98,14 @@ fn header(text: &str) -> String {
 }
 
 fn write(settings: &Email, alert: &Alert, to: &[String]) -> String {
-    let id = hex::encode(&digest(&alert.id)[..12]);
+    // Mail services drop a message whose ID they know. The same thing can happen again later.
+    let id = hex::encode(&digest(&format!("{} {}", alert.id, alert.told_ms))[..12]);
     let host = settings.from.split_once('@').map_or("", |(_, host)| host);
     // The people behind a budget don't see who else is told.
     let shown = match alert.owner() {
         Some(owner) if settings.owners => owner.to_owned(),
-        _ => to.join(", "),
+        // A line may have 998 characters.
+        _ => to.join(",\r\n "),
     };
     let date = httpdate::fmt_http_date(std::time::SystemTime::now()).replace("GMT", "+0000");
     let text = STANDARD.encode(format!("{}\r\n", alert.text.replace('\n', "\r\n")));
@@ -209,6 +229,11 @@ impl Talk {
     }
 }
 
+struct Delivered {
+    talk: Talk,
+    refused: Vec<(String, No)>,
+}
+
 impl Server {
     async fn secure(&self, plain: impl Wire + Unpin + 'static) -> Result<Pin<Box<dyn Wire>>> {
         let name = rustls::pki_types::ServerName::try_from(self.host.clone())?;
@@ -219,7 +244,8 @@ impl Server {
         })?))
     }
 
-    async fn deliver(&self, letter: &Letter) -> Result<(), Trouble> {
+    /// Returns the addresses that were refused. The message is delivered if any is left.
+    async fn deliver(&self, letter: &Letter, to: &[&String]) -> Result<Delivered, Trouble> {
         let plain = TcpStream::connect((self.host.as_str(), self.port)).await;
         let plain = plain.with_context(|| format!("could not connect to {}", self.host))?;
         let mut is_secure = self.port == 465;
@@ -275,24 +301,20 @@ impl Server {
         }
         talk.say(&format!("MAIL FROM:<{}>", letter.from), 2).await?;
         // One address that is gone must not keep the others from hearing.
-        let mut refusal = None;
-        let mut taken = 0;
-        for to in &letter.to {
+        let mut refused = Vec::new();
+        for to in to {
             match talk.say(&format!("RCPT TO:<{to}>"), 2).await {
-                Ok(_) => taken += 1,
-                Err(Trouble::No(no)) => refusal = Some(no),
+                Ok(_) => {}
+                Err(Trouble::No(no)) => refused.push(((*to).clone(), no)),
                 Err(broken) => return Err(broken),
             }
         }
-        if let Some(no) = refusal.filter(|_| taken == 0) {
-            return Err(Trouble::No(no));
+        if refused.len() < to.len() {
+            talk.say("DATA", 3).await?;
+            // The text is in base64, so no line can begin with a dot.
+            talk.say(&format!("{}.", letter.message), 2).await?;
         }
-        talk.say("DATA", 3).await?;
-        // The text is in base64, so no line can begin with a dot.
-        talk.say(&format!("{}.", letter.message), 2).await?;
-        // It's delivered, whatever comes of saying goodbye.
-        let _ = talk.say("QUIT", 2).await;
-        Ok(())
+        Ok(Delivered { talk, refused })
     }
 }
 
@@ -313,15 +335,57 @@ impl Letter {
         ]
     }
 
-    pub async fn send(&self) -> Reply {
+    /// Sends it to those who aren't settled yet. Whoever has it doesn't get it again.
+    pub async fn send(&self, progress: &mut Progress) -> Reply {
         let host = &self.server.host;
         let later = |why| Reply::Later {
             why,
             after: None,
             status: None,
         };
-        match tokio::time::timeout(PATIENCE, self.server.deliver(self)).await {
-            Ok(Ok(())) => Reply::Accepted(0),
+        let to: Vec<&String> = self
+            .to
+            .iter()
+            .filter(|to| !progress.settled.contains(*to))
+            .collect();
+        let refusal = |No { code, said }| {
+            let status = match code {
+                530 | 534 | 535 | 538 => StatusCode::UNAUTHORIZED,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            let why = format!("{host} answered {code}");
+            Reply::Refused { why, status, said }
+        };
+        match tokio::time::timeout(PATIENCE, self.server.deliver(self, &to)).await {
+            Ok(Ok(Delivered { mut talk, refused })) => {
+                // It's delivered, whatever comes of saying goodbye.
+                let _ = tokio::time::timeout(GOODBYE, talk.say("QUIT", 2)).await;
+                for to in to {
+                    if refused.iter().all(|(address, _)| address != to) {
+                        progress.reached = true;
+                        progress.settled.insert(to.clone());
+                    }
+                }
+                let mut put_off = Vec::new();
+                let mut last = None;
+                for (address, no) in refused {
+                    if no.code / 100 == 4 {
+                        put_off.push(format!("{address} with {}", no.code));
+                    } else {
+                        let code = no.code;
+                        progress.refused.push(format!("{address} with {code}"));
+                        progress.settled.insert(address);
+                        last = Some(no);
+                    }
+                }
+                match last {
+                    _ if !put_off.is_empty() => {
+                        later(format!("{host} put off {}", put_off.join(", ")))
+                    }
+                    Some(no) if !progress.reached => refusal(no),
+                    _ => Reply::Accepted(0),
+                }
+            }
             Err(_) => later(format!("{host} didn't answer in time")),
             Ok(Err(Trouble::Broken(err))) => {
                 let text = err.to_string();
@@ -332,17 +396,10 @@ impl Letter {
                     format!("the connection to {host} broke: {text}")
                 })
             }
-            Ok(Err(Trouble::No(No { code, said }))) => {
-                let why = format!("{host} answered {code}");
-                if code / 100 == 4 {
-                    return later(why);
-                }
-                let status = match code {
-                    530 | 534 | 535 | 538 => StatusCode::UNAUTHORIZED,
-                    _ => StatusCode::BAD_REQUEST,
-                };
-                Reply::Refused { why, status, said }
+            Ok(Err(Trouble::No(no))) if no.code / 100 == 4 => {
+                later(format!("{host} answered {}", no.code))
             }
+            Ok(Err(Trouble::No(no))) => refusal(no),
         }
     }
 }

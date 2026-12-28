@@ -198,7 +198,15 @@ pub async fn send(client: &reqwest::Client, mut call: Call) -> Reply {
         .get(header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok()?.parse().ok())
         .map(Duration::from_secs);
+    let is_protobuf = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().ends_with(b"protobuf"));
     let said = start_of(response).await;
+    if status.is_success() && is_protobuf {
+        return Reply::Accepted(left_out_of_protobuf(&said).unwrap_or(0));
+    }
+    let said = String::from_utf8_lossy(&said).into_owned();
     if status.is_success() {
         return Reply::Accepted(left_out(&said));
     }
@@ -219,7 +227,7 @@ pub async fn send(client: &reqwest::Client, mut call: Call) -> Reply {
 }
 
 /// The first few kilobytes of a reply.
-async fn start_of(mut response: reqwest::Response) -> String {
+async fn start_of(mut response: reqwest::Response) -> Vec<u8> {
     let mut body = Vec::new();
     while let Ok(Some(chunk)) = response.chunk().await {
         body.extend_from_slice(&chunk);
@@ -227,7 +235,7 @@ async fn start_of(mut response: reqwest::Response) -> String {
             break;
         }
     }
-    String::from_utf8_lossy(&body).into_owned()
+    body
 }
 
 /// An OTLP server can accept a request and still leave out some of it.
@@ -240,6 +248,26 @@ fn left_out(said: &str) -> u64 {
         .map(|field| &reply["partialSuccess"][field])
         .find_map(|count| count.as_u64().or_else(|| count.as_str()?.parse().ok()))
         .unwrap_or(0)
+}
+
+/// The same from Protobuf, where `partial_success` and the count in it are both the first field.
+fn left_out_of_protobuf(said: &[u8]) -> Option<u64> {
+    fn number(bytes: &mut &[u8]) -> Option<u64> {
+        let mut number = 0;
+        for shift in (0..64).step_by(7) {
+            let (byte, rest) = bytes.split_first()?;
+            *bytes = rest;
+            number |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(number);
+            }
+        }
+        None
+    }
+    let mut bytes = said.strip_prefix(&[0x0a])?;
+    let size = usize::try_from(number(&mut bytes)?).ok()?;
+    let mut inside = bytes.get(..size)?.strip_prefix(&[0x08])?;
+    number(&mut inside)
 }
 
 /// How long to wait after a failure: what the destination asked for, but at least a pause that
@@ -595,5 +623,22 @@ impl Exporter {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_server_left_out_is_counted_in_both_formats() {
+        let json = r#"{"partialSuccess":{"rejectedSpans":"3"}}"#;
+        assert_eq!((left_out(json), left_out("")), (3, 0));
+        // 300 spans, and a message.
+        let some = [0x0a, 6, 0x08, 0xac, 0x02, 0x12, 1, b'x'];
+        assert_eq!(left_out_of_protobuf(&some), Some(300));
+        for none in [&[][..], &[0x0a, 0], &[0x0a, 3, 0x12, 1, b'x'], &some[..5]] {
+            assert_eq!(left_out_of_protobuf(none), None);
+        }
     }
 }

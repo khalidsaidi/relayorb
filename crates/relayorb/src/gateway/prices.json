@@ -44552,6 +44552,15 @@
       "output_micros_per_million": 100030
      }
     },
+    "databricks-deepseek-v4-1-flash-1017": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 300020,
+      "output_micros_per_million": 1200010,
+      "cache_read_micros_per_million": 7000
+     }
+    },
     "databricks-deepseek-v4-1-flash-1017-fast": {
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
@@ -44559,6 +44568,15 @@
       "input_micros_per_million": 599970,
       "output_micros_per_million": 2400020,
       "cache_read_micros_per_million": 14000
+     }
+    },
+    "databricks-deepseek-v4-1-flash-1214": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 249970,
+      "output_micros_per_million": 1000020,
+      "cache_read_micros_per_million": 4970
      }
     },
     "databricks-deepseek-v4-1-flash-1214-fast": {
@@ -44665,6 +44683,14 @@
       "cache_read_micros_per_million": 439978
      }
     },
+    "databricks-llama-4-maverick": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 500010,
+      "output_micros_per_million": 1500030
+     }
+    },
     "databricks-meta-llama-3-1-8b-instruct": {
      "context_tokens": 128000,
      "max_output_tokens": 128000,
@@ -44689,6 +44715,14 @@
       "output_micros_per_million": 20020
      }
     },
+    "databricks-qwen3-next-80b-a3b-instruct": {
+     "context_tokens": 262144,
+     "max_output_tokens": 262144,
+     "prices": {
+      "input_micros_per_million": 150010,
+      "output_micros_per_million": 1200010
+     }
+    },
     "databricks-qwen35-122b-a10b": {
      "context_tokens": 262144,
      "max_output_tokens": 25600,
@@ -44705,6 +44739,15 @@
       "output_micros_per_million": 100030
      }
     },
+    "system.ai.deepseek-v4-1-flash-1017": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 300020,
+      "output_micros_per_million": 1200010,
+      "cache_read_micros_per_million": 7000
+     }
+    },
     "system.ai.deepseek-v4-1-flash-1017-fast": {
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
@@ -44712,6 +44755,15 @@
       "input_micros_per_million": 599970,
       "output_micros_per_million": 2400020,
       "cache_read_micros_per_million": 14000
+     }
+    },
+    "system.ai.deepseek-v4-1-flash-1214": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 249970,
+      "output_micros_per_million": 1000020,
+      "cache_read_micros_per_million": 4970
      }
     },
     "system.ai.deepseek-v4-1-flash-1214-fast": {
@@ -44818,6 +44870,14 @@
       "cache_read_micros_per_million": 439978
      }
     },
+    "system.ai.llama-4-maverick": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 500010,
+      "output_micros_per_million": 1500030
+     }
+    },
     "system.ai.meta-llama-3-1-8b-instruct": {
      "context_tokens": 128000,
      "max_output_tokens": 128000,
@@ -44840,6 +44900,14 @@
      "prices": {
       "input_micros_per_million": 20020,
       "output_micros_per_million": 20020
+     }
+    },
+    "system.ai.qwen3-next-80b-a3b-instruct": {
+     "context_tokens": 262144,
+     "max_output_tokens": 262144,
+     "prices": {
+      "input_micros_per_million": 150010,
+      "output_micros_per_million": 1200010
      }
     },
     "system.ai.qwen35-122b-a10b": {

@@ -588,15 +588,21 @@ pub fn answer(format: Format, api: Api, mut reply: Value) -> Value {
                 return reply;
             };
             let gap = if text.contains(' ') { " " } else { "" };
-            let mut words = Vec::new();
+            let mut words: Vec<Word> = Vec::new();
+            let mut before = String::new();
             for word in reply["words"].as_array().into_iter().flatten() {
-                // Words that couldn't be placed in time have none.
+                let said = word["text"].as_str().unwrap_or_default();
                 let (Some(start), Some(end)) = (word["start"].as_f64(), word["end"].as_f64())
                 else {
+                    // Words that couldn't be placed in time go with the one before.
+                    match words.last_mut() {
+                        Some(last) => last.text += &format!("{gap}{said}"),
+                        None => before += &format!("{said}{gap}"),
+                    }
                     continue;
                 };
                 words.push(Word {
-                    text: word["text"].as_str().unwrap_or_default().to_owned(),
+                    text: std::mem::take(&mut before) + said,
                     gap: if words.is_empty() { "" } else { gap }.to_owned(),
                     start: start / 1_000.0,
                     end: end / 1_000.0,

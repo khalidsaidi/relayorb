@@ -1045,6 +1045,9 @@ DATABRICKS_NAMES = {
     "GTE": "gte-large-en", "BGE Large": "bge-large-en", "Qwen 3 0.6B Embedding": "qwen3-embedding-0-6b",
 }
 
+# The page doesn't say these. They are the most that the models themselves can take.
+DATABRICKS_CONTEXTS = {"llama-4-maverick": 1_048_576, "qwen3-next-80b-a3b-instruct": 262_144}
+
 
 def databricks():
     """Prices are in units that cost $0.07 in the usual regions of each cloud. Those with a mark cost a tenth more where
@@ -1059,9 +1062,11 @@ def databricks():
         said = re.search(
             r"(?:context|window)[^|.]{0,50}? ~?([0-9][0-9,]*)( million|K)? tokens|([0-9][0-9,]*)(K)?[ -]token context"
             r"|([0-9]+)(K) context", part)
-        if name and said:
-            count, scale = [pair for pair in zip(said.groups()[::2], said.groups()[1::2]) if pair[0]][0]
-            context = number(count) * {"K": 1_024, " million": 1_048_576, None: 1}[scale]
+        if name:
+            context = DATABRICKS_CONTEXTS.get(name[1])
+            if said:
+                count, scale = [pair for pair in zip(said.groups()[::2], said.groups()[1::2]) if pair[0]][0]
+                context = number(count) * {"K": 1_024, " million": 1_048_576, None: 1}[scale]
             output = re.search(r"up to ([0-9,]+)(K)? output tokens", part)
             service = re.match(r":?\|?(system\.ai\.[a-z0-9.-]+)\|", part)
             limits[name[1]] = (context, output and number(output[1]) * (1_024 if output[2] else 1),
@@ -1072,6 +1077,11 @@ def databricks():
         rates = [None if cell == "-" else exact(Decimal(cell) * Decimal(unit[1]) * (Decimal("1.1") if mark else 1)) for cell in cells]
         for name in names:
             context, output, called = limits.get(name, (None, None, []))
+            # The fast version is the same model, and may be the only one with a size.
+            context = context or limits.get(f"{name}-fast", (None,))[0]
+            if not context:
+                print(f"Databricks: no size for {title}", file=sys.stderr)
+                continue
             for one in called:
                 if rates[1] is None:
                     embedding(models, one, context, rates[0])

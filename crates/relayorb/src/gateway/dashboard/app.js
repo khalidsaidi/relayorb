@@ -1988,7 +1988,7 @@ async function auditPage() {
 
 // It asks the gateway as any client does, with a key of its own, so limits, guardrails and the
 // list of requests see it. The page is made once and stays as it is while others are open.
-const play = { page: null, key: null, models: [], kind: "chat", columns: [], running: null, picture: null, last: null };
+const play = { page: null, key: null, models: [], kind: "chat", columns: [], running: null, picture: null, last: null, renewing: null };
 const PLAY_KINDS = {
   chat: ["Chat", "chat", "Ask anything"],
   image: ["Image", "image_generation", "Describe the image"],
@@ -1997,22 +1997,37 @@ const PLAY_KINDS = {
   video: ["Video", "video_generation", "Describe the video"],
 };
 const PLAY_BUDGET = 5e6;
-/** The secret of the key for this tab, which is made or renewed when it's first needed. */
-async function playKey(renew = false) {
-  const kept = `relayorb-playground ${me.operator ? "" : me.name}`;
-  if (!renew && sessionStorage.getItem(kept)) return sessionStorage.getItem(kept);
+/** The secret of the key for this tab, which is made or renewed when it's first needed, or when `refused` is the one it has. */
+async function playKey(refused = null) {
+  const kept = `relayorb-playground ${me.operator ? "" : me.name}`, has = sessionStorage.getItem(kept);
+  if (has && has !== refused) return has;
+  // Several answers can ask at once, and each new secret ends the one before.
+  play.renewing ??= playRenew(kept).finally(() => { play.renewing = null; });
+  return play.renewing;
+}
+async function playRenew(kept) {
+  data = await api("overview");
   const start = `playground-${(me.operator ? "admin" : me.name).replace(/[^A-Za-z0-9._-]/g, "-")}`.slice(0, 56);
   const own = data.apps.filter((key) => key.source === "key" && (key.app === start || key.app.startsWith(`${start}-`)));
-  const usable = own.find((key) => active(key) && !key.blocked && key.user === (me.operator ? null : me.name));
+  const usable = own.find((key) => active(key) && !key.blocked && (key.user ?? null) === (me.operator ? null : me.name));
   let made;
   if (usable) {
     made = await api(`keys/${path(usable.app)}/rotate`, "POST");
   } else {
-    const taken = new Set(data.apps.map((key) => key.app));
-    const name = [start, ...Array.from({ length: 99 }, (_, index) => `${start}-${index + 2}`)].find((one) => !taken.has(one));
-    const teams = Object.keys(me.teams || {});
-    made = await api("keys", "POST", { name, settings: { allowed_routes: ["*"], allowed_mcp: [], daily_budget_micros: PLAY_BUDGET, note: "For the playground in the dashboard",
-      user: me.operator ? null : me.name, team: teams.length === 1 ? teams[0] : null } });
+    let name = data.apps.some((key) => key.app === start) ? `${start}-${crypto.randomUUID().slice(0, 6)}` : start;
+    // Without a budget of one's own, one of the teams has to have one.
+    const teams = Object.keys(me.teams || {}), choices = teams.length === 1 ? teams : [null, ...teams];
+    while (!made) {
+      try {
+        made = await api("keys", "POST", { name, settings: { allowed_routes: ["*"], allowed_mcp: [], daily_budget_micros: PLAY_BUDGET, note: "For the playground in the dashboard",
+          user: me.operator ? null : me.name, team: choices[0] } });
+      } catch (error) {
+        // Others may have the name, or had it once.
+        if (name === start && error.message.includes("already used")) name = `${start}-${crypto.randomUUID().slice(0, 6)}`;
+        else if (choices.length > 1 && error.message.includes("budget first")) choices.shift();
+        else throw error;
+      }
+    }
   }
   sessionStorage.setItem(kept, made.key);
   data = await api("overview");
@@ -2029,7 +2044,7 @@ async function playCall(route, options = {}, again = true) {
     throw new Error("The gateway doesn't answer. Check that it's running.");
   }
   if (response.status === 401 && again) {
-    await playKey(true);
+    await playKey(key);
     return playCall(route, options, false);
   }
   if (!response.ok) {
@@ -2060,11 +2075,15 @@ function playModels() {
   const mode = PLAY_KINDS[play.kind][1];
   return play.models.filter((model) => model.mode === mode || (!model.mode && play.kind === "chat")).map((model) => model.name);
 }
+function playNames(column, names, chosen) {
+  column.model.replaceChildren(...names.map((name) => el("option", { value: name, textContent: name })));
+  column.model.value = names.includes(chosen) ? chosen : names[0] ?? "";
+}
 function playColumn(model) {
   const column = { messages: [], list: el("ol", { className: "talk" }) };
   const names = playModels();
-  column.model = el("select", { "aria-label": "Model" }, names.map((name) => el("option", { value: name, textContent: name })));
-  column.model.value = names.includes(model) ? model : names[0] ?? "";
+  column.model = el("select", { "aria-label": "Model" });
+  playNames(column, names, model);
   column.node = el("section", { className: "panel column", "aria-label": "Answers" }, el("div", { className: "head" }, column.model,
     button("Remove", () => { play.columns = play.columns.filter((one) => one !== column); playDraw(); }, "plain")), column.list);
   return column;
@@ -2220,12 +2239,20 @@ function playReset() {
   playDraw();
 }
 async function playgroundPage() {
-  if (play.page && play.owner === me.name) return [play.page];
   const problems = await playCall("model/info").then((response) => response.json()).then(({ data: models }) => {
-    play.models = models.map((model) => ({ name: model.model_name, mode: model.model_info.mode })).filter((model) => !model.name.includes("*"));
+    // A group has an entry for each of its routes.
+    const all = new Map(models.map((model) => [model.model_name, { name: model.model_name, mode: model.model_info.mode }]).reverse());
+    play.models = [...all.values()].reverse().filter((model) => !model.name.includes("*"));
   }).catch((error) => error);
   if (problems) throw problems;
   play.key ??= data.apps.filter((key) => key.app.startsWith("playground-") && active(key) && (me.operator || key.user === me.name)).at(-1)?.app;
+  if (play.page && play.owner === me.name) {
+    if (!play.running) {
+      play.columns.forEach((column) => playNames(column, playModels(), column.model.value));
+      playDraw();
+    }
+    return [play.page];
+  }
   play.owner = me.name;
   const picture = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true, onchange: (event) => {
     const [chosen] = event.target.files;

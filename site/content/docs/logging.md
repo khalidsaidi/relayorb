@@ -134,7 +134,7 @@ Name the tool, and RelayOrb knows its address and headers:
 | `posthog` | Comes from the key | | `https://eu.i.posthog.com` |
 | `mlflow` | The ID of the experiment | | Your server's address, MLflow 3.6 or later with a database |
 | `weave` | Its name | The entity, your team or user name | |
-| `opik` | Its name | The workspace | |
+| `opik` | Its name | The workspace. Not needed for a server of your own | `http://localhost:5173/api/v1/private/otel` |
 
 `url` is for another region or a server of your own. Each trace has the model, tokens, cost, key and team. The text comes only with [`content`](#content). We tested Phoenix and MLflow with real servers. The others are in beta: they follow each tool's documentation, but we have not run them with a real account yet.
 
