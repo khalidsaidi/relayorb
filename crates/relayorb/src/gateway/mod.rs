@@ -566,6 +566,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "provider_error" => "The provider returned an error. RelayOrb accounted for the reported usage.",
         "interrupted" => "The stream ended before completion. RelayOrb accounted for the reported usage.",
         "upstream_error" => "RelayOrb could not connect to the provider. Nothing was charged.",
+        "unanswered" => "The provider sent nothing at all, not even after RelayOrb stopped waiting for it. Nothing was charged.",
         "interrupted_estimate" => "The request ended before the provider reported its usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
         "completed_estimate" => "The provider reported no usable usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
         "cached" => "RelayOrb answered from its response cache at no cost.",

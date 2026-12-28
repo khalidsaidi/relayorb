@@ -1199,6 +1199,43 @@ impl Try {
         });
     }
 
+    /// Lets the request go on without this attempt, whose cost is known only later. What the
+    /// provider still does for it gets an entry of its own.
+    pub fn apart(&self) -> Self {
+        let mut apart = Watch::default();
+        self.watch.change(|open, state| {
+            let Some(attempt) = state.attempts.get(self.index) else {
+                return;
+            };
+            open.observer.open.fetch_add(1, Ordering::Relaxed);
+            apart = Watch(Some(Arc::new(Open {
+                observer: open.observer.clone(),
+                api: open.api,
+                began: open.began,
+                started: open.started,
+                state: Mutex::new(State {
+                    chain: state.chain.clone(),
+                    who: state.who.clone(),
+                    customer: state.customer.clone(),
+                    tags: state.tags.clone(),
+                    status: StatusCode::GATEWAY_TIMEOUT.as_u16(),
+                    attempts: vec![attempt.clone()],
+                    ..State::default()
+                }),
+            })));
+        });
+        self.settled("unanswered", None, 0);
+        Self {
+            watch: apart,
+            index: 0,
+        }
+    }
+
+    /// Leaves an attempt that was set apart out of the logs, because it came to nothing.
+    pub fn dismiss(&self) {
+        self.watch.dismiss();
+    }
+
     pub fn status(&self, status: u16) {
         self.change(|attempt| attempt.status = Some(status));
     }

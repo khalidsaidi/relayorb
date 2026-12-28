@@ -3,6 +3,7 @@
 use std::{
     borrow::Cow,
     collections::BTreeMap,
+    future::Future,
     io,
     pin::Pin,
     sync::{Arc, OnceLock},
@@ -20,7 +21,7 @@ use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
 use reqwest::multipart::{Form, Part};
 use serde_json::{json, Map, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
@@ -777,6 +778,68 @@ pub async fn count_tokens(
         .ok()?
 }
 
+fn took_too_long(api: Api) -> Response {
+    error(
+        api,
+        StatusCode::GATEWAY_TIMEOUT,
+        "upstream_timeout",
+        "The model provider took too long to answer.",
+    )
+}
+
+/// Waits for an answer that nobody needs any more, to learn what it costs. Until then its
+/// reservation stays held, so a slow answer can't escape a budget, and a provider that hangs
+/// doesn't use it up. The HTTP client's own limits end the wait.
+async fn late(
+    sending: impl Future<Output = Result<reqwest::Response, SendError>>,
+    charge: Charge,
+    sent: Api,
+    streams: bool,
+) {
+    let hidden = |since| Estimate::hidden(&charge.route, since, charge.demand);
+    let response = match sending.await {
+        Ok(response) => response,
+        Err(failure) => {
+            // These were asked again and again, and said that they were at work.
+            let is_polled = charge.route.platform().is_some();
+            let _ = match failure {
+                SendError::Lost { timed_out } if is_polled || !timed_out => {
+                    charge.settle("interrupted", None, hidden(charge.started))
+                }
+                _ => {
+                    charge.observed.dismiss();
+                    charge.not_charged("unanswered")
+                }
+            };
+            return;
+        }
+    };
+    let status = response.status();
+    let _ = charge.annotate(status, response.headers());
+    if status.is_success() && streams {
+        // It only begins now, and hanging up stops it.
+        let _ = charge.settle("interrupted", None, hidden(Instant::now()));
+        return;
+    }
+    let reply = match sent.is_media() {
+        true => None,
+        false => response.bytes().await.ok(),
+    };
+    let reply = reply.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let usage = reply
+        .as_ref()
+        .and_then(|reply| provider::reported_usage(charge.route.wire(), sent, reply));
+    let refused = status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT;
+    let failed = reply.is_some() && !status.is_success() && status != StatusCode::GATEWAY_TIMEOUT;
+    let _ = match usage {
+        None if refused || failed => {
+            charge.observed.dismiss();
+            charge.not_charged("provider_error")
+        }
+        usage => charge.settle("interrupted", usage, hidden(charge.started)),
+    };
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn attempt(
     state: &std::sync::Arc<Gateway>,
@@ -817,30 +880,54 @@ pub async fn attempt(
         })
     };
     let url = endpoint(state, &charge.route, upstream_api, prepared.stream);
-    let body = prepared.body.clone();
-    let sending = send(
-        state,
-        &charge.route,
-        upstream_api,
-        url,
-        body,
-        Cow::Borrowed(files),
-        client,
-        !prepared.stream,
-    );
-    let sent = match charge.route.timeout_seconds {
-        Some(limit) => tokio::time::timeout(Duration::from_secs(limit.into()), sending)
+    let mut sending = {
+        let (state, route) = (state.clone(), charge.route.clone());
+        let (body, waits) = (prepared.body.clone(), !prepared.stream);
+        let (files, client) = (files.to_vec(), client.clone());
+        Box::pin(async move {
+            let files = Cow::Owned(files);
+            send(
+                &state,
+                &route,
+                upstream_api,
+                url,
+                body,
+                files,
+                &client,
+                waits,
+            )
             .await
-            .unwrap_or(Err(SendError::Lost { timed_out: true })),
+        })
+    };
+    let sent = match charge.route.timeout_seconds {
+        Some(limit) => {
+            match tokio::time::timeout(Duration::from_secs(limit.into()), &mut sending).await {
+                Ok(sent) => sent,
+                Err(_) => {
+                    charge.observed = charge.observed.apart();
+                    tokio::spawn(late(sending, charge, upstream_api, prepared.stream));
+                    return Attempt {
+                        response: took_too_long(api),
+                        // It would only run out of time again.
+                        retry: retry(false),
+                        needs_bridge: false,
+                        unwanted: None,
+                    };
+                }
+            }
+        }
         None => sending.await,
     };
     let response = match sent {
         Ok(response) => response,
         Err(failure) => {
-            // A request that already ran out of time would only run out, and be charged, again.
+            // A request that already ran out of time would only run out again.
             let same_route = !matches!(failure, SendError::Lost { timed_out: true });
             let (settled, message) = match failure {
                 SendError::NotSent(message) => (charge.not_charged("upstream_error"), message),
+                SendError::Lost { timed_out: true } if charge.route.platform().is_none() => {
+                    (charge.not_charged("unanswered"), "")
+                }
                 SendError::Lost { .. } => (
                     charge.settle(
                         "interrupted",
@@ -848,11 +935,7 @@ pub async fn attempt(
                         // It can't have written more than it had time for.
                         Estimate::hidden(&charge.route, started, prepared.demand),
                     ),
-                    if same_route {
-                        "RelayOrb lost the connection to the model provider."
-                    } else {
-                        "The model provider took too long to answer."
-                    },
+                    "RelayOrb lost the connection to the model provider.",
                 ),
             };
             if settled.is_err() {
@@ -861,12 +944,7 @@ pub async fn attempt(
             return Attempt {
                 response: match same_route {
                     true => error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
-                    false => error(
-                        api,
-                        StatusCode::GATEWAY_TIMEOUT,
-                        "upstream_timeout",
-                        message,
-                    ),
+                    false => took_too_long(api),
                 },
                 retry: retry(same_route),
                 needs_bridge: false,
@@ -894,7 +972,8 @@ pub async fn attempt(
                 || value.starts_with("application/vnd.amazon.eventstream")
         });
     if status.is_success() && prepared.stream && streams {
-        return stream(
+        let (begins, began) = oneshot::channel();
+        let response = stream(
             state.clone(),
             response,
             charge,
@@ -902,8 +981,16 @@ pub async fn attempt(
             api,
             slot,
             guard.cloned(),
-        )
-        .into();
+            begins,
+        );
+        // Nothing of the answer has reached the client yet, so another attempt can take over.
+        let failed = tokio::time::timeout(MOST_HELD_BACK, began).await;
+        return Attempt {
+            response,
+            retry: retry(true).filter(|_| matches!(failed, Ok(Ok(Began::Failed)))),
+            needs_bridge: false,
+            unwanted: None,
+        };
     }
     let mut bytes = match response.bytes().await {
         Ok(bytes) => bytes,
@@ -923,8 +1010,8 @@ pub async fn attempt(
                     "upstream_body",
                     "The model provider response was interrupted.",
                 ),
-                // A successful status means the provider did the work and may have charged for it.
-                retry: retry(true).filter(|_| !status.is_success()),
+                // The client still wants an answer, and the next attempt reserves its own funds.
+                retry: retry(true),
                 needs_bridge: false,
                 unwanted: None,
             };
@@ -1225,6 +1312,18 @@ fn with_cost(event: String, micros: Option<i64>) -> String {
     event
 }
 
+/// How long the first events of a stream wait for the answer itself. After that the client gets
+/// them, so that it knows the model is at work.
+const MOST_HELD_BACK: Duration = Duration::from_secs(5);
+
+/// How a stream started.
+enum Began {
+    Well,
+    /// It ended before there was anything to read.
+    Failed,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn stream(
     state: std::sync::Arc<Gateway>,
     response: reqwest::Response,
@@ -1233,6 +1332,7 @@ fn stream(
     api: Api,
     slot: Option<CacheSlot>,
     guard: Option<Arc<Guard>>,
+    begins: oneshot::Sender<Began>,
 ) -> Response {
     // These clients dispatch on the event name.
     let named = matches!(api, Api::Messages | Api::Responses);
@@ -1243,7 +1343,13 @@ fn stream(
     let sent = translation
         .as_ref()
         .map_or(api, |translation| translation.sent);
-    let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(4);
+    let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(16);
+    let mut begins = Some(begins);
+    let mut tell = move |began| {
+        if let Some(begins) = begins.take() {
+            let _ = begins.send(began);
+        }
+    };
     tokio::spawn(async move {
         let mut codec =
             provider::Stream::new(charge.route.wire(), sent, include_usage, charge.started)
@@ -1270,6 +1376,9 @@ fn stream(
             };
             let mut step = codec.read(data);
             charge.served_at(codec.tier());
+            if codec.has_output() || matches!(step, Ok(Step::Done(_))) || send.capacity() < 2 {
+                tell(Began::Well);
+            }
             if let Some(id) = codec.take_response_id() {
                 state.stored.remember(&id, &charge.alias);
             }
@@ -1407,6 +1516,7 @@ fn stream(
                         codec.usage(),
                         codec.estimate(&charge.route),
                     );
+                    tell(Began::Failed);
                     let _ = send
                         .send(Ok(error_event(api, name(&event)).data(event)))
                         .await;
@@ -1416,6 +1526,7 @@ fn stream(
             }
         }
         let _ = charge.settle("interrupted", codec.usage(), codec.estimate(&charge.route));
+        tell(Began::Failed);
         if let (Some(checker), Some(guard)) = (&mut checker, &guard) {
             for event in checker.rest().await.0 {
                 let kind = translate::event_name(&event);

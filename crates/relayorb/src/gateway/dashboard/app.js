@@ -597,6 +597,7 @@ const OUTCOMES = {
   setting_refused: ["Setting refused", "", "The model doesn't take temperature or top_p, so RelayOrb sent the request again without it. This attempt cost nothing."],
   provider_rejected: ["Provider refused", "bad", "The provider refused the request and charged nothing."],
   provider_error: ["Provider failed", "bad", "The provider answered with an error after it had started. The cost is what it reported."],
+  unanswered: ["No answer", "bad", "The provider never sent anything back. Nothing was charged."],
   upstream_error: ["Provider unreachable", "bad", "No connection to the provider. Nothing was charged."],
 };
 // What one can look for in the list of requests, instead of forty results.
@@ -606,7 +607,7 @@ const RESULTS = {
   "Refused by a budget or limit": ["over_budget", "rate_limited", "chain_limit"],
   "Refused for lack of access": ["route_denied", "tool_denied", "agent_denied", "blocked", "agent_blocked", "sign_in_required"],
   "Stopped by a guardrail": ["guardrail_blocked"],
-  "Failed at the provider, server or agent": ["provider_rejected", "provider_error", "upstream_error", "tool_error", "tool_refused", "unreachable", "agent_refused", "no_answer", "task_failed", "task_rejected", "video_failed", "video_failed_estimate"],
+  "Failed at the provider, server or agent": ["provider_rejected", "provider_error", "upstream_error", "unanswered", "tool_error", "tool_refused", "unreachable", "agent_refused", "no_answer", "task_failed", "task_rejected", "video_failed", "video_failed_estimate"],
   "Request or settings wrong": ["invalid_json", "missing_model", "unsupported_request", "unpriced_request", "missing_provider_key", "unknown_guardrail", "guardrail_unavailable"],
   "Cut off": ["interrupted", "interrupted_estimate", "task_canceled"],
   "Cost estimated": ["completed_estimate", "interrupted_estimate", "video_failed_estimate", "over_reservation"],
