@@ -235,8 +235,9 @@ pub async fn callback(
     };
     // Someone who starts at the provider's own page brings an answer that nobody asked for. That
     // could be another person's, so the sign-in starts again from here. The provider knows them
-    // already and answers at once.
-    if is_unasked(&answer) {
+    // already and answers at once. Only once, or a provider that never names the request would send
+    // them around forever.
+    if sso::cookie(&headers, LOGIN).is_none() && is_unasked(&answer) {
         return Redirect::to("/admin/login").into_response();
     }
     match finish(&state, sso, saml, &headers, &answer).await {

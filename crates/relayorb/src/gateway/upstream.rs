@@ -218,6 +218,11 @@ impl Credentials {
             (Provider::Vertex, _) => {
                 if let Some(google) = &self.google {
                     headers.insert(header::AUTHORIZATION, google.authorization().await?);
+                    // Reranking refuses a person's login without it.
+                    if google.is_user() && url.path().ends_with(":rank") {
+                        let project = route.project.as_deref().unwrap_or_default();
+                        headers.insert("x-goog-user-project", project.parse()?);
+                    }
                 }
             }
             (_, None) => {}

@@ -53,7 +53,7 @@ curl http://127.0.0.1:8787/v1/rerank \
   -d '{"model":"rerank","query":"capital of Italy","documents":["Paris","Rome"],"top_n":1}'
 ```
 
-For Bedrock and Google Cloud, name the model in a route, with the credentials that your other models there use:
+For Bedrock and Google Cloud, name the model in a route, with the credentials that your other models there use. Only Bedrock's API keys don't work here, because Amazon doesn't take them for reranking, so leave `key_env` out and use AWS credentials:
 
 ```json
 {
@@ -64,7 +64,7 @@ For Bedrock and Google Cloud, name the model in a route, with the credentials th
 }
 ```
 
-These two charge for each search of up to 100 documents. Bedrock doesn't say how many it billed, and counts long documents several times, so the cost shown for them is an estimate that is rather too high.
+These two charge for each search of up to 100 documents. Bedrock doesn't say how many it billed, and counts long documents several times, so its cost here is an estimate from the length of the texts.
 
 ### PDFs and scans as text {#ocr}
 

@@ -478,6 +478,11 @@ impl GoogleTokens {
         })
     }
 
+    /// Whether this is a person's login. Some of Google's APIs then want to know whose quota counts.
+    pub fn is_user(&self) -> bool {
+        matches!(self.source, GoogleSource::User(_))
+    }
+
     pub async fn authorization(&self) -> Result<HeaderValue> {
         // Holding the lock while refreshing lets waiting requests share one new token.
         let mut current = self.current.lock().await;

@@ -440,28 +440,36 @@ fn transcription(
 const PART: u64 = 500;
 
 /// How many searches are billed for ranking these documents, each with up to 100 of them.
-fn searches(route: &Route, query: u64, sizes: &[u64], bytes_per_token: u64) -> u64 {
+/// The query and the documents are in tokens.
+fn searches(route: &Route, query: u64, sizes: &[u64]) -> u64 {
     let parts: u64 = match route.format_for(Api::Rerank) {
         // Google counts what was sent.
         Some(Format::GoogleRanking) => sizes.len() as u64,
         _ => {
-            // A part holds the query too.
-            let room = (PART * bytes_per_token).saturating_sub(query).max(1);
+            // A part holds the query too, and a long query leaves room for some of the document.
+            let room = PART.saturating_sub(query).max(PART / 2);
             sizes.iter().map(|size| size.div_ceil(room)).sum()
         }
     };
     parts.div_ceil(100)
 }
 
-/// The searches of a request that was answered, when the answer doesn't say. Two bytes for a token
-/// are still fewer than most texts have.
+/// The searches of a request that was answered, when the answer doesn't say.
 fn likely_searches(route: &Route, asked: &Value) -> u64 {
+    // English has more than four letters for a token, and other scripts at least two bytes.
+    let tokens = |text: &str| {
+        let ascii = text.bytes().filter(u8::is_ascii).count();
+        (ascii / 4 + (text.len() - ascii) / 2) as u64
+    };
     let documents = asked["documents"].as_array().into_iter().flatten();
     let sizes: Vec<u64> = documents
-        .map(|document| document.to_string().len() as u64)
+        .map(|document| tokens(&document.to_string()).max(1))
         .collect();
-    let query = asked["query"].as_str().unwrap_or_default().len() as u64;
-    searches(route, query, &sizes, 2)
+    searches(
+        route,
+        tokens(asked["query"].as_str().unwrap_or_default()),
+        &sizes,
+    )
 }
 
 fn rerank(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result<Bounds> {
@@ -492,7 +500,7 @@ fn rerank(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Res
     };
     let media = MediaUnits {
         // A token has at least one byte.
-        reranks: searches(route, query, &sizes, 1),
+        reranks: searches(route, query, &sizes),
         ..MediaUnits::default()
     };
     Ok((demand(0, 0, media)?, false, false))

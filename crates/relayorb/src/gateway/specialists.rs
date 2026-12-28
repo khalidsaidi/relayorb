@@ -275,6 +275,14 @@ fn ranking(format: Format, mut asked: Asked) -> Result<Sent> {
     let rest = asked.rest()?;
     let body = match format {
         Format::BedrockRanking => {
+            ensure!(
+                route.base_url.is_some() || route.key_variable().is_none(),
+                "Amazon's API keys for Bedrock don't work for reranking. Use AWS credentials: leave \
+                 key_env out of this route"
+            );
+            // Amazon wants no more results than documents.
+            let top = top.and_then(|top| top.as_u64());
+            let top = top.map(|top| top.min(documents.len() as u64));
             let sources = documents.into_iter().map(|text| {
                 json!({"type":"INLINE","inlineDocumentSource":
                     {"type":"TEXT","textDocument":{"text":text}}})
@@ -285,7 +293,7 @@ fn ranking(format: Format, mut asked: Asked) -> Result<Sent> {
             }
             let mut settings = json!({"modelConfiguration":model});
             if let Some(top) = top {
-                settings["numberOfResults"] = top;
+                settings["numberOfResults"] = json!(top);
             }
             json!({"queries":[{"type":"TEXT","textQuery":{"text":query}}],
                 "sources":sources.collect::<Vec<_>>(),
@@ -296,7 +304,7 @@ fn ranking(format: Format, mut asked: Asked) -> Result<Sent> {
             let records = documents.into_iter().enumerate();
             let records =
                 records.map(|(index, text)| json!({"id":index.to_string(),"content":text}));
-            let body = json!({"model":route.model,"query":query,"topN":top,
+            let body = json!({"model":route.model.trim_start_matches("google/"),"query":query,"topN":top,
                 "records":records.collect::<Vec<_>>(),"ignoreRecordDetailsInResponse":true});
             with(rest, body)
         }

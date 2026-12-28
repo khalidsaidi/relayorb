@@ -1395,8 +1395,10 @@ async fn saml_answers_count_only_as_the_provider_signed_them() {
     // An answer that nobody asked for starts a sign-in from here.
     let unasked = AuthnResponseParams::new(SAML_ISSUER, ours, ours, "ada@example.com");
     let unasked = provider.idp.sign_authn_response(&unasked).unwrap();
-    let place = bring_saml(&gateway, &cookie, &unasked).await.unwrap_err();
+    let place = bring_saml(&gateway, "", &unasked).await.unwrap_err();
     assert_eq!(place, "/admin/login");
+    // Only once, so nobody goes around in circles.
+    refused(&cookie, &unasked, "still not asked for").await;
 
     // The right browser with the right answer still gets in.
     assert!(bring_saml(&gateway, &cookie, &good).await.is_ok());

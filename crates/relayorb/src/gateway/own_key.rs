@@ -49,6 +49,9 @@ fn by_price(route: &Route) -> Option<&'static str> {
     if route.format().is_some() {
         return None;
     }
+    if route.model.contains("rerank") {
+        return Some("rerank");
+    }
     // The price list gives models for embeddings an output of one token.
     let is_listed = route.listing.is_some() && route.prices.media.is_none();
     if route.model.contains("moderation") {

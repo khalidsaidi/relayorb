@@ -767,4 +767,47 @@ async fn ranking_looks_the_same_at_every_provider() {
         .post("/v1/rerank", ask("bedrock", many(5_000)))
         .await;
     assert!(gateway.cost() > 4_000);
+    // A long question doesn't make every letter a search.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let long = json!({"query":"q".repeat(1_000),"documents":vec!["a".repeat(1_000); 100]});
+    gateway.post("/v1/rerank", ask("bedrock", long)).await;
+    assert_eq!(gateway.cost(), 2_000);
+    // Amazon refuses to return more results than there are documents.
+    gateway
+        .post("/v1/rerank", ask("bedrock", json!({"top_n":10})))
+        .await;
+    let settings = &read(&gateway.sent().2)["rerankingConfiguration"];
+    assert_eq!(
+        settings["bedrockRerankingConfiguration"]["numberOfResults"],
+        2
+    );
+}
+
+#[test]
+fn ranking_names_models_and_keys_as_the_providers_know_them() {
+    use super::{request, Api, Content, RouteSettings};
+    let sent = |route: Value| {
+        let route: RouteSettings = serde_json::from_value(route).unwrap();
+        let format = route.format_for(Api::Rerank).unwrap();
+        let body = json!({"query":"q","documents":["a"]});
+        match request(format, Api::Rerank, &route, &body, &[]) {
+            Ok(sent) => match sent.body {
+                Content::Json(body) => Ok(body),
+                _ => panic!("a body that isn't JSON"),
+            },
+            Err(err) => Err(err.to_string()),
+        }
+    };
+    let google =
+        json!({"provider":"vertex","project":"p","model":"google/semantic-ranker-default-005"});
+    assert_eq!(
+        sent(google).unwrap()["model"],
+        "semantic-ranker-default-005"
+    );
+    let mut bedrock =
+        json!({"provider":"bedrock","region":"us-east-1","model":"cohere.rerank-v3-5:0"});
+    assert!(sent(bedrock.clone()).is_ok());
+    bedrock["key_env"] = json!("KEY");
+    let refused = sent(bedrock).unwrap_err();
+    assert!(refused.contains("AWS credentials"), "{refused}");
 }
