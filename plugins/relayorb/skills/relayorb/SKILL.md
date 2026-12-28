@@ -42,7 +42,8 @@ A route needs a provider and a model, for example
 [provider pages](https://relayorb.com/docs/providers) show each one. Leave out prices and
 limits when the [price list](https://relayorb.com/prices) covers the model. On `azure`, set
 `price_as` to the model the deployment runs. A model server on the user's own network needs
-only its `base_url`. For other models, take prices from the provider's own pages. `relayorb gateway prices` shows what each route uses.
+only its `base_url`. For other models, take prices from the provider's own pages.
+`relayorb gateway prices` shows what each route uses.
 
 OpenAI SDKs use `http://127.0.0.1:8787/v1`, and Anthropic SDKs `http://127.0.0.1:8787`,
 with a RelayOrb key. Gemini SDKs use `http://127.0.0.1:8787` too. Any text model works
@@ -72,7 +73,8 @@ new key once. `key update`, `key revoke` and `key list` take effect without a re
 Budgets can be daily, weekly, monthly (all UTC) and lifetime. `gateway team set` and
 `gateway user set` give teams and users limits, and `gateway limits` the whole gateway. A
 request must fit every one that is set. A key needs a budget of its own, its
-team's, its user's or the gateway's, unless it was created with `--no-budget`. `gateway organization` puts limits above several teams.
+team's, its user's or the gateway's, unless it was created with `--no-budget`.
+`gateway organization` puts limits above several teams.
 
 The gateway answers only its own machine unless started with `--listen` and
 `--allow-remote`. Recommend those only when the user wants to share it, with TLS in
