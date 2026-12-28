@@ -15,14 +15,15 @@ pub fn to_chat(body: &Value, route: &Route) -> Result<(Value, Translation)> {
         ensure!(
             body[field].is_null(),
             "{field} needs what OpenAI stores, and {} runs elsewhere. Send the whole conversation \
-             in input, or choose an OpenAI model",
+             in input, or choose an OpenAI model. An admin can turn on stored_responses to go on \
+             from responses of all models",
             route.model
         );
     }
     ensure!(
         body["background"] != true,
-        "background responses need a provider that stores them. Remove background, or stream the \
-         response"
+        "background needs stored_responses, which an admin can turn on in the config, and can't \
+         have store turned off. Or stream the response"
     );
     let mut translation = Translation::new(Api::Responses, route);
     translation.reasoning = if body["reasoning"]["summary"].is_string() {

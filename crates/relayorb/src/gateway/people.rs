@@ -15,6 +15,15 @@ use super::{
 };
 use crate::store::now_ms;
 
+pub fn know_as(db: &mut Db, kind: &str, id: &str, name: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,?4)
+         ON CONFLICT (kind, name) DO UPDATE SET settings=excluded.settings",
+        args![format!("{kind}_id"), id, name, now_ms()],
+    )?;
+    Ok(())
+}
+
 pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_groups (
         kind TEXT NOT NULL,
         name TEXT NOT NULL,
@@ -690,8 +699,9 @@ pub fn check_owner(db: &mut Db, name: &str, app: &App) -> Result<()> {
     let whole: Whole = group(db, "")?.unwrap_or_default();
     budgets.extend(whole.limits.budgets());
     ensure!(
-        budgets.iter().any(Option::is_some),
-        "key {name} needs a lifetime, daily, weekly or monthly budget, or a team or user with one"
+        app.no_budget || budgets.iter().any(Option::is_some),
+        "key {name} needs a lifetime, daily, weekly or monthly budget, or a team or user with \
+         one. An admin can also let it work without any"
     );
     Ok(())
 }
@@ -796,7 +806,11 @@ pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) 
         "only an admin can let this key work without the pass of an agent"
     );
     ensure!(
-        budgets.iter().any(Option::is_some),
+        !app.no_budget || was.no_budget,
+        "only an admin can let this key work without a budget"
+    );
+    ensure!(
+        app.no_budget || budgets.iter().any(Option::is_some),
         "ask an admin for a budget first, or choose a team that has one"
     );
     Ok(())
@@ -1137,6 +1151,26 @@ impl Ledger {
         self.read(move |db| Ok(group::<G>(db, &name)?.is_some()))
     }
 
+    /// Lets clients go on using the ID that a team or user had elsewhere.
+    pub fn know_as(&self, kind: &str, id: &str, name: &str) -> Result<()> {
+        let (kind, id, name) = (kind.to_owned(), id.to_owned(), name.to_owned());
+        self.write(move |db| know_as(db, &kind, &id, &name))
+    }
+
+    /// Those IDs of a kind, with the names.
+    pub fn other_ids(&self, kind: &str) -> Result<BTreeMap<String, String>> {
+        let kind = format!("{kind}_id");
+        self.read(move |db| {
+            db.query(
+                "SELECT name, settings FROM gateway_groups WHERE kind=?1",
+                args![kind],
+            )?
+            .iter()
+            .map(|row| Ok((row.get(0)?, row.get(1)?)))
+            .collect()
+        })
+    }
+
     /// Removes a team or user and revokes its keys. What it spent stays in the ledger.
     pub fn remove_group<G: Group>(&self, actor: &Actor, name: &str) -> Result<()> {
         let name = name.to_owned();
@@ -1360,6 +1394,16 @@ impl Actor {
         match self {
             Self::Operator(_) => true,
             Self::User(_, user) => user.role != Role::Member,
+        }
+    }
+
+    /// The organizations whose teams they manage, if there are any.
+    pub fn organizations(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Self::Operator(_) => None,
+            Self::User(_, user) => {
+                Some(&user.organizations).filter(|organizations| !organizations.is_empty())
+            }
         }
     }
 

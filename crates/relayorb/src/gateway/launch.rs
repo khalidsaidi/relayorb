@@ -580,7 +580,8 @@ impl Models {
         };
         // A local server's own limit is unknown here, unless the config says it.
         let route = route.filter(|route| {
-            !is_known(route) && (!route.is_local() || route.settings().context_tokens.is_some())
+            !is_known(route)
+                && (!route.has_no_limits() || route.settings().context_tokens.is_some())
         });
         let unknown = unknown_settings(tool, |name| config.target(&everything, name).is_some());
         Self {

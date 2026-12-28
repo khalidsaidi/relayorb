@@ -81,6 +81,7 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("PUT /admin/api/tags/{name}", Admin, "Sets the limits of a tag", "Tag", "Name"),
             ("DELETE /admin/api/tags/{name}", Admin, "Removes a tag's limits", "", "Name"),
             ("GET /admin/api/usage", SignedIn, "Sums up requests, tokens and costs for each day", "", "[UsageRow]"),
+            ("GET /admin/api/performance", SignedIn, "Tells how often each model failed lately, and how long its answers took", "", "[Performance]"),
             ("GET /admin/api/requests", SignedIn, "Lists requests, the latest first", "", "[Request]"),
             ("GET /admin/api/requests/{id}/content", SignedIn, "Shows the prompt and the answer, if logging.keep_content_days keeps them", "", "RequestContent"),
             ("POST /admin/api/requests/{id}/reconcile", Admin, "Records what a request really cost, if the gateway couldn't learn it", "RealCost", "Id"),
@@ -209,6 +210,12 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("GET /model/info", Key, "The same as /v1/model/info", "", "any"),
             ("POST /v1/chat/completions", Key, "OpenAI's chat completions", "any", "any"),
             ("POST /v1/responses", Key, "OpenAI's responses", "any", "any"),
+            ("POST /v1/responses/compact", Key, "Shortens a conversation with a model of OpenAI's", "any", "any"),
+            ("GET /v1/responses/{id}", Key, "Reads a response that the gateway keeps", "", "any"),
+            ("DELETE /v1/responses/{id}", Key, "Deletes a response that the gateway keeps", "", "any"),
+            ("POST /v1/responses/{id}/cancel", Key, "Stops a response in the background", "", "any"),
+            ("GET /v1/responses/{id}/input_items", Key, "Lists what was said up to a response", "", "any"),
+            ("POST /v1/responses/input_tokens", Key, "OpenAI's token count, or an estimate for other models", "any", "any"),
             ("POST /v1/messages", Key, "Anthropic's messages", "any", "any"),
             ("POST /v1/messages/count_tokens", Key, "Anthropic's token count", "any", "any"),
             ("POST /v1/completions", Key, "OpenAI's text completions", "any", "any"),
@@ -243,6 +250,9 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("GET /v1/files/{id}", Key, "Describes a file", "", "any"),
             ("DELETE /v1/files/{id}", Key, "Deletes a file", "", "any"),
             ("GET /v1/files/{id}/content", Key, "Downloads a file", "", ""),
+            ("GET /v1/containers/{id}/files", Key, "Lists the files on a machine where OpenAI's models ran code for the key", "", "any"),
+            ("GET /v1/containers/{id}/files/{file}", Key, "Describes such a file", "", "any"),
+            ("GET /v1/containers/{id}/files/{file}/content", Key, "Downloads such a file", "", ""),
             ("GET /v1/batches", Key, "Lists the key's batches", "", "any"),
             ("POST /v1/batches", Key, "Starts a batch in OpenAI's format", "any", "any"),
             ("GET /v1/batches/{id}", Key, "Describes a batch", "", "any"),
@@ -274,10 +284,36 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         ],
     ),
     (
+        "Keys, teams and users in another form",
+        "For scripts that already manage some other proxies. They need the gateway's admin key. New ones do better with the dashboard's API.",
+        &[
+            ("POST /key/generate", Admin, "Makes a key", "any", "any"),
+            ("POST /key/update", Admin, "Changes a key", "any", "any"),
+            ("POST /key/delete", Admin, "Revokes keys", "any", "any"),
+            ("POST /key/block", Admin, "Refuses a key for now", "any", "any"),
+            ("POST /key/unblock", Admin, "Allows it again", "any", "any"),
+            ("GET /key/list", Admin, "Lists the keys, in pages", "", "any"),
+            ("POST /team/new", Admin, "Makes a team", "any", "any"),
+            ("POST /team/update", Admin, "Changes a team", "any", "any"),
+            ("POST /team/delete", Admin, "Removes teams", "any", "any"),
+            ("GET /team/list", Admin, "Lists the teams with their members", "", "any"),
+            ("POST /team/member_add", Admin, "Puts people in a team", "any", "any"),
+            ("POST /team/member_delete", Admin, "Takes someone out of a team", "any", "any"),
+            ("POST /user/new", Admin, "Adds a user, with a key unless auto_create_key is false", "any", "any"),
+            ("POST /user/update", Admin, "Changes a user", "any", "any"),
+            ("POST /user/delete", Admin, "Removes users", "any", "any"),
+            ("GET /user/list", Admin, "Lists the users", "", "any"),
+        ],
+    ),
+    (
         "The key itself",
         "What a key can ask about itself.",
         &[
             ("GET /v1/key", Key, "Shows what the key may use, its limits and what is left of them", "", "OwnKey"),
+            ("GET /team/info", Key, "What the key's team spent and may spend, in that form", "", "any"),
+            ("GET /user/info", Key, "What the key's user spent and may spend, in that form", "", "any"),
+            ("GET /spend/logs", Key, "The key's requests in that form, or everyone's with the admin key", "", "any"),
+            ("GET /global/spend", Admin, "What everything together has cost, in that form", "", "any"),
             ("GET /key/info", Key, "The same in the form that some other proxies use", "", "any"),
         ],
     ),
@@ -333,6 +369,10 @@ const QUERIES: &[(&str, &[Field])] = &[
         ],
     ),
     (
+        "GET /admin/api/performance",
+        &[("hours", "integer", "How far back to look. 24 if left out")],
+    ),
+    (
         "GET /admin/api/requests",
         &[
             ("app", "string", "The name of a key"),
@@ -348,7 +388,7 @@ const QUERIES: &[(&str, &[Field])] = &[
             ("tag", "string", "A tag"),
             ("outcome", "string", "Such as completed or over_budget, or several with commas between them"),
             ("guardrail", "string", "Only those in which this guardrail found something, or * for any"),
-            ("id", "string", "A request's ID"),
+            ("id", "string", "A request's ID, here or at the provider"),
             ("kind", "string", "tools for calls of MCP tools, agents for those of agents, or models for the others"),
             ("chain", "string", "Only those in this chain"),
             ("since_ms", "integer", "From this moment on, in milliseconds since 1970"),
@@ -585,6 +625,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
                 "[string]",
                 "Pools that can be changed here",
             ),
+            ("file_pools", "[string]", "Pools in the config file. Changing one here replaces it until the change is removed"),
             ("prices", "any", ""),
             ("warnings", "[string]", ""),
         ]],
@@ -684,6 +725,18 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
         &[&[
             ("admin_key", "boolean", ""),
             ("sso", "string?", "The name of the single sign-on"),
+        ]],
+    ),
+    (
+        "Performance",
+        &[&[
+            ("route", "string", "The model's name here"),
+            ("provider", "string", ""),
+            ("model", "string", "Its name at the provider"),
+            ("requests", "integer", "Those that reached the provider"),
+            ("failed", "integer", "Those that it refused or didn't answer"),
+            ("typical_ms", "integer?", "Half of the answers were complete by then"),
+            ("slow_ms", "integer?", "95 of 100 answers were complete by then"),
         ]],
     ),
     (
@@ -865,6 +918,11 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
                 "How long a failing model is tried last",
             ),
             (
+                "allowed_failures",
+                "integer",
+                "Failures within a minute that don't count as failing yet",
+            ),
+            (
                 "timeout_seconds",
                 "integer",
                 "How long to wait for the answer to begin",
@@ -888,6 +946,8 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
                 "boolean",
                 "Asks Claude to cache long prompts",
             ),
+            ("max_web_fetches", "integer", "The most pages that Claude may fetch in one request. None unless it's set"),
+            ("run_code", "boolean", "Lets models run code on the provider's machines"),
             ("max_file_searches", "integer", "The most searches of vector stores in one request. Any number turns the stores on"),
             ("vector_store_gb", "integer", "How much the vector stores may hold together"),
             ("defaults", "any", "Settings for requests that don't choose their own"),
@@ -943,6 +1003,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
         &[&[
             ("routes", "{integer}", "Models and their weights"),
             ("fallbacks", "[string]", "What to try after all of them"),
+            ("fallbacks_need_access", "boolean", "Skips fallbacks that a key may not use by itself"),
             ("strategy", "string", "weighted, fastest, cheapest or least_busy"),
             ("session_affinity", "boolean", "Keeps a conversation on one model"),
             ("hard_routes", "[string]", "Models for hard prompts. The others get the easy ones"),
@@ -1346,6 +1407,11 @@ const KEY: &[Field] = &[
     ),
     ("allowed_agents", "[string]?", "Agents that it may use"),
     (
+        "no_budget",
+        "boolean",
+        "Works without any budget. Only admins can change it",
+    ),
+    (
         "needs_pass",
         "boolean",
         "Works only with the pass that an agent got with a message. Only admins can change it",
@@ -1747,6 +1813,7 @@ mod tests {
             let shared = [
                 "http.rs",
                 "batches.rs",
+                "conversations.rs",
                 "files.rs",
                 "vector_stores.rs",
                 "videos.rs",
@@ -1874,6 +1941,8 @@ mod tests {
         )
         .await;
         let limits = json!({"limits":{"daily_budget_micros":5_000_000}});
+        // A key that has a team and a user.
+        let mut shared = String::new();
         for (method, path, body) in [
             ("PUT", "teams/ml", limits.clone()),
             (
@@ -1900,6 +1969,9 @@ mod tests {
         ] {
             let (status, answer) = gateway.admin(method, path, body).await;
             assert!(status.is_success(), "{method} {path}: {answer}");
+            if path == "keys" {
+                answer["key"].as_str().unwrap().clone_into(&mut shared);
+            }
         }
         gateway.chat("main").await;
 
@@ -1913,8 +1985,13 @@ mod tests {
             if schema.is_null() || path.contains('{') || has_own_tests {
                 continue;
             }
-            let key = if path.starts_with("/admin") {
+            let key = if path.starts_with("/admin")
+                || ["/global/spend", "/key/list", "/team/list", "/user/list"]
+                    .contains(&path.as_str())
+            {
                 "admin-key"
+            } else if ["/team/info", "/user/info"].contains(&path.as_str()) {
+                &shared
             } else {
                 "app-key"
             };

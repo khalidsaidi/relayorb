@@ -103,7 +103,13 @@ impl Destination {
                 it.api_key_env.iter().collect(),
             ),
             Self::Datadog(it) => (it.site.clone(), vec![&it.api_key_env]),
-            Self::Webhook(it) => (clean(&it.url), vec![&it.secret_env]),
+            Self::Webhook(it) => (
+                clean(&it.url),
+                [&it.secret_env]
+                    .into_iter()
+                    .chain(&it.headers_env)
+                    .collect(),
+            ),
             Self::S3(it) => (
                 format!(
                     "{} {} {}",

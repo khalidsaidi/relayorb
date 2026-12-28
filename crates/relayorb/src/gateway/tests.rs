@@ -424,9 +424,11 @@ async fn gateway_routes_streams_and_accounts_for_spend_atomically() {
         .into_iter()
         .find(|row| row.id == id)
         .unwrap();
-    // The provider reported no usage, so the request is charged at its ceiling and holds nothing.
+    // The provider reported no usage, so the request is charged an estimate and holds nothing. The
+    // text is 6 tokens, and the time that it took can add up to the limit of 10.
     assert_eq!(lost.outcome, "interrupted_estimate");
-    assert_eq!(lost.cost_micros, Some(220));
+    let cost = lost.cost_micros.unwrap();
+    assert!((212..=220).contains(&cost), "{cost}");
     assert_eq!(reopened.totals("client").unwrap().held_micros, 0);
     let (latest, holds) = Ledger::diagnose(&path, Some("client")).unwrap();
     assert_eq!(latest.unwrap().id, id);

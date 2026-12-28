@@ -58,6 +58,8 @@ pub struct Ledger {
     known_keys: Arc<Mutex<KnownKeys>>,
     /// What each key was charged beyond its exact costs, in millionths of a micro.
     ahead: Arc<Mutex<HashMap<String, i128>>>,
+    /// Until when the machines that run code for models are paid.
+    machines: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 type KnownKeys = HashMap<[u8; 32], (Instant, Caller)>;
@@ -183,8 +185,11 @@ pub enum Admission {
 #[derive(Clone, Default)]
 pub struct Grant {
     pub id: String,
+    /// The key that asked.
+    pub app: String,
     /// What the request may cost.
     pub reserve: i64,
+    /// Those with a limit on tokens per minute.
     pub counts_for: Vec<Scope>,
     pub room: Headroom,
 }
@@ -594,6 +599,20 @@ pub enum Sort {
     Models,
 }
 
+/// How a model did lately.
+#[derive(Serialize)]
+pub struct Performance {
+    pub route: String,
+    pub provider: String,
+    pub model: String,
+    pub requests: u64,
+    pub failed: u64,
+    /// Half of the answers were complete by then.
+    pub typical_ms: Option<i64>,
+    /// 95 of 100 were complete by then.
+    pub slow_ms: Option<i64>,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct UsageFilter {
@@ -625,6 +644,31 @@ pub enum By {
     Provider,
     #[default]
     Model,
+    /// The routes as they are called in the config.
+    Route,
+    /// The same by the names that clients use, so that the routes of a pool count together.
+    Pool,
+}
+
+/// Adds up the routes that clients know by one name.
+pub fn by_pool(rows: Vec<UsageRow>, config: &super::config::Config) -> Vec<UsageRow> {
+    let mut whole: Vec<UsageRow> = Vec::new();
+    for mut row in rows {
+        row.name = config.public_name(&row.name).to_owned();
+        let same = |other: &&mut UsageRow| {
+            (other.day, &other.name, &other.split) == (row.day, &row.name, &row.split)
+        };
+        match whole.iter_mut().find(same) {
+            Some(sum) => {
+                sum.requests += row.requests;
+                sum.input_tokens += row.input_tokens;
+                sum.output_tokens += row.output_tokens;
+                sum.spent_micros += row.spent_micros;
+            }
+            None => whole.push(row),
+        }
+    }
+    whole
 }
 
 #[derive(Serialize)]
@@ -724,6 +768,15 @@ const ADDED_COLUMNS: [(&str, &str); 26] = [
     ("video_seconds", "INTEGER"),
     ("pages", "INTEGER"),
 ];
+
+/// The same columns as in `gateway_usage`, with the route, which only the requests have.
+const ROUTE_USAGE: &str = "(SELECT started_ms, started_ms/86400000 AS day, app,
+    COALESCE(team,'') AS team, COALESCE(member,'') AS member, COALESCE(provider,'') AS provider,
+    COALESCE(model,'') AS model, COALESCE(route,'') AS route, 1 AS requests,
+    COALESCE(input_tokens+cache_read_tokens+cache_write_tokens
+        +COALESCE(cache_write_1h_tokens,0),0) AS input_tokens,
+    COALESCE(output_tokens,0) AS output_tokens, cost_micros AS spent_micros
+    FROM gateway_requests WHERE cost_micros IS NOT NULL) AS route_usage";
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
         ON gateway_requests(started_ms DESC);
@@ -1132,6 +1185,7 @@ fn schema_mark() -> String {
         POSTGRES_ORGANIZATION_TRIGGER,
         super::cache::SCHEMA,
         a2a::store::SCHEMA,
+        super::conversations::SCHEMA,
         "granted, account of a task, cap",
     ];
     let columns = ADDED_COLUMNS.map(|(column, kind)| format!("{column} {kind}"));
@@ -1193,6 +1247,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
             db.batch(&postgres(super::cache::SCHEMA))?;
             db.batch(&postgres(kept::SCHEMA))?;
             db.batch(&postgres(a2a::store::SCHEMA))?;
+            db.batch(&postgres(super::conversations::SCHEMA))?;
             a2a::store::upgrade(db)?;
             let is_new = !has_column(db, "gateway_scope_spend", "scope")?;
             db.batch(&postgres(SCHEMA_V2))?;
@@ -1250,6 +1305,7 @@ fn upgrade(db: &mut Db) -> Result<()> {
         db.batch(super::cache::SCHEMA)?;
         db.batch(kept::SCHEMA)?;
         db.batch(a2a::store::SCHEMA)?;
+        db.batch(super::conversations::SCHEMA)?;
         a2a::store::upgrade(db)?;
         db.batch(SCHEMA_V2)?;
         if !has_trigger(db, "gateway_scope_spend_update")? {
@@ -1278,6 +1334,7 @@ impl Ledger {
         let state = Writer {
             path: path.clone(),
             db: Some(db),
+            reopening: Reopening::default(),
             unsaved: unsaved.clone(),
             instance: Uuid::new_v4().to_string(),
             serving: false,
@@ -1303,24 +1360,30 @@ impl Ledger {
             unsaved,
             known_keys: Arc::default(),
             ahead: Arc::default(),
+            machines: Arc::default(),
         })
     }
 
     /// What to charge for an exact cost. Rounding up the sum of a key's requests, and not each of
     /// them, keeps many small ones from costing a multiple of their price.
-    pub fn whole_micros(&self, counts_for: &[Scope], exact: i128) -> Result<i64> {
-        let key = counts_for.iter().find_map(|scope| match scope {
-            Scope::Key(name) => Some(name),
-            _ => None,
-        });
-        let Some(key) = key else {
-            return super::config::micros(exact);
-        };
+    pub fn whole_micros(&self, key: &str, exact: i128) -> Result<i64> {
         let mut all = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
-        let ahead = all.entry(key.clone()).or_default();
+        let ahead = all.entry(key.to_owned()).or_default();
         let cost = super::config::micros((exact - *ahead).max(0))?;
         *ahead += i128::from(cost) * 1_000_000 - exact;
         Ok(cost)
+    }
+
+    /// Whether a provider's machine has to be paid, which then counts for this long.
+    pub fn pay_machine(&self, id: &str, lasts: Duration) -> bool {
+        let now = Instant::now();
+        let mut paid = self.machines.lock().unwrap_or_else(PoisonError::into_inner);
+        paid.retain(|_, until| *until > now);
+        if paid.contains_key(id) {
+            return false;
+        }
+        paid.insert(id.to_owned(), now + lasts);
+        true
     }
 
     fn send(&self, job: Job) -> Result<()> {
@@ -1709,13 +1772,18 @@ impl Ledger {
             ("model", filter.model),
             ("provider", filter.provider),
             ("customer", filter.customer),
-            ("id", filter.id),
             ("chain", filter.chain),
         ] {
             if let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) {
                 args.push(wanted.into());
                 condition += &format!(" AND {column}=?{}", args.len());
             }
+        }
+        // Someone who looks for one request may have either ID.
+        if let Some(id) = filter.id.filter(|id| !id.trim().is_empty()) {
+            args.push(id.trim().into());
+            let place = args.len();
+            condition += &format!(" AND (id=?{place} OR provider_request_id=?{place})");
         }
         // An answer that was stopped keeps the outcome of the call that was paid for.
         const STOPPED: &str = "\"action\":\"blocked\"";
@@ -1774,6 +1842,80 @@ impl Ledger {
         self.read(move |db| rows(db, &condition, args, limit.into(), offset.into()))
     }
 
+    /// How often each model failed lately, and how long it took.
+    pub fn performance(&self, actor: &Actor, hours: u32) -> Result<Vec<Performance>> {
+        // The newest tell enough where there are more.
+        const MOST: usize = 200_000;
+        const FAILED: [&str; 4] = [
+            "provider_rejected",
+            "provider_error",
+            "upstream_error",
+            "unanswered",
+        ];
+        let hours = i64::from(hours.clamp(1, 24 * 90));
+        let mut args = args![now_ms() - hours * 3_600_000];
+        let sight = actor.sight(&mut args);
+        let ran = [
+            "completed",
+            "completed_estimate",
+            "interrupted",
+            "interrupted_estimate",
+        ];
+        let known: Vec<String> = (ran.iter().chain(&FAILED))
+            .map(|outcome| format!("'{outcome}'"))
+            .collect();
+        let query = format!(
+            "SELECT route, provider, model, outcome, ended_ms - started_ms FROM gateway_requests
+             WHERE started_ms>=?1 AND route IS NOT NULL AND ended_ms IS NOT NULL
+               AND provider NOT IN ('mcp','a2a') AND outcome IN ({}){sight}
+             ORDER BY started_ms DESC LIMIT {MOST}",
+            known.join(",")
+        );
+        type Seen = (u64, Vec<i64>);
+        let seen = self.read(move |db| {
+            let mut seen: BTreeMap<(String, String, String), Seen> = BTreeMap::new();
+            for row in db.query(&query, args)? {
+                let outcome: String = row.get(3)?;
+                let name = (
+                    row.get(0)?,
+                    row.get::<Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<Option<String>>(2)?.unwrap_or_default(),
+                );
+                let (failed, times) = seen.entry(name).or_default();
+                match outcome.as_str() {
+                    outcome if FAILED.contains(&outcome) => *failed += 1,
+                    // Those that broke off say nothing about how long an answer takes.
+                    outcome if outcome.starts_with("interrupted") => times.push(-1),
+                    _ => times.push(row.get::<i64>(4)?.max(0)),
+                }
+            }
+            Ok(seen)
+        })?;
+        let mut all: Vec<Performance> = seen
+            .into_iter()
+            .map(|((route, provider, model), (failed, mut times))| {
+                let requests = failed + times.len() as u64;
+                times.retain(|time| *time >= 0);
+                times.sort_unstable();
+                let at = |percent: usize| {
+                    let place = (times.len() * percent).div_ceil(100).saturating_sub(1);
+                    times.get(place).copied()
+                };
+                Performance {
+                    route,
+                    provider,
+                    model,
+                    requests,
+                    failed,
+                    typical_ms: at(50),
+                    slow_ms: at(95),
+                }
+            })
+            .collect();
+        all.sort_by_key(|one| std::cmp::Reverse(one.requests));
+        Ok(all)
+    }
+
     /// Requests, tokens and spending per day, grouped as asked.
     pub fn usage(&self, actor: &Actor, filter: UsageFilter) -> Result<Vec<UsageRow>> {
         let today = now_ms() / DAY_MS;
@@ -1795,12 +1937,17 @@ impl Ledger {
             By::User => "member",
             By::Provider => "provider",
             By::Model => "model",
+            By::Route | By::Pool => "route",
         };
         let group = column(by);
+        ensure!(
+            !matches!(filter.split, Some(By::Pool)),
+            "split by route instead of pool"
+        );
         let split = filter.split.map(column).filter(|split| *split != group);
         ensure!(
             split != Some("label")
-                && (group != "label" || !matches!(split, Some("provider" | "model"))),
+                && (group != "label" || !matches!(split, Some("provider" | "model" | "route"))),
             "customers, tags and organizations can only be split by key, team or user"
         );
         let split = split.map_or(String::new(), |split| format!(", {split}"));
@@ -1809,6 +1956,10 @@ impl Ledger {
                 "gateway_label_usage",
                 format!(" AND SUBSTR(label,1,{}) = '{start}'", start.len()),
             ),
+            None if group == "route" || split == ", route" => {
+                args.push(((today - days + 1) * DAY_MS).into());
+                (ROUTE_USAGE, format!(" AND started_ms >= ?{}", args.len()))
+            }
             None => ("gateway_usage", String::new()),
         };
         let skipped = labels.map_or(0, str::len);
@@ -2064,9 +2215,41 @@ fn look<T: Send + 'static>(
         .map_err(|_| anyhow!("could not read the ledger"))?
 }
 
+/// How long requests wait for a database that is gone for a moment, such as when it restarts or a
+/// standby takes over.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Opens a lost connection again.
+#[derive(Default)]
+struct Reopening {
+    down_since: Option<Instant>,
+}
+
+impl Reopening {
+    /// Waits only at the start of an outage. Later, whoever asks hears at once that it's down.
+    fn open(&mut self, path: &Path) -> Option<Db> {
+        loop {
+            let err = match Db::open(path) {
+                Ok(db) => {
+                    self.down_since = None;
+                    return Some(db);
+                }
+                Err(err) => err,
+            };
+            let since = *self.down_since.get_or_insert_with(Instant::now);
+            if postgres_url(path).is_none() || since.elapsed() > PATIENCE {
+                super::http::complain(&format!("{err:#}"));
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
 /// Runs a reader thread.
 fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
     let mut db: Option<Db> = None;
+    let mut reopening = Reopening::default();
     let mut used = Instant::now();
     loop {
         let next = work.lock().unwrap_or_else(PoisonError::into_inner).recv();
@@ -2078,9 +2261,7 @@ fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
             db.probe();
         }
         if db.as_ref().is_none_or(Db::is_lost) {
-            db = Db::open(path)
-                .inspect_err(|err| super::http::complain(&format!("{err:#}")))
-                .ok();
+            db = reopening.open(path);
         }
         // Dropping the work without a connection tells whoever waits for it.
         if let Some(db) = &mut db {
@@ -2094,6 +2275,7 @@ fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
 struct Writer {
     path: Arc<PathBuf>,
     db: Option<Db>,
+    reopening: Reopening,
     unsaved: Arc<AtomicU64>,
     instance: String,
     /// Whether this process answers requests, rather than running one command.
@@ -2171,9 +2353,7 @@ impl Writer {
 
     fn connection(&mut self) -> Option<&mut Db> {
         if self.db.as_ref().is_none_or(Db::is_lost) {
-            self.db = Db::open(&self.path)
-                .inspect_err(|err| super::http::complain(&format!("{err:#}")))
-                .ok();
+            self.db = self.reopening.open(&self.path);
         }
         self.db.as_mut()
     }
@@ -2640,6 +2820,8 @@ fn answer(
             // These only narrow what others may spend.
             _ => false,
         });
+        // Whoever has the key can't lift the budgets that an admin set beside this.
+        let covered = covered || current.no_budget && current.within_grant;
         let mut reserve = claim.reserve;
         let mut exhausted = tightest
             .filter(|(_, totals, _, budget, spent)| !totals.fits(*budget, *spent, claim.reserve));
@@ -2731,6 +2913,7 @@ fn answer(
         } else {
             let grant = Grant {
                 id: id.clone(),
+                app: caller.name.clone(),
                 reserve,
                 counts_for: mine
                     .iter()
@@ -3028,6 +3211,8 @@ struct Current {
     within_grant: bool,
     /// Whether an admin gave it a budget of its own.
     has_grant: bool,
+    /// Whether an admin lets it work without any budget.
+    no_budget: bool,
 }
 
 /// Each key as it is now. None if it stopped working.
@@ -3048,6 +3233,7 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
                 scopes: scopes(&caller.name, &caller.app),
                 within_grant: true,
                 has_grant: true,
+                no_budget: caller.app.no_budget,
             }),
         );
         if caller.stored {
@@ -3077,6 +3263,7 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
                 per_model: app.per_model,
                 within_grant,
                 has_grant,
+                no_budget: app.no_budget,
             })
         });
         callers.insert(name, current);

@@ -434,7 +434,7 @@ fn smallest(name: &str, route: &Route, named: bool) -> Result<(Api, Value, Vec<U
 }
 
 /// A second of silence, which every service for transcription takes.
-fn one_second() -> Vec<u8> {
+pub fn one_second() -> Vec<u8> {
     const RATE: u32 = 16_000;
     let bytes = RATE * 2;
     let mut file = b"RIFF".to_vec();

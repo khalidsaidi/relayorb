@@ -1220,7 +1220,7 @@ impl Guard {
         self.tool_arguments(name, &parsed(given))
     }
 
-    fn checks_answers(&self) -> bool {
+    pub fn checks_answers(&self) -> bool {
         self.rails
             .iter()
             .any(|rail| rail.checks(Place::Answers) || rail.checks(Place::ToolCalls))

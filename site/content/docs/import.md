@@ -15,6 +15,8 @@ npx @khalidsaidi/relayorb gateway import litellm config.yaml \
 
 Without a database, leave out `--database`. It is only read, and it brings keys, teams, users, budgets and what they have spent.
 
+It also brings the models and shared credentials that were added in LiteLLM's dashboard. LiteLLM encrypts them, so set `LITELLM_SALT_KEY` to the same value as there, or `LITELLM_MASTER_KEY` if it has no salt key. Models that belong to one team are listed, and not imported.
+
 You get a list of everything that would be different. Nothing is dropped quietly.
 
 ```txt title="A real example"
@@ -79,7 +81,7 @@ The database is `gateway.db` in the same folder. If you imported keys and teams,
 |---|---|
 | `model_list`, wildcards, `model_group_alias` | Routes and pools with the same names |
 | Several deployments of one model | A pool, with `weight`, `rpm` or `tpm` as weights |
-| `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `num_retries`, `timeout`, `cooldown_time` | The same on routes and pools |
+| `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `num_retries`, `timeout`, `cooldown_time`, `allowed_fails` | The same on routes and pools. Keys fall back only to models they may use |
 | `temperature` and other settings of a deployment, `extra_headers`, `forward_client_headers_to_llm_api` | [What a route adds](/docs/configuration#defaults) |
 | `routing_strategy`, `session_affinity`, `silent_model`, `tags` with `enable_tag_filtering` | [Load balancing](/docs/configuration#routing) |
 | `auto_router/complexity_router` | A pool with [`hard_routes`](/docs/configuration#difficulty) |
@@ -106,9 +108,9 @@ The database is `gateway.db` in the same folder. If you imported keys and teams,
 ## What is different {#different}
 
 - **Error codes.** A budget that is used up gives 402 with the code `over_budget`, and a model that a key may not use gives 403 with `route_denied`. Clients that look for the old ones need a change. [All codes](/docs/troubleshooting#requests).
-- **Without its database, RelayOrb stops.** It can't count what a request costs then, so it answers 503. Run PostgreSQL with a standby if that matters to you.
+- **Without its database, RelayOrb stops.** It can't count what a request costs then. Requests wait up to 10 seconds for a PostgreSQL that restarts, and after that they get a 503. Run PostgreSQL with a standby if that matters to you.
 - **Small budgets.** The last cents of a budget often stay unspent, because a request has to fit in full.
-- **The admin API.** `/key/generate` is `POST /admin/api/keys`, `/team/new` is `PUT /admin/api/teams/NAME`, `/user/new` is `PUT /admin/api/users/NAME`, `/model/new` is `PUT /admin/api/routes/NAME`, and `/global/spend` is `GET /admin/api/usage`. `/openapi.json` describes [all of it](/docs/api).
+- **The admin API.** Scripts that call `/key/generate`, `/key/update`, `/key/delete`, `/key/block`, `/key/list`, `/team/new`, `/team/update`, `/team/delete`, `/team/list`, `/team/member_add`, `/user/new`, `/user/update`, `/user/delete` or `/user/list` keep working with the gateway's admin key in place of the master key, which only calls models here. The same goes for `/key/info`, `/team/info`, `/user/info`, `/spend/logs` and `/global/spend`. Teams and users keep the IDs they had, next to their names. `budget_duration` can be a day, a week or a month, `"spend": 0` starts the spending of a key, team or user again, and a field that RelayOrb doesn't have is refused instead of dropped. `/model/new` is `PUT /admin/api/routes/NAME`. `/openapi.json` describes [all of it](/docs/api).
 - **Budget periods.** The old periods roll from when a key was made. RelayOrb uses UTC days, weeks from Monday and calendar months. The import picks the nearest one.
 - **Unknown prices.** RelayOrb refuses a model without a known price until you set one, also under a `*` such as `openai/*`, unless that route has a price for [models that aren't listed](/docs/configuration#prices). That can be a dated version or a `-latest` name. `GET /v1/models` lists what is covered. The import tells you which models of your config need a price.
 - **Reservations.** A request that could cost more than the rest of the budget is refused, also when it would probably cost less. Set `max_tokens` to what you need. See [how budgets hold](/docs/budgets#how).

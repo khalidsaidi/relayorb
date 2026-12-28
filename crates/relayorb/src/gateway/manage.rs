@@ -10,7 +10,7 @@ use super::{
     config::{self, App, Config, Limits, Temporary},
     db::postgres_url,
     guard::{walk::Place, Guards},
-    ledger::{Format, Ledger, Scope, Totals, UsageFilter},
+    ledger::{by_pool, By, Format, Ledger, Scope, Totals, UsageFilter},
     live::{self, Addition},
     observe::{self, added::Destination},
     parse_usd,
@@ -386,6 +386,9 @@ pub struct AboutArgs {
     /// for whoever called the agent
     #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
     needs_pass: Option<bool>,
+    /// Let the key work without any budget. What it spends is counted all the same
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+    no_budget: Option<bool>,
 }
 
 fn parse_pair(text: &str) -> Result<(String, String)> {
@@ -405,6 +408,9 @@ impl AboutArgs {
         }
         if let Some(needs_pass) = self.needs_pass {
             app.needs_pass = needs_pass;
+        }
+        if let Some(no_budget) = self.no_budget {
+            app.no_budget = no_budget;
         }
         for (name, value) in self.metadata {
             if value.is_empty() {
@@ -1131,12 +1137,22 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
                 if !team.settings.allowed_routes.is_empty() {
                     println!("  routes {}", team.settings.allowed_routes.join(","));
                 }
+                const MOST: usize = 20;
+                let mut members = 0;
                 for user in &users {
                     match user.settings.teams.get(&team.name) {
                         Some(TeamRole::Lead) => println!("  {}  lead", user.name),
-                        Some(TeamRole::Member) => println!("  {}", user.name),
+                        Some(TeamRole::Member) => {
+                            members += 1;
+                            if members <= MOST {
+                                println!("  {}", user.name);
+                            }
+                        }
                         None => {}
                     }
+                }
+                if members > MOST {
+                    println!("  and {} more members", members - MOST);
                 }
             }
         }
@@ -1443,9 +1459,13 @@ pub fn tags(action: TagAction, config: &Path, db: &Path) -> Result<()> {
 }
 
 /// Shows usage for each day, in lines for people or as a table for spreadsheets.
-pub fn usage(filter: UsageFilter, json: bool, db: &Path) -> Result<()> {
+pub fn usage(filter: UsageFilter, json: bool, db: &Path, config: &Path) -> Result<()> {
     let as_csv = filter.format == Some(Format::Csv);
-    let rows = Ledger::open(db)?.usage(&TERMINAL, filter)?;
+    let is_pooled = matches!(filter.by, Some(By::Pool));
+    let mut rows = Ledger::open(db)?.usage(&TERMINAL, filter)?;
+    if is_pooled {
+        rows = by_pool(rows, &Config::read(config)?);
+    }
     if as_csv {
         print!("{}", admin_limits::table(&rows));
         return Ok(());

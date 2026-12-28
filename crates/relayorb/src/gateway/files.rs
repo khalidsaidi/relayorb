@@ -7,7 +7,7 @@ use anyhow::{ensure, Context, Result};
 use axum::{
     body::{Body, Bytes},
     extract::{FromRequest, Multipart, Path, Query, Request, State},
-    http::{header, HeaderMap, Method, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -23,7 +23,7 @@ use super::{
     batches::{
         answer, find_caller, not_found, page, unavailable, Checker, Said, Window, AT_A_TIME,
     },
-    config::{Api, RouteSettings},
+    config::{Api, Provider, RouteSettings},
     db::{args, Db},
     guard::{Guard, Stop},
     http::{
@@ -45,6 +45,9 @@ pub fn router() -> Router<Arc<Gateway>> {
         .route("/files", unlimited(get(list).post(upload)))
         .route("/files/{id}", get(retrieve).delete(remove))
         .route("/files/{id}/content", get(content))
+        .route("/containers/{id}/files", get(made_there))
+        .route("/containers/{id}/files/{file}", get(made_there))
+        .route("/containers/{id}/files/{file}/content", get(made_there))
 }
 
 /// A file at a provider, and the key it belongs to.
@@ -84,6 +87,65 @@ pub fn save(db: &mut Db, app: &str, file: &StoredFile) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// How long Anthropic keeps a machine, which is longer than OpenAI does.
+const MACHINE_DAYS: i64 = 30;
+
+/// Writes down the machines where a model ran code for a key, and the files that it made there.
+pub async fn keep(ledger: &Ledger, app: String, route: (String, RouteSettings), ids: Vec<String>) {
+    let ledger = ledger.clone();
+    let write = move |db: &mut Db| {
+        db.execute(
+            "DELETE FROM gateway_files WHERE created_ms<?1
+             AND (id LIKE 'cntr!_%' ESCAPE '!' OR id LIKE 'container!_%' ESCAPE '!')",
+            args![now_ms() - MACHINE_DAYS * 86_400_000],
+        )?;
+        for id in &ids {
+            let kind = if is_machine(id) { "container" } else { "file" };
+            let mut object = json!({"id":id,"object":kind,"created_at":now_ms() / 1_000});
+            if kind == "file" {
+                object["purpose"] = json!("code_output");
+            }
+            let file = StoredFile {
+                route: route.0.clone(),
+                settings: route.1.clone(),
+                endpoint: None,
+                reserve: None,
+                object,
+                said: Said::default(),
+            };
+            save(db, &app, &file)?;
+        }
+        Ok(())
+    };
+    if database(move || ledger.write(write)).await.is_err() {
+        eprintln!("RelayOrb couldn't save whose files a model made. They can't be downloaded.");
+    }
+}
+
+fn is_machine(id: &str) -> bool {
+    id.starts_with("cntr_") || id.starts_with("container_")
+}
+
+/// The address of a file at the provider.
+fn address(route: &RouteSettings, id: &str) -> String {
+    if route.provider == Provider::Anthropic {
+        let root = route.other_url().unwrap_or("https://api.anthropic.com");
+        format!("{}/v1/files/{id}", root.trim_end_matches('/'))
+    } else {
+        format!("{}/files/{id}", route.openai_root())
+    }
+}
+
+/// Anthropic wants to hear this from clients of its older API versions.
+fn with_files(headers: &HeaderMap) -> HeaderMap {
+    let mut headers = headers.clone();
+    headers.append(
+        "anthropic-beta",
+        HeaderValue::from_static("files-api-2025-04-14"),
+    );
+    headers
 }
 
 /// Finds a file of one key. Those of other keys don't exist for it.
@@ -363,7 +425,6 @@ async fn send_file(
     answer(sent.await, Api::Chat).await
 }
 
-/// Files for vector stores cost nothing until they are in one.
 /// Runs the guardrails on a file. They can read plain text; other kinds are refused while a
 /// guardrail is strict about what it can't read.
 async fn guarded(
@@ -414,6 +475,7 @@ pub fn owned(ledger: &Ledger, id: &str) -> Result<Option<(String, RouteSettings)
     })
 }
 
+/// Files for vector stores cost nothing until they are in one.
 async fn upload_for_search(
     state: &Arc<Gateway>,
     caller: &Caller,
@@ -421,7 +483,7 @@ async fn upload_for_search(
     (fields, filename, pieces): (Vec<(String, String)>, String, Vec<Bytes>),
 ) -> Response {
     let config = state.config();
-    let Some((name, route)) = vector_stores::route(&config, caller) else {
+    let Some((name, route)) = vector_stores::route_for_files(&config, caller) else {
         return vector_stores::off();
     };
     let bytes = match guarded(state, caller, headers, &route.model, pieces.concat()).await {
@@ -469,7 +531,7 @@ async fn list(
         &state,
         "gateway_files",
         &caller.name,
-        "TRUE",
+        "NOT (id LIKE 'cntr!_%' ESCAPE '!' OR id LIKE 'container!_%' ESCAPE '!')",
         window,
         10_000,
     )
@@ -487,8 +549,8 @@ async fn retrieve(
         Err(response) => return response,
     };
     match find(&state, &caller.name, &id).await {
-        Ok(Some(file)) => Json(file.object).into_response(),
-        Ok(None) => not_found(api, "file"),
+        Ok(Some(file)) if !is_machine(&id) => Json(file.object).into_response(),
+        Ok(_) => not_found(api, "file"),
         Err(_) => internal(api),
     }
 }
@@ -504,18 +566,93 @@ async fn content(
         Err(response) => return response,
     };
     let file = match find(&state, &caller.name, &id).await {
-        Ok(Some(file)) => file,
-        Ok(None) => return not_found(api, "file"),
+        Ok(Some(file)) if !is_machine(&id) => file,
+        Ok(_) => return not_found(api, "file"),
         Err(_) => return internal(api),
     };
-    let url = format!("{}/files/{id}/content", file.settings.openai_root());
+    let url = format!("{}/content", address(&file.settings, &id));
+    if file.settings.provider == Provider::Anthropic {
+        return made(&state, &headers, &caller, &file.settings, &url).await;
+    }
     let sent = upstream::call(&state, &file.settings, Method::GET, &url, &headers, |get| {
         get
     });
     pass_on_lines(&state, &headers, &caller, sent.await, api).await
 }
 
-/// Streams a file from the provider to the client.
+/// Files that code made on OpenAI's machines, by the ID of the machine.
+async fn made_there(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(path): Path<Vec<String>>,
+) -> Response {
+    let api = Api::Responses;
+    let caller = match find_caller(&state, &headers, api).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let id = path.first().map_or("", String::as_str);
+    let settings = match find(&state, &caller.name, id).await {
+        Ok(Some(machine)) if id.starts_with("cntr_") => machine.settings,
+        Ok(_) => return not_found(api, "container"),
+        Err(_) => return internal(api),
+    };
+    let mut url = format!("{}/containers/{id}/files", settings.openai_root());
+    if let Some(file) = path.get(1) {
+        let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-';
+        if !file.bytes().all(is_plain) {
+            return not_found(api, "file");
+        }
+        url = format!("{url}/{file}");
+    }
+    if uri.path().ends_with("/content") {
+        return made(&state, &headers, &caller, &settings, &(url + "/content")).await;
+    }
+    if let Some(query) = uri.query() {
+        url = format!("{url}?{query}");
+    }
+    let sent = upstream::call(&state, &settings, Method::GET, &url, &headers, |get| get);
+    pass_on(sent.await, api).await
+}
+
+/// Passes on a file that a model made. Guardrails check it like one that a client sends.
+async fn made(
+    state: &Arc<Gateway>,
+    headers: &HeaderMap,
+    caller: &Caller,
+    route: &RouteSettings,
+    url: &str,
+) -> Response {
+    let api = Api::Responses;
+    let live = state.live();
+    let nothing = &mut Value::Null;
+    let is_guarded = match guard_for(state, &live, caller, headers, String::new(), nothing) {
+        Ok(guard) => guard.is_some_and(|guard| guard.reads_texts()),
+        Err(stop) => return error(api, stop.status(), stop.code, &stop.message),
+    };
+    let asked = with_files(headers);
+    let sent = upstream::call(state, route, Method::GET, url, &asked, |get| get).await;
+    let response = match sent {
+        Ok(response) if response.status().is_success() && is_guarded => response,
+        sent => return pass_on(sent, api).await,
+    };
+    let kind = response.headers().get(header::CONTENT_TYPE).cloned();
+    let Ok(bytes) = response.bytes().await else {
+        return unavailable(api);
+    };
+    match guarded(state, caller, headers, &route.model, bytes.to_vec()).await {
+        Ok(bytes) => {
+            let mut output = bytes.into_response();
+            if let Some(kind) = kind {
+                output.headers_mut().insert(header::CONTENT_TYPE, kind);
+            }
+            output
+        }
+        Err(stop) => error(api, stop.status(), stop.code, &stop.message),
+    }
+}
+
 /// Passes on the results of a batch. Guardrails check each answer.
 pub async fn pass_on_lines(
     state: &Gateway,
@@ -634,6 +771,9 @@ async fn remove(
         Ok(None) => return not_found(api, "file"),
         Err(_) => return internal(api),
     };
+    if is_machine(&id) {
+        return not_found(api, "file");
+    }
     let (ledger, input) = (state.ledger.clone(), id.clone());
     let in_use = database(move || {
         ledger.read(move |db| {
@@ -657,7 +797,8 @@ async fn remove(
         }
         Err(_) => return internal(api),
     }
-    let url = format!("{}/files/{id}", file.settings.openai_root());
+    let url = address(&file.settings, &id);
+    let headers = with_files(&headers);
     let sent = upstream::call(
         &state,
         &file.settings,

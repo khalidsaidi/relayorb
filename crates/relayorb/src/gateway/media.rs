@@ -90,6 +90,18 @@ pub struct MediaUnits {
     /// Searches of vector stores by a model, which have a fee of their own.
     #[serde(skip)]
     pub file_searches: u64,
+    /// How often a model may read on after a provider's tool other than search, and the most
+    /// tokens that it gets each time.
+    #[serde(skip)]
+    pub tool_rounds: u64,
+    #[serde(skip)]
+    pub tool_tokens: u64,
+    /// How often a model ran code at the provider.
+    #[serde(skip)]
+    pub code_runs: u64,
+    /// What the machine for that code costs.
+    #[serde(skip)]
+    pub machine_micros: u64,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -126,6 +138,10 @@ impl MediaUnits {
             video_micros: self.video_micros.max(other.video_micros),
             image_micros: self.image_micros.max(other.image_micros),
             file_searches: add(self.file_searches, other.file_searches),
+            tool_rounds: add(self.tool_rounds, other.tool_rounds),
+            tool_tokens: self.tool_tokens.max(other.tool_tokens),
+            code_runs: add(self.code_runs, other.code_runs),
+            machine_micros: add(self.machine_micros, other.machine_micros),
         }
     }
 }
@@ -222,7 +238,10 @@ impl MediaPrices {
             .filter(|(entry, _)| fits(entry))
             .map(|(_, price)| *price)
             .max()
-            .context("this route has no price for that image size and quality")?;
+            .with_context(|| match self.micros_per_image.is_empty() {
+                true => "this model makes no images, or has no price for them",
+                false => "this route has no price for that image size and quality",
+            })?;
         u64::try_from(price).context("invalid image price")
     }
 
@@ -462,6 +481,7 @@ impl MediaPrices {
         let picture = self.micros_per_video_picture.unwrap_or(0);
         total += i128::from(units.pictures) * i128::from(picture) * 1_000_000;
         total += i128::from(units.pages) * i128::from(units.page_micros) * 1_000_000;
+        total += i128::from(units.machine_micros) * 1_000_000;
         total += i128::from(units.video_seconds) * i128::from(units.video_micros) * 1_000_000;
         Ok(total + i128::from(units.images) * i128::from(units.image_micros) * 1_000_000)
     }

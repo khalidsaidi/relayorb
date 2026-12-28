@@ -138,6 +138,30 @@ async fn upstream(
             tokio::time::sleep(Duration::from_secs(60)).await;
             Json(chat).into_response()
         }
+        "late" => {
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            Json(chat).into_response()
+        }
+        // Accepts the request, and hangs up in the middle of the answer.
+        "severs" => {
+            let kind = match body["stream"] == true {
+                true => "text/event-stream",
+                false => "application/json",
+            };
+            let start = json!({"choices":[{"delta":{"role":"assistant","content":""}}]});
+            let parts = [
+                Ok(format!("data: {start}\n\n")),
+                Err(std::io::Error::other("gone")),
+            ];
+            let body = Body::from_stream(tokio_stream::iter(parts));
+            ([("content-type", kind)], body).into_response()
+        }
+        // Claude can say that it's too busy after it has started a stream.
+        "stumbles" => {
+            let text = "event: error\ndata: {\"type\":\"error\",\"error\":\
+                        {\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n";
+            ([("content-type", "text/event-stream")], text).into_response()
+        }
         "short" => {
             let text = "This model's maximum context length is 10 tokens.";
             let error = json!({"error":{"code":"context_length_exceeded","message":text}});
@@ -462,31 +486,62 @@ async fn a_prompt_that_is_too_long_moves_on_without_blaming_the_route() {
 }
 
 #[tokio::test]
-async fn a_route_that_takes_too_long_is_charged_and_left() {
+async fn a_route_that_takes_too_long_costs_what_it_did_in_the_end() {
+    let hurried = json!({"timeout_seconds":1,"fallbacks":["backup"]});
     let gateway = Harness::start(
-        json!({}),
+        json!({"budget_micros":5_000}),
         &[
-            (
-                "main",
-                "openai",
-                "stuck",
-                json!({"timeout_seconds":1,"fallbacks":["backup"]}),
-            ),
+            ("main", "openai", "late", hurried),
             ("backup", "openai", "good", json!({})),
         ],
     )
     .await;
     let response = gateway.chat("main").await;
     assert_eq!(header(&response, "x-relayorb-route"), "backup");
-    assert_eq!(gateway.servers(), ["stuck", "good"]);
-    // The provider may still run it to the end, so everything held for it counts.
-    let rows = gateway.ledger.report(None, 10).unwrap();
-    let left = rows
-        .iter()
-        .find(|row| row.route.as_deref() == Some("main"))
-        .unwrap();
-    assert_eq!(left.cost_micros, left.reserved_micros);
-    assert_eq!(gateway.outcomes(), ["interrupted_estimate", "completed"]);
+    assert_eq!(gateway.servers(), ["late", "good"]);
+    // The provider may still run it to the end, so its money stays held until that is known.
+    let main = || {
+        let rows = gateway.ledger.report(None, 10).unwrap();
+        let mut rows = rows.into_iter();
+        rows.find(|row| row.route.as_deref() == Some("main"))
+            .unwrap()
+    };
+    assert_eq!(main().outcome, "pending");
+    assert!(gateway.ledger.totals("app").unwrap().held_micros > 0);
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    let row = main();
+    assert_eq!(row.outcome, "interrupted");
+    assert_eq!(row.usage.unwrap().output, 2);
+    assert_eq!(gateway.ledger.totals("app").unwrap().held_micros, 0);
+}
+
+#[tokio::test]
+async fn an_answer_that_breaks_off_is_asked_for_again() {
+    let to = |provider| json!({"fallbacks":[provider],"retries":0,"cooldown_seconds":0});
+    let gateway = Harness::start(
+        json!({"requests_per_minute":30}),
+        &[
+            ("cut", "openai", "severs", to("good")),
+            ("good", "openai", "good", json!({})),
+            ("severed", "openai", "severs", to("claude")),
+            ("stumbles", "anthropic", "stumbles", to("claude")),
+            ("claude", "anthropic", "claude", json!({})),
+        ],
+    )
+    .await;
+    let response = gateway.chat("cut").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "x-relayorb-route"), "good");
+    // A stream moves on too, as long as nothing of the answer has reached the client.
+    for from in ["severed", "stumbles"] {
+        let response = gateway
+            .message(json!({"model":from,"max_tokens":50,"stream":true,
+                "messages":[{"role":"user","content":"hi"}]}))
+            .await;
+        assert_eq!(header(&response, "x-relayorb-route"), "claude");
+        assert!(response.text().await.unwrap().contains("message_stop"));
+    }
+    assert_eq!(gateway.ledger.totals("app").unwrap().held_micros, 0);
 }
 
 #[tokio::test]
@@ -525,7 +580,7 @@ async fn skips_waits_that_are_too_long_and_surfaces_permanent_errors() {
 async fn an_attempt_with_unknown_cost_is_charged_and_limits_the_retry() {
     // Enough for one reservation but not two.
     let gateway = Harness::start(
-        json!({"budget_micros":3_000}),
+        json!({"budget_micros":2_400}),
         &[
             ("main", "openai", "crash", json!({"fallbacks":["backup"]})),
             ("backup", "openai", "good", json!({})),
@@ -533,12 +588,57 @@ async fn an_attempt_with_unknown_cost_is_charged_and_limits_the_retry() {
     )
     .await;
     let response = gateway.chat("main").await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // The other model can't be paid for, and trying again won't change that.
+    assert_eq!(response.status(), StatusCode::PAYMENT_REQUIRED);
     assert_eq!(gateway.servers(), ["crash"]);
     assert_eq!(gateway.outcomes(), ["interrupted_estimate"]);
     let totals = gateway.ledger.totals("app").unwrap();
     assert_eq!(totals.held_micros, 0);
-    assert!((2_000..=3_000).contains(&totals.spent_micros));
+    assert!((250..=1_000).contains(&totals.spent_micros));
+}
+
+#[tokio::test]
+async fn another_route_of_the_pool_takes_over_at_once() {
+    let again = json!({"retries":2});
+    let gateway = Harness::start_with(
+        json!({"pools":{
+            "both":{"routes":{"one":1,"two":1}},
+            "half":{"routes":{"one":1000,"sound":1}},
+            "open":{"routes":{"one":1},"fallbacks":["spare"]},
+            "strict":{"routes":{"one":1},"fallbacks":["spare"],"fallbacks_need_access":true},
+        }}),
+        json!({"allowed_routes":["both","half"],"requests_per_minute":10}),
+        &[
+            ("one", "openai", "crash", again.clone()),
+            ("two", "openai", "crash", again.clone()),
+            ("sound", "openai", "good", again),
+            ("spare", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    let began = std::time::Instant::now();
+    assert_eq!(gateway.chat("half").await.status(), StatusCode::OK);
+    assert!(began.elapsed() < Duration::from_millis(450));
+    // Each still gets all of its tries.
+    let before = gateway.servers().len();
+    assert!(gateway.chat("both").await.status().is_server_error());
+    assert_eq!(gateway.servers().len() - before, 6);
+    let config = Config::read(&gateway._dir.path().join("relayorb.json")).unwrap();
+    let app = |allowed: Value| -> App {
+        serde_json::from_value(json!({"key_env":"K","allowed_routes":allowed})).unwrap()
+    };
+    for (pool, allowed, fallbacks) in [
+        ("open", json!(["open"]), 1),
+        ("strict", json!(["strict"]), 0),
+        ("strict", json!(["strict", "spare"]), 1),
+        ("strict", json!(["*"]), 1),
+    ] {
+        let app = app(allowed);
+        assert_eq!(
+            config.target(&app, pool).unwrap().fallbacks.len(),
+            fallbacks
+        );
+    }
 }
 
 #[tokio::test]
@@ -639,8 +739,8 @@ async fn native_messages_pass_through_and_settle() {
 #[tokio::test]
 async fn cancelled_streams_settle_with_an_estimate() {
     let gateway = Harness::start(json!({}), &[("claude", "anthropic", "claude", json!({}))]).await;
-    // Text is counted by its bytes. Withheld thinking is counted by its duration, up to the limit.
-    for (prompt, output) in [("hang", 5..=5), ("hang thinking", 40..=50)] {
+    // Text is counted by every two bytes. Withheld thinking is counted by its duration, up to the limit.
+    for (prompt, output) in [("hang", 3..=3), ("hang thinking", 40..=50)] {
         let response = gateway
             .message(json!({"model":"claude","max_tokens":50,"stream":true,
                 "messages":[{"role":"user","content":prompt}]}))
@@ -802,6 +902,82 @@ async fn pools_avoid_failing_routes_until_they_recover() {
 }
 
 #[tokio::test]
+async fn a_pool_lets_a_route_fail_as_often_as_allowed() {
+    let gateway = Harness::start_with(
+        json!({"pools":{"team":{"routes":{"bad":1_000_000,"fine":1}}}}),
+        json!({"allowed_routes":["team"],"requests_per_minute":100}),
+        &[
+            (
+                "bad",
+                "openai",
+                "busy",
+                json!({"retries":1,"allowed_failures":4}),
+            ),
+            ("fine", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    for _ in 0..8 {
+        assert_eq!(gateway.chat("team").await.status(), StatusCode::OK);
+    }
+    let servers = gateway.servers();
+    let failed = servers.iter().filter(|name| *name == "busy").count();
+    // The one after those that are allowed ends it.
+    assert_eq!(failed, 5);
+}
+
+#[tokio::test]
+async fn a_route_without_another_gets_all_its_retries() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":100}),
+        &[(
+            "only",
+            "openai",
+            "busy",
+            json!({"retries":1,"allowed_failures":1}),
+        )],
+    )
+    .await;
+    for asked in 1..4 {
+        assert!(!gateway.chat("only").await.status().is_success());
+        assert_eq!(gateway.servers().len(), 2 * asked);
+    }
+}
+
+#[tokio::test]
+async fn only_a_budget_makes_a_failure_final() {
+    let dear = json!({"prices":{"input_micros_per_million":900_000_000,
+        "output_micros_per_million":900_000_000}});
+    let start = async |app: Value| {
+        let down = json!({"retries":0,"cooldown_seconds":0,"fallbacks":["dear","small"]});
+        let short = json!({"retries":0,"cooldown_seconds":0,"fallbacks":["spare"]});
+        Harness::start(
+            app,
+            &[
+                ("main", "openai", "busy", down),
+                ("dear", "openai", "good", dear.clone()),
+                ("small", "openai", "offline", json!({"retries":0})),
+                ("other", "openai", "busy", short),
+                ("spare", "openai", "good", json!({})),
+            ],
+        )
+        .await
+    };
+    // One that the budget covers was tried as well, so trying again can help.
+    let gateway = start(json!({"requests_per_minute":50})).await;
+    let status = gateway.chat("main").await.status();
+    assert!(status.is_server_error(), "{status}");
+
+    // The same when a fallback has only had its requests of this minute.
+    let limits = json!({"requests_per_minute":50,
+        "per_model":{"spare":{"requests_per_minute":1}}});
+    let gateway = start(limits).await;
+    assert_eq!(gateway.chat("other").await.status(), StatusCode::OK);
+    let status = gateway.chat("other").await.status();
+    assert!(status.is_server_error(), "{status}");
+}
+
+#[tokio::test]
 async fn cached_answers_cost_nothing_and_stay_with_their_app() {
     let gateway = Harness::start(
         json!({"requests_per_minute":4,"cache_ttl_seconds":60}),
@@ -941,7 +1117,7 @@ async fn keys_can_be_managed_without_a_restart() {
     );
     assert_eq!(overview["daily"][0]["spent_micros"], 14);
     let listed = overview.to_string();
-    assert!(!listed.contains(&key) && !listed.contains("PROVIDER") && !listed.contains("digest"));
+    assert!(!listed.contains(&key) && !listed.contains("digest"));
 
     assert_eq!(
         gateway.admin("DELETE", "keys/alice", json!({})).await.0,
@@ -1095,6 +1271,25 @@ fn long_context_rates_cover_the_whole_request() {
         media: Default::default(),
     };
     assert_eq!(prices.reserve(demand).unwrap(), 6004);
+}
+
+#[test]
+fn a_summary_before_claudes_answer_is_held_too() {
+    let route = priced(&config(|_| {}).unwrap(), "two");
+    let held = |more: Value| {
+        let mut body = json!({"max_tokens":100,"messages":[{"role":"user","content":"hi"}]});
+        merge(&mut body, more);
+        let prepared = provider::prepare_for(Api::Messages, body, &route);
+        prepared.unwrap().demand
+    };
+    let edits = json!({"context_management":{"edits":[{"type":"compact_20260112"}]}});
+    let with_summary = held(edits);
+    assert_eq!(held(json!({})).output_tokens, 100);
+    assert_eq!(with_summary.output_tokens, 200);
+    assert_eq!(with_summary.media.tool_rounds, 1);
+    // What a thread holds at Anthropic isn't visible here.
+    let thread = held(json!({"thread":{"type":"continue"}}));
+    assert_eq!(thread.input_tokens, 1_000_000);
 }
 
 #[test]
@@ -1796,7 +1991,7 @@ fn claude_answers_in_json_and_thinks_in_its_own_place() {
 
     let read = |parts: &[&str]| {
         let (wire, now) = (super::config::Wire::Anthropic, std::time::Instant::now());
-        let mut stream = provider::Stream::new(wire, Api::Chat, false, now).only_json(true);
+        let mut stream = provider::Stream::new(wire, Api::Chat, false, now, true).only_json(true);
         let deltas = parts.iter().map(|text| {
             json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}})
         });

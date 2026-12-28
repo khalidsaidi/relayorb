@@ -3,6 +3,7 @@
 use std::{
     borrow::Cow,
     collections::BTreeMap,
+    future::Future,
     io,
     pin::Pin,
     sync::{Arc, OnceLock},
@@ -20,7 +21,7 @@ use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
 use reqwest::multipart::{Form, Part};
 use serde_json::{json, Map, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
@@ -28,14 +29,14 @@ use super::{
     cache,
     cloud::{AwsAccount, EventStream, GoogleTokens, IbmTokens, ToSign},
     config::{self, Api, Config, Demand, Prices, Provider, Route, RouteSettings, Usage, Wire},
-    extras, flux,
+    extras, files, flux,
     guard::{self, Guard},
     http::{error, internal, Gateway},
     ledger::{Finish, Grant, Ledger},
     media_requests,
     observe::{self, Listener},
     platforms::{self, Platform},
-    provider::{self, against_policy, prompt_too_long, Estimate, Step},
+    provider::{self, against_policy, prompt_too_long, Estimate, Ran, Step},
     replicate,
     specialists::{self, Content},
     translate,
@@ -161,7 +162,7 @@ impl Credentials {
             return extras::add_headers(&route.headers, headers);
         }
         let is_own_format = route.provider.name() == "gemini"
-            && ["/v1beta/interactions", "/v1beta/files"]
+            && ["/v1beta/interactions", "/v1beta/files", ":generateContent"]
                 .iter()
                 .any(|part| url.path().contains(part));
         if let Some(key) = key.filter(|_| is_own_format) {
@@ -261,6 +262,8 @@ pub struct Charge {
     /// Set when `route` has the prices of a service tier. OpenAI can answer with the default one.
     standard: Option<Prices>,
     paid: Arc<OnceLock<i64>>,
+    /// Where the model ran code.
+    machine: Option<String>,
     /// The route's name, and its place among those that are busy.
     alias: String,
     _running: Option<Arc<Running>>,
@@ -285,6 +288,7 @@ impl Charge {
             observed,
             standard: None,
             paid: Arc::default(),
+            machine: None,
             alias: String::new(),
             _running: None,
         }
@@ -316,6 +320,16 @@ impl Charge {
         }
     }
 
+    /// Remembers whose machine and files these are, so that nobody else gets to them.
+    async fn ran(&mut self, ran: Ran) {
+        let ids: Vec<String> = ran.machine.iter().cloned().chain(ran.files).collect();
+        if ran.machine.is_some() {
+            self.machine = ran.machine;
+        }
+        let route = (self.alias.clone(), self.route.settings().clone());
+        files::keep(&self.ledger, self.grant.app.clone(), route, ids).await;
+    }
+
     /// Records the reported usage, or a high estimate when the provider reported none.
     pub(super) fn settle(
         &self,
@@ -323,10 +337,21 @@ impl Charge {
         usage: Option<Usage>,
         estimate: Estimate,
     ) -> Result<()> {
-        let exact = usage.and_then(|usage| {
+        let exact = usage.and_then(|mut usage| {
+            // Providers count the runs of code, but don't say what the machine cost.
+            let is_new = || {
+                let lasts = provider::machine_lasts(self.route.wire());
+                let machine = self.machine.as_ref();
+                machine.is_none_or(|id| self.ledger.pay_machine(id, lasts))
+            };
+            if usage.media.code_runs > 0 && self.demand.media.machine_micros > 0 && is_new() {
+                usage.media.machine_micros = self.demand.media.machine_micros;
+            }
             let exact = self.route.prices.exact_cost(usage).ok()?;
-            let scopes = &self.grant.counts_for;
-            Some((usage, self.ledger.whole_micros(scopes, exact).ok()?))
+            Some((
+                usage,
+                self.ledger.whole_micros(&self.grant.app, exact).ok()?,
+            ))
         });
         let (outcome, usage, cost) = match exact {
             Some((usage, cost)) if cost > self.reserve => ("over_reservation", Some(usage), cost),
@@ -370,15 +395,26 @@ impl Charge {
     fn estimate(&self, seen: Estimate) -> (Option<Usage>, i64) {
         let output_tokens = seen.output_tokens.min(self.demand.output_tokens.into());
         // Searching rereads the prompt, so input reported before a search isn't the total.
-        if let Some(mut usage) = seen.input.filter(|_| seen.web_searches == 0) {
+        if let Some(mut usage) = seen
+            .input
+            .filter(|_| seen.web_searches == 0 && seen.tool_rounds == 0)
+        {
             usage.output = usage.output.max(output_tokens);
             if let Ok(cost) = self.route.prices.cost(usage) {
                 return (Some(usage), cost.min(self.reserve));
             }
         }
+        let mut media = self.demand.media;
+        media.audio_output_tokens = media.audio_output_tokens.min(seen.audio_tokens);
+        media.tool_rounds = media.tool_rounds.min(seen.tool_rounds);
+        if seen.tool_rounds == 0 {
+            media.machine_micros = 0;
+        }
         let cost = self.route.prices.reserve(Demand {
+            input_tokens: Estimate::likely_input(self.demand.input_tokens),
             output_tokens: u32::try_from(output_tokens).unwrap_or(u32::MAX),
             web_searches: seen.web_searches.min(self.demand.web_searches),
+            media,
             ..self.demand
         });
         (None, cost.unwrap_or(self.reserve).min(self.reserve))
@@ -482,7 +518,7 @@ fn endpoint(state: &Gateway, route: &RouteSettings, api: Api, stream: bool) -> S
     if let Some(url) = state
         .endpoints
         .as_ref()
-        .filter(|_| route.base_url.is_none())
+        .filter(|_| route.other_url().is_none())
         .and_then(|endpoints| endpoints.get(route.provider.name()))
     {
         return url.clone();
@@ -581,7 +617,7 @@ async fn send(
     extras::forward_headers(&route.forward_headers, client, &mut headers);
     let mut query = Vec::new();
     let mut whole = None;
-    if let Some(format) = route.format() {
+    if let Some(format) = route.format_for(api) {
         let Ok(sent) = specialists::request(format, api, route, &body, &files) else {
             return Err(NOT_BUILT);
         };
@@ -591,7 +627,10 @@ async fn send(
             };
             headers.insert("x-aai-model", model);
         }
-        url = route.openai_root() + &sent.path;
+        url = match format {
+            specialists::Format::Google => route.google_model(),
+            _ => route.openai_root() + &sent.path,
+        };
         query = sent.query;
         files = Cow::Borrowed(&[]);
         match sent.body {
@@ -744,21 +783,25 @@ fn form(body: Value, files: &[Upload]) -> Form {
 pub async fn count_tokens(
     state: &Gateway,
     route: &RouteSettings,
+    api: Api,
     mut body: Value,
     client: &HeaderMap,
 ) -> Option<(StatusCode, Bytes)> {
-    provider::target_messages(&mut body, route).ok()?;
-    // Other providers' reasoning, which Anthropic would refuse.
-    translate::remove_sealed(&mut body);
-    let url = format!(
-        "{}/count_tokens",
-        endpoint(state, route, Api::Messages, false)
-    );
+    let name = if api == Api::Responses {
+        body["model"] = json!(route.model);
+        "input_tokens"
+    } else {
+        provider::target_messages(&mut body, route).ok()?;
+        // Other providers' reasoning, which Anthropic would refuse.
+        translate::remove_sealed(&mut body);
+        "count_tokens"
+    };
+    let url = format!("{}/{name}", endpoint(state, route, api, false));
     let counted = async {
         let response = send(
             state,
             route,
-            Api::Messages,
+            api,
             url,
             body,
             Cow::Borrowed(&[]),
@@ -774,6 +817,69 @@ pub async fn count_tokens(
         .ok()?
 }
 
+fn took_too_long(api: Api) -> Response {
+    error(
+        api,
+        StatusCode::GATEWAY_TIMEOUT,
+        "upstream_timeout",
+        "The model provider took too long to answer.",
+    )
+}
+
+/// Waits for an answer that nobody needs any more, to learn what it costs. Until then its
+/// reservation stays held, so a slow answer can't escape a budget, and a provider that hangs
+/// doesn't use it up. The HTTP client's own limits end the wait.
+async fn late(
+    sending: impl Future<Output = Result<reqwest::Response, SendError>>,
+    charge: Charge,
+    sent: Api,
+    streams: bool,
+) {
+    let hidden = |since| Estimate::hidden(&charge.route, since, charge.demand);
+    let response = match sending.await {
+        Ok(response) => response,
+        Err(failure) => {
+            // These were asked again and again, and said that they were at work.
+            let is_polled = charge.route.platform().is_some();
+            let _ = match failure {
+                SendError::Lost { .. } if is_polled => {
+                    charge.settle("interrupted", None, hidden(charge.started))
+                }
+                _ => {
+                    charge.observed.dismiss();
+                    charge.not_charged("unanswered")
+                }
+            };
+            return;
+        }
+    };
+    let status = response.status();
+    let _ = charge.annotate(status, response.headers());
+    if status.is_success() && streams {
+        // It only begins now, and hanging up stops it.
+        let _ = charge.settle("interrupted", None, hidden(Instant::now()));
+        return;
+    }
+    // A picture says nothing about its cost, but a refusal says that there is none.
+    let reply = match sent.is_media() && status.is_success() {
+        true => None,
+        false => response.bytes().await.ok(),
+    };
+    let reply = reply.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let usage = reply
+        .as_ref()
+        .and_then(|reply| provider::reported_usage(charge.route.wire(), sent, reply));
+    let refused = status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT;
+    let failed = reply.is_some() && !status.is_success() && status != StatusCode::GATEWAY_TIMEOUT;
+    let _ = match usage {
+        None if refused || failed => {
+            charge.observed.dismiss();
+            charge.not_charged("provider_error")
+        }
+        usage => charge.settle("interrupted", usage, hidden(charge.started)),
+    };
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn attempt(
     state: &std::sync::Arc<Gateway>,
@@ -785,6 +891,20 @@ pub async fn attempt(
     slot: Option<CacheSlot>,
     guard: Option<&Arc<Guard>>,
 ) -> Attempt {
+    let speaks = api == Api::Chat && prepared.demand.media.audio_output_tokens > 0;
+    if speaks && guard.is_some_and(|guard| guard.checks_answers()) {
+        if charge.not_charged("rejected").is_err() {
+            return internal(api).into();
+        }
+        return error(
+            api,
+            StatusCode::BAD_REQUEST,
+            "unsupported_request",
+            "The guardrails of this key check answers, which they can't do with speech. Ask for \
+             text, and send it to /v1/audio/speech.",
+        )
+        .into();
+    }
     let guard = guard.filter(|guard| guard.follows_answers());
     let started = charge.started;
     let wire = charge.route.wire();
@@ -799,31 +919,60 @@ pub async fn attempt(
             cool_down: same_route || !is_hurried,
         })
     };
-    let url = endpoint(state, &charge.route, upstream_api, prepared.stream);
-    let body = prepared.body.clone();
-    let sending = send(
-        state,
-        &charge.route,
-        upstream_api,
-        url,
-        body,
-        Cow::Borrowed(files),
-        client,
-        !prepared.stream,
-    );
-    let sent = match charge.route.timeout_seconds {
-        Some(limit) => tokio::time::timeout(Duration::from_secs(limit.into()), sending)
+    let mut url = endpoint(state, &charge.route, upstream_api, prepared.stream);
+    if prepared.compacts {
+        url += "/compact";
+    }
+    let mut sending = {
+        let (state, route) = (state.clone(), charge.route.clone());
+        let (body, waits) = (prepared.body.clone(), !prepared.stream);
+        let (files, client) = (files.to_vec(), client.clone());
+        Box::pin(async move {
+            let files = Cow::Owned(files);
+            send(
+                &state,
+                &route,
+                upstream_api,
+                url,
+                body,
+                files,
+                &client,
+                waits,
+            )
             .await
-            .unwrap_or(Err(SendError::Lost { timed_out: true })),
+        })
+    };
+    let sent = match charge.route.timeout_seconds {
+        Some(limit) => {
+            match tokio::time::timeout(Duration::from_secs(limit.into()), &mut sending).await {
+                Ok(sent) => sent,
+                Err(_) => {
+                    charge.observed = charge.observed.apart();
+                    tokio::spawn(late(sending, charge, upstream_api, prepared.stream));
+                    return Attempt {
+                        response: took_too_long(api),
+                        // It would only run out of time again.
+                        retry: retry(false),
+                        needs_bridge: false,
+                        unwanted: None,
+                    };
+                }
+            }
+        }
         None => sending.await,
     };
     let response = match sent {
         Ok(response) => response,
         Err(failure) => {
-            // A request that already ran out of time would only run out, and be charged, again.
+            // A request that already ran out of time would only run out again.
             let same_route = !matches!(failure, SendError::Lost { timed_out: true });
             let (settled, message) = match failure {
                 SendError::NotSent(message) => (charge.not_charged("upstream_error"), message),
+                // Not a word came, so there is nothing to pay for that anyone knows of.
+                SendError::Lost { .. } if charge.route.platform().is_none() => (
+                    charge.not_charged("unanswered"),
+                    "RelayOrb lost the connection to the model provider.",
+                ),
                 SendError::Lost { .. } => (
                     charge.settle(
                         "interrupted",
@@ -831,11 +980,7 @@ pub async fn attempt(
                         // It can't have written more than it had time for.
                         Estimate::hidden(&charge.route, started, prepared.demand),
                     ),
-                    if same_route {
-                        "RelayOrb lost the connection to the model provider."
-                    } else {
-                        "The model provider took too long to answer."
-                    },
+                    "RelayOrb lost the connection to the model provider.",
                 ),
             };
             if settled.is_err() {
@@ -844,12 +989,7 @@ pub async fn attempt(
             return Attempt {
                 response: match same_route {
                     true => error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
-                    false => error(
-                        api,
-                        StatusCode::GATEWAY_TIMEOUT,
-                        "upstream_timeout",
-                        message,
-                    ),
+                    false => took_too_long(api),
                 },
                 retry: retry(same_route),
                 needs_bridge: false,
@@ -877,7 +1017,8 @@ pub async fn attempt(
                 || value.starts_with("application/vnd.amazon.eventstream")
         });
     if status.is_success() && prepared.stream && streams {
-        return stream(
+        let (begins, began) = oneshot::channel();
+        let response = stream(
             state.clone(),
             response,
             charge,
@@ -885,8 +1026,16 @@ pub async fn attempt(
             api,
             slot,
             guard.cloned(),
-        )
-        .into();
+            begins,
+        );
+        // Nothing of the answer has reached the client yet, so another attempt can take over.
+        let failed = tokio::time::timeout(MOST_HELD_BACK, began).await;
+        return Attempt {
+            response,
+            retry: retry(true).filter(|_| matches!(failed, Ok(Ok(Began::Failed)))),
+            needs_bridge: false,
+            unwanted: None,
+        };
     }
     let mut bytes = match response.bytes().await {
         Ok(bytes) => bytes,
@@ -906,15 +1055,15 @@ pub async fn attempt(
                     "upstream_body",
                     "The model provider response was interrupted.",
                 ),
-                // A successful status means the provider did the work and may have charged for it.
-                retry: retry(true).filter(|_| !status.is_success()),
+                // The client still wants an answer, and the next attempt reserves its own funds.
+                retry: retry(true),
                 needs_bridge: false,
                 unwanted: None,
             };
         }
     };
     let mut json = serde_json::from_slice::<Value>(&bytes).ok();
-    if let Some((format, reply)) = charge.route.format().zip(json.as_mut()) {
+    if let Some((format, reply)) = charge.route.format_for(api).zip(json.as_mut()) {
         if status.is_success() {
             *reply = specialists::answer(format, api, reply.take());
             bytes = reply.to_string().into();
@@ -979,6 +1128,11 @@ pub async fn attempt(
             charge.observed.answered(|answer| answer.read(json));
         }
         charge.served_at(&json["service_tier"]);
+        if charge.demand.media.tool_rounds > 0 {
+            if let Some(ran) = provider::ran(json) {
+                charge.ran(ran).await;
+            }
+        }
         if let Some(id) = json["id"]
             .as_str()
             .filter(|_| upstream_api == Api::Responses)
@@ -1104,8 +1258,7 @@ pub async fn attempt(
         return output.into();
     }
     let needs_bridge = status == StatusCode::BAD_REQUEST
-        && api == Api::Chat
-        && translation.is_none()
+        && translation.map_or(api == Api::Chat, |known| known.sent == Api::Chat)
         && translate::may_be_openai(&charge.route)
         && message.is_some_and(translate::tools_conflict);
     // Keep a provider's error as it is when it has the shape clients expect.
@@ -1208,6 +1361,18 @@ fn with_cost(event: String, micros: Option<i64>) -> String {
     event
 }
 
+/// How long the first events of a stream wait for the answer itself. After that the client gets
+/// them, so that it knows the model is at work.
+const MOST_HELD_BACK: Duration = Duration::from_secs(5);
+
+/// How a stream started.
+enum Began {
+    Well,
+    /// It ended before there was anything to read.
+    Failed,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn stream(
     state: std::sync::Arc<Gateway>,
     response: reqwest::Response,
@@ -1216,6 +1381,7 @@ fn stream(
     api: Api,
     slot: Option<CacheSlot>,
     guard: Option<Arc<Guard>>,
+    begins: oneshot::Sender<Began>,
 ) -> Response {
     // These clients dispatch on the event name.
     let named = matches!(api, Api::Messages | Api::Responses);
@@ -1223,14 +1389,26 @@ fn stream(
     let translation = prepared.translation.clone();
     let only_json = provider::wants_only_json(&prepared.body);
     let shown_as = prepared.shown_as.clone();
+    let thinks = provider::thinks(&charge.route, &prepared.body);
     let sent = translation
         .as_ref()
         .map_or(api, |translation| translation.sent);
-    let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(4);
+    let (send, receive) = mpsc::channel::<Result<Event, io::Error>>(16);
+    let mut begins = Some(begins);
+    let mut tell = move |began| {
+        if let Some(begins) = begins.take() {
+            let _ = begins.send(began);
+        }
+    };
     tokio::spawn(async move {
-        let mut codec =
-            provider::Stream::new(charge.route.wire(), sent, include_usage, charge.started)
-                .only_json(only_json);
+        let mut codec = provider::Stream::new(
+            charge.route.wire(),
+            sent,
+            include_usage,
+            charge.started,
+            thinks,
+        )
+        .only_json(only_json);
         let mut reply = translation
             .as_ref()
             .map(|translation| translate::Reply::new(translation, include_usage));
@@ -1253,6 +1431,12 @@ fn stream(
             };
             let mut step = codec.read(data);
             charge.served_at(codec.tier());
+            if let Some(ran) = codec.take_ran() {
+                charge.ran(ran).await;
+            }
+            if codec.has_output() || matches!(step, Ok(Step::Done(_))) || send.capacity() < 2 {
+                tell(Began::Well);
+            }
             if let Some(id) = codec.take_response_id() {
                 state.stored.remember(&id, &charge.alias);
             }
@@ -1390,6 +1574,7 @@ fn stream(
                         codec.usage(),
                         codec.estimate(&charge.route),
                     );
+                    tell(Began::Failed);
                     let _ = send
                         .send(Ok(error_event(api, name(&event)).data(event)))
                         .await;
@@ -1399,6 +1584,7 @@ fn stream(
             }
         }
         let _ = charge.settle("interrupted", codec.usage(), codec.estimate(&charge.route));
+        tell(Began::Failed);
         if let (Some(checker), Some(guard)) = (&mut checker, &guard) {
             for event in checker.rest().await.0 {
                 let kind = translate::event_name(&event);

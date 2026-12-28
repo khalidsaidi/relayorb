@@ -3,6 +3,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use axum::http::HeaderValue;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Map, Value};
 
 use super::{
@@ -21,6 +22,8 @@ pub enum Format {
     Elevenlabs,
     Fal,
     Recraft,
+    /// Images of Google's, which its API in OpenAI's format has no exact costs for.
+    Google,
 }
 
 /// What a route of Deepgram's has after a model that hears several languages in one recording,
@@ -66,6 +69,7 @@ impl Format {
                 matches!(api, Api::Speech | Api::Transcriptions)
             }
             Self::Fal | Self::Recraft => api == Api::Images,
+            Self::Google => matches!(api, Api::Images | Api::ImageEdits),
         }
     }
 
@@ -75,7 +79,7 @@ impl Format {
             Self::Assemblyai => "transcription",
             Self::Voyage => "embeddings and reranking",
             Self::Deepgram | Self::Elevenlabs => "speech and transcription",
-            Self::Fal | Self::Recraft => "making images",
+            Self::Fal | Self::Recraft | Self::Google => "making images",
         }
     }
 
@@ -85,7 +89,7 @@ impl Format {
             Self::Deepgram => Some("/projects"),
             Self::Elevenlabs => Some("/models"),
             Self::Recraft => Some("/users/me"),
-            Self::Assemblyai | Self::Voyage | Self::Fal => None,
+            Self::Assemblyai | Self::Voyage | Self::Fal | Self::Google => None,
         }
     }
 
@@ -97,6 +101,7 @@ impl Format {
             Self::Fal => ("authorization", after(b"Key ")?),
             Self::Deepgram => ("authorization", after(b"Token ")?),
             Self::Elevenlabs => ("xi-api-key", key.clone()),
+            Self::Google => ("x-goog-api-key", key.clone()),
         };
         value.set_sensitive(true);
         Ok((name, value))
@@ -128,6 +133,7 @@ pub fn request(
         (Format::Elevenlabs, Api::Transcriptions) => elevenlabs_transcription(asked, files),
         (Format::Fal, Api::Images) => fal_image(asked),
         (Format::Recraft, Api::Images) => recraft_image(asked),
+        (Format::Google, Api::Images | Api::ImageEdits) => google_image(asked, files),
         _ => bail!("{} is for {}", route.provider.title(), format.purpose()),
     }
 }
@@ -521,6 +527,184 @@ fn fal_image(mut asked: Asked) -> Result<Sent> {
     })
 }
 
+/// The shape and the resolution that Google has for a size. It takes no pixels.
+pub fn google_size(size: Option<&str>) -> Result<(Option<&'static str>, &'static str)> {
+    const SHAPES: [(&str, f64, f64); 10] = [
+        ("1:1", 1.0, 1.0),
+        ("2:3", 2.0, 3.0),
+        ("3:2", 3.0, 2.0),
+        ("3:4", 3.0, 4.0),
+        ("4:3", 4.0, 3.0),
+        ("4:5", 4.0, 5.0),
+        ("5:4", 5.0, 4.0),
+        ("9:16", 9.0, 16.0),
+        ("16:9", 16.0, 9.0),
+        ("21:9", 21.0, 9.0),
+    ];
+    let size = size.unwrap_or("auto");
+    if size == "auto" {
+        return Ok((None, "1K"));
+    }
+    if let Some(tier) = ["512", "1K", "2K", "4K", "8K"]
+        .into_iter()
+        .find(|tier| *tier == size)
+    {
+        return Ok((None, tier));
+    }
+    let (width, height) = dimensions(size).with_context(|| {
+        format!("size {size} isn't a width and height, such as 1536x1024, or 1K, 2K or 4K")
+    })?;
+    let shape = width as f64 / height as f64;
+    let off = |(_, width, height): &(&str, f64, f64)| (shape / (width / height)).ln().abs();
+    let nearest = SHAPES
+        .iter()
+        .min_by(|one, other| off(one).total_cmp(&off(other)));
+    let nearest = nearest
+        .filter(|nearest| off(nearest) < 0.1)
+        .with_context(|| {
+            format!(
+                "Google has no images shaped like {size}. Try 1024x1024, 1536x1024 or 1024x1536"
+            )
+        })?;
+    let tiers = [
+        (400_000, "512"),
+        (1_700_000, "1K"),
+        (6_800_000, "2K"),
+        (27_000_000, "4K"),
+    ];
+    let fits = tiers.iter().find(|(most, _)| width * height <= *most);
+    let tier = fits.map_or("8K", |(_, tier)| *tier);
+    Ok((Some(nearest.0), tier))
+}
+
+fn google_image(mut asked: Asked, files: &[Upload]) -> Result<Sent> {
+    let background = asked
+        .text("background")?
+        .filter(|background| background != "auto");
+    let size = asked.text("size")?;
+    only_image(&mut asked);
+    let count = asked.take("n").unwrap_or(json!(1));
+    ensure!(
+        count == 1,
+        "Google makes one image for each request, so leave out n"
+    );
+    let format = asked.text("response_format")?;
+    ensure!(
+        format.is_none_or(|format| format == "b64_json"),
+        "Google sends images in the answer, not as links. Use response_format b64_json"
+    );
+    let mut parts = vec![json!({"text":asked.text("prompt")?.context("prompt is required")?})];
+    for file in files {
+        ensure!(
+            file.field != "mask",
+            "Google takes no mask from this gateway"
+        );
+        let kind = file.content_type.as_deref().unwrap_or("image/png");
+        parts.push(json!({"inlineData":{"mimeType":kind,"data":STANDARD.encode(&file.data)}}));
+    }
+    ensure!(
+        asked.take("mask").is_none(),
+        "Google takes no mask from this gateway"
+    );
+    for image in asked
+        .take("images")
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let url = image["image_url"].as_str().unwrap_or_default();
+        let (kind, data) = url
+            .strip_prefix("data:")
+            .and_then(|rest| rest.split_once(";base64,"))
+            .context("send images to Google as files or data URLs, not as links")?;
+        parts.push(json!({"inlineData":{"mimeType":kind,"data":data}}));
+    }
+    let (shape, tier) = google_size(size.as_deref())?;
+    let mut image = json!({});
+    if let Some(shape) = shape {
+        image["aspectRatio"] = json!(shape);
+    }
+    // Some models have only the usual one, and refuse the field.
+    if tier != "1K" {
+        image["imageSize"] = json!(tier);
+    }
+    if let Some(background) = background {
+        image["background"] = json!(background.to_ascii_uppercase());
+    }
+    let body = json!({"contents":[{"role":"user","parts":parts}],
+        "generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":image}});
+    Ok(Sent {
+        path: String::new(),
+        query: Vec::new(),
+        body: Content::Json(with(asked.rest()?, body)),
+    })
+}
+
+/// Google's images in OpenAI's format, with what they cost.
+fn google_images(reply: &Value) -> Value {
+    let candidates = reply["candidates"].as_array().into_iter().flatten();
+    let parts = candidates.flat_map(|one| one["content"]["parts"].as_array().into_iter().flatten());
+    // It may sketch while it thinks. The last of the sketches comes again as the answer.
+    let parts: Vec<&Value> = parts.filter(|part| part["thought"] != true).collect();
+    let text: String = parts
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    let images: Vec<Value> = (parts.iter())
+        .filter(|part| part["inlineData"]["data"].is_string())
+        .map(|part| {
+            let mut image = json!({"b64_json":part["inlineData"]["data"]});
+            if !text.is_empty() {
+                image["revised_prompt"] = json!(text);
+            }
+            image
+        })
+        .collect();
+    let used = &reply["usageMetadata"];
+    let amount = |value: &Value| value.as_u64().unwrap_or(0);
+    let of_images = |details: &Value| -> Option<u64> {
+        let details = details.as_array()?.iter();
+        let images = details.filter(|part| part["modality"] == "IMAGE");
+        Some(images.map(|part| amount(&part["tokenCount"])).sum())
+    };
+    let mut answer = json!({"created":crate::store::now_ms() / 1_000,"data":images});
+    if let Some(kind) = parts
+        .iter()
+        .find_map(|part| part["inlineData"]["mimeType"].as_str())
+    {
+        answer["output_format"] = json!(kind.trim_start_matches("image/"));
+    }
+    if images.is_empty() {
+        let candidate = &reply["candidates"][0];
+        let reasons = [
+            &candidate["finishMessage"],
+            &json!(text),
+            &candidate["finishReason"],
+            &reply["promptFeedback"]["blockReason"],
+        ];
+        let mut reason = reasons.into_iter().filter_map(Value::as_str);
+        answer["refusal"] = json!(reason.find(|reason| !reason.is_empty()));
+    }
+    if used["promptTokenCount"].is_u64() {
+        let input = amount(&used["promptTokenCount"]);
+        let answered = amount(&used["candidatesTokenCount"]);
+        let from_images = of_images(&used["promptTokensDetails"])
+            .unwrap_or(0)
+            .min(input);
+        // Without details, the dearer price counts.
+        let drawn = of_images(&used["candidatesTokensDetails"])
+            .unwrap_or(answered)
+            .min(answered);
+        let written = answered - drawn + amount(&used["thoughtsTokenCount"]);
+        answer["usage"] = json!({"input_tokens":input,"output_tokens":drawn + written,
+            "total_tokens":input + drawn + written,
+            "input_tokens_details":{"image_tokens":from_images,"text_tokens":input - from_images},
+            "output_tokens_details":{"image_tokens":drawn,"text_tokens":written}});
+    }
+    answer
+}
+
 fn recraft_image(mut asked: Asked) -> Result<Sent> {
     only_image(&mut asked);
     let mut body = json!({"model":asked.route.model});
@@ -629,6 +813,7 @@ pub fn answer(format: Format, api: Api, mut reply: Value) -> Value {
         }
         (Format::Fal, _) => fal_images(reply),
         (Format::Recraft, _) => reply,
+        (Format::Google, _) => google_images(&reply),
         (Format::Deepgram, _) => {
             let channel = &reply["results"]["channels"][0];
             let heard = &channel["alternatives"][0];

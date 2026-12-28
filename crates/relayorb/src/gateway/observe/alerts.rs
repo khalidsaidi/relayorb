@@ -980,6 +980,7 @@ mod tests {
             provider: "openai",
             model: "m".to_owned(),
             server: None,
+            pool: None,
         });
         let count = |failures, since_ms, last_ms| {
             let health = Health {

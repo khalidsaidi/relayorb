@@ -16,9 +16,22 @@ use super::config::{Strategy, Target};
 pub struct Cooldowns(
     Mutex<BTreeMap<String, Instant>>,
     Mutex<BTreeMap<String, Instant>>,
+    /// The failures of the last minute that were allowed.
+    Mutex<BTreeMap<String, VecDeque<Instant>>>,
 );
 
+/// The name for the failures of a route since it last answered.
+fn in_a_row(route: &str) -> String {
+    format!("{route}\n")
+}
+
 impl Cooldowns {
+    /// Notes a failure after which another route took over. Says whether the route has now failed
+    /// as often in a row as it would have been tried without the other.
+    pub fn failed_again(&self, route: &str, retries: u32) -> bool {
+        self.too_many(&in_a_row(route), retries)
+    }
+
     pub fn start(&self, route: &str, duration: Duration) {
         if !duration.is_zero() {
             let until = Instant::now() + duration;
@@ -29,9 +42,28 @@ impl Cooldowns {
         }
     }
 
+    /// Notes a failure. Says whether the route may have no more of them within a minute.
+    pub fn too_many(&self, route: &str, allowed: u32) -> bool {
+        if allowed == 0 {
+            return true;
+        }
+        let mut all = self.2.lock().expect("cooldown lock");
+        let failures = all.entry(route.to_owned()).or_default();
+        failures.retain(|at| at.elapsed() < Duration::from_secs(60));
+        failures.push_back(Instant::now());
+        if failures.len() <= allowed as usize {
+            return false;
+        }
+        failures.clear();
+        true
+    }
+
     /// Notes that a route answered.
     pub fn clear(&self, route: &str) {
         self.0.lock().expect("cooldown lock").remove(route);
+        let mut failures = self.2.lock().expect("cooldown lock");
+        failures.remove(&in_a_row(route));
+        drop(failures);
         let mut answers = self.1.lock().expect("cooldown lock");
         match answers.get_mut(route) {
             Some(last) => *last = Instant::now(),
@@ -213,8 +245,9 @@ impl Traffic {
         });
     }
 
-    fn running(&self, route: &str) -> u32 {
-        self.on(route, |route| route.running)
+    pub fn running(&self, route: &str) -> u32 {
+        let routes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        routes.get(route).map_or(0, |route| route.running)
     }
 
     /// Seconds until an answer begins. A route that nobody measured lately goes first, unless a
@@ -328,6 +361,9 @@ mod tests {
     #[test]
     fn cooldowns_end_and_can_be_cleared() {
         let cooldowns = Cooldowns::default();
+        let many = [(); 4].map(|()| cooldowns.too_many("a", 2));
+        assert_eq!(many, [false, false, true, false]);
+        assert!(cooldowns.too_many("b", 0));
         cooldowns.start("a", Duration::from_secs(60));
         cooldowns.start("b", Duration::from_millis(1));
         cooldowns.start("c", Duration::ZERO);

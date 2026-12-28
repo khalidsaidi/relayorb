@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::{
-    extract::{Query, State},
+    extract::{rejection::QueryRejection, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -16,9 +16,10 @@ use serde_json::{json, Value};
 use super::{
     config::{self, Api, Limits, Route},
     http::{database, error, granted_routes, internal, sent_key, unauthorized, Gateway},
-    ledger::{totals_with, Caller, Ledger, Scope, Totals},
+    ledger::{totals_with, Caller, Ledger, RequestFilter, Scope, Totals},
+    litellm::admin_api::{self, is_admin},
     media::MediaPrices,
-    people::{self, Team, User},
+    people::{self, Actor, Team, User},
 };
 use crate::{show::format_utc, store::now_ms};
 
@@ -30,8 +31,13 @@ pub fn router() -> Router<Arc<Gateway>> {
 pub fn router_for_litellm() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/key/info", get(info))
+        .route("/global/spend", get(whole_spend))
+        .route("/spend/logs", get(spend_logs))
+        .route("/team/info", get(team_info))
+        .route("/user/info", get(user_info))
         .route("/model/info", get(model_info))
         .route("/v1/model/info", get(model_info))
+        .merge(admin_api::router())
 }
 
 /// The models that a key can use, as LiteLLM describes them. Prices are in dollars per token.
@@ -45,6 +51,9 @@ fn by_price(route: &Route) -> Option<&'static str> {
     }
     // The price list gives models for embeddings an output of one token.
     let is_listed = route.listing.is_some() && route.prices.media.is_none();
+    if route.model.contains("moderation") {
+        return Some("moderation");
+    }
     let embeds = route.model.contains("embed") || is_listed && route.max_output_tokens == 1;
     if embeds && route.supports(Api::Embeddings) {
         return Some("embedding");
@@ -85,6 +94,10 @@ fn by_price(route: &Route) -> Option<&'static str> {
 async fn model_info(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
     let app = match state.app(&headers).await {
         Ok(Some(caller)) => caller.app,
+        Ok(None) if is_admin(&state, &headers) => super::config::App {
+            allowed_routes: vec!["*".to_owned()],
+            ..Default::default()
+        },
         Ok(None) => return unauthorized(Api::Chat),
         Err(_) => return internal(Api::Chat),
     };
@@ -303,6 +316,9 @@ async fn info(
     headers: HeaderMap,
     Query(asked): Query<Asked>,
 ) -> Response {
+    if let Some(key) = asked.key.clone().filter(|_| is_admin(&state, &headers)) {
+        return admin_api::key_info(state, &headers, key).await;
+    }
     let (caller, rules) = match look_up(&state, &headers).await {
         Ok(found) => found,
         Err(refused) => return refused,
@@ -315,7 +331,7 @@ async fn info(
                 Api::Chat,
                 StatusCode::FORBIDDEN,
                 "not_your_key",
-                "A key can only look itself up. Admins see all keys in the dashboard.",
+                "A key can only look itself up. The admin key can look up any.",
             );
         }
     }
@@ -374,6 +390,240 @@ async fn info(
         },
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct Whose {
+    team_id: Option<String>,
+    user_id: Option<String>,
+}
+
+/// The name behind an ID from before an import.
+async fn real_name(
+    state: &Arc<Gateway>,
+    kind: &'static str,
+    asked: Option<String>,
+) -> Option<String> {
+    let (state, asked) = (state.clone(), asked?);
+    let known = database(move || {
+        let known = admin_api::known_name(&state, kind, asked.clone());
+        Ok(known.unwrap_or(asked))
+    });
+    known.await.ok()
+}
+
+/// What a key's team or user has spent and may spend, in LiteLLM's words.
+async fn shared(
+    state: &Gateway,
+    headers: &HeaderMap,
+    asked: Option<String>,
+    id: &str,
+    own: impl Fn(&config::App) -> Option<String>,
+    scope: impl Fn(String) -> Scope,
+) -> Result<(String, Value), Response> {
+    let caller = match state.app(headers).await {
+        Ok(Some(caller)) => caller,
+        Ok(None) => return Err(unauthorized(Api::Chat)),
+        Err(_) => return Err(internal(Api::Chat)),
+    };
+    let name = own(&caller.app).filter(|own| asked.is_none_or(|asked| asked == *own));
+    let Some(name) = name else {
+        return Err(error(
+            Api::Chat,
+            StatusCode::FORBIDDEN,
+            "not_yours",
+            "A key can only look up its own team and user. The admin key can look up any.",
+        ));
+    };
+    let (scope, wanted, names) = (scope(name.clone()), name.clone(), caller.names.clone());
+    let found = state.ledger.clone();
+    let found = database(move || {
+        found.read(move |db| {
+            let (limits, models) = match &scope {
+                Scope::Team(_) => {
+                    let team = people::group::<Team>(db, &wanted)?.unwrap_or_default();
+                    (team.limits, team.allowed_routes)
+                }
+                _ => {
+                    let user = people::group::<User>(db, &wanted)?.unwrap_or_default();
+                    (user.limits, user.allowed_routes)
+                }
+            };
+            let totals = totals_with(db, &[scope], &names, now_ms())?.swap_remove(0);
+            Ok((limits, models, totals))
+        })
+    });
+    let (limits, models, totals) = found.await.map_err(|_| internal(Api::Chat))?;
+    let dollars = |micros: i64| micros as f64 / 1_000_000.0;
+    let (spent, most, period) = match totals.budgets(&limits).next() {
+        Some((period, budget, spent)) => (spent, Some(dollars(budget)), duration(period)),
+        None => (totals.spent_micros, None, None),
+    };
+    let mut shown = json!({
+        "spend": dollars(spent),
+        "max_budget": most,
+        "budget_duration": period,
+        "models": models,
+        "tpm_limit": limits.tokens_per_minute,
+        "rpm_limit": limits.requests_per_minute,
+        "max_parallel_requests": limits.parallel_requests,
+    });
+    shown[id] = json!(name);
+    Ok((name, shown))
+}
+
+async fn team_info(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Query(whose): Query<Whose>,
+) -> Response {
+    if let Some(team) = whose.team_id.clone().filter(|_| is_admin(&state, &headers)) {
+        return admin_api::team_info(state, &headers, team).await;
+    }
+    let own = |app: &config::App| app.team.clone();
+    let asked = real_name(&state, "team", whose.team_id).await;
+    match shared(&state, &headers, asked, "team_id", own, Scope::Team).await {
+        Ok((name, mut team)) => {
+            team["team_alias"] = json!(name);
+            Json(json!({"team_id":name,"team_info":team})).into_response()
+        }
+        Err(refused) => refused,
+    }
+}
+
+async fn user_info(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Query(whose): Query<Whose>,
+) -> Response {
+    if let Some(user) = whose.user_id.clone().filter(|_| is_admin(&state, &headers)) {
+        return admin_api::user_info(state, &headers, user).await;
+    }
+    let own = |app: &config::App| app.user.clone();
+    let asked = real_name(&state, "user", whose.user_id).await;
+    match shared(&state, &headers, asked, "user_id", own, Scope::User).await {
+        Ok((name, user)) => Json(json!({"user_id":name,"user_info":user})).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+/// What everything together has cost, for the admin key.
+async fn whole_spend(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_api::admins_only();
+    }
+    let ledger = state.ledger.clone();
+    let found = database(move || ledger.whole()).await;
+    let Ok((whole, totals)) = found else {
+        return internal(Api::Chat);
+    };
+    let budget = totals.budgets(&whole.limits).next();
+    let most = budget.map(|(_, budget, _)| budget as f64 / 1_000_000.0);
+    let spent = totals.spent_micros as f64 / 1_000_000.0;
+    Json(json!({"spend":spent,"max_budget":most})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogsAsked {
+    /// The name of a key, its digest, or the key itself.
+    api_key: Option<String>,
+    request_id: Option<String>,
+    user_id: Option<String>,
+    team_id: Option<String>,
+    /// Days such as 2027-01-31. The last one counts as a whole.
+    start_date: Option<String>,
+    end_date: Option<String>,
+    limit: Option<u32>,
+}
+
+/// Requests in the form of LiteLLM's spend logs: all of them for the admin key, and for other keys
+/// their own.
+async fn spend_logs(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    asked: Result<Query<LogsAsked>, QueryRejection>,
+) -> Response {
+    let asked = match asked {
+        Ok(Query(asked)) => asked,
+        Err(err) => {
+            let status = StatusCode::BAD_REQUEST;
+            return error(Api::Chat, status, "invalid_request", &err.body_text());
+        }
+    };
+    let app = if is_admin(&state, &headers) {
+        None
+    } else {
+        match state.app(&headers).await {
+            Ok(Some(caller)) => Some(caller.name),
+            Ok(None) => return unauthorized(Api::Chat),
+            Err(_) => return internal(Api::Chat),
+        }
+    };
+    let app = match asked.api_key {
+        Some(key) => {
+            let state = state.clone();
+            let found = database(move || Ok(admin_api::name_of(&state, &key))).await;
+            let Ok(wanted) = found else {
+                return internal(Api::Chat);
+            };
+            if app.is_some_and(|own| own != wanted) {
+                let message = "A key sees only its own requests.";
+                return error(Api::Chat, StatusCode::FORBIDDEN, "not_allowed", message);
+            }
+            Some(wanted)
+        }
+        None => app,
+    };
+    let mut days = [asked.start_date, asked.end_date]
+        .map(|date| date.map(|date| super::prices::day_number(date.get(..10).unwrap_or(&date))));
+    if days.contains(&Some(None)) {
+        let status = StatusCode::BAD_REQUEST;
+        let message = "Write dates as 2027-01-31.";
+        return error(Api::Chat, status, "invalid_date", message);
+    }
+    const DAY_MS: i64 = 86_400_000;
+    let filter = RequestFilter {
+        app,
+        id: asked.request_id,
+        user: real_name(&state, "user", asked.user_id).await,
+        team: real_name(&state, "team", asked.team_id).await,
+        since_ms: days[0].take().flatten().map(|day| day * DAY_MS),
+        until_ms: days[1].take().flatten().map(|day| (day + 1) * DAY_MS),
+        limit: Some(asked.limit.unwrap_or(100)),
+        ..RequestFilter::default()
+    };
+    let ledger = state.ledger.clone();
+    let found = database(move || ledger.requests(&Actor::Operator("api"), filter)).await;
+    let Ok(rows) = found else {
+        return internal(Api::Chat);
+    };
+    let config = state.config();
+    let time = |ms: i64| format_utc(ms).replace(' ', "T") + "Z";
+    let shown = rows.into_iter().map(|row| {
+        let usage = row.usage.unwrap_or_default();
+        let ok = row.outcome == "completed";
+        json!({
+            "request_id": row.id,
+            "api_key": row.app,
+            "key_alias": row.app,
+            "spend": row.cost_micros.unwrap_or(0) as f64 / 1_000_000.0,
+            "prompt_tokens": usage.total_input(),
+            "completion_tokens": usage.output,
+            "total_tokens": usage.total_tokens(),
+            "startTime": time(row.started_ms),
+            "endTime": row.took_ms.map(|took| time(row.started_ms + took)),
+            "model": row.model,
+            "model_group": row.route.as_deref().map(|route| config.public_name(route)),
+            "custom_llm_provider": row.provider,
+            "user": row.user,
+            "team_id": row.team,
+            "end_user": row.customer,
+            "request_tags": row.tags,
+            "status": if ok { "success" } else { row.outcome.as_str() },
+        })
+    });
+    Json(shown.collect::<Vec<_>>()).into_response()
 }
 
 /// A period in LiteLLM's words. A lifetime has none.

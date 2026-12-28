@@ -11,6 +11,7 @@ mod batches;
 mod cache;
 mod cloud;
 mod config;
+mod conversations;
 mod db;
 mod extras;
 mod files;
@@ -444,7 +445,7 @@ fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
                 continue;
             }
         };
-        if settings.is_local() && settings.prices.is_none() {
+        if route.has_no_limits() && settings.prices.is_none() {
             println!("  Free, on your own hardware");
             continue;
         }
@@ -565,6 +566,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "provider_error" => "The provider returned an error. RelayOrb accounted for the reported usage.",
         "interrupted" => "The stream ended before completion. RelayOrb accounted for the reported usage.",
         "upstream_error" => "RelayOrb could not connect to the provider. Nothing was charged.",
+        "unanswered" => "The provider sent nothing at all, not even after RelayOrb stopped waiting for it. Nothing was charged.",
         "interrupted_estimate" => "The request ended before the provider reported its usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
         "completed_estimate" => "The provider reported no usable usage. RelayOrb charged a high estimate. Use reconcile to correct it.",
         "cached" => "RelayOrb answered from its response cache at no cost.",
@@ -677,7 +679,11 @@ async fn serve(
         );
     }
     let shown = start::reachable(address);
-    eprintln!("RelayOrb gateway listening at http://{shown}/v1");
+    if shown == address {
+        eprintln!("RelayOrb gateway listening at http://{shown}/v1");
+    } else {
+        eprintln!("RelayOrb gateway listening on {address}, here at http://{shown}/v1");
+    }
     if server.admin_key.is_some() {
         eprintln!("Dashboard at http://{shown}/admin");
     }
@@ -921,7 +927,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                     format: csv.then_some(ledger::Format::Csv),
                 };
                 ensure!(app.is_none(), "--by shows all keys; leave --app out");
-                return manage::usage(filter, json, &db);
+                return manage::usage(filter, json, &db, &config);
             }
             // Keys and what they spent are in the ledger.
             let config = match config.exists() {
@@ -1105,6 +1111,8 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
 
 #[cfg(test)]
 mod health_tests;
+#[cfg(test)]
+mod hosted_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]

@@ -76,6 +76,8 @@ pub struct RouteInfo {
     pub model: String,
     /// The provider's host and port.
     pub server: Option<(String, u16)>,
+    /// What clients call it, if that is the name of a pool.
+    pub pool: Option<String>,
 }
 
 impl RouteInfo {
@@ -93,6 +95,7 @@ impl RouteInfo {
             provider: route.provider.name(),
             model: route.model.clone(),
             server,
+            pool: None,
         }
     }
 
@@ -103,6 +106,7 @@ impl RouteInfo {
             provider: PASS_THROUGH,
             model: path.to_owned(),
             server: None,
+            pool: None,
         }
     }
 
@@ -113,6 +117,7 @@ impl RouteInfo {
             provider: AGENTS,
             model: name.to_owned(),
             server: None,
+            pool: None,
         }
     }
 
@@ -123,6 +128,7 @@ impl RouteInfo {
             provider: TOOLS,
             model: tool.to_owned(),
             server: None,
+            pool: None,
         }
     }
 }
@@ -246,6 +252,8 @@ pub struct Event {
     /// Nanoseconds since 1970.
     pub started: u64,
     pub first_token: Option<Duration>,
+    /// Time until the first attempt was sent, which RelayOrb itself took.
+    pub before: Option<Duration>,
     pub duration: Duration,
     pub attempts: Vec<Attempt>,
     pub parent: Option<TraceParent>,
@@ -334,6 +342,7 @@ impl Event {
             "team": self.team,
             "user": self.user,
             "route": route.map(|route| &route.alias),
+            "pool": route.and_then(|route| route.pool.as_ref()),
             "provider": route.map(|route| route.provider),
             "model": route.map(|route| &route.model),
             "api": self.api.name(),
@@ -380,6 +389,7 @@ impl Event {
             provider: "openai",
             model: "relayorb-test".to_owned(),
             server: None,
+            pool: None,
         });
         let id = uuid::Uuid::now_v7().to_string();
         let text = |role, text: &str| vec![content::Message::text(role, text)];
@@ -399,6 +409,7 @@ impl Event {
             streamed: true,
             started: now_nanos() - 1_500_000_000,
             first_token: Some(Duration::from_millis(400)),
+            before: Some(Duration::from_millis(2)),
             duration: Duration::from_millis(1_500),
             attempts: vec![Attempt {
                 id,
@@ -678,7 +689,14 @@ impl Observer {
         *routes = config
             .routes
             .iter()
-            .map(|(alias, route)| (alias.clone(), Arc::new(RouteInfo::new(alias, route))))
+            .map(|(alias, route)| {
+                let pool = config.public_name(alias);
+                let info = RouteInfo {
+                    pool: (pool != alias).then(|| pool.to_owned()),
+                    ..RouteInfo::new(alias, route)
+                };
+                (alias.clone(), Arc::new(info))
+            })
             .collect();
         // What a route did with other settings says nothing about it now.
         lock(&self.metrics)
@@ -986,6 +1004,7 @@ struct State {
     status: u16,
     streamed: bool,
     first_token: Option<Duration>,
+    before: Option<Duration>,
     ended: Option<Duration>,
     attempts: Vec<Attempt>,
     content: Option<Content>,
@@ -1138,7 +1157,14 @@ impl Watch {
 
     /// Follows one attempt at a provider. The route may be gone from the config by now.
     pub fn attempt(&self, id: &str, alias: &str, route: &RouteSettings, reserved: i64) -> Try {
-        self.follow(id, reserved, || RouteInfo::new(alias, route))
+        self.follow(id, reserved, || {
+            let open = self.0.as_ref();
+            let known = open.and_then(|open| open.observer.route(alias));
+            RouteInfo {
+                pool: known.and_then(|known| known.pool.clone()),
+                ..RouteInfo::new(alias, route)
+            }
+        })
     }
 
     /// Follows a call of a tool, which is named `server/tool`.
@@ -1158,8 +1184,9 @@ impl Watch {
 
     fn follow(&self, id: &str, reserved: i64, route: impl FnOnce() -> RouteInfo) -> Try {
         let mut index = 0;
-        self.change(|_, state| {
+        self.change(|open, state| {
             index = state.attempts.len();
+            state.before.get_or_insert_with(|| open.began.elapsed());
             state.attempts.push(Attempt {
                 id: id.to_owned(),
                 route: Arc::new(route()),
@@ -1192,6 +1219,43 @@ impl Try {
                 change(attempt);
             }
         });
+    }
+
+    /// Lets the request go on without this attempt, whose cost is known only later. What the
+    /// provider still does for it gets an entry of its own.
+    pub fn apart(&self) -> Self {
+        let mut apart = Watch::default();
+        self.watch.change(|open, state| {
+            let Some(attempt) = state.attempts.get(self.index) else {
+                return;
+            };
+            open.observer.open.fetch_add(1, Ordering::Relaxed);
+            apart = Watch(Some(Arc::new(Open {
+                observer: open.observer.clone(),
+                api: open.api,
+                began: open.began,
+                started: open.started,
+                state: Mutex::new(State {
+                    chain: state.chain.clone(),
+                    who: state.who.clone(),
+                    customer: state.customer.clone(),
+                    tags: state.tags.clone(),
+                    status: StatusCode::GATEWAY_TIMEOUT.as_u16(),
+                    attempts: vec![attempt.clone()],
+                    ..State::default()
+                }),
+            })));
+        });
+        self.settled("unanswered", None, 0);
+        Self {
+            watch: apart,
+            index: 0,
+        }
+    }
+
+    /// Leaves an attempt that was set apart out of the logs, because it came to nothing.
+    pub fn dismiss(&self) {
+        self.watch.dismiss();
     }
 
     pub fn status(&self, status: u16) {
@@ -1297,7 +1361,7 @@ impl Drop for Open {
         let Some(who) = state.who else {
             // Strangers can't fill up anyone's log. They only count.
             if let Some(refusal) = state.refusal {
-                lock(&self.observer.metrics).refuse(refusal.code);
+                lock(&self.observer.metrics).refuse(refusal.code, String::new());
             }
             return;
         };
@@ -1340,6 +1404,7 @@ impl Drop for Open {
             streamed: state.streamed,
             started: self.started,
             first_token: state.first_token,
+            before: state.before,
             duration,
             attempts: state.attempts,
             parent: state.parent,

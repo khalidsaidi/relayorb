@@ -62,7 +62,9 @@ This keeps prompts and answers in RelayOrb's own database for 30 days and then r
 
 ### Find requests {#find}
 
-**Requests** filters by time, team, key, result, and models or tools, and saves what it shows as CSV with all token counts. `GET /admin/api/requests` takes the same: `since_ms`, `until_ms`, `team`, `app`, `outcome` and `kind=tools`.
+**Overview** shows how often each model failed in the last 24 hours and how long its answers took, and `GET /admin/api/performance?hours=24` has the same.
+
+**Requests** finds one request by its ID, here or at the provider. It filters by time, team, key, result, and models or tools, and saves what it shows as CSV with all token counts. `GET /admin/api/requests` takes the same: `since_ms`, `until_ms`, `team`, `app`, `outcome` and `kind=tools`.
 
 ## A destination for some teams {#teams}
 
@@ -149,6 +151,21 @@ scrape_configs:
     static_configs: [{ targets: ["relayorb:8787"] }]
 ```
 
+For Grafana, import [this dashboard](https://github.com/khalidsaidi/relayorb/blob/main/deploy/grafana/relayorb.json). It shows spending, budgets, traffic, speed and the state of each provider. [These rules](https://github.com/khalidsaidi/relayorb/blob/main/deploy/grafana/alerts.yml) make Prometheus warn about failing providers, budgets that run out and lost logs.
+
+| Metric | What it tells |
+|---|---|
+| `relayorb_spend_usd_total`, `relayorb_key_requests_total`, `relayorb_key_tokens_total` | What each key, team and user costs and uses, by model |
+| `relayorb_budget_limit_usd`, `relayorb_budget_remaining_usd` | Every budget and what is left of it |
+| `relayorb_requests_total`, `relayorb_tokens_total`, `relayorb_web_searches_total` | Finished requests by result, and their tokens by kind |
+| `relayorb_refusals_total`, `relayorb_guardrail_hits_total` | What RelayOrb refused, for which key and why, and what guardrails did |
+| `relayorb_request_duration_seconds`, `relayorb_time_to_first_token_seconds`, `relayorb_time_per_token_seconds` | How fast models answer |
+| `relayorb_time_before_provider_seconds` | What RelayOrb itself adds before a request goes out |
+| `relayorb_provider_errors_total`, `relayorb_retries_total`, `relayorb_fallbacks_total` | Failures at providers and what was done about them |
+| `relayorb_open_requests`, `relayorb_route_open_requests`, `relayorb_route_cooling_down` | What runs now, and which models are tried last after failures |
+| `relayorb_ledger_up`, `relayorb_price_list_age_seconds`, `relayorb_build_info` | The database, the prices and the version |
+| `relayorb_log_events_sent_total`, `relayorb_log_events_dropped_total`, `relayorb_log_events_waiting` | Logs on their way to other tools |
+
 ## OpenTelemetry {#opentelemetry}
 
 Traces and metrics follow the conventions for generative AI and go out as OTLP over HTTP with JSON. gRPC and Protobuf aren't supported here, but [the tools above](#tracing) get Protobuf. The usual `OTEL_*` variables work too.
@@ -163,7 +180,7 @@ Email, Slack, Microsoft Teams, PagerDuty and webhooks can tell you when a budget
 - **Microsoft Teams**: in the channel's **Workflows**, choose the one that posts when a webhook request is received, and put its address in the variable.
 - **PagerDuty**: add an **Events API v2** integration to a service and put its key in the variable. A used-up budget and a failing provider are critical, the rest are warnings. Accounts in Europe also need `"url": "https://events.eu.pagerduty.com/v2/enqueue"`.
 
-A webhook gets requests and alerts, unless `"requests": false` or `"alerts": false` leaves one out. Webhooks are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can check them.
+A webhook gets requests and alerts, unless `"requests": false` or `"alerts": false` leaves one out. Webhooks are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can check them. `headers_env` names a variable with headers to send as well, written as `name=value,name2=value2`.
 
 ## If a destination is down {#delivery}
 

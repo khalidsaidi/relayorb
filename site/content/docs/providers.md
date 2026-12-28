@@ -20,7 +20,17 @@ The gateway uses it within a second. It's stored encrypted with the admin key, s
 
 ## Another server {#compatible}
 
-Any server with an OpenAI-compatible or Anthropic-compatible API works with `base_url`. Its models need a price, which can be `0` for your own hardware:
+Any server with an OpenAI-compatible or Anthropic-compatible API works with `base_url`. One on your own machine or network, such as vLLM or llama.cpp, needs only its address. It's free, and the server decides how long prompts and answers can be:
+
+```json title="relayorb.json"
+"routes": {
+  "home": { "provider": "openai", "base_url": "http://10.0.0.5:8000/v1", "model": "qwen" }
+}
+```
+
+If the model has the name of one of OpenAI's or Anthropic's, it probably goes on to them from there, so it has their price. Set `prices` if that isn't so.
+
+Models on a server elsewhere need a price, so that budgets hold. Without `context_tokens` and `max_output_tokens`, 131,072 tokens in and 16,384 out are assumed:
 
 ```json title="relayorb.json"
 "routes": {

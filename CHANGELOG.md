@@ -1,5 +1,65 @@
 # Changelog
 
+## v1.5.0
+
+### Added
+
+- `previous_response_id` of the Responses API works on Claude and every other text model, and `GET /v1/responses/ID`, its input items and `DELETE` work too. An admin turns it on with `stored_responses`.
+- With the same setting, responses run in the background on every text model, and can be cancelled.
+- `gateway import litellm` brings the models that were added in LiteLLM's dashboard, with their keys, and shared credentials.
+- An admin can let a key work without a budget, with `--no-budget` or in the dashboard.
+- `/team/info` and `/user/info` tell a key what its team and user have spent and may spend, `/spend/logs` lists requests, and `/global/spend` has the total for the admin key.
+- Chat hears and speaks: `input_audio` and spoken answers with `gpt-audio` models, streamed or not, at OpenAI's prices for audio.
+- `web_search_options` in chat completions uses the own search of Claude and OpenAI models, with the sources in `annotations`, streamed or not. Other models still use a search service.
+- Claude's web fetch, and code that Claude and OpenAI models run on their provider's machines, with the files it makes. `max_web_fetches` and `run_code` turn them on for a route.
+- The dashboard shows how often each model failed in the last 24 hours and how long its answers took, also at `/admin/api/performance`. **Requests** finds a request by its ID, here or at the provider.
+- Models and groups of the config file can be changed in the dashboard, without a restart, and put back.
+- A model server on your own network needs only its address: no price and no limits. One elsewhere needs only a price.
+- Setup guides for OpenCode, Copilot, Zed, Cline, Open WebUI and Claude Desktop.
+- `/v1/responses/input_tokens`, and `/model/info` with the admin key.
+- `/v1/responses/compact`, and Claude's compaction in messages, both on request and at a threshold.
+- Google's image models on Gemini and Vertex AI, through `/v1/images/generations` and `/v1/images/edits`, charged by the tokens that Google counts. They are in beta.
+- `omni-moderation-latest` works as a route of its own, for free.
+- A provider that hangs no longer uses up budgets. RelayOrb moves on after `timeout_seconds`, holds the money while the old request is open, and charges what it really cost, or nothing if no answer ever came.
+- An answer that breaks off is asked for again, and so is a stream that fails before the client got any of it.
+- `/key/generate`, `/team/new`, `/user/new` and 13 more calls that other proxies use for keys, teams and users work with the admin key.
+- Those who run an organization see what happened to its teams and keys in the audit log.
+- Usage by route, and by the name that clients use, which webhooks have as `pool`.
+- A Grafana dashboard and alert rules for Prometheus, in `deploy/grafana`.
+- Metrics for the requests and tokens of each key, retries, fallbacks, time per token, the time that RelayOrb adds, web searches, and models that are tried last after failures. Refusals say which key they were for.
+- `fallbacks_need_access` on a pool keeps a key from falling back to models that it may not use by itself. An import sets it.
+- `allowed_failures` on a route lets it fail a few times a minute before it is tried last.
+- Webhooks can send headers of your own, with `headers_env`. An import takes over both from a LiteLLM config.
+
+### Changed
+
+- If a model or group in the dashboard has the name of one in the config file, the one from the dashboard counts. Before, it was left out with a warning.
+- When a model in a pool fails, the next one takes over at once. The same one is tried again only when all have failed.
+- A fallback that the budget can't cover is a 402 that says so, and not the provider's error. It waits first for what other requests hold.
+- `"base_url": "https://api.openai.com/v1"` means the same as no `base_url`, so prices, tools and new models work as they do without it.
+- An answer from a fallback names the model that people know it by, when several pools have it.
+- Requests wait up to 10 seconds when PostgreSQL restarts or a standby takes over, instead of failing at once.
+
+### Fixed
+
+- A model without a fallback gets all its retries, also after `allowed_failures` is used up.
+- A stream that breaks off is charged a much closer estimate, and models that don't reason are no longer charged for waiting.
+- After an import, teams and users can still be named by the IDs that they had. `/team/new` and `/user/new` keep an ID that a script chooses.
+- `/key/generate` refuses a `budget_duration` that there is no budget for, such as `12h`, instead of taking the nearest one.
+- `/v1/models` begins with the names that you chose, before those that a pattern stands for.
+- A very large `max_content_tokens` for Claude's web fetch can no longer make a request look cheap to its budget.
+- A fallback that has only used up its requests of this minute no longer turns a provider's failure into a 402.
+- Two conversations that begin with the same cached answer stay apart.
+- `/spend/logs` takes `api_key`, and refuses filters that it doesn't know.
+- Tools in Anthropic's and Gemini's formats work with OpenAI's reasoning models behind a server of your own, as they did with OpenAI directly.
+- A provider that closes the connection without a word costs nothing, like one that never answers.
+- `allowed_failures` counts each attempt, not only the last one of a request.
+- The import takes several budgets of one key along, takes a budget of exactly $100 for what it is, and leaves a budget for everything that you set here alone when LiteLLM has none.
+- Chat usage says how many tokens were written to the cache, as `prompt_tokens_details.cache_write_tokens`.
+- `null` puts any field of a key back in the admin API.
+- Claude's compaction on request, a new beta, is charged. Anthropic reports its tokens apart from the totals, so it was free before.
+- Costs below a millionth of a dollar add up exactly for every key. Before, only keys with a limit on tokens per minute had that.
+
 ## v1.4.0
 
 ### Added

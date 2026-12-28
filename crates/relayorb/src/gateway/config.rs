@@ -206,6 +206,9 @@ pub struct Config {
     /// Variables whose values are in a secret manager.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<Secrets>,
+    /// Keeps responses for models whose provider keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_responses: Option<super::conversations::Settings>,
     /// Checks whether each model works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health_checks: Option<health::Settings>,
@@ -297,6 +300,9 @@ pub struct App {
     /// spend outside its caller's budget.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_pass: bool,
+    /// Lets it work without any budget. What it spends is counted all the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_budget: bool,
     /// Guardrails that check its requests, besides those that check everyone's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guardrails: Vec<String>,
@@ -377,6 +383,9 @@ pub struct Pool {
     pub routes: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<String>,
+    /// Lets a key fall back only to models that it may use by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallbacks_need_access: bool,
     /// How to choose between the routes. The weights decide where this doesn't.
     #[serde(default, skip_serializing_if = "Strategy::is_default")]
     pub strategy: Strategy,
@@ -454,6 +463,9 @@ pub struct RouteSettings {
         skip_serializing_if = "is_default_cooldown"
     )]
     pub cooldown_seconds: u32,
+    /// Failures within a minute that don't start a cooldown yet.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub allowed_failures: u32,
     /// How long to wait for an answer to begin before giving up on this route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u32>,
@@ -474,6 +486,12 @@ pub struct RouteSettings {
         skip_serializing_if = "is_default_web_searches"
     )]
     pub max_web_searches: u32,
+    /// The most pages that Claude may fetch in one request. None unless it's set.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_web_fetches: u32,
+    /// Whether models may run code on the provider's machines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_code: bool,
     /// The most searches of vector stores that one request may run. Any number turns vector
     /// stores on.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -598,6 +616,13 @@ impl Route {
         }
     }
 
+    /// Whether nobody said how much this model takes, and it costs nothing, so that the server
+    /// itself can decide.
+    pub fn has_no_limits(&self) -> bool {
+        self.settings.is_local()
+            || self.listing.is_none() && self.settings.on_own_network() && self.prices.are_free()
+    }
+
     /// Puts a discount or a margin on what the provider asks. Doing it again starts over.
     pub fn adjust(&mut self, adjustment: Option<&Adjustment>) {
         if let Some(own) = self.provider_prices.take() {
@@ -649,7 +674,7 @@ impl Route {
             "cache_prompt requires Claude cache read and write prices"
         );
         let compatible = match self.provider {
-            Provider::Openai | Provider::Anthropic => self.base_url.is_some(),
+            Provider::Openai | Provider::Anthropic => self.other_url().is_some(),
             // Some give a model away.
             Provider::Named(_) => true,
             _ => false,
@@ -754,8 +779,16 @@ impl RouteSettings {
 
     /// The host in `base_url`.
     pub fn custom_host(&self) -> Option<String> {
-        let url = reqwest::Url::parse(self.base_url.as_deref()?).ok()?;
+        let url = reqwest::Url::parse(self.other_url()?).ok()?;
         url.host_str().map(str::to_owned)
+    }
+
+    /// Whether the address is of this machine or a private network.
+    pub fn on_own_network(&self) -> bool {
+        matches!(self.provider, Provider::Openai | Provider::Anthropic)
+            && (self.other_url())
+                .and_then(|url| reqwest::Url::parse(url).ok())
+                .is_some_and(|url| is_private(&url))
     }
 
     pub fn named(&self) -> Option<&'static Named> {
@@ -768,6 +801,39 @@ impl RouteSettings {
     /// The provider's own format, if that isn't OpenAI's or Anthropic's.
     pub fn format(&self) -> Option<Format> {
         self.named().and_then(|named| named.format)
+    }
+
+    /// The provider's own format for one kind of request.
+    pub fn format_for(&self, api: Api) -> Option<Format> {
+        let is_image = matches!(api, Api::Images | Api::ImageEdits);
+        let is_google = match self.provider {
+            Provider::Vertex => self.wire() == Wire::Openai,
+            provider => provider.name() == "gemini",
+        };
+        match is_image && is_google {
+            true => Some(Format::Google),
+            false => self.format(),
+        }
+    }
+
+    /// Where Google's own API has this model.
+    pub fn google_model(&self) -> String {
+        let model = self.model.trim_start_matches("google/");
+        if self.provider == Provider::Vertex {
+            let chat = self.endpoint(Api::Chat, false);
+            let parent = chat.trim_end_matches("/endpoints/openapi/chat/completions");
+            return format!("{parent}/publishers/google/models/{model}:generateContent");
+        }
+        let root = self.openai_root();
+        let root = root.trim_end_matches("/openai");
+        format!("{root}/models/{model}:generateContent")
+    }
+
+    /// Whether this model draws, and Google charges its pictures by the token.
+    pub fn draws_for_google(&self) -> bool {
+        let model = self.price_as.as_deref().unwrap_or(&self.model);
+        self.format_for(Api::Images) == Some(Format::Google)
+            && ["-image", "banana"].iter().any(|part| model.contains(part))
     }
 
     pub fn platform(&self) -> Option<Platform> {
@@ -803,14 +869,32 @@ impl RouteSettings {
 
     /// Whether requests go to OpenAI's or Anthropic's own API.
     pub fn first_party(&self) -> bool {
-        matches!(self.provider, Provider::Openai | Provider::Anthropic) && self.base_url.is_none()
+        matches!(self.provider, Provider::Openai | Provider::Anthropic)
+            && self.other_url().is_none()
+    }
+
+    /// `base_url`, unless it only spells out the provider's own address.
+    pub fn other_url(&self) -> Option<&str> {
+        let own = match self.provider {
+            Provider::Openai => "https://api.openai.com/v1",
+            Provider::Anthropic => "https://api.anthropic.com",
+            _ => "",
+        };
+        let url = self.base_url.as_deref()?;
+        (url.trim_end_matches('/') != own).then_some(url)
     }
 
     /// A high rate for output that a provider generates without sending. The models on the
     /// listed platforms reached 250 tokens per second when measured in December 2026. Servers
     /// behind a custom URL can be much faster.
     pub fn hidden_tokens_per_second(&self) -> u64 {
-        if self.base_url.is_none() && self.named().is_none() || self.provider == Provider::Azure {
+        // The same models are as fast behind a proxy.
+        let known = ["gpt-", "claude-", "o1", "o3", "o4"];
+        if self.other_url().is_none() && self.named().is_none()
+            || self.provider == Provider::Azure
+            || known.iter().any(|start| self.model.starts_with(start))
+                && !self.model.starts_with("gpt-oss")
+        {
             500
         } else {
             3_000
@@ -818,7 +902,7 @@ impl RouteSettings {
     }
 
     pub fn supports(&self, api: Api) -> bool {
-        if let Some(format) = self.format() {
+        if let Some(format) = self.format_for(api) {
             return format.offers(api);
         }
         if let Some(platform) = self.platform() {
@@ -1160,7 +1244,7 @@ pub struct Demand {
 const FILE_SEARCH_FEE: i128 = 2_500;
 
 /// Input tokens to allow for the results of one hosted search.
-const SEARCH_RESULT_TOKENS: u64 = 20_000;
+pub const SEARCH_RESULT_TOKENS: u64 = 20_000;
 
 impl Demand {
     /// Input tokens including searches. The model rereads the prompt and all earlier results
@@ -1171,8 +1255,25 @@ impl Demand {
             return 0;
         }
         let searches = u64::from(self.web_searches);
-        u64::from(self.input_tokens) * (searches + 1)
-            + SEARCH_RESULT_TOKENS * searches * (searches + 1) / 2
+        let rounds = searches.saturating_add(self.media.tool_rounds).min(1 << 20);
+        let result = match (searches, self.media.tool_rounds) {
+            (_, 0) => SEARCH_RESULT_TOKENS,
+            (0, _) => self.media.tool_tokens,
+            _ => self.media.tool_tokens.max(SEARCH_RESULT_TOKENS),
+        };
+        let read = u64::from(self.input_tokens).saturating_mul(rounds + 1);
+        let results = result.saturating_mul(rounds.saturating_mul(rounds + 1) / 2);
+        read.saturating_add(results)
+    }
+
+    pub fn with_output(self, output_tokens: u32) -> Self {
+        let mut media = self.media;
+        media.audio_output_tokens = media.audio_output_tokens.min(output_tokens.into());
+        Self {
+            output_tokens,
+            media,
+            ..self
+        }
     }
 
     /// Without the text that `prices` has no rate for, which requests are refused for.
@@ -1821,6 +1922,15 @@ impl Prices {
         self.media.is_none() && self.output_rate().is_some()
     }
 
+    /// Whether text costs nothing, and nothing else has a price.
+    pub fn are_free(&self) -> bool {
+        self.media.is_none()
+            && (
+                self.input_micros_per_million,
+                self.output_micros_per_million,
+            ) == (0, 0)
+    }
+
     pub fn has_output(&self) -> bool {
         self.output_rate().is_some()
     }
@@ -1960,6 +2070,18 @@ impl Prices {
         Ok(tokens + media + searches * 1_000_000)
     }
 
+    /// Whether audio in requests has a price.
+    pub fn hears(&self) -> bool {
+        let media = self.media.as_ref();
+        media.is_some_and(|media| media.audio_input_micros_per_million.is_some())
+    }
+
+    /// Whether spoken answers have a price.
+    pub fn speaks(&self) -> bool {
+        let media = self.media.as_ref();
+        media.is_some_and(|media| media.audio_output_micros_per_million.is_some())
+    }
+
     /// Refuses text that has no price here.
     fn covers(&self, input: u64, output: u64) -> Result<()> {
         ensure!(
@@ -1987,7 +2109,14 @@ impl Prices {
     }
 
     /// In millionths of a micro.
-    pub fn exact_cost(&self, usage: Usage) -> Result<i128> {
+    pub fn exact_cost(&self, mut usage: Usage) -> Result<i128> {
+        // Some models report audio that costs as much as text.
+        if !self.hears() && self.input_rate().is_some() {
+            usage.input += std::mem::take(&mut usage.media.audio_input_tokens);
+        }
+        if !self.speaks() && self.output_rate().is_some() {
+            usage.output += std::mem::take(&mut usage.media.audio_output_tokens);
+        }
         self.covers(usage.total_input(), usage.output)?;
         let media = self.media_cost(usage.media)?;
         let rates = self
@@ -2060,10 +2189,25 @@ impl Target<'_> {
 impl Config {
     /// The name that clients know a route by: its pool's, or else its own.
     pub fn public_name<'a>(&'a self, route: &'a str) -> &'a str {
-        let pool = self.pools.iter();
-        pool.clone()
-            .find(|(_, pool)| pool.routes.contains_key(route))
-            .map_or(route, |(name, _)| name)
+        let pools = self.pools.iter();
+        let mut names = pools
+            .filter(|(_, pool)| pool.routes.contains_key(route))
+            .map(|(name, _)| name);
+        // Several pools can have it, and then the name most like its own says the most.
+        let model = self.routes.get(route).map(|settings| &settings.model);
+        let first = names.clone().next();
+        names
+            .find(|name| route.starts_with(name.as_str()) || Some(*name) == model)
+            .or(first)
+            .map_or(route, String::as_str)
+    }
+
+    /// Whether a key may use a route by its own name or through a pool that has it.
+    fn may_use(&self, app: &App, route: &str) -> bool {
+        let through = |(name, pool): (&String, &Pool)| {
+            pool.routes.contains_key(route) && includes(&app.allowed_routes, name)
+        };
+        includes(&app.allowed_routes, route) || self.pools.iter().any(through)
     }
 
     pub fn read(path: &Path) -> Result<Self> {
@@ -2133,6 +2277,9 @@ impl Config {
         }
         if let Some(secrets) = &self.secrets {
             secrets.validate()?;
+        }
+        if let Some(stored) = &self.stored_responses {
+            stored.check()?;
         }
         if let Some(checks) = &self.health_checks {
             checks.validate()?;
@@ -2235,6 +2382,19 @@ impl Config {
             ensure!(
                 route.max_web_searches <= 50,
                 "route {name} allows at most 50 web searches"
+            );
+            ensure!(
+                route.max_web_fetches == 0
+                    || route.max_web_fetches <= 50 && route.provider == Provider::Anthropic,
+                "route {name} allows at most 50 web fetches, and only at Anthropic"
+            );
+            ensure!(
+                !route.run_code
+                    || matches!(
+                        route.provider,
+                        Provider::Openai | Provider::Azure | Provider::Anthropic
+                    ),
+                "route {name} can have run_code only at OpenAI, Azure or Anthropic"
             );
             ensure!(
                 route.max_file_searches == 0
@@ -2440,8 +2600,8 @@ impl Config {
             .with_context(|| format!("app {name}"))?;
         // A key made at runtime may lean on the budget of its team or user instead.
         ensure!(
-            app.key_env.is_none() || limits.budgets().iter().any(Option::is_some),
-            "app {name} needs a lifetime, daily, weekly or monthly budget"
+            app.key_env.is_none() || app.no_budget || limits.budgets().iter().any(Option::is_some),
+            "app {name} needs a lifetime, daily, weekly or monthly budget, or \"no_budget\": true"
         );
         ensure!(
             app.key_env.is_none() || (app.team.is_none() && app.user.is_none()),
@@ -2602,8 +2762,13 @@ impl Config {
                     .iter()
                     .map(|(name, weight)| (name.as_str(), *weight))
                     .collect(),
-                // Allowing a pool allows everything in it, so its fallbacks need no separate grant.
-                fallbacks: pool.fallbacks.iter().map(String::as_str).collect(),
+                // Allowing a pool allows everything in it, unless the pool says otherwise.
+                fallbacks: pool
+                    .fallbacks
+                    .iter()
+                    .filter(|name| !pool.fallbacks_need_access || self.may_use(app, name))
+                    .map(String::as_str)
+                    .collect(),
                 pool: Some(pool),
                 mirror: pool.mirror.as_ref(),
             });

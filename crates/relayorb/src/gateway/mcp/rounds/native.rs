@@ -70,6 +70,9 @@ pub fn is_needed(state: &Arc<Gateway>, caller: &Caller, api: Api, request: &Valu
                 && match api {
                     Api::Messages => route.wire() == Wire::Anthropic,
                     Api::Responses => translate::is_openai(route),
+                    Api::Chat => {
+                        route.wire() == Wire::Anthropic || translate::searches(request, route)
+                    }
                     // Nothing of what it costs would be known.
                     _ => false,
                 }

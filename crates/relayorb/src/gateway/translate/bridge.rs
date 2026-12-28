@@ -49,14 +49,34 @@ pub fn can_bridge(body: &Value) -> bool {
         })
 }
 
-pub fn prepare(body: Value, route: &Route, translation: Translation) -> Result<Request> {
+pub fn prepare(mut body: Value, route: &Route, translation: Translation) -> Result<Request> {
+    let search = match body.as_object_mut() {
+        Some(fields)
+            if fields
+                .get("web_search_options")
+                .is_some_and(Value::is_object) =>
+        {
+            fields.remove("web_search_options")
+        }
+        _ => None,
+    };
     let chat = provider::prepare_for(Api::Chat, body, route)?;
     let keeps_reasoning = translation.reasoning != Reasoning::Unwanted;
-    let mut request = provider::prepare_for(
-        Api::Responses,
-        to_response(&chat.body, keeps_reasoning),
-        route,
-    )?;
+    let mut response = to_response(&chat.body, keeps_reasoning);
+    if let Some(options) = search {
+        let mut tool = json!({"type":"web_search"});
+        if options["search_context_size"].is_string() {
+            tool["search_context_size"] = options["search_context_size"].clone();
+        }
+        if let Some(place) = provider::place(&options) {
+            tool["user_location"] = place;
+        }
+        match response["tools"].as_array_mut() {
+            Some(tools) => tools.push(tool),
+            None => response["tools"] = json!([tool]),
+        }
+    }
+    let mut request = provider::prepare_for(Api::Responses, response, route)?;
     request.include_usage = chat.include_usage;
     request.translation = Some(translation);
     request.default_limit = chat.default_limit.map(|_| "max_output_tokens");
@@ -197,6 +217,25 @@ fn finish_reason(response: &Value, has_calls: bool) -> &'static str {
     }
 }
 
+/// Goes between two texts of one answer.
+const BETWEEN: &str = "\n\n";
+
+/// A source as chat completions show it. `before` is the text of the answer before this part.
+fn annotation(source: &Value, before: usize) -> Option<Value> {
+    if source["type"] != "url_citation" {
+        return None;
+    }
+    let place = |field: &str| {
+        let place = source[field].as_u64()?;
+        Some(before + usize::try_from(place).ok()?)
+    };
+    Some(provider::cited(
+        source,
+        place("start_index")?,
+        place("end_index")?,
+    ))
+}
+
 /// Puts a complete response into the form of a chat completion.
 pub fn completion(response: &Value, usage: Option<Usage>, keeps_reasoning: bool) -> Option<Value> {
     if response["status"] == "failed" {
@@ -204,14 +243,24 @@ pub fn completion(response: &Value, usage: Option<Usage>, keeps_reasoning: bool)
     }
     let (mut texts, mut refusal) = (Vec::new(), Value::Null);
     let (mut calls, mut reasoning) = (Vec::new(), Vec::new());
+    let (mut annotations, mut written) = (Vec::new(), 0);
     for item in response["output"].as_array()? {
         match item["type"].as_str() {
             Some("message") => {
-                texts.push(plain_text(&item["content"]));
+                let text = plain_text(&item["content"]);
+                let length = text.chars().count();
+                texts.push(text);
+                let mut start = written;
                 for part in item["content"].as_array().into_iter().flatten() {
+                    let sources = part["annotations"].as_array().into_iter().flatten();
+                    annotations.extend(sources.filter_map(|source| annotation(source, start)));
+                    start += part["text"].as_str().map_or(0, |text| text.chars().count());
                     if part["refusal"].is_string() {
                         refusal = part["refusal"].clone();
                     }
+                }
+                if length > 0 {
+                    written += length + BETWEEN.len();
                 }
             }
             Some("function_call") => calls.push(json!({"id":item["call_id"],"type":"function",
@@ -224,7 +273,10 @@ pub fn completion(response: &Value, usage: Option<Usage>, keeps_reasoning: bool)
     let reason = finish_reason(response, !calls.is_empty());
     let mut message = json!({"role":"assistant","content":null,"refusal":refusal});
     if !texts.is_empty() || calls.is_empty() {
-        message["content"] = json!(texts.join("\n\n"));
+        message["content"] = json!(texts.join(BETWEEN));
+    }
+    if !annotations.is_empty() {
+        message["annotations"] = json!(annotations);
     }
     if !calls.is_empty() {
         message["tool_calls"] = json!(calls);
@@ -250,6 +302,9 @@ pub struct Reader {
     /// The place of each tool call, by its place in the output.
     calls: BTreeMap<u64, usize>,
     has_text: bool,
+    /// Characters of the answer so far, and those before the current text.
+    written: usize,
+    text_start: usize,
     reasoning_tokens: Value,
 }
 
@@ -262,6 +317,8 @@ impl Reader {
             keeps_reasoning,
             calls: BTreeMap::new(),
             has_text: false,
+            written: 0,
+            text_start: 0,
             reasoning_tokens: Value::Null,
         }
     }
@@ -290,13 +347,23 @@ impl Reader {
                 self.model = event["response"]["model"].clone();
                 json!({"role":"assistant","content":""})
             }
-            "response.output_text.delta" => json!({"content":event["delta"]}),
+            "response.output_text.delta" => {
+                let text = event["delta"].as_str().unwrap_or_default();
+                self.written += text.chars().count();
+                json!({"content":text})
+            }
+            "response.output_text.annotation.added" => {
+                let source = annotation(&event["annotation"], self.text_start)?;
+                json!({"annotations":[source]})
+            }
             "response.refusal.delta" => json!({"refusal":event["delta"]}),
             "response.output_item.added" if item["type"] == "message" => {
                 if !std::mem::replace(&mut self.has_text, true) {
                     return None;
                 }
-                json!({"content":"\n\n"})
+                self.written += BETWEEN.len();
+                self.text_start = self.written;
+                json!({"content":BETWEEN})
             }
             "response.output_item.added" if item["type"] == "function_call" => {
                 let index = self.calls.len();

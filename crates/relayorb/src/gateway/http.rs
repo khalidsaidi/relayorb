@@ -25,7 +25,7 @@ use super::{
     batches,
     cache::{self, Cache},
     config::{self, Api, App, Config, Demand, Provider, Route, RouteSettings, Target, Wire},
-    extras, files, gemini,
+    conversations, extras, files, gemini,
     guard::{Guard, Stop, Who},
     health,
     labels::{self, Wish},
@@ -334,6 +334,7 @@ impl Gateway {
             if tidied.is_none_or(|tidied: Instant| tidied.elapsed() > Duration::from_secs(3_600)) {
                 tidied = Some(Instant::now());
                 let _ = self.ledger.store(a2a::store::tidy).await;
+                let _ = self.ledger.store(conversations::tidy).await;
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -353,6 +354,8 @@ impl Gateway {
             .route("/completions", post(completions))
             .route("/moderations", post(moderations))
             .route("/responses", post(responses))
+            .route("/responses/compact", post(compact))
+            .route("/responses/input_tokens", post(count_response))
             .route("/embeddings", post(embeddings))
             .route("/alpha/search", post(search))
             .route("/messages", post(messages))
@@ -366,6 +369,7 @@ impl Gateway {
             .route("/ocr", post(ocr))
             .route("/realtime", get(realtime::connect))
             .merge(own_key::router())
+            .merge(conversations::router())
             .merge(files::router())
             .merge(vector_stores::router())
             .merge(batches::router())
@@ -565,12 +569,14 @@ async fn limit_passes(request: Request, next: axum::middleware::Next) -> Respons
 }
 
 fn takes_passes(path: &str) -> bool {
-    const MODELS: [&str; 18] = [
+    const MODELS: [&str; 20] = [
         "/models",
         "/chat/completions",
         "/completions",
         "/moderations",
         "/responses",
+        "/responses/compact",
+        "/responses/input_tokens",
         "/embeddings",
         "/alpha/search",
         "/messages",
@@ -740,7 +746,14 @@ async fn list_models(
             "first_id":ids.first(),"last_id":ids.last()}))
         .into_response();
     }
-    let mut list = json!({"object":"list","data":models.into_values().collect::<Vec<_>>()});
+    // The names that somebody chose come before the hundreds that a pattern stands for.
+    let many: BTreeSet<&String> = live.patterns.values().flatten().collect();
+    let (many, chosen): (Vec<_>, Vec<_>) =
+        (models.into_iter()).partition(|(name, _)| many.contains(name));
+    let all: Vec<Value> = (chosen.into_iter().chain(many))
+        .map(|(_, model)| model)
+        .collect();
+    let mut list = json!({"object":"list","data":all});
     if searches {
         list["web_search"] = json!(true);
     }
@@ -848,6 +861,19 @@ async fn moderations(
 }
 
 async fn responses(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    conversations::create(state, headers, body).await
+}
+
+/// Shortens a conversation, as OpenAI does it.
+async fn compact(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
+    let Ok(mut body) = serde_json::from_slice::<Value>(&body) else {
+        return serve(state, headers, body, Api::Responses).await;
+    };
+    if let Some(fields) = body.as_object_mut() {
+        fields.insert(super::provider::COMPACT.to_owned(), json!(true));
+        fields.shift_remove("stream");
+    }
+    let body = Bytes::from(body.to_string());
     serve(state, headers, body, Api::Responses).await
 }
 
@@ -1103,7 +1129,18 @@ async fn count_tokens(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let api = Api::Messages;
+    count(state, headers, body, Api::Messages).await
+}
+
+async fn count_response(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    count(state, headers, body, Api::Responses).await
+}
+
+async fn count(state: Arc<Gateway>, headers: HeaderMap, body: Bytes, api: Api) -> Response {
     let caller = match state.app(&headers).await {
         Ok(Some(caller)) => caller,
         Ok(None) => return unauthorized(api),
@@ -1117,6 +1154,17 @@ async fn count_tokens(
             "Expected a JSON request body.",
         );
     };
+    if ["previous_response_id", "conversation"]
+        .iter()
+        .any(|field| !value[*field].is_null())
+    {
+        return error(
+            api,
+            StatusCode::BAD_REQUEST,
+            "unsupported_request",
+            "Send the whole conversation as input to count its tokens.",
+        );
+    }
     // The provider reads the text to count it.
     let live = state.live_for(&caller.app, value["model"].as_str());
     let model = value["model"].as_str().unwrap_or_default().to_owned();
@@ -1148,13 +1196,20 @@ async fn count_tokens(
         .primary
         .iter()
         .filter_map(|(name, _)| config.routes.get(*name))
-        .find(|route| route.provider == Provider::Anthropic);
+        .find(|route| match api {
+            Api::Responses => route.provider == Provider::Openai && route.first_party(),
+            _ => route.provider == Provider::Anthropic,
+        });
     let Some(route) = route else {
         // Other providers have no such endpoint. Claude Code only needs to know roughly.
         let tokens = translate::count_tokens(&value);
-        return Json(json!({"input_tokens":tokens})).into_response();
+        let mut counted = json!({"input_tokens":tokens});
+        if api == Api::Responses {
+            counted["object"] = json!("response.input_tokens");
+        }
+        return Json(counted).into_response();
     };
-    match upstream::count_tokens(&state, route, value, &headers).await {
+    match upstream::count_tokens(&state, route, api, value, &headers).await {
         Some((status, bytes)) => (
             status,
             [(header::CONTENT_TYPE, "application/json")],
@@ -1419,6 +1474,10 @@ pub(super) async fn run_request(
         .into_iter()
         .filter_map(|name| Some((name, config.routes.get(name)?)))
         .collect::<VecDeque<_>>();
+    // Routes that failed while others of the pool were left: the attempts they had, and when the
+    // next one may start.
+    let mut tried: BTreeMap<&str, (u32, Instant)> = BTreeMap::new();
+    let mut unaffordable: Option<String> = None;
     loop {
         let Some((alias, settings)) = queue.pop_front() else {
             if failure.is_some() && !waiting.is_empty() {
@@ -1448,11 +1507,10 @@ pub(super) async fn run_request(
             }
             None => continue,
         };
-        let bridge = (api == Api::Chat)
-            .then(|| translate::bridge_key(&value, route))
-            .flatten();
+        let bridge = translate::bridge_key(api, &value, route);
         let bridged = || state.bridged.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_bridged = bridge.as_ref().is_some_and(|key| bridged().contains(key));
+        let is_bridged = bridge.as_ref().is_some_and(|key| bridged().contains(key))
+            || api == Api::Chat && translate::searches(&value, route);
         let unsampled = || {
             let known = state.unsampled.lock();
             known.unwrap_or_else(PoisonError::into_inner)
@@ -1468,7 +1526,7 @@ pub(super) async fn run_request(
             }
         }
         let prepared = if is_bridged {
-            translate::prepare_bridged(body, route)
+            translate::prepare_bridged(api, body, route)
         } else {
             media_requests::prepare(api, body, &files, route)
         };
@@ -1503,20 +1561,31 @@ pub(super) async fn run_request(
             .then(|| translate::left_out(&value, &prepared.body))
             .flatten();
         let retries = patience.retries.unwrap_or(route.retries);
-        for attempt in 0..=retries {
+        let (first_attempt, ready) = tried.get(alias).copied().unzip();
+        let first_attempt = first_attempt.unwrap_or(0);
+        if let Some(ready) = ready {
+            tokio::select! {
+                _ = client.closed() => {}
+                _ = tokio::time::sleep_until(ready.into()) => {}
+            }
+        }
+        for attempt in first_attempt..=retries {
             if let Some(failed) = failure.take_if(|_| client.is_closed()) {
                 return failed;
             }
             // Every attempt reserves its own funds, so a retry can't exceed the budget.
             let is_last = last_chance && failure.is_none();
+            // Another route can take over from the one that failed, if the budget covers it.
+            let takes_over = failure.is_some() && attempt == 0;
             // Nobody asked for an answer as long as the route allows, so what the budget still
             // covers will do.
-            let least = prepared.shortest().filter(|_| is_last);
+            let ends_here = takes_over && queue.is_empty() && waiting.is_empty();
+            let least = prepared.shortest().filter(|_| is_last || ends_here);
             let least = least.and_then(|demand| most(route, tiered.as_ref(), demand));
             let mut left_out = left_out.clone();
             let began = Instant::now();
             let mut pause = Duration::from_millis(25);
-            let mut waits = is_last;
+            let mut waits = is_last || ends_here;
             let admission = loop {
                 waits &= began.elapsed() < MAX_BUDGET_WAIT && !client.is_closed();
                 let claim = Claim {
@@ -1544,7 +1613,16 @@ pub(super) async fn run_request(
             let grant = match admission {
                 Ok(Admission::Accepted(grant)) => grant,
                 // A cheaper fallback may still fit, so keep the provider's error and move on.
-                Ok(Admission::OverBudget(..) | Admission::Held(..)) if failure.is_some() => break,
+                Ok(Admission::OverBudget(_, message, Some(_)) | Admission::Held(_, message))
+                    if failure.is_some() =>
+                {
+                    if takes_over {
+                        unaffordable = Some(message);
+                    }
+                    break;
+                }
+                // It has only used up its requests of this minute.
+                Ok(Admission::OverBudget(..)) if failure.is_some() => break,
                 Ok(Admission::OverBudget(..) | Admission::Held(..)) if !last_chance => {
                     if too_dear.is_none_or(|(name, _)| !target.is_primary(name)) {
                         too_dear = Some((alias, settings));
@@ -1556,6 +1634,7 @@ pub(super) async fn run_request(
                 Ok(limited) => return denial(watch, api, alias, limited),
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
+            unaffordable = None;
             let id = grant.id.clone();
             let mut reserve = reserve;
             let mut shorter = None;
@@ -1605,7 +1684,10 @@ pub(super) async fn run_request(
                 guard.as_ref(),
             )
             .await;
-            if let Some(key) = bridge.clone().filter(|_| attempted.needs_bridge) {
+            if let Some(key) = bridge
+                .clone()
+                .filter(|_| attempted.needs_bridge && !is_bridged)
+            {
                 // The provider refused it before running anything, so the same route starts over.
                 bridged().insert(key);
                 queue.push_front((alias, settings));
@@ -1670,13 +1752,47 @@ pub(super) async fn run_request(
             let wait = retry
                 .after
                 .unwrap_or(Duration::from_millis(500 * (1 << attempt)));
+            // Another route of the pool is a better bet than the same one after a pause.
+            let has_others = queue
+                .front()
+                .is_some_and(|(name, _)| target.is_primary(name));
+            if attempt < retries && retry.same_route && wait <= MAX_RETRY_WAIT && has_others {
+                tried.insert(alias, (attempt + 1, Instant::now() + wait));
+                let others = queue.iter().filter(|(name, _)| target.is_primary(name));
+                queue.insert(others.count(), (alias, settings));
+                let too_many = || match route.allowed_failures {
+                    0 => state.cooldowns.failed_again(alias, retries),
+                    allowed => state.cooldowns.too_many(alias, allowed),
+                };
+                if retry.cool_down && too_many() {
+                    let cooldown = Duration::from_secs(route.cooldown_seconds.into());
+                    state.cooldowns.start(alias, cooldown);
+                }
+                break;
+            }
             if attempt == retries || !retry.same_route || wait > MAX_RETRY_WAIT {
-                if retry.cool_down {
+                // A provider that names a pause gets it.
+                let ends = retry.cool_down
+                    && (retry.after.is_some()
+                        || state.cooldowns.too_many(alias, route.allowed_failures));
+                if ends {
                     let cooldown = Duration::from_secs(route.cooldown_seconds.into());
                     let wanted = retry.after.unwrap_or_default().min(MAX_COOLDOWN);
                     state.cooldowns.start(alias, cooldown.max(wanted));
                 }
                 break;
+            }
+            // Each attempt counts, not only the last one of a request.
+            if retry.cool_down
+                && route.allowed_failures > 0
+                && state.cooldowns.too_many(alias, route.allowed_failures)
+            {
+                let cooldown = Duration::from_secs(route.cooldown_seconds.into());
+                state.cooldowns.start(alias, cooldown);
+                // Without another route, trying again is all that is left.
+                if !queue.is_empty() || !waiting.is_empty() {
+                    break;
+                }
             }
             tokio::select! {
                 _ = client.closed() => {}
@@ -1685,6 +1801,20 @@ pub(super) async fn run_request(
         }
     }
     match (failure, refusal) {
+        (Some(failed), _) if failed.status().is_server_error() => match unaffordable {
+            // Trying again won't help until the budget has room for the other model.
+            Some(message) => {
+                let message = format!(
+                    "The model provider failed, and the budget doesn't cover another model. {message}"
+                );
+                let refused = error(api, StatusCode::PAYMENT_REQUIRED, "over_budget", &message);
+                match first_id {
+                    Some(id) => with_request_id(refused, &id),
+                    None => refused,
+                }
+            }
+            None => failed,
+        },
         (Some(failed), _) => failed,
         (None, Some((alias, route, code, message))) => reject(
             &state.ledger,
@@ -2018,10 +2148,15 @@ fn cannot_use(live: &Live, app: &App, model: &str) -> String {
         .granted(&app.allowed_routes)
         .map(String::as_str)
         .collect();
-    let mut text = format!("This key cannot use the model or route {model}.");
     let near = providers::nearest(model, names.iter().copied());
     let mut patterns = live.patterns.keys();
     let pattern = patterns.find(|pattern| config::matched(pattern, model).is_some());
+    // Without leave to use it, the price isn't what stands in the way.
+    let pattern = pattern.filter(|_| config::includes(&app.allowed_routes, model));
+    let mut text = match pattern {
+        Some(_) => format!("RelayOrb knows no price for a model named {model}."),
+        None => format!("This key cannot use the model or route {model}."),
+    };
     if names.is_empty() {
         text += " No model is set up for it.";
     } else if names.len() <= MOST {
@@ -2091,7 +2226,11 @@ async fn serve_cached(
         None => answer.read_cached(&entry.body),
     });
     observed.settled("cached", None, 0);
-    let mut response = Response::new(Body::from(entry.body));
+    let body = match api {
+        Api::Responses => conversations::with_new_id(entry.body),
+        _ => entry.body,
+    };
+    let mut response = Response::new(Body::from(body));
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, entry.content_type);
     let found = if is_similar { "similar" } else { "hit" };
@@ -2152,7 +2291,7 @@ fn with_left_out(response: Response, fields: Option<&str>) -> Response {
     }
 }
 
-fn with_header(mut response: Response, name: &'static str, value: &str) -> Response {
+pub(super) fn with_header(mut response: Response, name: &'static str, value: &str) -> Response {
     if let Ok(value) = HeaderValue::from_str(value) {
         response.headers_mut().insert(name, value);
     }
@@ -2175,8 +2314,7 @@ pub(super) fn unauthorized(api: Api) -> Response {
         StatusCode::UNAUTHORIZED,
         "invalid_api_key",
         "Supply a valid RelayOrb app key in the Authorization or x-api-key header. This one is \
-         missing, unknown or blocked, it's the pass of an agent whose call is over, or it only \
-         works along with such a pass.",
+         missing, unknown or blocked. The pass of an agent works only while its call runs.",
     );
     response
         .headers_mut()

@@ -210,6 +210,17 @@ impl Ledger {
         })
     }
 
+    /// The digest of each key that still works, by its name.
+    pub fn key_digests(&self) -> Result<Vec<(String, String)>> {
+        self.read(|db| {
+            let sql = "SELECT name, digest FROM gateway_keys WHERE revoked_ms IS NULL";
+            let rows = db.query(sql, args![])?;
+            let read =
+                |row: &super::db::Row| Ok((row.get(0)?, hex::encode(row.get::<Vec<u8>>(1)?)));
+            rows.iter().map(read).collect()
+        })
+    }
+
     pub fn keys(&self) -> Result<Vec<KeyRecord>> {
         self.read(list)
     }

@@ -33,7 +33,7 @@ The endpoints for these are OpenAI's, whichever provider answers. OpenAI's SDKs 
 
 | For | Providers |
 |---|---|
-| Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft), [Replicate](/docs/providers/replicate), [Black Forest Labs](/docs/providers/black_forest_labs) |
+| Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft), [Replicate](/docs/providers/replicate), [Black Forest Labs](/docs/providers/black_forest_labs). Google's image models on Gemini and Vertex AI are in beta |
 | [Videos](#videos) | [xAI](/docs/providers/xai), [fal](/docs/providers/fal), [Google](/docs/providers/gemini) |
 | Text to speech | OpenAI, Azure, [ElevenLabs](/docs/providers/elevenlabs), [Deepgram](/docs/providers/deepgram), [Groq](/docs/providers/groq) |
 | Transcription, also as SRT and VTT subtitles (not with Groq) | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [AssemblyAI](/docs/providers/assemblyai), [Groq](/docs/providers/groq) |
@@ -80,6 +80,43 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=YOUR_RELAYORB_KEY 
 
 If your Claude Code settings file sets another address or key, that one wins. `relayorb claude` handles this without changing the file.
 
+## OpenCode {#opencode}
+
+Put this into `opencode.json` in your project or `~/.config/opencode`, with the models that you want to choose from:
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "relayorb": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "RelayOrb",
+      "options": { "baseURL": "http://127.0.0.1:8787/v1", "apiKey": "{env:RELAYORB_KEY}" },
+      "models": { "gpt-6-luna": {}, "claude-haiku-5-5": {} }
+    }
+  }
+}
+```
+
+```sh
+RELAYORB_KEY=YOUR_RELAYORB_KEY opencode -m relayorb/claude-haiku-5-5
+```
+
+Tested with OpenCode 1.19 on OpenAI and Claude models, with tools.
+
+## Editors and chat apps {#editors}
+
+These take any server with OpenAI's API. The steps are from each tool's documentation:
+
+| Tool | Where | What to enter |
+|---|---|---|
+| Copilot in VS Code | **Chat: Manage Language Models**, **Add Models**, **Custom Endpoint** | Your key, **Chat Completions**, and in the file that opens a model with `"url": "http://127.0.0.1:8787/v1/chat/completions"` and `"toolCalling": true`. Suggestions while you type still come from Copilot |
+| Copilot CLI | `~/.copilot/providers.json` | A provider with `"type": "openai"`, `"baseUrl": "http://127.0.0.1:8787/v1"` and your key, and the models by name |
+| Zed | **agent: open settings**, **Add Provider**, OpenAI-compatible | `http://127.0.0.1:8787/v1`, your key and the model names |
+| Cline | The gear icon, **OpenAI Compatible** | Base URL `http://127.0.0.1:8787/v1`, your key and a model |
+| Open WebUI | **Settings**, **Connections**, **+** | `http://127.0.0.1:8787/v1` and your key. From Docker, use `host.docker.internal` in place of `127.0.0.1` |
+| Claude Desktop | **Help**, **Troubleshooting**, **Enable Developer Mode**, then **Developer**, **Configure Third-Party Inference** | `http://127.0.0.1:8787` and your key |
+
 ## Gemini CLI and Google's SDKs {#gemini}
 
 Gemini CLI asks for Google's own sign-in until its `~/.gemini/settings.json` says otherwise:
@@ -107,9 +144,23 @@ Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and C
 - **PDFs** inside a message work on Claude, OpenAI and Gemini models, in the format of any of their APIs. Other models refuse them.
 - **Uploaded files**, containers and hosted MCP servers of the Messages API are refused on other providers.
 - **Codex's web search** works on OpenAI. A search can read a lot, so RelayOrb reserves a full context window for it. When the budget is too short for that, it's left out of the request, and everything else works. Other models search with a [search service](/docs/tools#web), or go without.
-- **Stored conversations** of the Responses API (`previous_response_id`, `conversation`) work on OpenAI and Azure. RelayOrb can't see how long they are, so it reserves a full context window. `background` is refused.
+- **Stored conversations** of the Responses API (`previous_response_id`) work on OpenAI and Azure, and on every other model once an admin [turns them on](#stored). RelayOrb can't see how long those at OpenAI are, so it reserves a full context window for them. `conversation` works only on OpenAI and Azure.
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.
+
+## Stored conversations {#stored}
+
+With this in the config, `previous_response_id` works on Claude and every other text model:
+
+```json
+"stored_responses": { "days": 30 }
+```
+
+RelayOrb then keeps what is said, so that a client can send only what is new. It's off by default, because the texts are saved unencrypted in RelayOrb's database, as clients send and get them. Only the key that made a response can go on from it, read it with `GET /v1/responses/ID` and `/input_items`, or delete it. A request with `"store": false` leaves nothing behind. Each answer keeps the ones before it for as long as itself.
+
+The model reads the whole conversation again each time, and that costs what it would if the client had sent it. Responses that OpenAI or Azure keep stay there.
+
+`"background": true` works with the same setting, on every text model. The request returns at once, `GET /v1/responses/ID` says when it's done, and `POST /v1/responses/ID/cancel` stops it. If the gateway stops in the meantime, the response is marked as failed after a minute.
 
 ## Reasoning {#reasoning}
 
@@ -145,6 +196,8 @@ image = client.images.generate(model="gpt-image-2", prompt="A lighthouse at dawn
 speech = client.audio.speech.create(model="gpt-4o-mini-tts", voice="alloy", input="Hello.")
 text = client.audio.transcriptions.create(model="gpt-4o-transcribe", file=open("call.mp3", "rb"))
 ```
+
+Chat can hear and speak too, with a model such as `gpt-audio`: send `input_audio` parts, and `modalities: ["text", "audio"]` for a spoken answer, also as a stream. Audio has its own price and counts against the budget by its length. Guardrails read text and not sound, so a key whose answers they check gets no spoken answers.
 
 Limits: 25 MB of audio, 50 MB of images. A streamed image request makes one image. Links to audio files are refused, because their length can't be known in advance.
 
@@ -195,6 +248,20 @@ Each search by a model costs $0.0025 and counts toward the budget. OpenAI also c
 
 This part is beta: it is tested against a stand-in for OpenAI.
 
+## Web fetch and code {#hosted-tools}
+
+Claude can read web pages, and Claude and OpenAI models can run code on their provider's machines. Turn that on for a route:
+
+```json
+"claude": { "provider": "anthropic", "model": "claude-sonnet-5-6", "max_web_fetches": 5, "run_code": true }
+```
+
+- **Web fetch** is Anthropic's `web_fetch` tool. It costs only tokens. A request may fetch as many pages as `max_web_fetches` says, and reads 20,000 tokens of each unless it sets `max_content_tokens`. That limit doesn't count for PDFs, so a long PDF can cost more than was held. The budget is charged all of it.
+- **Code** is Anthropic's `code_execution` tool and OpenAI's `code_interpreter`. OpenAI takes $0.03 for a machine with 1 GB for 20 minutes, and more with a larger `memory_limit`. Anthropic takes $0.05 an hour, for at least 5 minutes. RelayOrb charges this once for each machine and period, and doesn't subtract the free hours of an Anthropic account. Code is free in requests with one of Anthropic's newer web tools.
+- Before a request with code runs, RelayOrb holds enough for 10 steps, which can be a dollar or more with large models. What isn't used comes back when it ends.
+- Files that code makes are at `/v1/containers/ID/files` for OpenAI, and at `/v1/files/ID/content` for Claude. Only the key whose request made them can download them. Guardrails check them like files that clients send.
+- Files for OpenAI's code go to `/v1/files` with purpose `assistants`. Claude's `container_upload`, skills, and both tools in batches are refused.
+
 ## Batches {#batches}
 
 Upload a file with purpose `batch`, then create the batch, as with OpenAI. RelayOrb reads the file, reserves the most the whole batch could cost, and settles when it is done. Batch prices apply when the provider has them.
@@ -205,7 +272,7 @@ A file may have 50,000 lines and 200 MB, all for one model and one endpoint. Ant
 
 ## What is refused {#refused}
 
-RelayOrb refuses what it can't price, so nothing runs outside a budget: models without a known price, hosted tools other than web search and file search, stored prompts, fast mode, and server-side compaction. Web search is limited to 3 searches a request, which `max_web_searches` on a route changes.
+RelayOrb refuses what it can't price, so nothing runs outside a budget: models without a known price, hosted tools other than web search, file search and [those that the owner turned on](#hosted-tools), stored prompts, fast mode, and OpenAI's compaction within a response. Web search is limited to 3 searches a request, which `max_web_searches` on a route changes.
 
 ## Cache {#cache}
 

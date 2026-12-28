@@ -12,7 +12,7 @@ mod responses;
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -85,15 +85,38 @@ pub fn may_be_openai(route: &RouteSettings) -> bool {
 
 /// What to remember a refusal of tools by, if the request could go another way. Some models refuse
 /// tools only with some efforts.
-pub fn bridge_key(body: &Value, route: &RouteSettings) -> Option<String> {
+pub fn bridge_key(api: Api, body: &Value, route: &RouteSettings) -> Option<String> {
     let has_tools = body["tools"]
         .as_array()
         .is_some_and(|tools| !tools.is_empty());
-    if !has_tools || !may_be_openai(route) || !bridge::can_bridge(body) {
+    let can = match api {
+        Api::Chat => bridge::can_bridge(body),
+        // For OpenAI itself these go to the Responses API anyway.
+        Api::Messages | Api::Gemini => needed(api, route) && !is_openai(route),
+        _ => false,
+    };
+    if !has_tools || !can || !may_be_openai(route) {
         return None;
     }
-    let effort = body["reasoning_effort"].as_str().unwrap_or_default();
-    Some(format!("{} {} {effort}", route.openai_root(), route.model))
+    let efforts = [
+        &body["reasoning_effort"],
+        &body["output_config"]["effort"],
+        &body["thinking"]["type"],
+        &body["generationConfig"]["thinkingConfig"],
+    ];
+    let mut key = format!("{} {}", route.openai_root(), route.model);
+    for effort in efforts.into_iter().filter(|effort| !effort.is_null()) {
+        key += &format!(" {effort}");
+    }
+    Some(key)
+}
+
+/// Whether a chat completion asks for a search that OpenAI has only in the Responses API.
+pub fn searches(body: &Value, route: &Route) -> bool {
+    body["web_search_options"].is_object()
+        && is_openai(route)
+        && route.allows_web_search()
+        && bridge::can_bridge(body)
 }
 
 /// The sampling settings that OpenAI's reasoning models may refuse.
@@ -148,13 +171,25 @@ pub fn unwanted_setting(reply: &Value, route: &RouteSettings) -> Option<&'static
 }
 
 /// Prepares a chat completion that the provider will see as a response.
-pub fn prepare_bridged(body: Value, route: &Route) -> Result<Request> {
+pub fn prepare_bridged(api: Api, body: Value, route: &Route) -> Result<Request> {
+    if api != Api::Chat {
+        return prepare_for(api, &body, route, true);
+    }
     let mut translation = Translation::new(Api::Chat, route);
     translation.sent = Api::Responses;
     bridge::prepare(body, route, translation)
 }
 
 pub fn prepare(api: Api, body: &Value, route: &Route) -> Result<Request> {
+    prepare_for(api, body, route, is_openai(route))
+}
+
+fn prepare_for(api: Api, body: &Value, route: &Route, by_responses: bool) -> Result<Request> {
+    ensure!(
+        body[provider::COMPACT].is_null() && body["compaction"].is_null(),
+        "this route's model can't compact a conversation. Use a model of OpenAI's for \
+         /v1/responses/compact, and a Claude model for compaction in messages"
+    );
     let (mut chat, mut translation) = match api {
         Api::Completions => {
             let mut chat = completions::to_chat(body, route)?;
@@ -196,7 +231,7 @@ pub fn prepare(api: Api, body: &Value, route: &Route) -> Result<Request> {
     if stream {
         chat["stream_options"] = json!({"include_usage":true});
     }
-    if is_openai(route) {
+    if by_responses {
         translation.sent = Api::Responses;
         return bridge::prepare(chat, route, translation);
     }

@@ -380,9 +380,20 @@ async fn an_admin_can_choose_block_raise_and_reset() {
     patch(json!({"blocked":true})).await;
     assert_eq!(gateway.status(chosen, json!({})).await, 401);
     patch(json!({"blocked":false})).await;
+    // Null puts any field back.
+    for change in [
+        json!({"cache_ttl_seconds":60}),
+        json!({"cache_ttl_seconds":null}),
+    ] {
+        patch(change).await;
+    }
 
     // The budget runs out, a raise helps while it lasts, and then it's gone by itself.
     while gateway.status(chosen, json!({})).await == 200 {}
+    let lately = gateway.ok("GET", "performance", Value::Null).await;
+    assert_eq!(lately[0]["route"], "main", "{lately}");
+    assert_eq!(lately[0]["failed"], 0);
+    assert!(lately[0]["requests"].as_u64() >= Some(1) && lately[0]["slow_ms"].is_i64());
     let raise =
         |until_ms: i64| json!({"temporary_budget":{"add_micros":4_000,"until_ms":until_ms}});
     patch(raise(now_ms() + 60_000)).await;
@@ -461,6 +472,24 @@ async fn a_key_can_look_itself_up() {
         (&json!(0.000014), &json!("web"))
     );
     assert_eq!(info["metadata"], json!({"app":"x","tags":["shop"]}));
+    let (status, logs) = gateway.get(&key, "spend/logs?start_date=2026-01-01").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(logs[0]["key_alias"], "k");
+    assert_eq!(logs[0]["spend"], json!(0.000014));
+    let past = "spend/logs?start_date=2026-01-01&end_date=2026-01-02";
+    assert_eq!(gateway.get(&key, past).await.1, json!([]));
+    let bad = gateway.get(&key, "spend/logs?start_date=soon").await;
+    assert_eq!(bad.0, StatusCode::BAD_REQUEST);
+    let whole = gateway.get(&key, "global/spend").await;
+    assert_eq!(whole.0, StatusCode::UNAUTHORIZED);
+    let (_, whole) = gateway.get("admin-key", "global/spend").await;
+    assert_eq!(whole["spend"], json!(0.000014));
+    let (status, team) = gateway.get(&key, "team/info?team_id=web").await;
+    assert_eq!((status, &team["team_id"]), (StatusCode::OK, &json!("web")));
+    assert_eq!(team["team_info"]["spend"], json!(0.000014));
+    for other in ["team/info?team_id=other", "user/info?user_id=someone"] {
+        assert_eq!(gateway.get(&key, other).await.0, StatusCode::FORBIDDEN);
+    }
     assert_eq!(
         gateway.get(&key, "key/info?key=app-key").await.0,
         StatusCode::FORBIDDEN
@@ -907,4 +936,186 @@ async fn a_list_that_a_limit_names_stays() {
     assert!(body.to_string().contains("access list"), "{body}");
     gateway.ok("PUT", "teams/crew", json!({})).await;
     gateway.ok("DELETE", "model-groups/fast", json!({})).await;
+}
+
+#[tokio::test]
+async fn scripts_for_other_proxies_manage_keys_teams_and_users() {
+    let gateway = start(json!({}), many()).await;
+    let post = async |path: &str, body: Value| {
+        let request = gateway.client.post(format!("{}/{path}", gateway.url));
+        let response = request.bearer_auth("admin-key").json(&body).send();
+        let response = response.await.unwrap();
+        let status = response.status();
+        (status, response.json::<Value>().await.unwrap())
+    };
+    let ok = async |path: &str, body: Value| {
+        let (status, answer) = post(path, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        answer
+    };
+    let refused = async |path: &str, body: Value, says: &str| {
+        let (status, answer) = post(path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
+        assert!(answer.to_string().contains(says), "{answer}");
+    };
+    // Only for the admin key, and the answer says so.
+    let (status, answer) = gateway.get("app-key", "team/list").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer["error"]["code"], "admin_key_needed");
+
+    let team = json!({"team_alias":"Web shop","models":["main"],"max_budget":5,
+        "budget_duration":"30d","members_with_roles":[{"user_id":"Ada@Example.com","role":"admin"}]});
+    let team = ok("team/new", team).await;
+    assert_eq!(
+        (&team["team_id"], &team["budget_duration"]),
+        (&json!("Web-shop"), &json!("1mo"))
+    );
+    assert_eq!(team["members_with_roles"][0]["user_id"], "ada@example.com");
+    refused("team/new", json!({"team_alias":"Web shop"}), "already").await;
+    // A script can go on using an ID of its own.
+    let other = json!({"team_alias":"Research","team_id":"t-42"});
+    ok("team/new", other.clone()).await;
+    refused("team/new", other, "already").await;
+    let renamed = ok("team/update", json!({"team_id":"t-42","tpm_limit":900})).await;
+    assert_eq!(renamed["team_id"], "Research");
+    let theirs = ok("key/generate", json!({"team_id":"t-42","key_alias":"r"})).await;
+    assert_eq!(theirs["team_id"], "Research");
+    for path in [
+        "team/info?team_id=t-42",
+        "key/list?team_id=t-42&return_full_object=true",
+    ] {
+        let (status, found) = gateway.get("admin-key", path).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert!(found.to_string().contains("Research"), "{found}");
+    }
+    let own = theirs["key"].as_str().unwrap();
+    let (status, _) = gateway.get(own, "team/info?team_id=t-42").await;
+    assert_eq!(status, StatusCode::OK);
+    ok("team/delete", json!({"team_ids":["t-42"]})).await;
+    // Another period than those here isn't changed quietly.
+    for period in ["12h", "5m", "90d"] {
+        let short = json!({"max_budget":1,"budget_duration":period});
+        refused("key/generate", short, "a day, a week or a month").await;
+    }
+    ok("team/update", json!({"team_id":"Web shop","rpm_limit":50})).await;
+
+    let made = json!({"key_alias":"bot","team_id":"Web-shop","max_budget":0.5,"budget_duration":"1d",
+        "rpm_limit":100,"duration":"30d","metadata":{"tags":["nightly"]}});
+    let made = ok("key/generate", made).await;
+    let key = made["key"].as_str().unwrap().to_owned();
+    let chat = json!({"model":"main","messages":[{"role":"user","content":"hi"}]});
+    let request = gateway
+        .client
+        .post(format!("{}/v1/chat/completions", gateway.url));
+    let answer = request.bearer_auth(&key).json(&chat).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    // By the key, its digest or its name.
+    for name in [&key, made["token"].as_str().unwrap(), "bot"] {
+        let (_, found) = gateway
+            .get("admin-key", &format!("key/info?key={name}"))
+            .await;
+        assert_eq!(found["info"]["max_budget"], 0.5, "{found}");
+        assert!(found["info"]["spend"].as_f64().unwrap() > 0.0);
+    }
+
+    // What isn't named stays, and what can't be done here isn't dropped quietly.
+    let changed = ok("key/update", json!({"key":key,"max_budget":2.0})).await;
+    assert_eq!(changed["max_budget"], 2.0);
+    assert_eq!(
+        (&changed["budget_duration"], &changed["rpm_limit"]),
+        (&json!("1d"), &json!(100))
+    );
+    refused(
+        "key/update",
+        json!({"key":key,"max_budget":9,"aliases":{"a":"b"}}),
+        "aliases",
+    )
+    .await;
+    refused("key/update", json!({"key":key,"max_budget":0}), "above 0").await;
+    let (_, found) = gateway.get("admin-key", "key/info?key=bot").await;
+    assert_eq!(found["info"]["max_budget"], 2.0);
+
+    // Spending starts again, and only there.
+    ok("key/update", json!({"key":key,"spend":0})).await;
+    let (_, found) = gateway.get("admin-key", "key/info?key=bot").await;
+    assert_eq!(found["info"]["spend"], 0.0);
+    refused("key/update", json!({"key":key,"spend":3}), "back to 0").await;
+
+    // One of several budgets changes, and the others stay.
+    let two = json!({"daily_budget_micros":2_000_000,"monthly_budget_micros":9_000_000});
+    gateway.ok("PATCH", "keys/bot", two).await;
+    let larger = json!({"key":key,"max_budget":20,"budget_duration":"30d"});
+    ok("key/update", larger).await;
+    let keys = gateway.ledger.keys().unwrap();
+    let bot = &keys.iter().find(|key| key.name == "bot").unwrap().settings;
+    let budgets = (bot.daily_budget_micros, bot.monthly_budget_micros);
+    assert_eq!(budgets, (Some(2_000_000), Some(20_000_000)));
+    refused(
+        "key/update",
+        json!({"key":key,"max_budget":3}),
+        "several budgets",
+    )
+    .await;
+
+    // Requests of one key only, and no filter is dropped quietly.
+    let (_, logs) = gateway
+        .get("admin-key", &format!("spend/logs?api_key={key}"))
+        .await;
+    assert_eq!(logs.as_array().unwrap().len(), 1, "{logs}");
+    let (_, logs) = gateway.get("admin-key", "spend/logs?api_key=other").await;
+    assert_eq!(logs, json!([]));
+    let (status, _) = gateway.get("admin-key", "spend/logs?colour=red").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    ok("key/block", json!({"key":key})).await;
+    // What a client doesn't fill in changes nothing.
+    ok("key/update", json!({"key":key,"blocked":null})).await;
+    assert_eq!(
+        gateway.get(&key, "v1/models").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    ok("key/unblock", json!({"key":key})).await;
+    assert_eq!(gateway.get(&key, "v1/models").await.0, StatusCode::OK);
+
+    // Nobody is left behind by a request that fails.
+    let taken = json!({"user_id":"bob","key_alias":"bot"});
+    refused("user/new", taken, "bot").await;
+    let user = ok("user/new", json!({"user_id":"bob","max_budget":1})).await;
+    assert!(user["key"].is_string());
+    ok(
+        "team/member_add",
+        json!({"team_id":"Web-shop","member":{"user_id":"bob","role":"user"}}),
+    )
+    .await;
+    let (_, teams) = gateway.get("admin-key", "team/list?user_id=bob").await;
+    assert_eq!(teams[0]["members_with_roles"].as_array().unwrap().len(), 2);
+    ok(
+        "team/member_delete",
+        json!({"team_id":"Web-shop","user_id":"bob"}),
+    )
+    .await;
+    let (_, bob) = gateway.get("admin-key", "user/info?user_id=bob").await;
+    assert_eq!(bob["user_info"]["teams"], json!([]));
+    assert_eq!(bob["keys"].as_array().unwrap().len(), 1);
+    let (_, keys) = gateway
+        .get("admin-key", "key/list?size=1&return_full_object=true")
+        .await;
+    assert_eq!(
+        (&keys["total_count"], &keys["total_pages"]),
+        (&json!(2), &json!(2))
+    );
+    let (_, usage) = gateway
+        .get("admin-key", "admin/api/usage?by=route&name=main")
+        .await;
+    assert_eq!(usage[0]["requests"], 1);
+
+    ok("key/delete", json!({"keys":[key]})).await;
+    assert_eq!(
+        gateway.get(&key, "v1/models").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    ok("team/delete", json!({"team_ids":["Web-shop"]})).await;
+    ok("user/delete", json!({"user_ids":["bob"]})).await;
+    let (_, users) = gateway.get("admin-key", "user/list").await;
+    assert_eq!(users["total"], 1);
 }

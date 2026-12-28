@@ -597,6 +597,7 @@ const OUTCOMES = {
   setting_refused: ["Setting refused", "", "The model doesn't take temperature or top_p, so RelayOrb sent the request again without it. This attempt cost nothing."],
   provider_rejected: ["Provider refused", "bad", "The provider refused the request and charged nothing."],
   provider_error: ["Provider failed", "bad", "The provider answered with an error after it had started. The cost is what it reported."],
+  unanswered: ["No answer", "bad", "The provider never sent anything back. Nothing was charged."],
   upstream_error: ["Provider unreachable", "bad", "No connection to the provider. Nothing was charged."],
 };
 // What one can look for in the list of requests, instead of forty results.
@@ -606,7 +607,7 @@ const RESULTS = {
   "Refused by a budget or limit": ["over_budget", "rate_limited", "chain_limit"],
   "Refused for lack of access": ["route_denied", "tool_denied", "agent_denied", "blocked", "agent_blocked", "sign_in_required"],
   "Stopped by a guardrail": ["guardrail_blocked"],
-  "Failed at the provider, server or agent": ["provider_rejected", "provider_error", "upstream_error", "tool_error", "tool_refused", "unreachable", "agent_refused", "no_answer", "task_failed", "task_rejected", "video_failed", "video_failed_estimate"],
+  "Failed at the provider, server or agent": ["provider_rejected", "provider_error", "upstream_error", "unanswered", "tool_error", "tool_refused", "unreachable", "agent_refused", "no_answer", "task_failed", "task_rejected", "video_failed", "video_failed_estimate"],
   "Request or settings wrong": ["invalid_json", "missing_model", "unsupported_request", "unpriced_request", "missing_provider_key", "unknown_guardrail", "guardrail_unavailable"],
   "Cut off": ["interrupted", "interrupted_estimate", "task_canceled"],
   "Cost estimated": ["completed_estimate", "interrupted_estimate", "video_failed_estimate", "over_reservation"],
@@ -647,7 +648,7 @@ const NARROW = { team_member: ["member's share", "teams"], key_model: ["model of
   organization: ["organization", "organizations"], organization_model: ["model of an organization", "organizations"],
   gateway_model: ["model", "settings"], provider: ["provider", "settings"], customer: ["customer", "customers"], tag: ["tag", "customers"] };
 async function overviewPage() {
-  const [usage, teams, users, narrow] = await Promise.all([api("usage?days=30&by=model"), api("teams"), api("users"), seesAll() ? api("budgets") : []]);
+  const [usage, teams, users, narrow, performance] = await Promise.all([api("usage?days=30&by=model"), api("teams"), api("users"), seesAll() ? api("budgets") : [], api("performance?hours=24")]);
   const today = Math.floor(data.now_ms / DAY);
   const spent = (days) => usage.filter((row) => row.day > today - days).reduce((sum, row) => sum + row.spent_micros, 0);
   const candidates = [
@@ -676,13 +677,14 @@ async function overviewPage() {
           : text("p", "No key, team or user has a budget yet.", "nothing"),
         candidates.length ? gaugeKey() : null),
       el("section", { className: "panel" }, text("h2", "Spending per day by model"), chart(usage, 30))),
+    performance.length ? performanceTable(performance) : null,
   ];
 }
 
 const usageView = { days: 30, by: "model", split: "" };
 async function usagePage() {
   const LABELS = ["customer", "tag", "organization"], isLabel = LABELS.includes(usageView.by);
-  const split = usageView.split === usageView.by || (isLabel && ["model", "provider"].includes(usageView.split)) ? "" : usageView.split;
+  const split = usageView.split === usageView.by || (usageView.by === "pool" && usageView.split === "route") || (isLabel && ["model", "provider", "route"].includes(usageView.split)) ? "" : usageView.split;
   const query = `usage?days=${usageView.days}&by=${usageView.by}${split && `&split=${split}`}`;
   const rows = await api(query);
   const totals = new Map();
@@ -701,12 +703,12 @@ async function usagePage() {
     saveCsv(`relayorb-usage-by-${usageView.by}${split && `-and-${split}`}.csv`, [["day", "name", ...(split ? ["split"] : []), "requests", "input_tokens", "output_tokens", "spent_usd"],
       ...rows.map((row) => [new Date(row.day * DAY).toISOString().slice(0, 10), row.name, ...(split ? [row.split] : []), row.requests, row.input_tokens, row.output_tokens, row.spent_micros / 1e6])]);
   };
-  const names = { model: "Model", key: "Key", team: "Team", user: "User", ...((seesAll() || me.organizations?.length) && { organization: "Organization" }), customer: "Customer", tag: "Tag", provider: "Provider" };
+  const names = { model: "Model", pool: "Name in requests", route: "Route", key: "Key", team: "Team", user: "User", ...((seesAll() || me.organizations?.length) && { organization: "Organization" }), customer: "Customer", tag: "Tag", provider: "Provider" };
   return [
     top("Usage",
       pick("Time", "days", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "A year"]]),
       pick("Show by", "by", Object.entries(names)),
-      pick("And by", "split", [["", "Nothing else"], ...Object.entries(names).filter(([name]) => ![...LABELS, usageView.by, ...(isLabel ? ["model", "provider"] : [])].includes(name))]), button("Download CSV", download)),
+      pick("And by", "split", [["", "Nothing else"], ...Object.entries(names).filter(([name]) => ![...LABELS, "pool", usageView.by, ...(usageView.by === "pool" ? ["route"] : []), ...(isLabel ? ["model", "provider", "route"] : [])].includes(name))]), button("Download CSV", download)),
     el("section", { className: "panel" }, usageView.by === "tag" ? text("p", "A request with several tags counts for each of them.", "hint") : null, chart(rows, usageView.days)),
     el("section", { className: "panel" }, table(
       [[names[usageView.by]], ...(split ? [[names[split]]] : []), ["Requests", "num"], ["Tokens in", "num"], ["Tokens out", "num"], ["Spent", "num"]],
@@ -715,7 +717,7 @@ async function usagePage() {
   ];
 }
 
-const requestView = { offset: 0, outcome: "", app: "", team: "", kind: "", days: "", customer: "", tag: "", model: "", user: "" };
+const requestView = { offset: 0, id: "", outcome: "", app: "", team: "", kind: "", days: "", customer: "", tag: "", model: "", user: "" };
 const allRequests = () => Object.fromEntries(Object.keys(requestView).map((name) => [name, name === "offset" ? 0 : ""]));
 async function requestsPage() {
   const size = 50;
@@ -753,6 +755,7 @@ async function requestsPage() {
       teams.length ? pick("Team", "team", [["", "All teams"], ...teams.map((name) => [name, name])]) : null,
       pick("Key", "app", [["", "All keys"], ...data.apps.map((key) => [key.app, key.app])]),
       pick("Result", "outcome", [["", "All results"], ...Object.entries(RESULTS).map(([label, names]) => [names.join(), label])]),
+      field("Request ID", "id", { value: requestView.id, onchange: change("id"), type: "search", spellcheck: false }),
       rows.length ? button("Download CSV", () => download().catch((error) => say(error.message))) : null),
     el("section", { className: "panel" },
       table([["Time"], ["Key"], ["Model, tool or agent"], ["Result"], ["Tokens in", "num"], ["Tokens out", "num"], ["Cost", "num"], [""]], rows.slice(0, size).map((row) => {
@@ -766,6 +769,18 @@ async function requestsPage() {
       el("div", { className: "actions" },
         requestView.offset ? button("Newer", go(-size)) : null, rows.length > size ? button("Older", go(size)) : null)),
   ];
+}
+const lasted = (ms) => ms === null ? "–" : ms < 1000 ? `${count(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+// How often each model failed, and how long it took.
+function performanceTable(rows) {
+  const failed = RESULTS["Failed at the provider, server or agent"].join();
+  return el("section", { className: "panel" }, text("h2", "How models did in the last 24 hours"),
+    table([["Model"], ["Requests", "num"], ["Failed", "num"], ["Typical time", "num"], ["Slowest 5% took", "num"]], rows.slice(0, 12).map((row) => {
+      const share = row.failed / row.requests;
+      return [[row.route, row.model && row.model !== row.route ? small(row.model) : null], count(row.requests),
+        row.failed ? button(`${(share * 100).toFixed(share < 0.1 ? 1 : 0)}%`, () => showRequests({ model: row.model, outcome: failed, days: "1" }), share >= 0.05 ? "plain danger" : "plain") : "0%",
+        lasted(row.typical_ms), row.slow_ms === null ? "–" : `over ${lasted(row.slow_ms)}`];
+    }), ""), text("p", "Times are until the whole answer was there.", "hint"));
 }
 const showRequests = (only) => { Object.assign(requestView, allRequests(), only); location.hash === "#/requests" ? show() : (location.hash = "#/requests"); };
 const took = (row) => (row.took_ms === null ? "–" : row.took_ms < 1000 ? `${row.took_ms} ms` : row.took_ms < 120000 ? `${(row.took_ms / 1000).toFixed(1)} s` : `${Math.round(row.took_ms / 60000)} min`);
@@ -860,6 +875,7 @@ async function keyForm(key) {
   form(key ? `Edit ${key.app}` : "New key", [
     owner,
     limitFields(key || (admin() ? { daily_budget_micros: 5e6, requests_per_minute: 60 } : {}), "The key stops before it passes any of these. Leave all empty to use only the limits of its team or user."),
+    admin() ? check("May work without a budget. What it spends is counted all the same", "no_budget", key?.no_budget) : null,
     modelFields(key?.allowed_routes, "All models, also new ones"),
     toolFields(key?.allowed_mcp, servers, "What its team and user may use"),
     agentFields(key?.allowed_agents, agents, "What its team and user may use"),
@@ -877,6 +893,7 @@ async function keyForm(key) {
   ], key ? "Save changes" : "Make key", async (fields) => {
     const settings = { ...readLimits(fields), allowed_routes: readModels(fields, ["*"]), allowed_mcp: readTools(fields, key?.allowed_mcp), allowed_agents: readAgents(fields, key?.allowed_agents), guardrails: readRails(), cache_ttl_seconds: Number(fields.cache.value) || 0,
       cache_similarity: Number(fields.similar.value) || null, tags: commas(fields.tags), note: fields.note.value.trim(),
+      ...(fields.no_budget ? { no_budget: fields.no_budget.checked } : {}),
       ...(fields.needs_pass ? { needs_pass: fields.needs_pass.checked } : {}),
       ...(!key || admin() ? { per_model: readRows("per_model") } : {}), ...(key && admin() ? { temporary_budget: readRaise(fields, key.temporary_budget) } : {}) };
     if (key) {
@@ -1061,23 +1078,26 @@ async function modelsPage() {
   const { routes, pools, prices: { routes: priced, list } } = data;
   const perMillion = (price, name, extra) => {
     const long = price.prices.long_context;
+    if (price.prices[name] === undefined) return "–";
     return [usd(price.prices[name]), price.prices[extra] !== undefined ? small(`${usd(price.prices[extra])} cached`) : null,
       long ? small(`${usd(long[name])} above ${count(long.above_input_tokens)}`) : null];
   };
-  const from = ({ listing }) => {
-    if (!listing) return "Set by hand";
+  const from = ({ listing, prices, by_hand }) => {
+    if (!listing) return by_hand ? "Set by hand" : prices.input_micros_per_million || prices.output_micros_per_million ? "As the provider's own" : "Free, on your network";
     const age = listing.age_days === 0 ? "today" : listing.age_days === 1 ? "yesterday" : `${listing.age_days} days ago`;
     return [el("a", { href: listing.source, target: "_blank", rel: "noreferrer", textContent: "Provider's price page" }), small(`Checked ${age}`)];
   };
-  const change = (kind, name, edit) => [button("Edit", edit, "plain"),
-    button("Remove", () => confirm(`Remove ${name}?`, "Requests for it are refused from now on.", "Remove", async () => { await api(`${kind}/${path(name)}`, "DELETE"); say(`Removed ${name}`); }), "plain danger")];
+  // One of the config file can be changed here, and put back.
+  const change = (kind, name, edit, own, inFile) => [button("Edit", edit, "plain"), !inFile ? null : !own ? text("div", "In the config file", "hint") : text("div", "Changed here", "hint"),
+    !own ? null : inFile ? button("Put back", () => confirm(`Put ${name} back?`, "What the config file says about it counts again.", "Put back", async () => { await api(`${kind}/${path(name)}`, "DELETE"); say(`${name} is as in the config file`); }), "plain")
+    : button("Remove", () => confirm(`Remove ${name}?`, "Requests for it are refused from now on.", "Remove", async () => { await api(`${kind}/${path(name)}`, "DELETE"); say(`Removed ${name}`); }), "plain danger")];
   const groups = Object.entries(pools);
   const saved = admin() ? await api("provider-keys") : [];
   return [
     top("Models", admin() ? [routes.length ? button("Check models", checkModels) : null, button("New group", () => poolForm(null)), button("Add model", () => routeForm(null), "primary")] : null),
     el("section", { className: "panel" }, table([["Name"], ["Provider"], ["In, per million", "num"], ["Out, per million", "num"], ["Price"], [""]], routes.map((route) => {
       const price = priced[route.name] || {};
-      const actions = admin() ? (route.managed ? change("routes", route.name, () => routeForm(route)) : text("span", "In the config file", "hint")) : null;
+      const actions = admin() ? change("routes", route.name, () => routeForm(route), route.managed, route.in_file) : null;
       const name = [text("span", route.name, "name"), route.model === route.name ? null : small(route.model),
         route.fallbacks?.length ? small(`then ${route.fallbacks.join(", ")}`) : null, doing(route)];
       if (route.stands_for !== null) return [name, route.provider, "–", "–", `${plural(route.stands_for, "model")} from the price list`, actions];
@@ -1096,11 +1116,11 @@ async function modelsPage() {
       table([["Name"], ["Models and weights"], ["If all fail"], [""]], groups.map(([name, pool]) => [text("span", name, "name"),
         [Object.entries(pool.routes).map(([route, weight]) => text("div", `${route}, ${weight}${pool.hard_routes?.includes(route) ? ", hard prompts" : ""}`)),
           pool.strategy ? small(STRATEGIES[pool.strategy]) : null, pool.session_affinity ? small("Keeps conversations together") : null, pool.mirror ? small(`Copies ${pool.mirror.percent}% to ${pool.mirror.route}`) : null], (pool.fallbacks || []).join(", ") || "–",
-        admin() ? (data.managed_pools?.includes(name) ? change("pools", name, () => poolForm(name)) : text("span", "In the config file", "hint")) : null]), "")) : null,
+        admin() ? change("pools", name, () => poolForm(name), data.managed_pools?.includes(name), data.file_pools?.includes(name)) : null]), "")) : null,
     accessLists().length || admin() ? el("section", { className: "panel" }, el("div", { className: "top" }, text("h2", "Access lists"), admin() ? button("New access list", () => accessForm(null)) : null),
       text("p", "One name for several models. Give it to keys, teams and users, and change what they may use in one place.", "hint"),
       table([["Name"], ["Models"], [""]], Object.entries(data.model_groups).map(([name, parts]) => [text("span", name, "name"), parts.join(", ") || "Nothing",
-        admin() ? (data.managed_model_groups.includes(name) ? change("model-groups", name, () => accessForm(name)) : text("span", "In the config file", "hint")) : null]), "No access lists yet.")) : null,
+        admin() ? (data.managed_model_groups.includes(name) ? change("model-groups", name, () => accessForm(name), true) : text("span", "In the config file", "hint")) : null]), "No access lists yet.")) : null,
   ];
 }
 // What is known about whether a model works, from the last check or from requests.
@@ -1239,7 +1259,9 @@ async function routeForm(route) {
       field("Retries", "retries", { type: "number", min: 0, max: 5, value: now.retries ?? 1 }),
       field("Temperature", "temperature", { type: "number", min: 0, max: 2, step: "any", value: now.defaults?.temperature ?? "" }, "For requests that set none"),
       tagField(now.tags, "Requests and keys choose by these in a group"),
-      field("File searches in a request, at most", "file_searches", { type: "number", min: 0, max: 50, value: now.max_file_searches || 0 }, "For OpenAI and Azure. 0 turns vector stores off")),
+      field("File searches in a request, at most", "file_searches", { type: "number", min: 0, max: 50, value: now.max_file_searches || 0 }, "For OpenAI and Azure. 0 turns vector stores off"),
+      field("Pages fetched in a request, at most", "web_fetches", { type: "number", min: 0, max: 50, value: now.max_web_fetches || 0 }, "For Claude. 0 turns it off"),
+      field("Run code at the provider", "run_code", { options: [["", "No"], ["yes", "Yes"]], value: now.run_code ? "yes" : "" }, "For OpenAI, Azure and Claude")),
       el("div", { className: "fields one" }, field("System prompt", "system", { rows: 2, value: now.defaults?.system || "" }, "For requests that have none"),
         field("Headers for the provider", "headers", { rows: 2, value: headerLines(now.headers), placeholder: "X-Team: ${RELAYORB_ROUTE_TEAM}", spellcheck: false },
           "One on each line. Keep secrets in variables that start with RELAYORB_ROUTE_ where the gateway runs.")),
@@ -1256,7 +1278,7 @@ async function routeForm(route) {
     const defaults = { ...now.defaults };
     if (fields.temperature.value === "") delete defaults.temperature; else defaults.temperature = Number(fields.temperature.value);
     if (fields.system.value.trim()) defaults.system = fields.system.value.trim(); else delete defaults.system;
-    const settings = { ...now, defaults, headers: readHeaders(fields.headers), tags: commas(fields.tags), max_file_searches: Number(fields.file_searches.value) || 0, provider: fields.provider.value, model: fields.model.value.trim(),
+    const settings = { ...now, defaults, headers: readHeaders(fields.headers), tags: commas(fields.tags), max_file_searches: Number(fields.file_searches.value) || 0, max_web_fetches: Number(fields.web_fetches.value) || 0, run_code: !!fields.run_code.value, provider: fields.provider.value, model: fields.model.value.trim(),
       key_env: fields.key_env.value.trim() || null, base_url: fields.base_url.value.trim() || null, region: fields.region.value.trim() || null,
       project: fields.project.value.trim() || null, price_as: fields.price_as.value.trim() || null, context_tokens: whole(fields.context), max_output_tokens: whole(fields.output),
       retries: Number(fields.retries.value), fallbacks: picked("fallback").map(([model]) => model), prices: Object.keys(prices).length ? prices : null, unlisted: null };
@@ -1866,7 +1888,7 @@ const DESTINATIONS = {
   opentelemetry: ["OpenTelemetry", [["endpoint", "Address", { type: "url", required: true, placeholder: "https://collector.example.com:4318" }, "For OTLP over HTTP, without /v1/traces"], ["headers_env", "Variable with its headers", { ...variable("OTEL"), required: false }, "Holds name=value, with commas in between. Its own name starts with RELAYORB_LOG_."]]],
   tracing: ["Tracing tool", [["service", "Tool", { options: [["langsmith", "LangSmith (beta)"], ["braintrust", "Braintrust (beta)"], ["arize", "Arize (beta)"], ["phoenix", "Phoenix"], ["posthog", "PostHog (beta)"], ["mlflow", "MLflow"], ["weave", "W&B Weave (beta)"], ["opik", "Opik (beta)"]] }], ["project", "Project", {}, "Its name. For MLflow, the ID of the experiment."], ["space", "Space", {}, "Arize's space ID, Opik's workspace or Weave's entity. Leave it empty for the others."],
     ["api_key_env", "Variable with the API key", { ...variable("TRACES"), required: false }, `${VARIABLE_HINT} Phoenix and MLflow may need none.`], ["url", "Address", { type: "url", placeholder: "https://eu.api.smith.langchain.com/otel" }, "For another region or a server of your own, without /v1/traces"]]],
-  webhook: ["Webhook", [["url", "Address", { type: "url", required: true, placeholder: "https://example.com/hook" }], ["secret_env", "Variable with the signing secret", variable("HOOK"), VARIABLE_HINT]]],
+  webhook: ["Webhook", [["url", "Address", { type: "url", required: true, placeholder: "https://example.com/hook" }], ["secret_env", "Variable with the signing secret", variable("HOOK"), VARIABLE_HINT], ["headers_env", "Variable with headers", { placeholder: "RELAYORB_LOG_HOOK_HEADERS" }, "Optional, written as name=value,name2=value2"]]],
   s3: ["S3 storage", [["bucket", "Bucket", { required: true }], ["region", "Region", { placeholder: "us-east-1" }], ["prefix", "Start of each file's name", { placeholder: "relayorb/" }], ["endpoint", "Address, if it isn't Amazon's", { type: "url" }],
     ["access_key_id_env", "Variable with the access key ID", variable("S3_ID"), "Its name starts with RELAYORB_LOG_."], ["secret_access_key_env", "Variable with the secret key", variable("S3_KEY"), "Its name starts with RELAYORB_LOG_."]]],
   datadog: ["Datadog (beta)", [["api_key_env", "Variable with the API key", variable("DATADOG"), VARIABLE_HINT], ["site", "Site", { placeholder: "datadoghq.com" }], ["ml_app", "Name of the application", { placeholder: "relayorb" }]]],
@@ -2382,7 +2404,7 @@ async function playgroundPage() {
 const PAGES = {
   overview: ["Overview", overviewPage], usage: ["Usage", usagePage], requests: ["Requests", requestsPage], playground: ["Playground", playgroundPage, () => canMakeKeys()], keys: ["Keys", keysPage],
   organizations: ["Organizations", organizationsPage, () => seesAll() || !!me.organizations?.length], teams: ["Teams", teamsPage], users: ["Users", usersPage, seesAll], customers: ["Customers", customersPage, seesAll], models: ["Models", modelsPage], prompts: ["Prompts", promptsPage], mcp: ["MCP servers", toolsPage], agents: ["Agents", agentsPage], guardrails: ["Guardrails", railsPage],
-  settings: ["Settings", settingsPage, seesAll], audit: ["Audit log", auditPage, seesAll],
+  settings: ["Settings", settingsPage, seesAll], audit: ["Audit log", auditPage, () => seesAll() || !!me.organizations?.length],
 };
 const current = () => {
   const name = location.hash.replace("#/", "");

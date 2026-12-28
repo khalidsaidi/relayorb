@@ -114,7 +114,7 @@ const PARTIAL_IMAGE_TOKENS: u64 = 100;
 
 /// Bounds a request by the highest price that its choices allow, and refuses what has no bound.
 pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Result<Request> {
-    if let Some(format) = route.format() {
+    if let Some(format) = route.format_for(api) {
         // It's written again when it is sent. Here it shows what the provider can't do.
         specialists::request(format, api, route, &body, files)?;
         let media = route.prices.media.as_deref();
@@ -171,6 +171,7 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
         default_limit: None,
         without_search: None,
         is_without_search: false,
+        compacts: false,
     })
 }
 
@@ -304,6 +305,33 @@ fn images(
         !stream || count == 1,
         "ask for one image at a time when streaming"
     );
+    if route.format_for(api) == Some(Format::Google) {
+        let tier = specialists::google_size(size)?.1;
+        let each = *prices.image_output_tokens.get(tier).with_context(|| {
+            let sizes: Vec<&str> = prices
+                .image_output_tokens
+                .keys()
+                .map(String::as_str)
+                .collect();
+            format!(
+                "this route has no image_output_tokens for {tier}. It has {}",
+                sizes.join(", ")
+            )
+        })?;
+        let media = MediaUnits {
+            image_input_tokens: sources * IMAGE_INPUT_TOKENS,
+            image_output_tokens: each.into(),
+            images: 1,
+            ..MediaUnits::default()
+        };
+        // What it thinks before it draws costs as much as text.
+        let text = required(data, "prompt")?.len() as u64 + 512 + sources * 64;
+        return Ok((
+            demand(text, route.max_output_tokens.into(), media)?,
+            false,
+            true,
+        ));
+    }
     let whole_images = prices.image_output_micros_per_million.is_none();
     if whole_images {
         let media = MediaUnits {
@@ -681,7 +709,7 @@ pub async fn respond(
     };
     // Subtitles and plain text say nothing about usage.
     let mut reply = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    let format = charge.route.format();
+    let format = charge.route.format_for(api);
     if let Some(format) = format {
         reply = specialists::answer(format, api, reply);
     }

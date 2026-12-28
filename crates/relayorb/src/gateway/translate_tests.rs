@@ -96,6 +96,15 @@ pub fn upstream(path: &str, body: &Value) -> Option<Response> {
             ],
             "data: [DONE]\n\n",
         ),
+        "endless" => {
+            let words = stream::iter(0..).then(move |_: u64| async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let word = json!({"model":"real","choices":[{"delta":{"content":"word "}}]});
+                Ok::<_, Infallible>(format!("data: {word}\n\n"))
+            });
+            let kind = [("content-type", "text/event-stream")];
+            (kind, Body::from_stream(words)).into_response()
+        }
         "words" => Json(json!({"model":"real","usage":usage,"choices":[{"index":0,
             "finish_reason":"stop","message":{"role":"assistant","content":"one two three"}}]}))
         .into_response(),
@@ -486,8 +495,14 @@ async fn cached_answers_keep_the_clients_format() {
         let first = post(&gateway, path, &body).await.text().await.unwrap();
         let again = post(&gateway, path, &body).await;
         assert_eq!(again.headers()["x-relayorb-cache"], "hit");
-        assert_eq!(again.text().await.unwrap(), without_cost(&first));
-        read(&first);
+        let mut again = again.text().await.unwrap();
+        // A response has an ID of its own, so that a conversation can go on from it.
+        let id = |text: &str| read(text)[0]["response"]["id"].as_str().map(str::to_owned);
+        if let (Some(old), Some(new)) = (id(&first), id(&again)) {
+            assert_ne!(old, new);
+            again = again.replace(&new, &old);
+        }
+        assert_eq!(again, without_cost(&first));
     }
     assert_eq!(gateway.servers().len(), 2);
 }
@@ -641,6 +656,25 @@ async fn chat_with_tools_moves_to_responses_only_when_openai_asks_for_it() {
         .unwrap()
         .0
         .ends_with("chat/completions"));
+}
+
+#[tokio::test]
+async fn other_formats_with_tools_move_to_responses_behind_a_proxy_too() {
+    let gateway = Harness::start(plenty(), &[("sol", "openai", "sol", json!({}))]).await;
+    let body = json!({"model":"sol","max_tokens":50,
+        "messages":[{"role":"user","content":"Paris and Rome?"}],
+        "tools":[{"name":"weather","input_schema":{"type":"object","properties":{}}}]});
+    for _ in 0..2 {
+        let answer = post(&gateway, "messages", &body).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let answer: Value = answer.json().await.unwrap();
+        assert_eq!(answer["stop_reason"], "tool_use");
+    }
+    // The refusal cost nothing, and isn't repeated.
+    assert_eq!(
+        gateway.outcomes(),
+        ["provider_rejected", "completed", "completed"]
+    );
 }
 
 #[tokio::test]
@@ -965,4 +999,208 @@ fn harmless_fields_dont_stop_a_chat_completion() {
             .to_string()
     };
     assert!(refused(json!({"made_up":1}), &claude).contains("made_up"));
+}
+
+#[tokio::test]
+async fn a_cached_answer_starts_a_conversation_of_its_own() {
+    let mut app = plenty();
+    app["cache_ttl_seconds"] = json!(60);
+    let gateway = Harness::start_with(
+        json!({"stored_responses":{"days":30}}),
+        app,
+        &[("m", "friendli", "words", json!({}))],
+    )
+    .await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let answer = post(&gateway, "responses", &json!({"model":"m","input":"a"})).await;
+        let answer: Value = answer.json().await.unwrap();
+        ids.push(answer["id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(gateway.servers().len(), 1);
+    assert_ne!(ids[0], ids[1]);
+    for id in &ids {
+        let request = (gateway.client).get(format!("{}/v1/responses/{id}", gateway.url));
+        let kept = request.bearer_auth("app-key").send().await.unwrap();
+        assert_eq!(kept.status(), StatusCode::OK);
+    }
+    let body = json!({"model":"m","input":"s","stream":true});
+    let first = post(&gateway, "responses", &body).await.text().await;
+    let second = post(&gateway, "responses", &body).await.text().await;
+    let id = |text: &str| {
+        let events = read(text);
+        let id = |event: &Value| event["response"]["id"].as_str().map(str::to_owned);
+        let (first, last) = (id(&events[0]), id(events.last().unwrap()));
+        assert_eq!(first, last);
+        first.unwrap()
+    };
+    assert_ne!(id(&first.unwrap()), id(&second.unwrap()));
+}
+
+#[tokio::test]
+async fn a_conversation_goes_on_from_a_kept_response_on_any_model() {
+    let gateway = Harness::start_with(
+        json!({"stored_responses":{"days":30}}),
+        plenty(),
+        &[("m", "friendli", "words", json!({}))],
+    )
+    .await;
+    let send = |more: Value| {
+        let mut body = json!({"model":"m"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let gateway = &gateway;
+        async move { post(gateway, "responses", &body).await }
+    };
+    let get = |path: String| {
+        let request = gateway.client.get(format!("{}/v1/{path}", gateway.url));
+        async move {
+            let response = request.bearer_auth("app-key").send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, response.json::<Value>().await.unwrap())
+        }
+    };
+
+    let first: Value = send(json!({"input":"a"})).await.json().await.unwrap();
+    assert_eq!(first["store"], true);
+    let id = first["id"].as_str().unwrap().to_owned();
+    // A stream goes on from it, and can be gone on from as soon as it's over.
+    let more = json!({"input":"b","stream":true,"previous_response_id":id,"instructions":"Hi"});
+    let text = send(more).await.text().await.unwrap();
+    let last = read(&text).pop().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    let second = last["response"]["id"].as_str().unwrap().to_owned();
+    let more = json!({"input":[{"role":"user","content":"c"}],"previous_response_id":second});
+    let third: Value = send(more).await.json().await.unwrap();
+    assert_eq!(third["previous_response_id"], *second);
+    let said = |body: &Value| -> Vec<String> {
+        let messages = body["messages"].as_array().unwrap();
+        let text = |message: &Value| match &message["content"] {
+            Value::String(text) => text.clone(),
+            parts => parts[0]["text"].as_str().unwrap().to_owned(),
+        };
+        messages.iter().map(text).collect()
+    };
+    // The instructions are only for the request that they came with.
+    let all = ["a", "one two three", "b", "one two three", "c"];
+    assert_eq!(said(&last_body(&gateway)), all);
+
+    let (status, kept) = get(format!("responses/{second}")).await;
+    assert_eq!((status, &kept["previous_response_id"]), (200, &json!(id)));
+    assert_eq!(kept["output"][0]["content"][0]["text"], "one two three");
+    let path = format!("responses/{second}/input_items?order=asc&limit=2");
+    let (_, items) = get(path).await;
+    assert_eq!(items["data"][0]["content"], "a");
+    assert_eq!(items["has_more"], true);
+
+    // Nothing is kept that shouldn't be, and another key finds nothing.
+    let sent = send(json!({"input":"a","store":false})).await;
+    let hidden: Value = sent.json().await.unwrap();
+    let path = format!("responses/{}", hidden["id"].as_str().unwrap());
+    assert_eq!(get(path).await.0, 404);
+    let found = |app: &'static str, id: &str| {
+        let mark = super::conversations::mark(app, id);
+        let find = move |db: &mut super::db::Db| super::conversations::find(db, &mark);
+        gateway.ledger.read(find).unwrap().is_some()
+    };
+    assert!(found("app", &id) && !found("other", &id));
+
+    // What a prompt says is part of the conversation.
+    let greeting = json!({"messages":[{"role":"user","content":"Hi {{name}}"}]});
+    let (status, body) = gateway.admin("PUT", "prompts/greet", greeting).await;
+    assert!(status.is_success(), "{body}");
+    let asked = json!({"prompt_id":"greet","prompt_variables":{"name":"Bo"},"input":"a"});
+    let sent = send(asked).await;
+    assert!(sent.headers().contains_key("x-relayorb-prompt"));
+    let greeted: Value = sent.json().await.unwrap();
+    send(json!({"input":"b","previous_response_id":greeted["id"]})).await;
+    let all = said(&last_body(&gateway)).join(" ");
+    assert!(
+        all.contains("Hi Bo") && all.ends_with("one two three b"),
+        "{all}"
+    );
+
+    let url = format!("{}/v1/responses/{id}", gateway.url);
+    let gone = gateway.client.delete(url).bearer_auth("app-key").send();
+    assert_eq!(gone.await.unwrap().status(), 200);
+    assert_eq!(get(format!("responses/{id}")).await.0, 404);
+    let sent = send(json!({"input":"d","previous_response_id":second})).await;
+    assert_eq!(sent.status(), StatusCode::BAD_REQUEST);
+    let text = sent.text().await.unwrap();
+    assert!(text.contains("was deleted"), "{text}");
+}
+
+#[tokio::test]
+async fn a_response_in_the_background_can_be_awaited_or_cancelled() {
+    let gateway = Harness::start_with(
+        json!({"stored_responses":{"days":30}}),
+        plenty(),
+        &[
+            ("m", "friendli", "words", json!({})),
+            ("slow", "friendli", "endless", json!({})),
+        ],
+    )
+    .await;
+    let url = |path: &str| format!("{}/v1/{path}", gateway.url);
+    let send = |request: reqwest::RequestBuilder| async move {
+        let response = request.bearer_auth("app-key").send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, response.json::<Value>().await.unwrap())
+    };
+    let ask = |model: &str| json!({"model":model,"input":"a","background":true});
+    let start = |body: Value| send(gateway.client.post(url("responses")).json(&body));
+    let read = |id: &Value| {
+        send(
+            gateway
+                .client
+                .get(url(&format!("responses/{}", id.as_str().unwrap()))),
+        )
+    };
+
+    let (status, begun) = start(ask("m")).await;
+    assert_eq!((status, &begun["status"]), (200, &json!("in_progress")));
+    let mut done = json!({"status":"in_progress"});
+    while done["status"] == "in_progress" {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        done = read(&begun["id"]).await.1;
+    }
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["id"], begun["id"]);
+    assert_eq!(done["output"][0]["content"][0]["text"], "one two three");
+    let more = json!({"model":"m","input":"b","previous_response_id":done["id"]});
+    assert_eq!(start(more).await.0, 200);
+    assert_eq!(last_body(&gateway)["messages"].as_array().unwrap().len(), 3);
+
+    // What can't start is refused as usual, and so are streams.
+    assert_eq!(start(ask("unknown")).await.0, 403);
+    let mut both = ask("m");
+    both["stream"] = json!(true);
+    assert_eq!(start(both).await.0, 400);
+    let mut unkept = ask("m");
+    unkept["store"] = json!(false);
+    assert_eq!(start(unkept).await.0, 400);
+
+    let (_, begun) = start(ask("slow")).await;
+    let id = &begun["id"];
+    let more = json!({"model":"m","input":"b","previous_response_id":id});
+    assert_eq!(start(more).await.0, 400);
+    let path = format!("responses/{}/cancel", id.as_str().unwrap());
+    let (_, stopped) = send(gateway.client.post(url(&path))).await;
+    assert_eq!(stopped["status"], "cancelled");
+    // The provider is left soon, so nothing is held any more.
+    let mut held = 1;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        held = gateway
+            .ledger
+            .all_totals(vec![super::ledger::Scope::Key("app".into())])
+            .unwrap()[0]
+            .held_micros;
+        if held == 0 {
+            break;
+        }
+    }
+    assert_eq!(held, 0);
+    assert_eq!(read(id).await.1["status"], "cancelled");
 }

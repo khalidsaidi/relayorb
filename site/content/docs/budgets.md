@@ -31,6 +31,8 @@ Every key, user and team, and the gateway as a whole, can have:
 | `--model-limit a2a/NAME:rpm=10` | One [agent](/docs/agents). What it does for its caller counts toward the caller's budgets too |
 | `--tool-rpm` | Calls of [MCP tools](/docs/tools#access) in any 60 seconds |
 
+A key needs a budget of its own, or one of its team, its user or the gateway. That way nothing spends without an end by mistake. An admin can let a key work without any, with `--no-budget` or the box in the dashboard. RelayOrb still counts what it spends.
+
 A request must fit all limits that apply to it. `--route` names the models a key may use and can end in `*`. Without it, a key may use all of them. `--expires-days 30` ends a key by itself.
 
 The limits on requests and tokens also show in each answer, in the `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests` and `x-ratelimit-limit-tokens` headers that OpenAI's clients know. They are those of the limit with the least left.
@@ -116,7 +118,7 @@ relayorb gateway usage --by customer --days 30 --csv > customers.csv
 relayorb gateway usage --by user --split model
 ```
 
-`--by` gives totals for each day by key, team, user, customer, tag, provider or model. A request with two tags counts for both. `--split` divides each total by one more of these, except by customer and tag. With the admin key, the gateway has the same at `/admin/api/usage?by=user&split=model&days=30&format=csv`.
+`--by` gives totals for each day by key, team, user, customer, tag, provider, model, route or pool. `pool` counts under the name that clients use, so the routes of one pool add up. A request with two tags counts for both. `--split` divides each total by one more of these, except by customer and tag. With the admin key, the gateway has the same at `/admin/api/usage?by=user&split=model&days=30&format=csv`.
 
 ### What a key can see {#own}
 
@@ -126,11 +128,13 @@ A key can ask for its own limits and spending, and for nobody else's:
 curl http://127.0.0.1:8787/v1/key -H "Authorization: Bearer $RELAYORB_KEY"
 ```
 
-`remaining_micros` is what is left in the tightest budget of the key, its user and its team. `/key/info` gives the same in the form that some other proxies use.
+`remaining_micros` is what is left in the tightest budget of the key, its user and its team. `/key/info`, `/team/info` and `/user/info` give the same in the form that some other proxies use, for the key itself, its team and its user. `/spend/logs` lists its requests, or everyone's with the admin key, and `/global/spend` says what everything has cost.
 
 ### Correct a cost {#correct}
 
-A cancelled request often has no reported usage, so RelayOrb charges a high estimate and marks it `interrupted_estimate`. If your provider's bill shows less, correct it:
+If a provider doesn't begin to answer in time, RelayOrb moves on, and holds the request's money until it knows more. An answer that still comes is charged at its exact cost. One that never comes, or a connection that closes without a word, costs nothing.
+
+A request that is cancelled or cut off often has no reported usage, so RelayOrb charges a high estimate and marks it `interrupted_estimate`. If your provider's bill shows less, correct it:
 
 ```sh
 relayorb gateway reconcile REQUEST_ID --cost-micros 1200

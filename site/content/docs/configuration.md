@@ -22,6 +22,8 @@ relayorb gateway serve --config relayorb.json
 
 ## Routes {#routes}
 
+Routes and pools of this file can also be changed under **Models** in the dashboard, without a restart. The change counts instead of the file until you press **Put back**, also when the file changes later.
+
 A route is a model name that clients can use. It needs a `provider` and a `model`. The provider's usual key variable is used unless `key_env` names another. `*` at the end stands for every model of that provider with a known price.
 
 | Field | Meaning |
@@ -35,9 +37,11 @@ A route is a model name that clients can use. It needs a `provider` and a `model
 | `timeout_seconds` | How long to wait for an answer to begin |
 | `fallbacks` | Routes to try, in order, when this one fails, refuses the prompt for its content, or can't fit it |
 | `cooldown_seconds` | How long a failing route is tried last. 30 by default |
+| `allowed_failures` | Failed attempts within a minute that don't start that yet. 0 by default |
 | `max_output_tokens` | The most output one request may ask for, and what is reserved when it doesn't say. `relayorb start` sets 32,000, or 64,000 for Claude, when the model can write more |
 | `context_tokens` | The model's context window, if the price list doesn't have it |
 | `max_web_searches` | Hosted searches in one request. 3 by default. With 0, the search is left out of requests that also have other tools |
+| `max_web_fetches`, `run_code` | [Web fetch and code](/docs/clients#hosted-tools) at the provider. Off by default |
 | `max_file_searches`, `vector_store_gb` | [Vector stores](/docs/clients#vector-stores) |
 | `cache_prompt` | Asks Claude to cache long prompts |
 | `defaults`, `headers`, `forward_headers`, `extra_fields` | See [what a route adds](#defaults) |
@@ -75,7 +79,7 @@ A pool spreads requests over routes by weight:
 }
 ```
 
-Clients use the name `chat` as the model. After a connection failure, a rate limit or an outage, RelayOrb tries the route again, then the other routes, then the fallbacks. Each attempt has its own reservation, so retries can't exceed a budget. The `x-relayorb-route` header names the route that answered. A stream that breaks partway isn't tried again. A key that may use a pool may use everything in it.
+Clients use the name `chat` as the model. After a connection failure, a rate limit or an outage, RelayOrb tries the other routes at once, then the same ones again after a pause, then the fallbacks. Each attempt has its own reservation, so retries can't exceed a budget. The `x-relayorb-route` header names the route that answered. A stream that breaks partway isn't tried again. A key that may use a pool may use everything in it, unless `fallbacks_need_access` is set.
 
 `strategy` changes how a pool chooses. The weights still decide between equals:
 
@@ -90,6 +94,7 @@ Speed and load are what this gateway sees. Several gateways on one database each
 
 | Field of a pool | Meaning |
 |---|---|
+| `fallbacks_need_access` | Skips the fallbacks that a key may not use by itself |
 | `session_affinity` | Keeps each conversation on one route, so that the provider's prompt cache works. RelayOrb reads the session from Claude Code, Codex, `x-relayorb-session`, `prompt_cache_key`, `metadata.session_id` or `user` |
 | `hard_routes` | The routes of the pool for hard prompts. The others take the easy ones. See [below](#difficulty) |
 | `mirror` | `{ "route": "new-model", "percent": 5 }` sends a copy of 5% of the requests to another model, to compare it in the logs. Clients never wait for it or see its answer. The key pays for the copy, within its budget. A route can have one too |
@@ -244,5 +249,6 @@ Clients can reach any HTTP API through RelayOrb, with their RelayOrb key. The AP
 | `prompts` | [Prompts that requests use by name](/docs/prompts) |
 | `mcp_servers`, `mcp` | [MCP servers and their tools](/docs/tools) |
 | `agents`, `a2a` | [Agents that speak A2A](/docs/agents) |
+| `stored_responses` | [Going on from a response by its ID](/docs/clients#stored), on any model |
 | `health_checks` | [Checking whether each model works](/docs/scale#health) |
 | `pass_through` | [Other APIs](#pass-through) |

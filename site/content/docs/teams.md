@@ -62,7 +62,7 @@ relayorb gateway user set ana@example.com --runs acme
 
 - A request must fit the limits of the organization as well. Its teams can have budgets that add up to more, and still stay within its own together.
 - Its models, tools, agents and guardrails count for every team in it. A team can narrow them, but not add to them.
-- `--runs` makes Ana an admin of the organization. She can add, change and remove its teams and add new people to them. She can't change the organization itself, and doesn't see other teams.
+- `--runs` makes Ana an admin of the organization. She can add, change and remove its teams and add new people to them. She can't change the organization itself, and doesn't see other teams. The audit log shows her what happened to the organization, its teams and their keys.
 - What a team spent stays with the organization that it was in at the time.
 - An organization can be removed when no team is in it. Turned off, it stops the keys of all its teams.
 
@@ -87,6 +87,7 @@ Any OpenID Connect provider works, such as Google, Microsoft Entra, Okta, Auth0 
 }
 ```
 
+- `issuer` and `public_url` need `https`, except on the gateway's own machine.
 - Without `allowed_domains`, only people an admin has added can sign in.
 - `"team_groups": { "GROUP_AT_PROVIDER": "research" }` puts people in teams by their groups, and takes them out again at their next sign-in, which stops their keys in those teams. Set the provider up to send the groups first: if it sends none, people are in none. `groups_claim` names the claim if it isn't `groups`.
 - `"role_groups": { "GROUP_AT_PROVIDER": "admin", "ANOTHER_GROUP": "viewer" }` gives roles by group. Everyone else becomes a member at their next sign-in, apart from those in `admins`.

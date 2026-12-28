@@ -20,9 +20,10 @@ use super::{
     admin_limits, admin_setup,
     config::{self, App, Config},
     http::{database, sent_key, Gateway},
-    ledger::{Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
+    keys::KeyRecord,
+    ledger::{by_pool, By, Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
     observe::kept,
-    people::{self, Actor, Group, Role, Team, TeamRole, User, Whole},
+    people::{self, Actor, AuditRow, Group, Role, Team, TeamRole, User, Whole},
     prompts, sso,
 };
 use crate::store::now_ms;
@@ -182,6 +183,7 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
         .route("/admin/api/me", get(me))
         .route("/admin/api/overview", get(overview))
         .route("/admin/api/requests", get(requests))
+        .route("/admin/api/performance", get(performance))
         .route("/admin/api/requests/{id}/reconcile", post(reconcile))
         .route("/admin/api/requests/{id}/content", get(request_content))
         .route("/admin/api/usage", get(usage))
@@ -460,6 +462,19 @@ async fn requests(
     read(move || state.ledger.requests(&actor, filter)).await
 }
 
+#[derive(Deserialize)]
+struct Lately {
+    hours: Option<u32>,
+}
+
+async fn performance(
+    State(state): State<Arc<Gateway>>,
+    Extension(actor): Extension<Actor>,
+    Query(Lately { hours }): Query<Lately>,
+) -> Response {
+    read(move || state.ledger.performance(&actor, hours.unwrap_or(24))).await
+}
+
 /// The prompt and answer of a request, for those who may see the request.
 async fn request_content(
     State(state): State<Arc<Gateway>>,
@@ -513,7 +528,13 @@ async fn usage(
     Query(filter): Query<UsageFilter>,
 ) -> Response {
     let as_csv = filter.format == Some(Format::Csv);
-    let rows = match database(move || state.ledger.usage(&actor, filter)).await {
+    let is_pooled = matches!(filter.by, Some(By::Pool));
+    let config = state.config();
+    let found = database(move || state.ledger.usage(&actor, filter)).await;
+    let rows = match found.map(|rows| match is_pooled {
+        true => by_pool(rows, &config),
+        false => rows,
+    }) {
         Ok(rows) => rows,
         Err(_) => return unreadable(),
     };
@@ -606,7 +627,12 @@ async fn update(
         update_key(&config, &state.ledger, &actor, &name, sets_budget, |app| {
             let mut settings = json!(app);
             for (field, value) in fields {
-                settings[field] = value;
+                // It then has the value of a key that never had the field.
+                if let Some(all) = settings.as_object_mut().filter(|_| value.is_null()) {
+                    all.shift_remove(&field);
+                } else {
+                    settings[field] = value;
+                }
             }
             Ok(serde_json::from_value(settings)?)
         })?;
@@ -852,6 +878,10 @@ async fn put_user(
         Err(refused) => return *refused,
     };
     let was = sent.as_object_mut().and_then(|sent| sent.remove("was"));
+    if sent["teams"].is_array() {
+        let message = r#"teams needs a role for each team, such as {"research":"member"}"#;
+        return failure(StatusCode::BAD_REQUEST, message);
+    }
     let settings = |value: Value| serde_json::from_value::<User>(value);
     let (user, was) = match (settings(sent), was.map(settings).transpose()) {
         (Ok(user), Ok(was)) => (user, was),
@@ -919,9 +949,49 @@ async fn audit(
     Extension(actor): Extension<Actor>,
     Query(filter): Query<AuditFilter>,
 ) -> Response {
-    if !actor.sees_everything() {
-        return forbidden();
-    }
     let limit = filter.limit.unwrap_or(50).min(MAX_REQUESTS);
-    read(move || state.ledger.audit(filter.before_ms, filter.search, limit)).await
+    if actor.sees_everything() {
+        return read(move || state.ledger.audit(filter.before_ms, filter.search, limit)).await;
+    }
+    let Some(own) = actor.organizations().cloned() else {
+        return forbidden();
+    };
+    // Whoever runs an organization sees what happened to it, its teams and their keys.
+    let AuditFilter {
+        mut before_ms,
+        search,
+        ..
+    } = filter;
+    read(move || {
+        let keys = state.ledger.keys()?;
+        let of_team = |key: &&KeyRecord| {
+            let team = key.settings.team.as_ref();
+            team.is_some_and(|team| actor.runs_team(team))
+        };
+        let keys: BTreeSet<String> = keys
+            .iter()
+            .filter(of_team)
+            .map(|key| key.name.clone())
+            .collect();
+        let concerns = |row: &AuditRow| match row.action.split('.').next() {
+            Some("key") => keys.contains(&row.target),
+            Some("team") => actor.runs_team(&row.target),
+            Some("organization") => own.contains(&row.target),
+            _ => false,
+        };
+        let mut found = Vec::new();
+        loop {
+            let rows = state
+                .ledger
+                .audit(before_ms, search.clone(), MAX_REQUESTS)?;
+            let is_last = rows.len() < MAX_REQUESTS as usize;
+            before_ms = rows.last().map(|row| row.at_ms);
+            found.extend(rows.into_iter().filter(concerns));
+            if is_last || found.len() >= limit as usize {
+                found.truncate(limit as usize);
+                return Ok(found);
+            }
+        }
+    })
+    .await
 }

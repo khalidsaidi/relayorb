@@ -213,6 +213,28 @@ async fn those_who_run_an_organization_manage_its_teams_and_no_others() {
     web["allowed_mcp"] = Value::Null;
 
     // She sees her own organization, its teams and their keys.
+    let (status, log) = ask("GET", "audit", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let log = log.as_array().unwrap();
+    let seen: std::collections::BTreeSet<_> = log
+        .iter()
+        .map(|row| {
+            (
+                row["action"].as_str().unwrap(),
+                row["target"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    for happened in [
+        ("key.add", "k"),
+        ("team.add", "web"),
+        ("organization.add", "acme"),
+    ] {
+        assert!(seen.contains(&happened), "{seen:?}");
+    }
+    assert!(!seen
+        .iter()
+        .any(|(_, target)| ["rival", "theirs", "alone", "ada"].contains(target)));
     let (_, all) = ask("GET", "organizations", json!({})).await;
     assert_eq!(all.as_array().unwrap().len(), 1);
     assert_eq!(all[0]["teams"], json!(["web"]));

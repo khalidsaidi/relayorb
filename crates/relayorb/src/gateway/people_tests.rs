@@ -1114,6 +1114,34 @@ async fn nobody_leaves_the_budget_of_their_team() {
     assert!(!status.is_success(), "{body}");
     gateway.ok("PATCH", "keys/lees", lift).await;
 
+    // Only an admin lets a key work without any budget.
+    let free =
+        |name: &str| json!({"name":name,"settings":{"allowed_routes":["*"],"no_budget":true}});
+    let (status, body) = ask(&lees, "POST", "keys", free("no")).await;
+    assert!(!status.is_success(), "{body}");
+    let mut own = free("own2");
+    own["settings"]["team"] = json!("web");
+    own["settings"]["user"] = json!("lee");
+    let (status, body) = ask(&lees, "POST", "keys", own).await;
+    assert!(
+        body.to_string().contains("without a budget"),
+        "{status} {body}"
+    );
+    let made = gateway.ok("POST", "keys", free("free")).await;
+    let (status, body) = gateway.chat_as(made["key"].as_str().unwrap(), "main").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // It can't be spent past a budget that an admin set beside it.
+    let mut own = free("both");
+    own["settings"]["user"] = json!("lee");
+    own["settings"]["team"] = json!("web");
+    own["settings"]["daily_budget_micros"] = json!(1);
+    let both = gateway.ok("POST", "keys", own).await;
+    let (status, _) = gateway.chat_as(both["key"].as_str().unwrap(), "main").await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+    let bounded = json!({"no_budget":false});
+    let (status, _) = gateway.admin("PATCH", "keys/free", bounded).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
     let may = eve(json!({"personal_keys":true}));
     gateway.ok("PUT", "users/eve", may).await;
     let (status, body) = ask(&eves, "PATCH", "keys/k", out).await;
