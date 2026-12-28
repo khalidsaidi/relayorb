@@ -54,7 +54,7 @@ curl http://127.0.0.1:8787/v1/ocr \
        "document":{"type":"document_url","document_url":"https://example.com/report.pdf"}}'
 ```
 
-A document can also be inside the request, as `data:application/pdf;base64,...`. The price is for each page. Until the answer says how many there were, the budget holds the `pages` that you name, or 1,000 if you name none. So name them when a budget is small. It's in beta: the format is Mistral's, but we have not run it with a paid account yet.
+A document can also be inside the request, as `data:application/pdf;base64,...`. The price is for each page. Until the answer says how many there were, the budget holds the `pages` that you name, or 1,000 if you name none. So name them when a budget is small. A PNG, JPEG or WebP image counts as one page. It's in beta: the format is Mistral's, but we have not run it with a paid account yet.
 
 ## Model names {#models}
 

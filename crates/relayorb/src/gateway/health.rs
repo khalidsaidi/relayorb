@@ -388,7 +388,11 @@ fn smallest(name: &str, route: &Route, named: bool) -> Result<(Api, Value, Vec<U
         "Even the shortest video costs real money and takes minutes, so this isn't checked."
     );
     if media.micros_per_page.is_some() {
-        // A white dot. It costs one page.
+        ensure!(
+            named,
+            "Even one page costs real money, so this is checked only when you name it."
+        );
+        // A white dot.
         let dot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
         let body = json!({"model":name,"document":{"type":"image_url","image_url":dot}});
         return Ok((Api::Ocr, body, Vec::new()));

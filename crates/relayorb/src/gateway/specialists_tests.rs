@@ -281,6 +281,11 @@ async fn documents_are_paid_by_the_page_that_was_read() {
         StatusCode::OK
     );
     assert_eq!(held(), 4_000);
+    // This may have any number of pages.
+    let hidden =
+        json!({"document":{"type":"image_url","image_url":"data:application/pdf;base64,JVBERg=="}});
+    assert_eq!(gateway.post("/v1/ocr", ask(hidden)).await.0, StatusCode::OK);
+    assert_eq!(held(), 4_000_000);
 
     let before = gateway.calls.lock().unwrap().len();
     for more in [

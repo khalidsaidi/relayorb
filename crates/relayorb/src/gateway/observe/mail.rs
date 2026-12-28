@@ -27,6 +27,8 @@ use crate::gateway::{config::digest, db};
 
 /// A server that checks for spam can take a while.
 const PATIENCE: Duration = Duration::from_secs(45);
+/// How long it may take to accept a message that it has. It may look for spam only then.
+const VERDICT: Duration = Duration::from_secs(60);
 /// The same once the message is delivered.
 const GOODBYE: Duration = Duration::from_secs(2);
 /// The most text of one reply.
@@ -58,6 +60,9 @@ pub struct Progress {
     settled: BTreeSet<String>,
     /// Whether anyone has it.
     pub reached: bool,
+    /// Whether the server fell silent when it had the whole message. It may have been delivered,
+    /// so it isn't sent again.
+    pub unsure: bool,
     /// Addresses that won't get it, each with the reason.
     pub refused: Vec<String>,
 }
@@ -244,7 +249,8 @@ impl Server {
         })?))
     }
 
-    /// Returns the addresses that were refused. The message is delivered if any is left.
+    /// Returns the addresses that were refused. If any is left, the server has the message for it,
+    /// and its answer comes next.
     async fn deliver(&self, letter: &Letter, to: &[&String]) -> Result<Delivered, Trouble> {
         let plain = TcpStream::connect((self.host.as_str(), self.port)).await;
         let plain = plain.with_context(|| format!("could not connect to {}", self.host))?;
@@ -312,7 +318,9 @@ impl Server {
         if refused.len() < to.len() {
             talk.say("DATA", 3).await?;
             // The text is in base64, so no line can begin with a dot.
-            talk.say(&format!("{}.", letter.message), 2).await?;
+            let text = format!("{}.\r\n", letter.message);
+            talk.wire.write_all(text.as_bytes()).await?;
+            talk.wire.flush().await?;
         }
         Ok(Delivered { talk, refused })
     }
@@ -358,6 +366,16 @@ impl Letter {
         };
         match tokio::time::timeout(PATIENCE, self.server.deliver(self, &to)).await {
             Ok(Ok(Delivered { mut talk, refused })) => {
+                if refused.len() < to.len() {
+                    match tokio::time::timeout(VERDICT, talk.hear(2)).await {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(Trouble::No(no))) if no.code / 100 == 4 => {
+                            return later(format!("{host} answered {}", no.code));
+                        }
+                        Ok(Err(Trouble::No(no))) => return refusal(no),
+                        Err(_) | Ok(Err(Trouble::Broken(_))) => progress.unsure = true,
+                    }
+                }
                 // It's delivered, whatever comes of saying goodbye.
                 let _ = tokio::time::timeout(GOODBYE, talk.say("QUIT", 2)).await;
                 for to in to {
@@ -448,6 +466,42 @@ impl Email {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_letter_that_may_have_arrived_is_not_sent_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let place = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut wire = BufReader::new(stream);
+            wire.write_all(b"220 hello\r\n").await.unwrap();
+            let mut line = String::new();
+            while line != ".\r\n" {
+                line.clear();
+                wire.read_line(&mut line).await.unwrap();
+                let answer: &[u8] = match line.get(..4) {
+                    Some("EHLO" | "MAIL" | "RCPT") => b"250 fine\r\n",
+                    Some("DATA") => b"354 go on\r\n",
+                    _ => b"",
+                };
+                wire.write_all(answer).await.unwrap();
+            }
+            // It hangs up without a word.
+        });
+        let settings = serde_json::json!({"server":place,"from":"a@b.c","to":"d@e.f"});
+        let settings: Email = serde_json::from_value(settings).unwrap();
+        let channel = email(&settings, &|_: &str| None).unwrap();
+        let Delivery::Mail(letter) = (channel.render)(&Alert::sample()).unwrap() else {
+            panic!("not a letter");
+        };
+        let mut progress = Progress::default();
+        assert!(matches!(
+            letter.send(&mut progress).await,
+            Reply::Accepted(0)
+        ));
+        assert!(progress.reached && progress.unsure);
+        server.await.unwrap();
+    }
 
     #[test]
     fn a_name_cannot_begin_another_header() {

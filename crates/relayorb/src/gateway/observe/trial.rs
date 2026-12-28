@@ -96,6 +96,9 @@ pub async fn try_all(config: &Config, added: &Added, env: Env<'_>) -> Result<Vec
                 let mut progress = Progress::default();
                 let reply = letter.send(&mut progress).await;
                 match reply {
+                    Reply::Accepted(_) if progress.unsure => {
+                        Err(format!("{host} took it, but didn't confirm it"))
+                    }
                     Reply::Accepted(_) if !progress.refused.is_empty() => {
                         let refused = progress.refused.join(", ");
                         Err(format!("{host} accepted it, but refused {refused}"))

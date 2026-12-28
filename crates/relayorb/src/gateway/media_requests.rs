@@ -466,6 +466,20 @@ fn pages(asked: &Value) -> Result<Option<u64>> {
     Ok(count.filter(|count| *count > 0))
 }
 
+/// Whether an address is of a kind of picture that can't have pages, as a PDF or a TIFF can.
+fn has_one_page(url: &str) -> bool {
+    const KINDS: [&str; 7] = ["png", "jpeg", "jpg", "webp", "gif", "bmp", "avif"];
+    let url = url.to_ascii_lowercase();
+    if let Some(kind) = url.strip_prefix("data:image/") {
+        return KINDS.contains(&kind.split([';', ',']).next().unwrap_or_default());
+    }
+    let path = reqwest::Url::parse(&url).map(|url| url.path().to_owned());
+    path.is_ok_and(|path| {
+        path.rsplit_once('.')
+            .is_some_and(|(_, kind)| KINDS.contains(&kind))
+    })
+}
+
 fn ocr(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result<Bounds> {
     known_fields(data, &OCR_FIELDS, route)?;
     let document = &data.get("document").context("document is required")?;
@@ -476,7 +490,8 @@ fn ocr(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result
         "send the document as document_url or image_url, which can hold the file itself as \
          data:application/pdf;base64,..."
     );
-    let is_image = !document["image_url"].is_null();
+    let image = &document["image_url"];
+    let is_image = !image.is_null();
     ensure!(
         is_image == document["document_url"].is_null(),
         "document needs either a document_url or an image_url"
@@ -497,10 +512,9 @@ fn ocr(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result
     })?;
     let asked = pages(data.get("pages").unwrap_or(&Value::Null))?;
     let media = MediaUnits {
-        pages: if is_image {
-            1
-        } else {
-            asked.unwrap_or(MOST_PAGES)
+        pages: match image.as_str().or(image["url"].as_str()) {
+            Some(url) if has_one_page(url) => 1,
+            _ => asked.unwrap_or(MOST_PAGES),
         },
         page_micros: u64::try_from(price).context("invalid price of a page")?,
         ..MediaUnits::default()
@@ -614,7 +628,8 @@ pub async fn respond(
     guard: Option<&Arc<Guard>>,
 ) -> Response {
     // Only these answers are texts.
-    let guard = guard.filter(|_| matches!(api, Api::Transcriptions | Api::Translations));
+    let has_text = matches!(api, Api::Transcriptions | Api::Translations | Api::Ocr);
+    let guard = guard.filter(|_| has_text);
     let mut content_type = response
         .headers()
         .get(header::CONTENT_TYPE)

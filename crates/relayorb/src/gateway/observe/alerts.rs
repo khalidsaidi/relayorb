@@ -40,7 +40,8 @@ const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 1_440 * MINUTE_MS;
 /// How long a gateway has to deliver an alert before another one may try.
 const LEASE_MS: i64 = 5 * MINUTE_MS;
-const TRY_FOR: Duration = Duration::from_secs(240);
+/// With the longest wait for a mail server, this has to end before the lease does.
+const TRY_FOR: Duration = Duration::from_secs(180);
 const ASK_AGAIN_MS: i64 = MINUTE_MS;
 /// How long after a problem ends it counts as a new one.
 const QUIET_MS: i64 = 60 * MINUTE_MS;
@@ -837,6 +838,12 @@ async fn tell(
             return Ok(false);
         }
         tokio::time::sleep(wait).await;
+    }
+    if progress.unsure {
+        eprintln!(
+            "The server of {} took an alert, but didn't confirm it",
+            channel.name
+        );
     }
     if !progress.refused.is_empty() {
         let refused = progress.refused.join(", ");
