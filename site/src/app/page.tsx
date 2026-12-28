@@ -107,7 +107,7 @@ function Marked({ text }: { text: string }) {
 
 const team: [title: string, text: string, href: string][] = [
   ["Users, teams and roles", "Budgets at each level. A request has to fit all of them.", "/docs/teams"],
-  ["Single sign-on and audit log", "Any OpenID Connect provider. Free for any number of people.", "/docs/teams#sso"],
+  ["Single sign-on and audit log", "Any OpenID Connect or SAML provider. Free for any number of people.", "/docs/teams#sso"],
   ["Several gateways", "Share one PostgreSQL database and the same exact budgets. No Redis.", "/docs/scale"],
   ["Load balancing", "Spread requests over providers, regions and keys.", "/docs/configuration#routing"],
   ["Logging and alerts", "OpenTelemetry, Prometheus, Langfuse, Phoenix, MLflow, webhooks and email. Datadog, Slack, Microsoft Teams and PagerDuty in beta.", "/docs/logging"],

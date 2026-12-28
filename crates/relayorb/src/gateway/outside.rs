@@ -140,7 +140,7 @@ impl Jwt {
 
     fn issuer<'a>(&'a self, sso: Option<&'a Sso>) -> Result<&'a str> {
         let own = self.issuer.as_deref();
-        let issuer = own.or(sso.map(|sso| sso.issuer.as_str()));
+        let issuer = own.or(sso.and_then(Sso::issuer));
         Ok(issuer.context("jwt needs an issuer")?.trim_end_matches('/'))
     }
 }

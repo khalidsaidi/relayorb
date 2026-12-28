@@ -1290,6 +1290,10 @@ impl RouteSettings {
                 // An ARN ends with the profile's name.
                 let name = |model: &str| model.rsplit('/').next().unwrap_or(model).to_owned();
                 let own = name(&self.model);
+                let ranks = name(named.unwrap_or(&self.model));
+                if ranks.contains(".rerank-") {
+                    return Ok(("bedrock", ranks));
+                }
                 match name(named.unwrap_or(&self.model)).split_once("anthropic.") {
                     Some(("global.", model)) => format!("anthropic.{model}"),
                     Some((_, model)) => match model.strip_suffix(":global") {
@@ -1310,6 +1314,8 @@ impl RouteSettings {
                 let model = model.strip_prefix("google/").unwrap_or(model);
                 match self.region.as_deref() {
                     None | Some("global") => model.to_owned(),
+                    // Ranking has one address and one price.
+                    Some(_) if model.starts_with("semantic-ranker") => model.to_owned(),
                     Some(_) => regional(model),
                 }
             }

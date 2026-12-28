@@ -218,6 +218,11 @@ impl Credentials {
             (Provider::Vertex, _) => {
                 if let Some(google) = &self.google {
                     headers.insert(header::AUTHORIZATION, google.authorization().await?);
+                    // Reranking refuses a person's login without it.
+                    if google.is_user() && url.path().ends_with(":rank") {
+                        let project = route.project.as_deref().unwrap_or_default();
+                        headers.insert("x-goog-user-project", project.parse()?);
+                    }
                 }
             }
             (_, None) => {}
@@ -576,7 +581,7 @@ async fn send(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
-    if route.wire() == Wire::Anthropic {
+    if route.wire() == Wire::Anthropic && route.format_for(api).is_none() {
         let beta: Vec<&HeaderValue> = client.get_all("anthropic-beta").iter().collect();
         match route.provider {
             Provider::Bedrock => {
@@ -629,6 +634,9 @@ async fn send(
         }
         url = match format {
             specialists::Format::Google => route.google_model(),
+            specialists::Format::BedrockRanking
+            | specialists::Format::DeepinfraRanking
+            | specialists::Format::GoogleRanking => route.ranking_endpoint(),
             _ => route.openai_root() + &sent.path,
         };
         query = sent.query;

@@ -88,6 +88,15 @@ async fn answers(
         "/v1/embeddings" => Json(json!({"object":"list","model":"voyage-4","data":[{"object":"embedding",
             "index":0,"embedding":[0.5,1.0]}],"usage":{"total_tokens":4}}))
         .into_response(),
+        "/v1/rerank" if text.contains("inlineDocumentSource") => Json(json!({"results":[
+            {"index":1,"relevanceScore":0.9},{"index":0,"relevanceScore":0.1}]}))
+        .into_response(),
+        "/v1/inference/Qwen/Qwen3-Reranker-8B" => Json(json!({"scores":[0.1,0.9],"input_tokens":20,
+            "request_id":"r"}))
+        .into_response(),
+        "/v1/v1/projects/p/locations/global/rankingConfigs/default_ranking_config:rank" => {
+            Json(json!({"records":[{"id":"1","score":0.9},{"id":"0","score":0.1}]})).into_response()
+        }
         "/v1/rerank" => Json(json!({"object":"list","model":"rerank-3","data":[{"index":1,
             "relevance_score":0.9,"document":"Rome"}],"usage":{"total_tokens":20}}))
         .into_response(),
@@ -115,11 +124,20 @@ impl Harness {
         let letters = json!({"media":{"characters_micros_per_million":30_000_000}});
         let tokens = json!({"input_micros_per_million":1_000_000,"output_micros_per_million":1});
         let mut embed = route("voyage", "voyage-4", tokens.clone());
-        let mut rerank = route("voyage", "rerank-3", tokens);
+        let mut rerank = route("voyage", "rerank-3", tokens.clone());
         for route in [&mut embed, &mut rerank] {
             route["context_tokens"] = json!(32_000);
             route["max_output_tokens"] = json!(1);
         }
+        let search = json!({"media":{"rerank_micros_per_search":2_000}});
+        let mut bedrock = route("bedrock", "cohere.rerank-v3-5:0", search.clone());
+        bedrock["region"] = json!("us-east-1");
+        let mut google = route("vertex", "semantic-ranker-default-005", search);
+        google["project"] = json!("p");
+        google.as_object_mut().unwrap().remove("key_env");
+        let mut deepinfra = route("deepinfra", "Qwen/Qwen3-Reranker-8B", tokens.clone());
+        deepinfra["context_tokens"] = json!(32_000);
+        deepinfra["max_output_tokens"] = json!(1);
         let mut banana = route(
             "gemini",
             "gemini-nano-banana-3",
@@ -144,6 +162,9 @@ impl Harness {
             "recraft": route("recraft", "recraftv4_1", json!({"media":{"micros_per_image":{"any":35_000}}})),
             "embed": embed,
             "rerank": rerank,
+            "bedrock": bedrock,
+            "google": google,
+            "deepinfra": deepinfra,
         });
         let config = dir.path().join("relayorb.json");
         let settings = json!({"apps":{"app":{"key_env":"APP","budget_micros":100_000_000,
@@ -188,9 +209,10 @@ impl Harness {
         self.calls.lock().unwrap().last().unwrap().clone()
     }
 
+    /// What the newest request cost. Refused ones are written later, so they don't count.
     fn cost(&self) -> i64 {
-        let rows = self.ledger.report(None, 1).unwrap();
-        rows[0].cost_micros.unwrap_or(0)
+        let rows = self.ledger.report(None, 20).unwrap();
+        rows.iter().find_map(|row| row.cost_micros).unwrap()
     }
 }
 
@@ -681,4 +703,114 @@ fn listed_models_have_prices_for_what_they_do() {
         json!({"input":"Hello"}),
     );
     assert!(price > 0);
+}
+
+#[tokio::test]
+async fn ranking_looks_the_same_at_every_provider() {
+    let gateway = Harness::start().await;
+    let ask = |model: &str, more: Value| {
+        let mut body = json!({"model":model,"query":"Italy","documents":["Paris",{"text":"Rome"}]});
+        let more = more.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(more);
+        body
+    };
+    let best = json!([{"index":1,"relevance_score":0.9,"document":{"text":"Rome"}}]);
+    let both = json!([{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.1}]);
+    for (model, cost) in [("bedrock", 2_000), ("google", 2_000), ("deepinfra", 20)] {
+        let one = ask(model, json!({"top_n":1,"return_documents":true}));
+        let (status, _, body) = gateway.post("/v2/rerank", one).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(read(body.as_bytes())["results"], best, "{model}");
+        assert_eq!(gateway.cost(), cost, "{model}");
+        // Amazon doesn't say what it billed, so the cost can be corrected later.
+        let rows = gateway.ledger.report(None, 20).unwrap();
+        let row = rows.iter().find(|row| row.cost_micros.is_some()).unwrap();
+        let is_estimate = row.outcome == "completed_estimate";
+        assert_eq!(is_estimate, model == "bedrock", "{}", row.outcome);
+        let (_, _, body) = gateway.post("/v1/rerank", ask(model, json!({}))).await;
+        assert_eq!(read(body.as_bytes())["results"], both, "{model}");
+        for wrong in [
+            json!({"top_n":0}),
+            json!({"max_chunks_per_doc":3}),
+            json!({"documents":[{"title":"Rome"}]}),
+        ] {
+            let (status, _, body) = gateway.post("/v1/rerank", ask(model, wrong)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{model} {body}");
+        }
+    }
+    let sent = |model: &'static str| {
+        let body = ask(model, json!({"top_n":1}));
+        let gateway = &gateway;
+        async move {
+            gateway.post("/v1/rerank", body).await;
+            read(&gateway.sent().2)
+        }
+    };
+    let text = |text: &str| json!({"type":"INLINE","inlineDocumentSource":{"type":"TEXT","textDocument":{"text":text}}});
+    let model =
+        json!({"modelArn":"arn:aws:bedrock:us-east-1::foundation-model/cohere.rerank-v3-5:0"});
+    let asked = json!({"queries":[{"type":"TEXT","textQuery":{"text":"Italy"}}],
+        "sources":[text("Paris"),text("Rome")],
+        "rerankingConfiguration":{"type":"BEDROCK_RERANKING_MODEL",
+            "bedrockRerankingConfiguration":{"modelConfiguration":model,"numberOfResults":1}}});
+    assert_eq!(sent("bedrock").await, asked);
+    let asked = json!({"model":"semantic-ranker-default-005","query":"Italy","topN":1,
+        "records":[{"id":"0","content":"Paris"},{"id":"1","content":"Rome"}],
+        "ignoreRecordDetailsInResponse":true});
+    assert_eq!(sent("google").await, asked);
+    let asked = json!({"queries":["Italy","Italy"],"documents":["Paris","Rome"]});
+    assert_eq!(sent("deepinfra").await, asked);
+
+    // More than 100 documents are another search. Google never counts a long one twice.
+    let many = |size: usize| json!({"documents":vec!["a".repeat(size); 101]});
+    gateway.post("/v1/rerank", ask("google", many(5_000))).await;
+    assert_eq!(gateway.cost(), 4_000);
+    gateway.post("/v1/rerank", ask("bedrock", many(100))).await;
+    assert_eq!(gateway.cost(), 4_000);
+    gateway
+        .post("/v1/rerank", ask("bedrock", many(5_000)))
+        .await;
+    assert!(gateway.cost() > 4_000);
+    // A long question doesn't make every letter a search.
+    let long = json!({"query":"q".repeat(1_000),"documents":vec!["a".repeat(1_000); 100]});
+    gateway.post("/v1/rerank", ask("bedrock", long)).await;
+    assert_eq!(gateway.cost(), 2_000);
+    // Amazon refuses to return more results than there are documents.
+    gateway
+        .post("/v1/rerank", ask("bedrock", json!({"top_n":10})))
+        .await;
+    let settings = &read(&gateway.sent().2)["rerankingConfiguration"];
+    assert_eq!(
+        settings["bedrockRerankingConfiguration"]["numberOfResults"],
+        2
+    );
+}
+
+#[test]
+fn ranking_names_models_and_keys_as_the_providers_know_them() {
+    use super::{request, Api, Content, RouteSettings};
+    let sent = |route: Value| {
+        let route: RouteSettings = serde_json::from_value(route).unwrap();
+        let format = route.format_for(Api::Rerank).unwrap();
+        let body = json!({"query":"q","documents":["a"]});
+        match request(format, Api::Rerank, &route, &body, &[]) {
+            Ok(sent) => match sent.body {
+                Content::Json(body) => Ok(body),
+                _ => panic!("a body that isn't JSON"),
+            },
+            Err(err) => Err(err.to_string()),
+        }
+    };
+    let google =
+        json!({"provider":"vertex","project":"p","model":"google/semantic-ranker-default-005"});
+    assert_eq!(
+        sent(google).unwrap()["model"],
+        "semantic-ranker-default-005"
+    );
+    let mut bedrock =
+        json!({"provider":"bedrock","region":"us-east-1","model":"cohere.rerank-v3-5:0"});
+    assert!(sent(bedrock.clone()).is_ok());
+    bedrock["key_env"] = json!("KEY");
+    let refused = sent(bedrock).unwrap_err();
+    assert!(refused.contains("AWS credentials"), "{refused}");
 }

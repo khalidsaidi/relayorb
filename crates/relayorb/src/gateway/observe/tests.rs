@@ -1358,8 +1358,13 @@ async fn storage_gets_files_with_an_event_on_each_line() {
     for _ in 0..3 {
         setup.ask("main", false).await;
     }
-    until(|| !files.lock().unwrap().is_empty(), "a file").await;
-    let (path, headers, body) = files.lock().unwrap()[0].clone();
+    // A slow machine needs more than the second that goes into one file.
+    let written = || -> String {
+        let files = files.lock().unwrap();
+        files.iter().map(|(_, _, body)| body.as_str()).collect()
+    };
+    until(|| written().lines().count() >= 3, "three events").await;
+    let (path, headers, _) = files.lock().unwrap()[0].clone();
     assert!(
         path.starts_with("/calls/gate%20way/20") && path.ends_with(".jsonl"),
         "{path}"
@@ -1367,7 +1372,7 @@ async fn storage_gets_files_with_an_event_on_each_line() {
     let signed = headers["authorization"].to_str().unwrap();
     assert!(signed.contains("Credential=KEY_ID/") && signed.contains("/us-east-1/s3/"));
     assert!(signed.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date"));
-    let lines: Vec<Value> = body
+    let lines: Vec<Value> = written()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();

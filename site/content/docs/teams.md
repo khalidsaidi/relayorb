@@ -72,7 +72,7 @@ relayorb gateway user set ana@example.com --runs acme
 
 If the provider's certificate is from an authority of your own, add that to the machine's trusted ones, or name its file in `SSL_CERT_FILE`. This counts for every address that RelayOrb calls.
 
-Any OpenID Connect provider works, such as Google, Microsoft Entra, Okta, Auth0 or Keycloak. There create a web application with the redirect address `https://ai.example.com/admin/callback`, then add this to `relayorb.json`:
+Any OpenID Connect provider works, such as Google, Microsoft Entra, Okta, Auth0 or Keycloak, and so does any [SAML 2.0](#saml) provider. For OpenID Connect, create a web application with the redirect address `https://ai.example.com/admin/callback`, then add this to `relayorb.json`:
 
 ```json
 "sso": {
@@ -92,7 +92,51 @@ Any OpenID Connect provider works, such as Google, Microsoft Entra, Okta, Auth0 
 - `"team_groups": { "GROUP_AT_PROVIDER": "research" }` puts people in teams by their groups, and takes them out again at their next sign-in, which stops their keys in those teams. Set the provider up to send the groups first: if it sends none, people are in none. `groups_claim` names the claim if it isn't `groups`.
 - `"role_groups": { "GROUP_AT_PROVIDER": "admin", "ANOTHER_GROUP": "viewer" }` gives roles by group. Everyone else becomes a member at their next sign-in, apart from those in `admins`.
 - Someone whom an admin removed can't sign in again until an admin adds them.
-- The provider must say that the email address is verified. Microsoft Entra doesn't, so set `"trust_unverified_email": true` there, and only for a tenant that you manage.
+- The provider must say that the email address is verified. Microsoft Entra doesn't, so set `"trust_unverified_email": true` there, and only for a tenant that you manage. This is about OpenID Connect only.
+
+### SAML {#saml}
+
+Some companies only allow SAML 2.0. In your provider, create a SAML application with these values:
+
+| Setting | Value |
+|---|---|
+| Answer address, also called ACS URL, reply URL or single sign-on URL | `https://ai.example.com/admin/saml` |
+| Name of this gateway, also called entity ID, audience or identifier | `https://ai.example.com/admin/saml` |
+| Attribute `email` | The person's email address |
+| Attribute `groups` | Their groups, if they decide about teams or roles |
+
+A provider that imports a description finds one at the same address, once the gateway runs with this in `relayorb.json`:
+
+```json
+"sso": {
+  "name": "Okta",
+  "saml": { "metadata_url": "https://example.okta.com/app/YOUR_APP/sso/saml/metadata" },
+  "public_url": "https://ai.example.com",
+  "allowed_domains": ["example.com"],
+  "admins": ["you@example.com"]
+}
+```
+
+`issuer`, `client_id` and `client_secret_env` belong to OpenID Connect, so leave them out. Everything else in `sso` works as above.
+
+- **Okta:** the address is under *Sign On* of the application, as *Metadata URL*. Add `email` and `groups` as attribute statements.
+- **Microsoft Entra:** make an enterprise application and copy *App Federation Metadata Url* from its single sign-on page. The names that Entra gives to the address and groups are known. It sends the IDs of groups, so use those in `team_groups`.
+- **Google Workspace:** it offers the metadata as a download only. Save it next to the config, and name it in `metadata_file`. Map *Primary email* to `email`.
+- **Keycloak:** the address is `https://KEYCLOAK/realms/REALM/protocol/saml/descriptor`. Add mappers for `email` and `groups`, and turn off *Full group path*.
+
+| Field in `saml` | Meaning |
+|---|---|
+| `metadata_url` | Where the provider describes itself, with `https`. It is read at every sign-in, so new certificates count at once |
+| `metadata_file` | A file with the same, in place of `metadata_url` |
+| `entity_id` | Another name for this gateway, if the provider demands one |
+| `email_attribute` | The attribute with the email address, if it has an unusual name |
+| `certificate_file`, `key_file` | A certificate and its RSA key as PEM. With them, requests are signed and the provider may encrypt its answers |
+
+- The provider has to sign its answer. It counts only in the browser that started the sign-in, and for ten minutes at most. Someone who starts from the provider's own page is sent through a sign-in from here.
+- Without an attribute for it, the name of the person counts as the address, if it is one.
+- RelayOrb takes the provider's word for the address. Set `allowed_domains`, and don't let people change their own address there.
+- If answers are encrypted, let the provider sign the whole response too.
+- `public_url` needs `https`. Signing out here doesn't sign anyone out at the provider.
 
 ## Users from your directory {#scim}
 

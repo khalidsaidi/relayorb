@@ -32,6 +32,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "mul
 ring = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+samael = { version = "0.1.0", default-features = false, features = ["sha1", "sp"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 serde_yaml_ng = "0.10"
@@ -51,4 +52,5 @@ miniz_oxide = "0.9.1"
 libc = "0.2"
 
 [dev-dependencies]
+samael = { version = "0.1.0", default-features = false, features = ["idp"] }
 tempfile = "3"

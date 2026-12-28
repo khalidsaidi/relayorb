@@ -24,7 +24,7 @@ use super::{
     ledger::{by_pool, By, Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
     observe::kept,
     people::{self, Actor, AuditRow, Group, Role, Team, TeamRole, User, Whole},
-    prompts, sso,
+    prompts, saml, sso,
 };
 use crate::store::now_ms;
 
@@ -214,6 +214,7 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
         .route("/admin/api/sign-in", get(ways_to_sign_in))
         .route("/admin/login", get(sso::login))
         .route("/admin/callback", get(sso::callback))
+        .route(saml::PATH, get(saml::metadata).post(saml::callback))
         .merge(api)
 }
 

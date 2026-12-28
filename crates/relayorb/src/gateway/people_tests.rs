@@ -6,7 +6,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use serde_json::{json, Value};
 
 use super::{
@@ -1146,4 +1149,293 @@ async fn nobody_leaves_the_budget_of_their_team() {
     gateway.ok("PUT", "users/eve", may).await;
     let (status, body) = ask(&eves, "PATCH", "keys/k", out).await;
     assert!(status.is_success(), "{body}");
+}
+
+/// An identity provider that speaks SAML.
+struct SamlProvider {
+    idp: samael::idp::IdentityProvider,
+    metadata: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+const SAML_ISSUER: &str = "https://idp.example.com";
+
+fn saml_identity() -> samael::idp::IdentityProvider {
+    use samael::{crypto::KeySpec, idp::IdentityProvider, CertificateParams};
+    let about = CertificateParams::new("idp.example.com", 30);
+    let key = samael::PrivateKey::generate(KeySpec::EcP256).unwrap();
+    IdentityProvider::with_self_signed(key, &about).unwrap()
+}
+
+impl SamlProvider {
+    fn new() -> Self {
+        let idp = saml_identity();
+        let certificate = STANDARD.encode(idp.certificate().clone().into_der());
+        let about = format!(
+            r#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="{SAML_ISSUER}">
+            <md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+            <md:KeyDescriptor use="signing"><ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+            <ds:X509Data><ds:X509Certificate>{certificate}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>
+            <md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.com/sso"/>
+            </md:IDPSSODescriptor></md:EntityDescriptor>"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let metadata = dir.path().join("idp.xml");
+        std::fs::write(&metadata, about).unwrap();
+        Self {
+            idp,
+            metadata,
+            _dir: dir,
+        }
+    }
+
+    fn settings(&self) -> Value {
+        json!({"sso":{"name":"Okta","saml":{"metadata_file":self.metadata},
+            "public_url":"http://localhost:1","allowed_domains":["example.com"],
+            "team_groups":{"g1":"a"},"role_groups":{"bosses":"admin"}}})
+    }
+}
+
+fn browser() -> reqwest::Client {
+    let browser = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    browser.build().unwrap()
+}
+
+/// Starts a sign-in with SAML. Returns the browser's cookie and the ID of the request.
+async fn begin_saml(gateway: &Harness) -> (String, String) {
+    let begun = browser().get(format!("{}/admin/login", gateway.url)).send();
+    let begun = begun.await.unwrap();
+    let place = begun.headers()["location"].to_str().unwrap();
+    assert!(
+        place.starts_with("https://idp.example.com/sso?SAMLRequest="),
+        "{place}"
+    );
+    let asked = samael::idp::UnverifiedAuthnRequest::from_redirect_url(place).unwrap();
+    let asked = asked.unverified_request();
+    let ours = "http://localhost:1/admin/saml";
+    assert_eq!(asked.issuer.as_ref().unwrap().value.as_deref(), Some(ours));
+    assert_eq!(asked.assertion_consumer_service_url.as_deref(), Some(ours));
+    let cookie = begun.headers()["set-cookie"].to_str().unwrap();
+    for part in ["HttpOnly", "Secure", "SameSite=None", "Path=/admin/saml"] {
+        assert!(cookie.contains(part), "{cookie}");
+    }
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    // The ID must not give the secret away.
+    assert!(!asked.id.contains(cookie.split_once('=').unwrap().1));
+    (cookie, asked.id.clone())
+}
+
+/// Brings an answer back. Returns the session's cookie, or where a refusal leads.
+async fn bring_saml(gateway: &Harness, cookie: &str, answer: &str) -> Result<String, String> {
+    let back = browser()
+        .post(format!("{}/admin/saml", gateway.url))
+        .form(&[
+            ("SAMLResponse", STANDARD.encode(answer).as_str()),
+            ("RelayState", ""),
+        ])
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap();
+    let mut cookies = back.headers().get_all("set-cookie").iter();
+    let session = cookies.find_map(|value| {
+        let cookie = value.to_str().ok()?.split(';').next()?;
+        (cookie.starts_with("relayorb_session=rk-")).then(|| cookie.to_owned())
+    });
+    session.ok_or_else(|| back.headers()["location"].to_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn people_sign_in_with_saml() {
+    use samael::idp::{AuthnResponseParams, ResponseAttribute, ResponseSigning};
+    let provider = SamlProvider::new();
+    let gateway = start(provider.settings()).await;
+    gateway.ok("PUT", "teams/a", json!({})).await;
+    let ours = "http://localhost:1/admin/saml";
+    let answer = |id: &str, name: &str, attributes: &[ResponseAttribute], signing| {
+        let mut params = AuthnResponseParams::new(SAML_ISSUER, ours, ours, name)
+            .in_response_to(id)
+            .signing(signing);
+        params.attributes = attributes;
+        params.name_id_format = "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified";
+        provider.idp.sign_authn_response(&params).unwrap()
+    };
+
+    // The address and groups count under the names that providers give them.
+    let microsoft = "http://schemas.microsoft.com/ws/2008/06/identity/claims/groups";
+    let address = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress";
+    for (email, groups, signing) in [
+        ("email", "groups", ResponseSigning::Response),
+        (address, microsoft, ResponseSigning::Assertion),
+    ] {
+        let (cookie, id) = begin_saml(&gateway).await;
+        let about = [
+            ResponseAttribute::new(email, "Ada@Example.com"),
+            ResponseAttribute::many(groups, &["g1", "elsewhere"]),
+        ];
+        let answer = answer(&id, "u-1", &about, signing);
+        let session = bring_saml(&gateway, &cookie, &answer).await.unwrap();
+        let (_, me) = gateway.as_user(&session, "GET", "me", json!({})).await;
+        assert_eq!(me["name"], "ada@example.com");
+        assert_eq!(me["role"], "member");
+        assert_eq!(me["teams"], json!({"a":"member"}));
+    }
+    // Without groups, she is in none. The name can be the address.
+    let (cookie, id) = begin_saml(&gateway).await;
+    let plain = answer(&id, "ada@example.com", &[], ResponseSigning::Response);
+    let session = bring_saml(&gateway, &cookie, &plain).await.unwrap();
+    let (_, me) = gateway.as_user(&session, "GET", "me", json!({})).await;
+    assert_eq!(me["teams"], json!({}));
+    // Too many groups to list leave everything as it is.
+    let (cookie, id) = begin_saml(&gateway).await;
+    let boss = [ResponseAttribute::new("groups", "bosses")];
+    let boss = answer(&id, "boss@example.com", &boss, ResponseSigning::Response);
+    assert!(bring_saml(&gateway, &cookie, &boss).await.is_ok());
+    let (cookie, id) = begin_saml(&gateway).await;
+    let link = "http://schemas.microsoft.com/claims/groups.link";
+    let link = [ResponseAttribute::new(link, "https://graph.windows.net/x")];
+    let many = answer(&id, "boss@example.com", &link, ResponseSigning::Response);
+    let session = bring_saml(&gateway, &cookie, &many).await.unwrap();
+    let (_, me) = gateway.as_user(&session, "GET", "me", json!({})).await;
+    assert_eq!(me["role"], "admin");
+
+    // Someone from elsewhere, and someone without an address.
+    for (name, why) in [("eve@evil.example", "no+access"), ("u-1", "email+address")] {
+        let (cookie, id) = begin_saml(&gateway).await;
+        let answer = answer(&id, name, &[], ResponseSigning::Response);
+        let refused = bring_saml(&gateway, &cookie, &answer).await.unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+
+    // What a provider needs to know about the gateway.
+    let about = gateway.client.get(format!("{}/admin/saml", gateway.url));
+    let about = about.send().await.unwrap().text().await.unwrap();
+    let about = samael::idp::SpMetadata::from_xml(&about).unwrap();
+    assert_eq!(about.entity_id(), ours);
+    assert_eq!(about.acs().unwrap().location, ours);
+    // The other kind of sign-in is off.
+    let other = browser().get(format!("{}/admin/callback?code=x&state=x", gateway.url));
+    let other = other.send().await.unwrap();
+    let other = other.headers()["location"].to_str().unwrap().to_owned();
+    assert!(other.contains("OpenID"), "{other}");
+}
+
+#[tokio::test]
+async fn saml_answers_count_only_as_the_provider_signed_them() {
+    use samael::idp::{AuthnResponseParams, ResponseSigning};
+    let provider = SamlProvider::new();
+    let gateway = start(provider.settings()).await;
+    let ours = "http://localhost:1/admin/saml";
+    let params = |id: &'static str| {
+        AuthnResponseParams::new(SAML_ISSUER, ours, ours, "ada@example.com").in_response_to(id)
+    };
+    let refused = async |cookie: &str, answer: &str, what: &str| {
+        let place = bring_saml(&gateway, cookie, answer).await;
+        let place = place.expect_err(what);
+        assert!(place.starts_with("/admin#error="), "{what}: {place}");
+        place
+    };
+    let (cookie, id) = begin_saml(&gateway).await;
+    let id: &'static str = id.leak();
+    let good = provider.idp.sign_authn_response(&params(id)).unwrap();
+
+    // Another browser, or none that asked.
+    let (other, _) = begin_saml(&gateway).await;
+    refused(&other, &good, "another sign-in's cookie").await;
+    let late = refused("", &good, "no cookie").await;
+    assert!(late.contains("too+long"), "{late}");
+    // Someone who saw the answer knows the ID, but not the secret behind it.
+    let guess = format!("relayorb_saml={id}");
+    refused(&guess, &good, "the ID as the secret").await;
+
+    // Changed after it was signed.
+    let changed = good.replace("ada@example.com", "bob@example.com");
+    assert_ne!(changed, good);
+    refused(&cookie, &changed, "another name").await;
+    let start = good.find("<ds:Signature").unwrap();
+    let end = good.rfind("</ds:Signature>").unwrap() + "</ds:Signature>".len();
+    let bare = format!("{}{}", &good[..start], &good[end..]);
+    refused(&cookie, &bare, "no signature").await;
+    // The signed part moved aside, with a forged one in its place.
+    let only = params(id).signing(ResponseSigning::Assertion);
+    let only = provider.idp.sign_authn_response(&only).unwrap();
+    let start = only.find("<saml2:Assertion").unwrap();
+    let end = only.find("</saml2:Assertion>").unwrap() + "</saml2:Assertion>".len();
+    let signed = &only[start..end];
+    let forged = signed.replace("ada@example.com", "boss@example.com");
+    for wrapped in [
+        format!("{}{forged}{signed}{}", &only[..start], &only[end..]),
+        format!("{}{signed}{forged}{}", &only[..start], &only[end..]),
+    ] {
+        refused(&cookie, &wrapped, "two assertions").await;
+    }
+    // A comment that splits the name.
+    let split = good.replace("ada@example.com", "ada@example.com<!---->.evil.example");
+    refused(&cookie, &split, "a comment").await;
+
+    // Signed by someone else, or meant for someone else.
+    let stranger = saml_identity().sign_authn_response(&params(id)).unwrap();
+    refused(&cookie, &stranger, "another key").await;
+    let mut elsewhere = params(id);
+    elsewhere.audience = "https://other.example.com";
+    let elsewhere = provider.idp.sign_authn_response(&elsewhere).unwrap();
+    refused(&cookie, &elsewhere, "another audience").await;
+    let mut elsewhere = params(id);
+    elsewhere.acs_url = "https://other.example.com/saml";
+    let elsewhere = provider.idp.sign_authn_response(&elsewhere).unwrap();
+    refused(&cookie, &elsewhere, "another address").await;
+    let hour_ago = samael::Timestamp::now() - samael::SignedDuration::from_hours(1);
+    let old = provider
+        .idp
+        .sign_authn_response_at(&params(id), hour_ago)
+        .unwrap();
+    refused(&cookie, &old, "an old answer").await;
+    refused(&cookie, "nonsense", "nonsense").await;
+
+    // An answer that nobody asked for starts a sign-in from here.
+    let unasked = AuthnResponseParams::new(SAML_ISSUER, ours, ours, "ada@example.com");
+    let unasked = provider.idp.sign_authn_response(&unasked).unwrap();
+    let place = bring_saml(&gateway, "", &unasked).await.unwrap_err();
+    assert_eq!(place, "/admin/login");
+    // Only once, so nobody goes around in circles.
+    refused(&cookie, &unasked, "still not asked for").await;
+
+    // The right browser with the right answer still gets in.
+    assert!(bring_saml(&gateway, &cookie, &good).await.is_ok());
+}
+
+#[test]
+fn saml_settings_are_complete_and_safe() {
+    let check = |saml: Value, more: Value| {
+        let mut sso = json!({"public_url":"https://ai.example.com","saml":saml});
+        let more = more.as_object().unwrap().clone();
+        sso.as_object_mut().unwrap().extend(more);
+        let sso: super::sso::Sso = serde_json::from_value(sso).unwrap();
+        sso.validate().map_err(|err| format!("{err:#}"))
+    };
+    let url = json!({"metadata_url":"https://idp.example.com/metadata"});
+    assert_eq!(check(url.clone(), json!({})), Ok(()));
+    for (saml, more, why) in [
+        (json!({}), json!({}), "either"),
+        (
+            json!({"metadata_url":"https://a.b","metadata_file":"x"}),
+            json!({}),
+            "either",
+        ),
+        (
+            json!({"metadata_url":"http://idp.example.com"}),
+            json!({}),
+            "https",
+        ),
+        (
+            json!({"metadata_file":"x","key_file":"x"}),
+            json!({}),
+            "together",
+        ),
+        (url, json!({"client_id":"x"}), "saml alone"),
+        (Value::Null, json!({"issuer":"https://a.b"}), "client_id"),
+    ] {
+        let refused = check(saml, more).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
 }

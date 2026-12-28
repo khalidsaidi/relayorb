@@ -136,6 +136,7 @@ const PROVIDERS: &[(&str, &str, &[&str])] = &[
         &["HUGGINGFACE_API_KEY", "HF_TOKEN"],
     ),
     ("inception", "inception", &["INCEPTION_API_KEY"]),
+    ("jina_ai", "jina", &["JINA_AI_API_KEY", "JINA_AI_TOKEN"]),
     ("minimax", "minimax", &["MINIMAX_API_KEY"]),
     ("mistral", "mistral", &["MISTRAL_API_KEY"]),
     ("moonshot", "moonshot", &["MOONSHOT_API_KEY"]),

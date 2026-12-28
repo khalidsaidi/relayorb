@@ -1,4 +1,4 @@
-//! Single sign-on for the dashboard, with any OpenID Connect provider.
+//! Single sign-on for the dashboard, with any OpenID Connect provider. `saml` has the other kind.
 //!
 //! Uses the authorization code flow with PKCE. The ID token comes straight from the provider over
 //! TLS, which OpenID Connect accepts in place of checking its signature (Core 1.0, 3.1.3.7).
@@ -23,6 +23,7 @@ use super::{
     http::Gateway,
     keys::generate,
     people::{Role, Team, TeamRole, User},
+    saml::{self, Saml},
 };
 use crate::store::now_ms;
 
@@ -36,9 +37,15 @@ pub struct Sso {
     #[serde(default = "default_name")]
     pub name: String,
     /// The provider's address, such as `https://accounts.google.com`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub issuer: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client_secret_env: String,
+    /// For a provider that uses SAML, in place of the three above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saml: Option<Saml>,
     /// Where browsers reach this gateway. The provider sends them back to `/admin/callback` there.
     pub public_url: String,
     /// Anyone with an email address in these domains may sign in. Without any, only users that an
@@ -81,7 +88,26 @@ fn default_groups() -> String {
 
 impl Sso {
     pub fn validate(&self) -> Result<()> {
-        for (field, value) in [("issuer", &self.issuer), ("public_url", &self.public_url)] {
+        let of_openid = [
+            ("issuer", &self.issuer),
+            ("client_id", &self.client_id),
+            ("client_secret_env", &self.client_secret_env),
+        ];
+        for (field, value) in of_openid {
+            ensure!(
+                value.is_empty() == self.saml.is_some(),
+                "sso needs issuer, client_id and client_secret_env for OpenID Connect, or saml \
+                 alone. Look at {field}"
+            );
+        }
+        if let Some(saml) = &self.saml {
+            saml.validate()?;
+        }
+        let addresses = [("issuer", &self.issuer), ("public_url", &self.public_url)];
+        for (field, value) in addresses {
+            if field == "issuer" && self.saml.is_some() {
+                continue;
+            }
             let url = reqwest::Url::parse(value)
                 .with_context(|| format!("sso.{field} is not a valid URL"))?;
             ensure!(is_safe(&url), "sso.{field} must use https");
@@ -91,6 +117,11 @@ impl Sso {
             );
         }
         self.new_user_limits.check("sso's new_user_limits:")
+    }
+
+    /// The provider's address, where that is known.
+    pub fn issuer(&self) -> Option<&str> {
+        Some(self.issuer.as_str()).filter(|issuer| !issuer.is_empty())
     }
 
     fn reads_groups(&self) -> bool {
@@ -167,6 +198,12 @@ pub async fn login(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Res
     let Some(sso) = &state.file.sso else {
         return back("Single sign-on isn't set up on this gateway.");
     };
+    if let Some(saml) = &sso.saml {
+        return saml::login(&state, sso, saml).await.unwrap_or_else(|err| {
+            eprintln!("relayorb gateway: single sign-on: {err:#}");
+            back("The sign-in provider can't be used yet. The gateway's log says why.")
+        });
+    }
     let provider = match discover(&state, sso).await {
         Ok(provider) => provider,
         Err(err) => {
@@ -216,8 +253,9 @@ pub async fn callback(
     headers: HeaderMap,
     Query(answer): Query<Answer>,
 ) -> Response {
-    let Some(sso) = &state.file.sso else {
-        return back("Single sign-on isn't set up on this gateway.");
+    let sso = state.file.sso.as_ref();
+    let Some(sso) = sso.filter(|sso| sso.saml.is_none()) else {
+        return back("Single sign-on with OpenID Connect isn't set up on this gateway.");
     };
     match finish(&state, sso, &headers, answer).await {
         Ok(secret) => {
@@ -261,9 +299,14 @@ async fn finish(state: &Gateway, sso: &Sso, headers: &HeaderMap, answer: Answer)
         "The sign-in provider doesn't say that it verified {email}. If people there can't choose \
          their own address, set sso.trust_unverified_email."
     );
+    admit(state, sso, email, &claims).await
+}
+
+/// Lets someone in whom the provider vouches for, with the teams and role that their groups give.
+pub async fn admit(state: &Gateway, sso: &Sso, email: String, claims: &Value) -> Result<String> {
     let (ledger, config) = (state.ledger.clone(), state.config());
     let settings = sso.clone();
-    let groups = groups(sso, &claims);
+    let groups = groups(sso, claims);
     tokio::task::spawn_blocking(move || {
         let name = email.clone();
         let mut mapped = BTreeMap::new();
@@ -469,7 +512,7 @@ async fn claims(
 }
 
 /// Returns to the dashboard, which shows the message.
-fn back(message: &str) -> Response {
+pub fn back(message: &str) -> Response {
     let url = reqwest::Url::parse_with_params("http://x/admin", [("error", message)]);
     let path = url
         .ok()
@@ -526,7 +569,11 @@ pub fn without_session(response: Response) -> Response {
 /// Checks the provider's address before anyone tries to sign in.
 pub async fn check(state: &Gateway) {
     if let Some(sso) = &state.file.sso {
-        if let Err(err) = discover(state, sso).await {
+        let found = match &sso.saml {
+            Some(saml) => saml::check(state, sso, saml).await,
+            None => discover(state, sso).await.map(|_| ()),
+        };
+        if let Err(err) = found {
             eprintln!("Single sign-on won't work yet: {err:#}");
         }
     }

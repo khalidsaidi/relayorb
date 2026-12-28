@@ -1766,6 +1766,8 @@ mod tests {
         "GET /admin/dashboard.js",
         "GET /admin/login",
         "GET /admin/callback",
+        "GET saml::PATH",
+        "POST saml::PATH",
         "GET /admin/api-docs",
         "GET /admin/api-docs.js",
         "GET /admin/mcp/connect/{secret}",
