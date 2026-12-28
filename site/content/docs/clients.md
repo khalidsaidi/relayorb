@@ -36,7 +36,7 @@ The endpoints for these are OpenAI's, whichever provider answers. OpenAI's SDKs 
 | Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft) |
 | [Videos](#videos) | [xAI](/docs/providers/xai), [fal](/docs/providers/fal), [Google](/docs/providers/gemini) |
 | Text to speech | OpenAI, Azure, [ElevenLabs](/docs/providers/elevenlabs), [Deepgram](/docs/providers/deepgram), [Groq](/docs/providers/groq) |
-| Transcription, also as SRT and VTT subtitles | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [Groq](/docs/providers/groq) |
+| Transcription, also as SRT and VTT subtitles | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [AssemblyAI](/docs/providers/assemblyai), [Groq](/docs/providers/groq) |
 | Embeddings | OpenAI, Azure, [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [Mistral](/docs/providers/mistral) and [others](/docs/providers) |
 | Reranking | [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere) |
 
