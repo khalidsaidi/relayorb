@@ -71,8 +71,10 @@ pub struct Alert {
     scope: Option<Scope>,
     /// The team of the key that this is about.
     team: Option<String>,
-    /// The user behind the budget.
-    owner: Option<String>,
+    /// The users behind the budget, or whoever leads them.
+    owners: Vec<String>,
+    /// The dashboard.
+    pub link: Option<String>,
 }
 
 impl Alert {
@@ -88,7 +90,8 @@ impl Alert {
             beyond: Vec::new(),
             scope: None,
             team: None,
-            owner: None,
+            owners: Vec::new(),
+            link: None,
         }
     }
 
@@ -101,10 +104,10 @@ impl Alert {
         )
     }
 
-    /// The address of whoever has the budget, if their name is one.
-    pub fn owner(&self) -> Option<&str> {
-        let owner = self.owner.as_deref();
-        owner.filter(|name| super::mail::is_address(name))
+    /// The addresses of the people whom the budget concerns, as far as their names are such.
+    pub fn owners(&self) -> impl Iterator<Item = &String> {
+        let owners = self.owners.iter();
+        owners.filter(|name| super::mail::is_address(name))
     }
 
     /// Whether something doesn't work at the moment.
@@ -168,8 +171,11 @@ pub struct Budget {
     pub scope: Scope,
     /// The team of a key.
     team: Option<String>,
-    /// The user who has it, or whose key has it.
-    owner: Option<String>,
+    /// The user who has it or whose key has it, the leads of the team, or the organization's
+    /// admins.
+    owners: Vec<String>,
+    /// Everyone else who can't go on once it's used up.
+    others: Vec<String>,
     pub period: &'static str,
     /// The UTC day the period began. Zero for a lifetime budget.
     start: i64,
@@ -238,7 +244,10 @@ impl Budget {
         let mut alert = Alert::new(id(percent), "budget", title, text);
         alert.scope = Some(self.scope.clone());
         alert.team = self.team.clone();
-        alert.owner = self.owner.clone();
+        alert.owners = self.owners.clone();
+        if percent == 100 {
+            alert.owners.extend(self.others.iter().cloned());
+        }
         alert.expires_ms = self.end_ms();
         alert.beyond = percents
             .iter()
@@ -329,6 +338,22 @@ pub fn budgets(
     ledger.read(move |db| {
         let mut all: Vec<(Scope, Limits)> = Vec::new();
         let users = people::groups::<User>(db)?;
+        // Leads and members of teams, and the admins of organizations.
+        let (mut leads, mut members) = (HashMap::new(), HashMap::new());
+        let mut admins: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, user, _) in users.iter().filter(|(_, user, _)| !user.disabled) {
+            for (team, role) in &user.teams {
+                let list = match role {
+                    people::TeamRole::Lead => &mut leads,
+                    people::TeamRole::Member => &mut members,
+                };
+                let list: &mut Vec<String> = list.entry(team.clone()).or_default();
+                list.push(name.clone());
+            }
+            for above in &user.organizations {
+                admins.entry(above.clone()).or_default().push(name.clone());
+            }
+        }
         for (name, team, _) in people::groups::<Team>(db)? {
             if let (Some(only), Some(above)) = (&mut only_groups, &team.organization) {
                 if only.contains(&Scope::Team(name.clone())) {
@@ -388,10 +413,16 @@ pub fn budgets(
                         Scope::Key(key) => teams.get(key).cloned(),
                         _ => None,
                     },
-                    owner: match scope.whose() {
-                        Scope::Key(key) => owners.get(key).cloned(),
-                        Scope::User(user) | Scope::Member(_, user) => Some(user.clone()),
-                        _ => None,
+                    owners: match scope.whose() {
+                        Scope::Key(key) => owners.get(key).cloned().into_iter().collect(),
+                        Scope::User(user) | Scope::Member(_, user) => vec![user.clone()],
+                        Scope::Team(team) => leads.get(team).cloned().unwrap_or_default(),
+                        Scope::Organization(name) => admins.get(name).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
+                    },
+                    others: match scope {
+                        Scope::Team(ref team) => members.get(team).cloned().unwrap_or_default(),
+                        _ => Vec::new(),
                     },
                     period,
                     start: match period {
@@ -658,6 +689,10 @@ pub(super) async fn watch(gateway: Arc<Gateway>, observer: Arc<Observer>) {
                 }
             }
         }
+        let link = gateway.config().address().map(|url| url + "/admin");
+        for alert in &mut alerts {
+            alert.link.clone_from(&link);
+        }
         {
             let mut current = lock(&told.current);
             current.retain(|_, alert| alert.expires_ms > now);
@@ -873,7 +908,8 @@ mod tests {
         Budget {
             scope: Scope::Team("ml".to_owned()),
             team: None,
-            owner: None,
+            owners: Vec::new(),
+            others: Vec::new(),
             period,
             start,
             limit: 1_000_000,

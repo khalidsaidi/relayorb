@@ -1471,7 +1471,7 @@ pub fn usage(filter: UsageFilter, json: bool, db: &Path) -> Result<()> {
 }
 
 pub fn audit(limit: u32, json: bool, db: &Path) -> Result<()> {
-    let rows = Ledger::open(db)?.audit(None, limit)?;
+    let rows = Ledger::open(db)?.audit(None, None, limit)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(());

@@ -1089,6 +1089,49 @@ async fn alerts_go_to_mail_teams_and_pagerduty() {
 }
 
 #[tokio::test]
+async fn a_team_hears_that_its_budget_is_used_up() {
+    let (office, letters) = post_office().await;
+    let logging = json!({"email":{"server":office,"username":"ann","password_env":"HOOK_SECRET",
+            "from":"relay@example.com","to":"ops@example.com","owners":true},
+        "alerts":{"budget_percent":[100]}});
+    let app = json!({"user":null,"weekly_budget_micros":null});
+    let setup = Setup::new(logging, app).await;
+    let people = [
+        (
+            "team",
+            "ml",
+            json!({"limits":{"daily_budget_micros":25_000}}),
+        ),
+        ("user", "lea@example.com", json!({"teams":{"ml":"lead"}})),
+        ("user", "max@example.com", json!({"teams":{"ml":"member"}})),
+        (
+            "user",
+            "off@example.com",
+            json!({"teams":{"ml":"member"},"disabled":true}),
+        ),
+    ];
+    let write = move |db: &mut crate::gateway::db::Db| {
+        for (kind, name, settings) in people {
+            db.execute(
+                "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,1)
+                 ON CONFLICT (kind, name) DO UPDATE SET settings=excluded.settings",
+                args![kind, name, settings.to_string()],
+            )?;
+        }
+        Ok(())
+    };
+    setup.ledger.write(write).unwrap();
+    while !setup.ask("main", false).await.contains("over_budget") {}
+    let has = |line: &str| letters.lock().unwrap().iter().any(|one| one == line);
+    until(|| has("."), "letter").await;
+    for name in ["ops", "lea", "max"] {
+        assert!(has(&format!("RCPT TO:<{name}@example.com>")), "{name}");
+    }
+    assert!(!has("RCPT TO:<off@example.com>"));
+    assert!(has("To: undisclosed-recipients:;"));
+}
+
+#[tokio::test]
 async fn an_alert_that_could_not_be_sent_waits_its_turn() {
     let (destination, url) = Destination::start().await;
     destination.answer(404);

@@ -27,7 +27,7 @@ use super::{
     http::{sent_key, Gateway},
     ledger::Ledger,
     observe::timestamp,
-    people::{self, Role, Team, TeamRole, User},
+    people::{self, Organization, Role, Team, TeamRole, User},
 };
 use crate::store::now_ms;
 
@@ -78,7 +78,7 @@ const ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 pub struct Scim {
     /// The variable with the token that the directory sends.
     pub key_env: String,
-    /// Makes a team for each group that `team_groups` and `role_groups` don't name.
+    /// Makes a team for each group that none of the lists below names.
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
     pub create_teams: bool,
     /// The team for a group, by the group's name or its ID in the directory. Without any, those of
@@ -88,6 +88,12 @@ pub struct Scim {
     /// The role of a group's members: `admin` or `viewer`. Without any, those of `sso`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub role_groups: BTreeMap<String, Role>,
+    /// The team that a group's members lead.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lead_groups: BTreeMap<String, String>,
+    /// The organization that a group's members manage.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub organization_groups: BTreeMap<String, String>,
     /// Limits for new people. Without any, those of `sso`.
     #[serde(default, skip_serializing_if = "is_unlimited")]
     pub new_user_limits: Limits,
@@ -456,16 +462,32 @@ fn makes_admin(config: &Config, name: &str) -> bool {
 struct Links {
     teams: BTreeMap<String, String>,
     roles: BTreeMap<String, Role>,
+    /// Teams that the group's members lead.
+    leads: BTreeMap<String, String>,
+    organizations: BTreeMap<String, String>,
 }
 
 fn links(db: &mut Db, scim: &Scim) -> Result<Links> {
     let mut links = Links {
         teams: BTreeMap::new(),
         roles: BTreeMap::new(),
+        leads: BTreeMap::new(),
+        organizations: BTreeMap::new(),
     };
     for group in records(db, "kind='group'", args![])? {
         if let Some(role) = group.in_list(&scim.role_groups) {
             links.roles.insert(group.id.clone(), *role);
+        }
+        if let Some(name) = group.in_list(&scim.organization_groups) {
+            if people::group::<Organization>(db, name)?.is_some() {
+                let organizations = &mut links.organizations;
+                organizations.insert(group.id.clone(), name.clone());
+            }
+        }
+        if let Some(team) = group.in_list(&scim.lead_groups) {
+            if people::group::<Team>(db, team)?.is_some() {
+                links.leads.insert(group.id.clone(), team.clone());
+            }
         }
         if let Some(team) = team_of(scim, &group) {
             // An admin can have removed it, and it isn't made again.
@@ -482,8 +504,15 @@ fn team_of(scim: &Scim, group: &Record) -> Option<String> {
     if let Some(team) = group.in_list(&scim.team_groups) {
         return Some(team.clone());
     }
-    let has_own = scim.create_teams && group.in_list(&scim.role_groups).is_none();
+    let has_own = scim.create_teams && !stands_for_people(scim, group);
     group.member.clone().filter(|_| has_own)
+}
+
+/// Whether a group says what its members may do, and so isn't a team.
+fn stands_for_people(scim: &Scim, group: &Record) -> bool {
+    group.in_list(&scim.role_groups).is_some()
+        || group.in_list(&scim.lead_groups).is_some()
+        || group.in_list(&scim.organization_groups).is_some()
 }
 
 /// Makes a team for a group that needs one of its own.
@@ -491,7 +520,7 @@ fn make_team(db: &mut Db, config: &Config, scim: &Scim, group: &mut Record) -> R
     if group.member.is_some()
         || !scim.create_teams
         || group.in_list(&scim.team_groups).is_some()
-        || group.in_list(&scim.role_groups).is_some()
+        || stands_for_people(scim, group)
     {
         return Ok(());
     }
@@ -592,7 +621,15 @@ fn settle_one(
     let name = user.member.clone().unwrap_or_default();
     let groups = groups_of(db, &user.id)?;
     let teams = groups.iter().filter_map(|id| links.teams.get(id).cloned());
-    let teams: BTreeSet<String> = teams.collect();
+    let mut teams: BTreeSet<String> = teams.collect();
+    let of = |list: &BTreeMap<String, String>| -> BTreeSet<String> {
+        groups
+            .iter()
+            .filter_map(|id| list.get(id).cloned())
+            .collect()
+    };
+    let (leads, organizations) = (of(&links.leads), of(&links.organizations));
+    teams.extend(leads.iter().cloned());
     let roles: Vec<Role> = groups
         .iter()
         .filter_map(|id| links.roles.get(id).copied())
@@ -612,6 +649,16 @@ fn settle_one(
             for team in &teams {
                 now.teams.entry(team.clone()).or_insert(TeamRole::Member);
             }
+            for (team, role) in &mut now.teams {
+                if leads.contains(team) {
+                    *role = TeamRole::Lead;
+                } else if scim.lead_groups.values().any(|led| led == team) {
+                    *role = TeamRole::Member;
+                }
+            }
+            let from_groups: BTreeSet<&String> = scim.organization_groups.values().collect();
+            now.organizations.retain(|name| !from_groups.contains(name));
+            now.organizations.extend(organizations.iter().cloned());
             if !scim.role_groups.is_empty() {
                 now.role = [Role::Admin, Role::Viewer]
                     .into_iter()

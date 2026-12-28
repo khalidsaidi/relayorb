@@ -23,7 +23,7 @@ RelayOrb serves the OpenAI, Anthropic and Gemini APIs on the same address. A cli
 | `/v1/search` | [Web search](/docs/tools#web) without a model |
 | `/v1/files`, `/v1/batches` | OpenAI's batch API |
 | `/v1/messages/batches` | Anthropic's batch API |
-| `/v1/models` | The models the key may use, with their limits and prices. `/v1/model/info` has the same in dollars per token |
+| `/v1/models` | The models the key may use, with their limits and prices. `/v1/models/MODEL` has one of them, and `/v1/model/info` has all in dollars per token |
 
 Send the key as `Authorization: Bearer`, `x-api-key`, `api-key` or `x-goog-api-key`. Base URLs are `http://127.0.0.1:8787/v1` for OpenAI SDKs and `http://127.0.0.1:8787` for Anthropic SDKs.
 
@@ -33,13 +33,13 @@ The endpoints for these are OpenAI's, whichever provider answers. OpenAI's SDKs 
 
 | For | Providers |
 |---|---|
-| Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft) |
+| Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft), [Replicate](/docs/providers/replicate), [Black Forest Labs](/docs/providers/black_forest_labs) |
 | [Videos](#videos) | [xAI](/docs/providers/xai), [fal](/docs/providers/fal), [Google](/docs/providers/gemini) |
 | Text to speech | OpenAI, Azure, [ElevenLabs](/docs/providers/elevenlabs), [Deepgram](/docs/providers/deepgram), [Groq](/docs/providers/groq) |
-| Transcription, also as SRT and VTT subtitles | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [AssemblyAI](/docs/providers/assemblyai), [Groq](/docs/providers/groq) |
-| Embeddings | OpenAI, Azure, [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [Mistral](/docs/providers/mistral) and [others](/docs/providers) |
+| Transcription, also as SRT and VTT subtitles (not with Groq) | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [AssemblyAI](/docs/providers/assemblyai), [Groq](/docs/providers/groq) |
+| Embeddings | OpenAI, Azure, [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [Mistral](/docs/providers/mistral), [watsonx.ai](/docs/providers/watsonx) and [others](/docs/providers) |
 | [Reading documents](#ocr) (beta) | [Mistral](/docs/providers/mistral) |
-| Reranking | [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere) |
+| Reranking | [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [watsonx.ai](/docs/providers/watsonx) |
 
 A request for something that a provider can't do is refused with the reason, or goes to the route's fallback.
 
@@ -104,11 +104,16 @@ Any text model works, with tools, images and streaming. Google Search, code exec
 Claude Code works on models from OpenAI, Google, DeepSeek, xAI and others, and Codex works on Claude and others. Some things only exist at the original provider:
 
 - **Claude Code's web search** needs a Claude model or a [search service](/docs/tools#web). Without either, start it with `--disallowedTools WebSearch`.
-- **PDFs** in user messages, uploaded files, containers and hosted MCP servers of the Messages API are refused on other providers.
+- **PDFs** inside a message work on Claude, OpenAI and Gemini models, in the format of any of their APIs. Other models refuse them.
+- **Uploaded files**, containers and hosted MCP servers of the Messages API are refused on other providers.
 - **Codex's web search** works on OpenAI. A search can read a lot, so RelayOrb reserves a full context window for it. When the budget is too short for that, it's left out of the request, and everything else works. Other models search with a [search service](/docs/tools#web), or go without.
 - **Stored conversations** of the Responses API (`previous_response_id`, `conversation`) work on OpenAI and Azure. RelayOrb can't see how long they are, so it reserves a full context window. `background` is refused.
 - **Token counts** for models outside Anthropic are high estimates.
 - A small rate limit can stop an agent. Groq's free 8,000 tokens a minute isn't enough for Claude Code.
+
+## Reasoning {#reasoning}
+
+`reasoning_effort` works on every model that reasons. Chat answers have a summary of Claude's reasoning in `reasoning_content`, also in streams, and `usage.completion_tokens_details.reasoning_tokens` says how much there was.
 
 ## Settings that a model doesn't take {#left-out}
 
@@ -123,7 +128,7 @@ A field that a provider doesn't have is left out when that is harmless, such as 
 
 ## What an answer cost {#cost}
 
-The header `x-relayorb-cost-micros` has the cost in millionths of a dollar, over all attempts. A stream can't have it in its headers, so a comment comes before the last event:
+The header `x-relayorb-cost-micros` has the cost in millionths of a dollar, over all attempts, with the tools and searches that RelayOrb ran for it. A stream can't have it in its headers, so a comment comes before the last event:
 
 ```txt
 : x-relayorb-cost-micros: 1520

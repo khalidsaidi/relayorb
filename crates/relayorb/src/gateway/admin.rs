@@ -533,6 +533,13 @@ async fn create(
     Extension(actor): Extension<Actor>,
     body: Bytes,
 ) -> Response {
+    let sent = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    if sent["settings"].is_object() && sent["settings"]["allowed_routes"].is_null() {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            r#"settings.allowed_routes is missing. Name the models of this key, or send ["*"] for all"#,
+        );
+    }
     let new: NewKey = match parse(&body) {
         Ok(new) => new,
         Err(refused) => return *refused,
@@ -898,6 +905,8 @@ async fn limits(State(state): State<Arc<Gateway>>, Extension(actor): Extension<A
 #[derive(Deserialize)]
 struct AuditFilter {
     before_ms: Option<i64>,
+    /// Words in who did it, what they did or to what.
+    search: Option<String>,
     limit: Option<u32>,
 }
 
@@ -910,5 +919,5 @@ async fn audit(
         return forbidden();
     }
     let limit = filter.limit.unwrap_or(50).min(MAX_REQUESTS);
-    read(move || state.ledger.audit(filter.before_ms, limit)).await
+    read(move || state.ledger.audit(filter.before_ms, filter.search, limit)).await
 }

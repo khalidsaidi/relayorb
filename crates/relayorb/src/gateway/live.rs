@@ -119,6 +119,7 @@ impl Managed {
 
 /// Everything that decides where a request goes and what it costs. A request holds on to the one
 /// it started with.
+#[derive(Clone)]
 pub struct Live {
     pub config: Arc<Config>,
     pub priced: Arc<Priced>,
@@ -133,6 +134,8 @@ pub struct Live {
     learned: Vec<String>,
     pub prompts: Prompts,
     pub warnings: Vec<String>,
+    /// Routes whose key isn't set.
+    pub keyless: BTreeSet<String>,
     /// What is in the pools and model groups that limits can name.
     pub names: Arc<Names>,
 }
@@ -203,6 +206,7 @@ impl Live {
             Some(live) => live.priced.reload(&config, ledger)?,
             None => Priced::load(&config, ledger)?,
         };
+        let keyless = without_key.keys().cloned().collect();
         for (name, reason) in without_key {
             priced.routes.insert(name, Err(reason));
         }
@@ -258,6 +262,7 @@ impl Live {
             open,
             learned,
             prompts,
+            keyless,
             warnings,
         })
     }
@@ -294,8 +299,24 @@ impl Live {
             patterns: self.patterns.clone(),
             open: self.open.clone(),
             prompts: self.prompts.clone(),
+            keyless: self.keyless.clone(),
             warnings: self.warnings.clone(),
         })
+    }
+
+    /// The same without a model that its provider doesn't know.
+    pub fn forget(&self, name: &str) -> Option<Self> {
+        let place = self.learned.iter().position(|one| one == name)?;
+        let mut less = self.clone();
+        less.learned.remove(place);
+        let mut config = (*self.config).clone();
+        config.routes.remove(name);
+        let mut priced = (*self.priced).clone();
+        priced.routes.remove(name);
+        less.names = Arc::new(config.names());
+        less.config = Arc::new(config);
+        less.priced = Arc::new(priced);
+        Some(less)
     }
 
     pub fn with_credentials(&self, credentials: Credentials) -> Self {
@@ -315,6 +336,7 @@ impl Live {
             open: self.open.clone(),
             learned: self.learned.clone(),
             prompts: self.prompts.clone(),
+            keyless: self.keyless.clone(),
             warnings: self.warnings.clone(),
         }
     }

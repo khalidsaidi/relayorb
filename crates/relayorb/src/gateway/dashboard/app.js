@@ -72,6 +72,25 @@ async function api(route, method = "GET", body = undefined) {
 }
 
 // Columns are [heading, kind]. Cells hold text, nodes, or lists of both.
+const listViews = {}; // What was searched for in each long list, and its page.
+/** A table with a search field and pages. `read` gives the words that a row is found by. */
+function searchable(name, columns, items, read, row, empty) {
+  const size = 50;
+  if (items.length <= 10) return table(columns, items.map(row), empty);
+  const view = listViews[name] ??= { words: "", page: 0 };
+  const box = el("div");
+  const draw = () => {
+    const words = view.words.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = items.filter((item) => { const own = read(item).join(" ").toLowerCase(); return words.every((word) => own.includes(word)); });
+    view.page = Math.min(view.page, Math.max(0, Math.ceil(found.length / size) - 1));
+    const first = view.page * size, turn = (by) => () => { view.page += by; draw(); };
+    box.replaceChildren(table(columns, found.slice(first, first + size).map(row), "Nothing fits. Try other words."),
+      el("div", { className: "actions" }, small(found.length > size ? `${count(first + 1)} to ${count(Math.min(first + size, found.length))} of ${count(found.length)}` : found.length < items.length ? `${count(found.length)} of ${count(items.length)}` : ""),
+        view.page ? button("Previous", turn(-1)) : null, first + size < found.length ? button("Next", turn(1)) : null));
+  };
+  draw();
+  return [field("Search", `search-${name}`, { type: "search", value: view.words, autocomplete: "off", oninput: (event) => { view.words = event.target.value; view.page = 0; draw(); } }), box];
+}
 function table(columns, rows, empty) {
   if (!rows.length) return text("p", empty, "nothing");
   return el("div", { className: "table" }, el("table", {},
@@ -568,6 +587,7 @@ const OUTCOMES = {
   rate_limited: ["Refused, too fast", "bad", "A speed limit was reached. Nothing was sent."],
   agent_denied: ["Refused, agent not allowed", "bad", "The key can't use this agent. Nothing was sent."],
   route_denied: ["Refused, model not allowed", "bad", "The key can't use this model. Nothing was sent."],
+  missing_provider_key: ["Refused, no provider key", "bad", "The provider's key for this model isn't set. Nothing was sent. Enter it on the Models page."],
   unpriced_request: ["Refused, no price", "bad", "The cost couldn't be bounded, so nothing was sent."],
   unsupported_request: ["Refused, not supported", "bad", "The model can't do what the request asked for. The answer to the client says what."],
   invalid_json: ["Refused, not JSON", "bad", "The request's body wasn't valid JSON."],
@@ -578,6 +598,18 @@ const OUTCOMES = {
   provider_rejected: ["Provider refused", "bad", "The provider refused the request and charged nothing."],
   provider_error: ["Provider failed", "bad", "The provider answered with an error after it had started. The cost is what it reported."],
   upstream_error: ["Provider unreachable", "bad", "No connection to the provider. Nothing was charged."],
+};
+// What one can look for in the list of requests, instead of forty results.
+const RESULTS = {
+  "Completed": ["completed", "completed_estimate", "cached", "reconciled", "imported"],
+  "Running": ["pending", "unresolved", "task_open", "input_required"],
+  "Refused by a budget or limit": ["over_budget", "rate_limited", "chain_limit"],
+  "Refused for lack of access": ["route_denied", "tool_denied", "agent_denied", "blocked", "agent_blocked", "sign_in_required"],
+  "Stopped by a guardrail": ["guardrail_blocked"],
+  "Failed at the provider, server or agent": ["provider_rejected", "provider_error", "upstream_error", "tool_error", "tool_refused", "unreachable", "agent_refused", "no_answer", "task_failed", "task_rejected", "video_failed", "video_failed_estimate"],
+  "Request or settings wrong": ["invalid_json", "missing_model", "unsupported_request", "unpriced_request", "missing_provider_key", "unknown_guardrail", "guardrail_unavailable"],
+  "Cut off": ["interrupted", "interrupted_estimate", "task_canceled"],
+  "Cost estimated": ["completed_estimate", "interrupted_estimate", "video_failed_estimate", "over_reservation"],
 };
 const outcome = (name) => {
   const [label, tone] = OUTCOMES[name] || [name.replaceAll("_", " "), ""];
@@ -718,7 +750,7 @@ async function requestsPage() {
       pick("What", "kind", [["", "Everything"], ["models", "Models"], ["tools", "Tools"], ["agents", "Agents"]]),
       teams.length ? pick("Team", "team", [["", "All teams"], ...teams.map((name) => [name, name])]) : null,
       pick("Key", "app", [["", "All keys"], ...data.apps.map((key) => [key.app, key.app])]),
-      pick("Result", "outcome", [["", "All results"], ...Object.entries(OUTCOMES).map(([name, [label]]) => [name, label])]),
+      pick("Result", "outcome", [["", "All results"], ...Object.entries(RESULTS).map(([label, names]) => [names.join(), label])]),
       rows.length ? button("Download CSV", () => download().catch((error) => say(error.message))) : null),
     el("section", { className: "panel" },
       table([["Time"], ["Key"], ["Model, tool or agent"], ["Result"], ["Tokens in", "num"], ["Tokens out", "num"], ["Cost", "num"], [""]], rows.slice(0, size).map((row) => {
@@ -979,14 +1011,14 @@ async function usersPage() {
   const users = await api("users");
   return [
     top("Users", admin() ? button("Add user", () => userForm(null), "primary") : null),
-    el("section", { className: "panel" }, table([["Name"], ["Role"], ["Budget"], ["Teams"], [""]], users.map((user) => [
+    el("section", { className: "panel" }, searchable("users", [["Name"], ["Role"], ["Budget"], ["Teams"], [""]], users, (user) => [user.name, ROLES[user.role], user.disabled ? "access is off" : "", ...Object.keys(user.teams || {}), ...(user.organizations || [])], (user) => [
       [text("span", user.name, "name"), user.disabled ? el("small", { textContent: "Access is off", className: "bad" }) : null], ROLES[user.role],
       [gauges(user), rates(user).map((line) => small(line)), narrower(user.per_model)],
       Object.entries(user.teams || {}).map(([team, role]) => text("div", team + (role === "lead" ? " (lead)" : ""))).concat((user.organizations || []).map((name) => text("div", `${name} (admin)`))),
       admin() ? [button("Edit", () => userForm(user), "plain"), user.disabled ? null : button("Sign-in link", () => linkFor(user.name), "plain"),
         button("Remove", () => confirm(`Remove ${user.name}?`, "Their keys and sessions stop working for good. Their spending stays in the records.", "Remove user",
           async () => { await api(`users/${path(user.name)}`, "DELETE"); say(`Removed ${user.name}`); }), "plain danger")] : null,
-    ]), "No users yet. Add people to give them their own budget, keys and sign-in."),
+    ], "No users yet. Add people to give them their own budget, keys and sign-in."),
     users.length ? gaugeKey() : null),
   ];
 }
@@ -2000,7 +2032,7 @@ const ACTIONS = { activate: "went to another version of", add: "added", change: 
 const auditView = { before: [] };
 async function auditPage() {
   const last = auditView.before.at(-1);
-  const rows = await api("audit?limit=50" + (last ? `&before_ms=${last}` : ""));
+  const rows = await api("audit?" + new URLSearchParams({ limit: 50, search: auditView.search || "", ...(last && { before_ms: last }) }));
   const say = (row) => {
     const [kind, action] = row.action.split(".");
     if (kind === "session") return ACTIONS[action];
@@ -2010,10 +2042,10 @@ async function auditPage() {
     return `${ACTIONS[action] || action} ${what} ${row.target}`;
   };
   return [
-    top("Audit log"),
+    top("Audit log", field("Search", "search", { type: "search", value: auditView.search || "", placeholder: "Who or what", onchange: (event) => { auditView.search = event.target.value; auditView.before = []; show(); } })),
     el("section", { className: "panel" }, table([["Time"], ["Who"], ["What"], [""]], rows.map((row) => [when(row.at_ms), text("span", row.actor, "name"), say(row),
       button("Details", () => { const box = dialog("Change", el("dl", {}, text("dt", "Who"), text("dd", row.actor), text("dt", "What"), text("dd", say(row)), text("dt", "Time"), text("dd", when(row.at_ms))),
-        copyable("Values", JSON.stringify(row.detail, null, 2)), el("div", { className: "end" }, button("Close", () => box.close(), "primary"))); }, "plain")]), "Nothing has been changed yet."),
+        copyable("Values", JSON.stringify(row.detail, null, 2)), el("div", { className: "end" }, button("Close", () => box.close(), "primary"))); }, "plain")]), auditView.search ? "Nothing fits. Try other words." : "Nothing has been changed yet."),
     el("div", { className: "actions" }, last ? button("Newer", () => { auditView.before.pop(); show(); }) : null,
       rows.length === 50 ? button("Older", () => { auditView.before.push(rows.at(-1).at_ms); show(); }) : null)),
   ];

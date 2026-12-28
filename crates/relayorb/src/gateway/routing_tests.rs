@@ -1239,7 +1239,7 @@ fn config(edit: impl FnOnce(&mut Value)) -> anyhow::Result<Config> {
     edit(&mut value);
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), value.to_string()).unwrap();
-    Config::read(file.path())
+    Config::read_with(file.path(), None, false)
 }
 
 #[test]

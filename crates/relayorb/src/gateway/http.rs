@@ -250,6 +250,14 @@ impl Gateway {
         current.clone()
     }
 
+    /// Drops a model that `live_for` took in, once its provider says that it doesn't exist.
+    fn forget(&self, alias: &str) {
+        let mut current = self.live.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(less) = current.forget(alias) {
+            *current = Arc::new(less);
+        }
+    }
+
     /// Adopts what changed in the ledger: a new price list, routes that were added in the
     /// dashboard here or on another gateway, and prices that take effect on a new day.
     pub(super) fn reload(&self) -> Result<()> {
@@ -1426,7 +1434,11 @@ pub(super) async fn run_request(
         let route = match priced.routes.get(alias) {
             Some(Ok(route)) => route,
             Some(Err(message)) => {
-                refusal.get_or_insert((alias, settings, "unpriced_request", message.clone()));
+                let code = match live.keyless.contains(alias) {
+                    true => "missing_provider_key",
+                    false => "unpriced_request",
+                };
+                refusal.get_or_insert((alias, settings, code, message.clone()));
                 continue;
             }
             None => continue,
@@ -1618,6 +1630,9 @@ pub(super) async fn run_request(
                 state
                     .traffic
                     .answered(alias, prepared.stream, began.elapsed());
+            }
+            if response.status() == StatusCode::NOT_FOUND {
+                state.forget(alias);
             }
             let Some(retry) = attempted.retry else {
                 if response.status().is_success() {

@@ -1726,9 +1726,14 @@ impl Ledger {
                        AND REPLACE(guardrails, '{STOPPED}', '') <> guardrails))"
                 );
             }
-            Some(outcome) => {
-                args.push(outcome.into());
-                condition += &format!(" AND outcome=?{}", args.len());
+            // Several, with commas between them.
+            Some(outcomes) => {
+                let mut places = Vec::new();
+                for outcome in outcomes.split(',').take(50) {
+                    args.push(outcome.to_owned().into());
+                    places.push(format!("?{}", args.len()));
+                }
+                condition += &format!(" AND outcome IN ({})", places.join(","));
             }
             None => {}
         }

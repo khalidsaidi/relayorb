@@ -10,10 +10,30 @@
 - Traces go to LangSmith, Braintrust, Arize, Phoenix, PostHog, MLflow, Weave and Opik by name, with nothing but a project and a key. Phoenix and MLflow are tested with real servers, the others are in beta.
 - `/v1/ocr` reads PDFs and scans with Mistral's OCR, priced by the page (beta).
 - Databricks and AssemblyAI by name, with their prices. Both are in beta.
-- Alerts by email, and in Microsoft Teams and PagerDuty (beta). People can hear about their own budgets.
+- IBM watsonx.ai, Amazon SageMaker, Replicate, Black Forest Labs, Nebius and NVIDIA by name, 62 providers in all. All six are in beta.
+- PDFs in messages work on Claude, OpenAI and Gemini models, whichever API the client uses. The budget holds their pages.
+- Claude's reasoning comes back in chat answers and streams, with its token count. `cache_control` in chat requests reaches Claude.
+- Provider keys can be entered in the dashboard or with `relayorb gateway provider-key set`, without a restart. They are stored encrypted.
+- `unlisted` on a route with `*` takes models that aren't on the price list yet, at a price you choose.
+- `GET /v1/models/MODEL`.
+- User sync can say who leads a team and who manages an organization.
+- The users in the dashboard and the audit log can be searched, and the list of requests filters by groups of results.
+- Alerts by email, and in Microsoft Teams and PagerDuty (beta). People can hear about their own budgets, leads about their team's, and a whole team when its budget is used up.
 - `/v1/videos` makes videos with xAI, and with fal and Google in beta. The price is held from the budget until a video is done.
 - Guardrails from Lakera Guard, Azure AI Content Safety and Google Model Armor, in beta. An import takes them as well.
 - Names of users can have an apostrophe, as in some email addresses.
+
+### Changed
+
+- Someone who is in a team makes keys for their teams only, unless an admin allows them others. The owner of a key can't raise limits that a lead or admin set on it.
+- A request to a route without its provider's key fails with `missing_provider_key` instead of `unpriced_request`.
+
+### Fixed
+
+- The cost of a request covers all rounds of tools and web searches, also in streams. Before, it had only the last round.
+- Costs below a millionth of a dollar add up exactly.
+- A realtime session no longer sends a false `ledger_error` to logging.
+- `organization`, `team`, `user` and the other commands work with a config for a gateway that was started with `--allow-remote`.
 
 ## v1.3.0
 

@@ -43,8 +43,10 @@ relayorb gateway team set research --each-member monthly=50 \
 | `admin` | Manage everything |
 | `viewer` | See everything and change nothing |
 | `member` | Manage their own keys |
-| Team lead | Also manage the team's members and keys, but not its limits |
+| Team lead | Also manage the team's members and keys, but not its limits. Limits that a lead sets on someone's key can't be raised by its owner |
 | Organization admin | Also manage the [organization's](#organizations) teams, with their limits, members and keys |
+
+Someone who is in a team can only make keys for their teams, so that its budget counts. `"personal_keys": true` on a user, or the box in the dashboard, also lets them have keys outside their teams.
 
 Removing a user or a team revokes its keys.
 
@@ -123,6 +125,7 @@ What happens here:
 | Someone is deleted | The user is removed, and their keys are revoked |
 | A group is added | It becomes a team of the same name, with `-` for spaces and signs. Give the team its budget here |
 | Someone leaves a group | They leave the team, and their keys in it are revoked |
+| A group gets another name | The team keeps its name, because budgets, keys and past spending go by it |
 | A group is deleted | Its members leave the team. The team stays, with its budget and the keys that belong to no one |
 
 People are known by their main email address, so it has to be the one they sign in with. If it changes, they keep their name, keys and budgets here.
@@ -130,12 +133,14 @@ People are known by their main email address, so it has to be the one they sign 
 | Field | Meaning |
 |---|---|
 | `key_env` | The variable with the token |
-| `create_teams` | `false` makes no teams for groups that `team_groups` doesn't name |
+| `create_teams` | `false` makes no teams for groups that none of these lists names |
 | `team_groups` | The team for a group, by the group's name or its ID in the directory: `{ "GROUP": "research" }` |
 | `role_groups` | The role of a group's members: `{ "GROUP": "admin" }`. Everyone else is a member |
+| `lead_groups` | The team that a group's members lead: `{ "GROUP": "research" }` |
+| `organization_groups` | The [organization](#organizations) that a group's members manage: `{ "GROUP": "science" }` |
 | `new_user_limits` | Limits for people it adds |
 
-Without the last three, those of `sso` count. For people from the directory, its groups decide about teams and roles, and not the groups in a sign-in. An admin can still turn someone off here, and the directory doesn't undo that.
+Teams and organizations in these lists have to exist here first. Once a team or an organization is in `lead_groups` or `organization_groups`, only the directory decides who leads or manages it. Without `team_groups`, `role_groups` or `new_user_limits`, those of `sso` count. For people from the directory, its groups decide about teams and roles, and not the groups in a sign-in. An admin can still turn someone off here, and the directory doesn't undo that.
 
 RelayOrb keeps names, email addresses and IDs. It ignores everything else that a directory sends, such as phone numbers.
 
@@ -192,11 +197,11 @@ Spending counts for the name, so two keys with one name share what was spent. Ea
 relayorb gateway audit --limit 50
 ```
 
-Every change to keys, users, teams, limits, providers and prices is kept with who made it and when. The dashboard shows it too.
+Every change to keys, users, teams, limits, providers and prices is kept with who made it and when. The dashboard shows it too, and can search it.
 
 ## Security {#security}
 
-- Keys are stored as SHA-256 hashes. Provider keys stay in the gateway's environment and never reach a client.
+- Keys are stored as SHA-256 hashes. Provider keys stay in the gateway's environment, or encrypted in its database if you [enter them in the dashboard](/docs/providers#keys). They never reach a client or the dashboard.
 - The admin key can't make model calls, and a client key can't open the dashboard.
 - Prompts and answers are never written down unless you turn that on for [logging](/docs/logging#content).
 - To report a vulnerability, see [SECURITY.md](https://github.com/khalidsaidi/relayorb/blob/main/SECURITY.md).

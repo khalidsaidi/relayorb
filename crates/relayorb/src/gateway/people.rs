@@ -1173,12 +1173,23 @@ impl Ledger {
     }
 
     /// Changes, newest first.
-    pub fn audit(&self, before_ms: Option<i64>, limit: u32) -> Result<Vec<AuditRow>> {
+    pub fn audit(
+        &self,
+        before_ms: Option<i64>,
+        search: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<AuditRow>> {
+        let search = search.unwrap_or_default().trim().to_lowercase();
+        let search = search.replace('\\', "\\\\");
+        let search = search.replace('%', "\\%").replace('_', "\\_");
+        let like = format!("%{search}%");
         self.read(move |db| {
             db.query(
                 "SELECT id, at_ms, actor, action, target, detail FROM gateway_audit
-                 WHERE at_ms < ?1 ORDER BY at_ms DESC, id DESC LIMIT ?2",
-                args![before_ms.unwrap_or(i64::MAX), limit],
+                 WHERE at_ms < ?1 AND LOWER(actor || ' ' || action || ' ' || target)
+                    LIKE ?3 ESCAPE '\\'
+                 ORDER BY at_ms DESC, id DESC LIMIT ?2",
+                args![before_ms.unwrap_or(i64::MAX), limit, &like],
             )?
             .iter()
             .map(|row| {

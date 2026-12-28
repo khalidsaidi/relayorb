@@ -172,6 +172,39 @@ async fn a_directory_adds_people_and_turns_them_off() {
 }
 
 #[tokio::test]
+async fn groups_name_leads_and_admins_of_organizations() {
+    let gateway = start(
+        json!({"team_groups":{"Lab":"lab"},"lead_groups":{"Lab leads":"lab"},
+        "organization_groups":{"Science heads":"science"}}),
+    )
+    .await;
+    gateway.ok("PUT", "organizations/science", json!({})).await;
+    gateway
+        .ok("PUT", "teams/lab", json!({"organization":"science"}))
+        .await;
+    let ada = gateway.provision("ada@a.com").await;
+    let group = |name: &str| json!({"displayName":name,"members":[{"value":ada}]});
+    let place = |group: &Value| format!("Groups/{}", group["id"].as_str().unwrap());
+    let leads = gateway.synced("POST", "Groups", group("Lab leads")).await;
+    let user = || gateway.user("ada@a.com").unwrap();
+    // Whoever leads a team is in it, even without the team's own group.
+    assert_eq!(user().teams["lab"], TeamRole::Lead);
+    gateway.synced("POST", "Groups", group("Lab")).await;
+    assert_eq!(user().teams["lab"], TeamRole::Lead);
+    let heads = gateway
+        .synced("POST", "Groups", group("Science heads"))
+        .await;
+    assert!(user().organizations.contains("science"));
+    assert!(!gateway.ledger.has_group::<Team>("Lab-leads").unwrap());
+    // Without the groups, both end.
+    for group in [&leads, &heads] {
+        gateway.synced("DELETE", &place(group), Value::Null).await;
+    }
+    assert_eq!(user().teams["lab"], TeamRole::Member);
+    assert!(user().organizations.is_empty());
+}
+
+#[tokio::test]
 async fn groups_become_teams_and_roles() {
     let gateway =
         start(json!({"team_groups":{"g-research":"research"},"role_groups":{"Bosses":"admin"}}))

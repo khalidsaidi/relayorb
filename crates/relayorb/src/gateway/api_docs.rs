@@ -346,7 +346,7 @@ const QUERIES: &[(&str, &[Field])] = &[
             ("provider", "string", "A provider's name"),
             ("customer", "string", "A customer of the app"),
             ("tag", "string", "A tag"),
-            ("outcome", "string", "Such as completed, failed or denied"),
+            ("outcome", "string", "Such as completed or over_budget, or several with commas between them"),
             ("guardrail", "string", "Only those in which this guardrail found something, or * for any"),
             ("id", "string", "A request's ID"),
             ("kind", "string", "tools for calls of MCP tools, agents for those of agents, or models for the others"),
@@ -378,6 +378,7 @@ const QUERIES: &[(&str, &[Field])] = &[
         "GET /admin/api/audit",
         &[
             ("before_ms", "integer", "Only changes before this time"),
+            ("search", "string", "Words in who did it, what they did or to what"),
             ("limit", "integer", "At most 500. 50 if left out"),
         ],
     ),

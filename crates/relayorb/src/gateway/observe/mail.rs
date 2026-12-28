@@ -33,6 +33,8 @@ const VERDICT: Duration = Duration::from_secs(60);
 const GOODBYE: Duration = Duration::from_secs(2);
 /// The most text of one reply.
 const MOST: u64 = 16 * 1024;
+/// The most people behind one budget who are told.
+const MOST_OWNERS: usize = 50;
 
 /// How to reach a mail server.
 struct Server {
@@ -107,13 +109,18 @@ fn write(settings: &Email, alert: &Alert, to: &[String]) -> String {
     let id = hex::encode(&digest(&format!("{} {}", alert.id, alert.told_ms))[..12]);
     let host = settings.from.split_once('@').map_or("", |(_, host)| host);
     // The people behind a budget don't see who else is told.
-    let shown = match alert.owner() {
-        Some(owner) if settings.owners => owner.to_owned(),
+    let mut owners = alert.owners().filter(|_| settings.owners);
+    let shown = match (owners.next(), owners.next()) {
+        (Some(owner), None) => owner.to_owned(),
+        (Some(_), Some(_)) => "undisclosed-recipients:;".to_owned(),
         // A line may have 998 characters.
-        _ => to.join(",\r\n "),
+        (None, _) => to.join(",\r\n "),
     };
     let date = httpdate::fmt_http_date(std::time::SystemTime::now()).replace("GMT", "+0000");
-    let text = STANDARD.encode(format!("{}\r\n", alert.text.replace('\n', "\r\n")));
+    let link = alert.link.as_ref();
+    let link = link.map_or_else(String::new, |link| format!("\n\nSee the dashboard: {link}"));
+    let text = format!("{}.\n\n{}{link}\n", alert.title, alert.text);
+    let text = STANDARD.encode(text.replace('\n', "\r\n"));
     let lines: Vec<&str> = text
         .as_bytes()
         .chunks(76)
@@ -150,8 +157,9 @@ pub fn email(settings: &Email, env: Env) -> Result<Channel> {
         name: settings.audience().name("email"),
         render: Arc::new(move |alert: &Alert| {
             let mut to = own.to.clone();
-            let owner = alert.owner().filter(|_| own.owners);
-            to.extend(owner.map(str::to_owned));
+            let owners = alert.owners().filter(|_| own.owners);
+            // Mail servers take only so many at once. The leads come first.
+            to.extend(owners.take(MOST_OWNERS).cloned());
             to.sort_unstable();
             to.dedup();
             Ok(Delivery::Mail(Letter {

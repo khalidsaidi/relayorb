@@ -1131,6 +1131,11 @@ impl Watch {
         self.change(|_, state| state.status = status.as_u16());
     }
 
+    /// Says that there is nothing to log here, because each answer is logged by itself.
+    pub fn dismiss(&self) {
+        self.change(|_, state| state.who = None);
+    }
+
     /// Follows one attempt at a provider. The route may be gone from the config by now.
     pub fn attempt(&self, id: &str, alias: &str, route: &RouteSettings, reserved: i64) -> Try {
         self.follow(id, reserved, || RouteInfo::new(alias, route))

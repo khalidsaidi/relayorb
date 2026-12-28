@@ -555,6 +555,7 @@ fn explain_outcome(outcome: &str) -> &str {
         "agent_denied" => "RelayOrb rejected the message because the key can't use this agent.",
         "route_denied" => "RelayOrb rejected the request because this app cannot use the requested model or route.",
         "unsupported_request" => "RelayOrb rejected the request because a parameter was invalid or unsupported for this route. The client response contains the details.",
+        "missing_provider_key" => "RelayOrb rejected the request because the provider's key for this route isn't set.",
         "unpriced_request" => "RelayOrb could not estimate a reliable reservation and rejected the request.",
         "rate_limited" => "RelayOrb rejected the request because the app reached its rolling 60-second request limit.",
         "blocked" => "RelayOrb rejected the request because an admin blocked the customer it is for.",

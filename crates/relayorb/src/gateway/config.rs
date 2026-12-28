@@ -2067,7 +2067,8 @@ impl Config {
     }
 
     pub fn read(path: &Path) -> Result<Self> {
-        Self::read_with(path, None, false)
+        // Only a gateway that listens needs leave to be reached from elsewhere.
+        Self::read_with(path, None, true)
     }
 
     fn parse(path: &Path) -> Result<Self> {

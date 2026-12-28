@@ -382,7 +382,9 @@ pub struct Email {
     pub from: String,
     #[serde(deserialize_with = "one_or_more")]
     pub to: Vec<String>,
-    /// Whether whoever has a key or a budget also hears about it, if their name is an address.
+    /// Whether whoever has a key or a budget also hears about it, if their name is an address. The
+    /// budget of a team goes to its leads and, once it's used up, to all members. That of an
+    /// organization goes to its admins.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owners: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
