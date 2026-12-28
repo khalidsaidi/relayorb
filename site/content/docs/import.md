@@ -15,6 +15,8 @@ npx @khalidsaidi/relayorb gateway import litellm config.yaml \
 
 Without a database, leave out `--database`. It is only read, and it brings keys, teams, users, budgets and what they have spent.
 
+It also brings the models and shared credentials that were added in LiteLLM's dashboard. LiteLLM encrypts them, so set `LITELLM_SALT_KEY` to the same value as there, or `LITELLM_MASTER_KEY` if it has no salt key. Models that belong to one team are listed, and not imported.
+
 You get a list of everything that would be different. Nothing is dropped quietly.
 
 ```txt title="A real example"

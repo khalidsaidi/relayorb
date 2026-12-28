@@ -2,6 +2,7 @@
 //! its database. Whatever has no equivalent here is listed instead of being dropped quietly.
 
 mod agents;
+mod stored;
 mod tools;
 
 use std::{
@@ -2742,6 +2743,8 @@ struct Tables {
     users: Vec<Fields>,
     budgets: BTreeMap<String, Fields>,
     models: Vec<Fields>,
+    /// Provider keys that several models share.
+    credentials: Vec<Fields>,
     /// What keys, teams and users may use besides models, by ID.
     permissions: BTreeMap<String, Fields>,
     mcp_servers: Vec<Fields>,
@@ -2792,6 +2795,7 @@ fn read_tables(url: String) -> Result<Tables> {
                 groups: maybe("LiteLLM_AccessGroupTable")?,
             };
             let tags = maybe("LiteLLM_TagTable")?;
+            let credentials = maybe("LiteLLM_CredentialsTable")?;
             let organization_members = maybe("LiteLLM_OrganizationMembership")?;
             Ok(Tables {
                 permissions,
@@ -2805,7 +2809,8 @@ fn read_tables(url: String) -> Result<Tables> {
                     .into_iter()
                     .filter_map(|mut row| Some((text(&mut row, "budget_id")?, row)))
                     .collect(),
-                models: rows("LiteLLM_ProxyModelTable", "")?,
+                models: rows("LiteLLM_ProxyModelTable", "ORDER BY created_at")?,
+                credentials,
                 members: rows("LiteLLM_TeamMembership", "WHERE budget_id IS NOT NULL")?,
                 customers: rows("LiteLLM_EndUserTable", "ORDER BY user_id")?,
                 tags,
@@ -3595,18 +3600,6 @@ impl PeopleConverter<'_> {
                 );
             }
         }
-        if !tables.models.is_empty() {
-            let names: Vec<_> = tables
-                .models
-                .into_iter()
-                .filter_map(|mut row| text(&mut row, "model_name"))
-                .collect();
-            self.notes.add(
-                "models added in LiteLLM's dashboard",
-                &names.join(", "),
-                "are encrypted there; add routes for them by hand",
-            );
-        }
         people
     }
 }
@@ -3972,7 +3965,7 @@ fn leave_alone(config: &mut Config, left_out: &[(String, Option<Vec<String>>)]) 
 }
 
 pub fn run(import: Import, db: &Path) -> Result<()> {
-    let file = read_yaml(&import.file)?;
+    let mut file = read_yaml(&import.file)?;
     let list = List::shipped();
     let mut converter = Converter::new(&list);
     converter.folder = import
@@ -3984,6 +3977,18 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
     let rows = tables
         .as_mut()
         .map(|tables| std::mem::take(&mut tables.agents));
+    let (models, credentials) = tables.as_mut().map_or_else(Default::default, |tables| {
+        let models = std::mem::take(&mut tables.models);
+        (models, std::mem::take(&mut tables.credentials))
+    });
+    let key = stored::from_environment(&file);
+    stored::add(
+        &mut file,
+        models,
+        credentials,
+        key.as_deref(),
+        &mut converter.notes,
+    );
     let monthly = import.monthly_usd.unwrap_or(USUAL_LIMIT);
     let (mut converted, mut notes) = converter.convert(file, monthly, rows.unwrap_or_default())?;
     let mut config: Config = serde_json::from_value(converted.config.clone())?;
@@ -4756,6 +4761,7 @@ litellm_settings:
         let budgets = BTreeMap::from([("none".to_owned(), zero)]);
         let digest = |key: &str| hex::encode(super::super::config::digest(key));
         let tables = Tables {
+            credentials: Vec::new(),
             teams: rows(
                 json!([{"team_id":"t1","team_alias":"shut","budget_id":"none"},
                 {"team_id":"t2","team_alias":"open","organization_id":"o1"}]),
@@ -5019,6 +5025,7 @@ agents:
             let mut notes = Notes::default();
             let budgets = BTreeMap::new();
             let tables = Tables {
+                credentials: Vec::new(),
                 teams: rows(
                     json!([{"team_id":"t","team_alias":"growth","max_budget":team_budget}]),
                 ),
@@ -5131,6 +5138,7 @@ agents:
         let token = |key: &str| hex::encode(super::super::config::digest(key));
         let import = |spend: f64, notes: &mut Notes| {
             let tables = Tables {
+                credentials: Vec::new(),
                 teams: rows(
                     json!([{"team_id":"t1","team_alias":"Growth Team","max_budget":10,
                     "budget_duration":"30d","spend":3.0,"models":["everyone","chat","left-long-ago"],
@@ -5244,7 +5252,6 @@ agents:
         assert_eq!(ever(Scope::Tag("shop".into())), 300_000);
         for note in [
             "limits on single models",
-            "models added in LiteLLM's dashboard",
             "keys that are blocked, expired or for administration only",
         ] {
             assert!(notes.open.contains_key(note), "{note}");
