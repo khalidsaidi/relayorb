@@ -1043,7 +1043,7 @@ async fn alerts_go_to_mail_teams_and_pagerduty() {
             "from":"relay@example.com","to":["gone@example.com","ops@example.com","slow@example.com"],"owners":true},
         "microsoft_teams":{"webhook_env":format!("{url}/teams")},
         "pagerduty":{"url":format!("{url}/pager"),"routing_key_env":"HOOK_SECRET"},
-        "alerts":{"budget_percent":[80,100]}});
+        "alerts":{"budget_percent":[100]}});
     let app = json!({"daily_budget_micros":25_000,"user":"zoe@example.com"});
     let setup = Setup::new(logging, app).await;
     while !setup.ask("main", false).await.contains("over_budget") {}

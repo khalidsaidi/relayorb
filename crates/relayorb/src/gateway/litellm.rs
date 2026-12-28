@@ -1934,10 +1934,8 @@ impl<'a> Converter<'a> {
             "arize" | "opik" if value.get("space").is_none() && !is_open => missing.push(space),
             _ => {}
         }
-        if missing.is_empty() {
-            if read(&value).is_none_or(|it| it.validate().is_err()) {
-                missing.push("a valid address that starts with https");
-            }
+        if missing.is_empty() && read(&value).is_none_or(|it| it.validate().is_err()) {
+            missing.push("a valid address that starts with https");
         }
         Some((value, missing))
     }
