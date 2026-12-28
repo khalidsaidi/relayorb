@@ -2,7 +2,7 @@
 //! on from one by its ID. This is off unless the config turns it on, because it saves what people
 //! write.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{ensure, Result};
 use axum::{
@@ -10,12 +10,13 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::sync::oneshot;
 
 use super::{
     config::{digest, Api},
@@ -29,10 +30,18 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_conversations (
         previous BLOB,
         input TEXT NOT NULL,
         response TEXT NOT NULL,
+        alive_ms INTEGER,
         expires_ms INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS gateway_conversations_end ON gateway_conversations(expires_ms);";
 
+/// How often a gateway says that it still works on a response in the background, and looks whether
+/// that is still wanted.
+const PULSE: Duration = Duration::from_secs(1);
+/// After this long without a word, the gateway that worked on a response is gone.
+const LOST_MS: i64 = 60_000;
+/// How long to wait for a refusal before the client hears that the work has begun.
+const REFUSAL: Duration = Duration::from_secs(1);
 const DAY_MS: i64 = 24 * 60 * 60_000;
 /// A conversation with more than this can't go on by its ID.
 const MOST_ANSWERS: usize = 1_000;
@@ -59,6 +68,7 @@ pub fn router() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/responses/{id}", get(retrieve).delete(remove))
         .route("/responses/{id}/input_items", get(input_items))
+        .route("/responses/{id}/cancel", post(cancel))
 }
 
 /// The key under which a response is kept. Another key that knows the ID doesn't find it.
@@ -75,7 +85,7 @@ pub(super) struct Kept {
 
 pub(super) fn find(db: &mut Db, mark: &[u8]) -> Result<Option<Kept>> {
     let rows = db.query(
-        "SELECT previous, input, response FROM gateway_conversations
+        "SELECT previous, input, response, alive_ms FROM gateway_conversations
          WHERE digest=?1 AND expires_ms > ?2",
         args![mark.to_vec(), now_ms()],
     )?;
@@ -83,12 +93,28 @@ pub(super) fn find(db: &mut Db, mark: &[u8]) -> Result<Option<Kept>> {
         return Ok(None);
     };
     let (input, response): (String, String) = (row.get(1)?, row.get(2)?);
+    let bytes = input.len() + response.len();
+    let mut response: Value = serde_json::from_str(&response)?;
+    let alive: Option<i64> = row.get(3)?;
+    if is_running(&response) && alive.is_none_or(|alive| alive < now_ms() - LOST_MS) {
+        let message = "The gateway stopped before this response was done. Send the request again.";
+        fail(&mut response, "server_error", message);
+    }
     Ok(Some(Kept {
         previous: row.get(0)?,
         input: serde_json::from_str(&input)?,
-        response: serde_json::from_str(&response)?,
-        bytes: input.len() + response.len(),
+        response,
+        bytes,
     }))
+}
+
+fn is_running(response: &Value) -> bool {
+    response["status"] == "in_progress"
+}
+
+fn fail(response: &mut Value, code: &str, message: &str) {
+    response["status"] = json!("failed");
+    response["error"] = json!({"code":code,"message":message});
 }
 
 /// Everything that was said up to a response, oldest first. None if it isn't kept here.
@@ -105,6 +131,11 @@ fn history(db: &mut Db, last: &[u8]) -> Result<Option<Result<Vec<Value>, &'stati
                  whole conversation in input.",
             )));
         };
+        if is_running(&kept.response) {
+            return Ok(Some(Err(
+                "This response isn't done yet. Wait until its status is completed.",
+            )));
+        }
         bytes += kept.bytes;
         if turns.len() == MOST_ANSWERS || bytes > MOST_BYTES {
             return Ok(Some(Err(
@@ -126,6 +157,7 @@ fn history(db: &mut Db, last: &[u8]) -> Result<Option<Result<Vec<Value>, &'stati
 }
 
 /// What is needed to keep an answer.
+#[derive(Clone)]
 struct Keeper {
     state: Arc<Gateway>,
     app: String,
@@ -148,7 +180,10 @@ impl Keeper {
         if response["store"] != false || !is_done {
             return false;
         }
-        let mut response = response.clone();
+        self.save(id, response.clone(), None).await
+    }
+
+    async fn save(&self, id: &str, mut response: Value, alive: Option<i64>) -> bool {
         response["store"] = json!(true);
         response["previous_response_id"] = self.previous_id.clone();
         let (mark, previous) = (mark(&self.app, id), self.previous.clone());
@@ -159,11 +194,12 @@ impl Keeper {
         database(move || {
             ledger.write(move |db| {
                 db.execute(
-                    "INSERT INTO gateway_conversations VALUES (?1,?2,?3,?4,?5)
+                    "INSERT INTO gateway_conversations VALUES (?1,?2,?3,?4,?5,?6)
                      ON CONFLICT (digest) DO UPDATE
                      SET previous=excluded.previous, input=excluded.input,
-                         response=excluded.response, expires_ms=excluded.expires_ms",
-                    args![mark.clone(), previous, input, response, expires],
+                         response=excluded.response, alive_ms=excluded.alive_ms,
+                         expires_ms=excluded.expires_ms",
+                    args![mark.clone(), previous, input, response, alive, expires],
                 )?;
                 // An answer lasts as long as those that go on from it.
                 db.execute(
@@ -182,6 +218,143 @@ impl Keeper {
         .await
         .is_ok()
     }
+}
+
+impl Keeper {
+    /// Says that this response is still being worked on. False if nobody wants it any more.
+    async fn pulse(&self, id: &str) -> bool {
+        let (ledger, mark) = (self.state.ledger.clone(), mark(&self.app, id));
+        let wanted = database(move || {
+            ledger.write(move |db| {
+                db.execute(
+                    "UPDATE gateway_conversations SET alive_ms=?2
+                     WHERE digest=?1 AND alive_ms IS NOT NULL",
+                    args![mark, now_ms()],
+                )
+            })
+        });
+        // A ledger that is busy for a moment is no reason to stop.
+        wanted.await.map_or(true, |rows| rows > 0)
+    }
+
+    /// Keeps how a response in the background ended, unless it was cancelled or deleted.
+    async fn end(&self, id: &str, mut response: Value) {
+        if !self.pulse(id).await {
+            return;
+        }
+        response["id"] = json!(id);
+        response["background"] = json!(true);
+        self.save(id, response, None).await;
+    }
+
+    async fn forget(&self, id: &str) {
+        let (ledger, mark) = (self.state.ledger.clone(), mark(&self.app, id));
+        let _ = database(move || ledger.write(move |db| delete(db, mark))).await;
+    }
+
+    /// Works on a request while the client is gone. It's refused at once if it can't start.
+    async fn work(self, headers: HeaderMap, mut request: Value) -> Response {
+        if request["stream"] == true {
+            let message = "Choose either background or stream.";
+            let status = StatusCode::BAD_REQUEST;
+            return error(Api::Responses, status, "unsupported_request", message);
+        }
+        let id = format!("resp_{}", uuid::Uuid::new_v4().simple());
+        let begun = json!({"id":id,"object":"response","created_at":now_ms() / 1000,
+            "status":"in_progress","background":true,"error":null,"incomplete_details":null,
+            "instructions":request["instructions"],"max_output_tokens":request["max_output_tokens"],
+            "metadata":if request["metadata"].is_object() { request["metadata"].clone() } else { json!({}) },
+            "model":request["model"],"output":[],"parallel_tool_calls":true,
+            "previous_response_id":self.previous_id,"store":true,"tool_choice":"auto","tools":[],
+            "usage":null});
+        if !self.save(&id, begun.clone(), Some(now_ms())).await {
+            return internal(Api::Responses);
+        }
+        if let Some(fields) = request.as_object_mut() {
+            fields.shift_remove("background");
+            // Leaving a stream stops the provider, so a cancelled response costs no more.
+            fields.insert("stream".into(), json!(true));
+        }
+        let (refused, refusal) = oneshot::channel();
+        let (name, first) = (id.clone(), begun.clone());
+        tokio::spawn(async move {
+            let run = self.run(headers, request, refused, &name, first);
+            let gone = async {
+                loop {
+                    tokio::time::sleep(PULSE).await;
+                    if !self.pulse(&name).await {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                () = run => {}
+                () = gone => {}
+            }
+        });
+        match tokio::time::timeout(REFUSAL, refusal).await {
+            Ok(Ok(response)) => response,
+            _ => Json(begun).into_response(),
+        }
+    }
+
+    async fn run(
+        &self,
+        headers: HeaderMap,
+        request: Value,
+        refused: oneshot::Sender<Response>,
+        id: &str,
+        mut begun: Value,
+    ) {
+        let body = Bytes::from(request.to_string());
+        let response = serve(self.state.clone(), headers, body, Api::Responses).await;
+        if !response.status().is_success() {
+            let (parts, body) = response.into_parts();
+            let bytes = to_bytes(body, usize::MAX).await.unwrap_or_default();
+            let said: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            let text = |field: &str, usual: &str| {
+                let said = said["error"][field].as_str();
+                said.unwrap_or(usual).to_owned()
+            };
+            let message = text("message", "The provider couldn't answer.");
+            fail(&mut begun, &text("code", "server_error"), &message);
+            if refused.is_closed() {
+                self.end(id, begun).await;
+            } else {
+                self.forget(id).await;
+                if refused
+                    .send(Response::from_parts(parts, Body::from(bytes)))
+                    .is_err()
+                {
+                    // The client was just told that the work has begun.
+                    self.save(id, begun, None).await;
+                }
+            }
+            return;
+        }
+        let (mut from, mut line) = (response.into_body().into_data_stream(), Vec::new());
+        while let Some(Ok(chunk)) = from.next().await {
+            for byte in chunk {
+                if byte != b'\n' {
+                    line.push(byte);
+                    continue;
+                }
+                if let Some(response) = finished(&line) {
+                    return self.end(id, response).await;
+                }
+                line.clear();
+            }
+        }
+        let message = "The answer broke off before its end.";
+        fail(&mut begun, "server_error", message);
+        self.end(id, begun).await;
+    }
+}
+
+fn delete(db: &mut Db, mark: Vec<u8>) -> Result<()> {
+    let sql = "DELETE FROM gateway_conversations WHERE digest=?1";
+    db.execute(sql, args![mark])?;
+    Ok(())
 }
 
 /// Deletes what is too old.
@@ -248,6 +421,9 @@ pub async fn create(state: Arc<Gateway>, headers: HeaderMap, body: Bytes) -> Res
             Ok(None) => return serve(state, headers, body, Api::Responses).await,
         }
     }
+    if keeps && request["background"] == true {
+        return keeper.work(headers, request).await;
+    }
     let response = serve(state, headers, body, Api::Responses).await;
     if !keeps || !response.status().is_success() {
         return response;
@@ -302,7 +478,11 @@ fn watched(body: Body, keeper: Keeper) -> Body {
 fn finished(line: &[u8]) -> Option<Value> {
     let data = line.strip_prefix(b"data:")?;
     // Most lines are small pieces of text.
-    let names = [&b"response.completed"[..], b"response.incomplete"];
+    let names = [
+        &b"response.completed"[..],
+        b"response.incomplete",
+        b"response.failed",
+    ];
     let has = |name: &[u8]| data.windows(name.len()).any(|part| part == name);
     if !names.into_iter().any(has) {
         return None;
@@ -310,7 +490,7 @@ fn finished(line: &[u8]) -> Option<Value> {
     let mut event: Value = serde_json::from_slice(data).ok()?;
     let is_last = matches!(
         event["type"].as_str(),
-        Some("response.completed" | "response.incomplete")
+        Some("response.completed" | "response.incomplete" | "response.failed")
     );
     is_last.then(|| event["response"].take())
 }
@@ -372,14 +552,46 @@ async fn remove(
         Err(response) => return response,
     };
     let ledger = state.ledger.clone();
-    let removed = database(move || {
-        ledger.write(move |db| {
-            let sql = "DELETE FROM gateway_conversations WHERE digest=?1";
-            db.execute(sql, args![mark])
-        })
-    });
+    let removed = database(move || ledger.write(move |db| delete(db, mark)));
     match removed.await {
         Ok(_) => Json(json!({"id":id,"object":"response","deleted":true})).into_response(),
+        Err(_) => internal(Api::Responses),
+    }
+}
+
+/// Stops a response in the background. Whoever works on it sees that soon.
+async fn cancel(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (mark, kept) = match look_up(&state, &headers, &id).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let mut response = kept.response;
+    if response["background"] != true {
+        let message = "Only a response in the background can be cancelled.";
+        let status = StatusCode::BAD_REQUEST;
+        return error(Api::Responses, status, "invalid_request", message);
+    }
+    if !is_running(&response) {
+        return Json(response).into_response();
+    }
+    response["status"] = json!("cancelled");
+    let (ledger, text) = (state.ledger.clone(), response.to_string());
+    let stopped = database(move || {
+        ledger.write(move |db| {
+            db.execute(
+                "UPDATE gateway_conversations SET response=?2, alive_ms=NULL
+                 WHERE digest=?1 AND alive_ms IS NOT NULL",
+                args![mark, text],
+            )
+        })
+    });
+    match stopped.await {
+        Ok(0) => retrieve(State(state), headers, Path(id)).await,
+        Ok(_) => Json(response).into_response(),
         Err(_) => internal(Api::Responses),
     }
 }

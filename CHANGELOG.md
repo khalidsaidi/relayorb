@@ -5,6 +5,7 @@
 ### Added
 
 - `previous_response_id` of the Responses API works on Claude and every other text model, and `GET /v1/responses/ID`, its input items and `DELETE` work too. An admin turns it on with `stored_responses`.
+- With the same setting, responses run in the background on every text model, and can be cancelled.
 - `gateway import litellm` brings the models that were added in LiteLLM's dashboard, with their keys, and shared credentials.
 - An admin can let a key work without a budget, with `--no-budget` or in the dashboard.
 

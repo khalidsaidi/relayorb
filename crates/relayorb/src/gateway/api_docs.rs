@@ -211,6 +211,7 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("POST /v1/responses", Key, "OpenAI's responses", "any", "any"),
             ("GET /v1/responses/{id}", Key, "Reads a response that the gateway keeps", "", "any"),
             ("DELETE /v1/responses/{id}", Key, "Deletes a response that the gateway keeps", "", "any"),
+            ("POST /v1/responses/{id}/cancel", Key, "Stops a response in the background", "", "any"),
             ("GET /v1/responses/{id}/input_items", Key, "Lists what was said up to a response", "", "any"),
             ("POST /v1/messages", Key, "Anthropic's messages", "any", "any"),
             ("POST /v1/messages/count_tokens", Key, "Anthropic's token count", "any", "any"),

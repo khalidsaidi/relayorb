@@ -96,6 +96,15 @@ pub fn upstream(path: &str, body: &Value) -> Option<Response> {
             ],
             "data: [DONE]\n\n",
         ),
+        "endless" => {
+            let words = stream::iter(0..).then(move |_: u64| async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let word = json!({"model":"real","choices":[{"delta":{"content":"word "}}]});
+                Ok::<_, Infallible>(format!("data: {word}\n\n"))
+            });
+            let kind = [("content-type", "text/event-stream")];
+            (kind, Body::from_stream(words)).into_response()
+        }
         "words" => Json(json!({"model":"real","usage":usage,"choices":[{"index":0,
             "finish_reason":"stop","message":{"role":"assistant","content":"one two three"}}]}))
         .into_response(),
@@ -1044,4 +1053,78 @@ async fn a_conversation_goes_on_from_a_kept_response_on_any_model() {
     assert_eq!(sent.status(), StatusCode::BAD_REQUEST);
     let text = sent.text().await.unwrap();
     assert!(text.contains("was deleted"), "{text}");
+}
+
+#[tokio::test]
+async fn a_response_in_the_background_can_be_awaited_or_cancelled() {
+    let gateway = Harness::start_with(
+        json!({"stored_responses":{"days":30}}),
+        plenty(),
+        &[
+            ("m", "friendli", "words", json!({})),
+            ("slow", "friendli", "endless", json!({})),
+        ],
+    )
+    .await;
+    let url = |path: &str| format!("{}/v1/{path}", gateway.url);
+    let send = |request: reqwest::RequestBuilder| async move {
+        let response = request.bearer_auth("app-key").send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, response.json::<Value>().await.unwrap())
+    };
+    let ask = |model: &str| json!({"model":model,"input":"a","background":true});
+    let start = |body: Value| send(gateway.client.post(url("responses")).json(&body));
+    let read = |id: &Value| {
+        send(
+            gateway
+                .client
+                .get(url(&format!("responses/{}", id.as_str().unwrap()))),
+        )
+    };
+
+    let (status, begun) = start(ask("m")).await;
+    assert_eq!((status, &begun["status"]), (200, &json!("in_progress")));
+    let mut done = json!({"status":"in_progress"});
+    while done["status"] == "in_progress" {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        done = read(&begun["id"]).await.1;
+    }
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["id"], begun["id"]);
+    assert_eq!(done["output"][0]["content"][0]["text"], "one two three");
+    let more = json!({"model":"m","input":"b","previous_response_id":done["id"]});
+    assert_eq!(start(more).await.0, 200);
+    assert_eq!(last_body(&gateway)["messages"].as_array().unwrap().len(), 3);
+
+    // What can't start is refused as usual, and so are streams.
+    assert_eq!(start(ask("unknown")).await.0, 403);
+    let mut both = ask("m");
+    both["stream"] = json!(true);
+    assert_eq!(start(both).await.0, 400);
+    let mut unkept = ask("m");
+    unkept["store"] = json!(false);
+    assert_eq!(start(unkept).await.0, 400);
+
+    let (_, begun) = start(ask("slow")).await;
+    let id = &begun["id"];
+    let more = json!({"model":"m","input":"b","previous_response_id":id});
+    assert_eq!(start(more).await.0, 400);
+    let path = format!("responses/{}/cancel", id.as_str().unwrap());
+    let (_, stopped) = send(gateway.client.post(url(&path))).await;
+    assert_eq!(stopped["status"], "cancelled");
+    // The provider is left soon, so nothing is held any more.
+    let mut held = 1;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        held = gateway
+            .ledger
+            .all_totals(vec![super::ledger::Scope::Key("app".into())])
+            .unwrap()[0]
+            .held_micros;
+        if held == 0 {
+            break;
+        }
+    }
+    assert_eq!(held, 0);
+    assert_eq!(read(id).await.1["status"], "cancelled");
 }

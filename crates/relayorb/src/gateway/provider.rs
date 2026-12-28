@@ -683,7 +683,8 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
     let stream = optional_bool(data.get("stream"), false)?;
     ensure!(
         !optional_bool(data.get("background"), false)?,
-        "background responses can't be settled by this gateway"
+        "background needs stored_responses, which an admin can turn on in the config, and can't \
+         have store turned off. Or stream the response"
     );
     for field in ["background_options", "context_management"] {
         ensure!(
