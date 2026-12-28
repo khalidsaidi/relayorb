@@ -187,6 +187,22 @@ impl Kind {
 }
 
 impl Guardrail {
+    /// Whether it uses the gateway's AWS credentials.
+    pub fn signs_for_aws(&self) -> bool {
+        self.kind == Kind::Bedrock && self.key_env.is_none()
+    }
+
+    /// The variable with its key: its own, or the usual one of the service.
+    pub fn key_variable(&self) -> Option<&str> {
+        self.key_env.as_deref().or(match self.kind {
+            // Without an address of its own, this is OpenAI.
+            Kind::Moderation if self.url.is_none() => Some("OPENAI_API_KEY"),
+            Kind::Lakera => Some("LAKERA_API_KEY"),
+            Kind::AzureContentSafety => Some("CONTENT_SAFETY_KEY"),
+            _ => None,
+        })
+    }
+
     pub fn places(&self) -> Vec<Place> {
         use Place::{Answers, Prompts, ToolCalls, ToolResults};
         if !self.check.is_empty() {

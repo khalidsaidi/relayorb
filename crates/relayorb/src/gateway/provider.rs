@@ -126,6 +126,8 @@ fn input_ceiling(body: &Value, route: &Route) -> u32 {
 struct Media {
     images: u64,
     pages: u64,
+    /// Tokens of the text on them.
+    text: u64,
     /// Bytes of the request that aren't text.
     data: u64,
     unbounded: bool,
@@ -140,6 +142,9 @@ impl Media {
         };
         // A tool's arguments can look like anything.
         let kind = fields.get("type").and_then(Value::as_str);
+        if kind.is_some_and(|kind| kind.ends_with("tool_use")) {
+            return;
+        }
         let places = [
             &value["source"]["data"],
             &value["image_url"]["url"],
@@ -158,9 +163,10 @@ impl Media {
             Some("document")
                 if matches!(value["source"]["type"].as_str(), Some("text" | "content")) => {}
             Some("document" | "file" | "input_file") => {
-                match data.and_then(|data| Some((data.len() as u64, pages_in(data)?))) {
-                    Some((size, pages)) => {
+                match data.and_then(|data| Some((data.len() as u64, measure(data)?))) {
+                    Some((size, (pages, text))) => {
                         self.pages += pages;
+                        self.text += text;
                         self.data += size;
                     }
                     None => self.unbounded = true,
@@ -177,11 +183,27 @@ impl Media {
 
 /// How many pages a PDF has that a request brings along.
 pub fn pages_in(data: &str) -> Option<u64> {
+    super::pdf::pages(&decoded(data)?)
+}
+
+fn decoded(data: &str) -> Option<Vec<u8>> {
     let data = match data.strip_prefix("data:") {
         Some(rest) => rest.split_once(";base64,")?.1,
         None => data,
     };
-    super::pdf::pages(&STANDARD.decode(data).ok()?)
+    STANDARD.decode(data).ok()
+}
+
+/// The pages of a PDF, and the most tokens that their text can be.
+fn measure(data: &str) -> Option<(u64, u64)> {
+    // A dense page. Some have more, and then each of their characters counts.
+    const PAGE_TEXT_TOKENS: u64 = 8_000;
+    let file = decoded(data)?;
+    let pages = super::pdf::pages(&file)?;
+    Some((
+        pages,
+        super::pdf::text(&file)?.max(pages * PAGE_TEXT_TOKENS),
+    ))
 }
 
 /// The most input tokens a request can have, if its size says so.
@@ -191,8 +213,6 @@ fn input_bound(body: &Value, route: &Route) -> Option<u64> {
     const CLAUDE_IMAGE_TOKENS: u64 = 4_784;
     // GPT-4o mini counts the most, with 5,667 for each of up to eight tiles.
     const OPENAI_IMAGE_TOKENS: u64 = 50_000;
-    // A dense page of text, and the picture of it.
-    const PAGE_TEXT_TOKENS: u64 = 8_000;
 
     let mut media = Media::default();
     for field in ["messages", "system", "input"] {
@@ -221,7 +241,9 @@ fn input_bound(body: &Value, route: &Route) -> Option<u64> {
     let bound = (body.to_string().len() as u64).saturating_sub(media.data)
         + REQUEST_ALLOWANCE
         + media.images * per_image
-        + media.pages * (PAGE_TEXT_TOKENS + per_image)
+        // Each page is read as text and as a picture.
+        + media.text
+        + media.pages * per_image
         + if built_in {
             BUILT_IN_TOOLS_ALLOWANCE
         } else {

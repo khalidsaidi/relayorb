@@ -379,7 +379,14 @@ fn pdf(block: &Value) -> Result<Value> {
         (Some("base64"), Some(data), _) => {
             let kind = source["media_type"].as_str().unwrap_or("application/pdf");
             let data = format!("data:{kind};base64,{data}");
-            Ok(file_part("file_data", &data, name))
+            // OpenAI tells the kind of a file by its name.
+            let name = name.filter(|name| !name.trim().is_empty()).map(|name| {
+                match name.to_ascii_lowercase().ends_with(".pdf") {
+                    true => name.to_owned(),
+                    false => format!("{name}.pdf"),
+                }
+            });
+            Ok(file_part("file_data", &data, name.as_deref()))
         }
         (Some("url"), _, Some(url)) => Ok(file_part("file_url", url, name)),
         _ => bail!("send documents as base64, a URL or text. Uploaded files work only with Claude"),

@@ -1261,10 +1261,11 @@ async function routeForm(route) {
       project: fields.project.value.trim() || null, price_as: fields.price_as.value.trim() || null, context_tokens: whole(fields.context), max_output_tokens: whole(fields.output),
       retries: Number(fields.retries.value), fallbacks: picked("fallback").map(([model]) => model), prices: Object.keys(prices).length ? prices : null, unlisted: null };
     if (settings.model.includes("*") && settings.prices) Object.assign(settings, { unlisted: { ...now.unlisted, prices }, prices: null });
-    if (fields.secret.value.trim()) {
-      const info = chosen();
+    const info = chosen();
+    // A key typed for another provider stays in the field, which is hidden then.
+    if (info.key_env && fields.secret.value.trim()) {
       // The usual key goes only to the provider's own servers.
-      if (!settings.key_env && (settings.base_url || info.outside)) settings.key_env = `RELAYORB_ROUTE_${name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").slice(0, 60)}`;
+      if (!settings.key_env && (settings.base_url || info.outside)) settings.key_env = `RELAYORB_ROUTE_${name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").slice(0, 50)}_${nameHash(name)}`;
       await api(`provider-keys/${path(settings.key_env || info.key_env)}`, "PUT", { value: fields.secret.value });
     }
     await api(`routes/${path(name)}`, "PUT", settings);
@@ -1272,6 +1273,8 @@ async function routeForm(route) {
   });
   $("dialog [name=model]").setAttribute("list", "known-models");
 }
+/** Tells names apart that look the same in capital letters without signs. */
+const nameHash = (name) => ([...name].reduce((hash, letter) => Math.imul(hash ^ letter.codePointAt(0), 16777619) >>> 0, 2166136261)).toString(36).toUpperCase();
 const STRATEGIES = { weighted: "By their share", fastest: "The one that answered fastest lately", cheapest: "The cheapest for the request", least_busy: "The one with the fewest requests under way" };
 function poolForm(name) {
   const pool = name ? data.pools[name] : { routes: {}, fallbacks: [] };
@@ -2312,7 +2315,13 @@ function playReset() {
 async function playgroundPage() {
   const mine = Object.keys(me.teams || {});
   if (!me.needs_team || mine.length < 2) play.team = null;
-  else if (!mine.includes(play.team)) play.team = mine[0];
+  else if (!mine.includes(play.team)) {
+    // The key in this tab may be older than the page.
+    const kept = `relayorb-playground-team ${me.name}`, last = sessionStorage.getItem(kept);
+    play.team = mine.includes(last) ? last : mine[0];
+    if (play.team !== last) sessionStorage.removeItem(`relayorb-playground ${me.name}`);
+    sessionStorage.setItem(kept, play.team);
+  }
   const problems = await playCall("model/info").then((response) => response.json()).then(({ data: models }) => {
     // A group has an entry for each of its routes.
     const all = new Map(models.map((model) => [model.model_name, { name: model.model_name, mode: model.model_info.mode }]).reverse());
@@ -2354,6 +2363,7 @@ async function playgroundPage() {
       } }), el("button", { name: "send", className: "primary", textContent: "Send" })));
   const team = play.team ? field("Counts for", "team", { options: mine.map((name) => [name, name]), value: play.team, onchange: (event) => {
     play.team = event.target.value;
+    sessionStorage.setItem(`relayorb-playground-team ${me.name}`, play.team);
     // The next request gets the key of that team.
     sessionStorage.removeItem(`relayorb-playground ${me.name}`);
   } }) : null;

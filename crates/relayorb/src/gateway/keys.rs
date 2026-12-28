@@ -118,6 +118,9 @@ impl Ledger {
             )?;
             // Names stay taken after revocation, so a new key can't inherit old spending.
             ensure!(added == 1, "the key name {name} was already used");
+            if app.user.as_deref().is_some_and(|user| !actor.is(user)) {
+                remember_cap(db, actor, &name, Some(app.limits()))?;
+            }
             let detail = serde_json::json!({"after":app,"expires_ms":expires_ms});
             record(db, actor.name(), "key.add", &name, &detail)
         })?;
@@ -219,6 +222,22 @@ struct Cap {
     limits: Limits,
 }
 
+fn remember_cap(db: &mut Db, actor: &Actor, name: &str, limits: Option<Limits>) -> Result<()> {
+    let cap = limits.filter(Limits::any).map(|limits| Cap {
+        by: actor.name().to_owned(),
+        limits: Limits {
+            temporary_budget: None,
+            ..limits
+        },
+    });
+    let cap = cap.map(|cap| serde_json::to_string(&cap)).transpose()?;
+    db.execute(
+        "UPDATE gateway_keys SET cap=?2 WHERE name=?1",
+        args![name, cap],
+    )?;
+    Ok(())
+}
+
 /// Keeps the owner of a key within the limits that others set on it, and remembers new ones.
 fn hold_cap(db: &mut Db, actor: &Actor, name: &str, before: &App, after: &App) -> Result<()> {
     let limits = Limits {
@@ -232,19 +251,12 @@ fn hold_cap(db: &mut Db, actor: &Actor, name: &str, before: &App, after: &App) -
     if limits == was {
         return Ok(());
     }
-    let is_above = actor.is_admin() || before.team.as_ref().is_some_and(|team| actor.leads(team));
-    if is_above {
-        let is_own = before.user.as_deref().is_none_or(|user| actor.is(user));
-        let cap = (!is_own && limits.any()).then(|| Cap {
-            by: actor.name().to_owned(),
-            limits,
-        });
-        let cap = cap.map(|cap| serde_json::to_string(&cap)).transpose()?;
-        db.execute(
-            "UPDATE gateway_keys SET cap=?2 WHERE name=?1",
-            args![name, cap],
-        )?;
-        return Ok(());
+    // Nobody is above themselves, except an admin.
+    let is_own = before.user.as_deref().is_some_and(|user| actor.is(user));
+    let leads = before.team.as_ref().is_some_and(|team| actor.leads(team));
+    if actor.is_admin() || leads && !is_own {
+        let has_owner = before.user.is_some() && !is_own;
+        return remember_cap(db, actor, name, has_owner.then_some(limits));
     }
     let row = db.query_one("SELECT cap FROM gateway_keys WHERE name=?1", args![name])?;
     if let Some(cap) = row.get::<Option<String>>(0)? {

@@ -601,7 +601,14 @@ const IBM_TOKEN_URL: &str = "https://iam.cloud.ibm.com/identity/token";
 pub struct IbmTokens {
     client: reqwest::Client,
     url: String,
-    current: Mutex<BTreeMap<Vec<u8>, (HeaderValue, Instant)>>,
+    current: std::sync::Mutex<BTreeMap<Vec<u8>, Arc<Mutex<IbmToken>>>>,
+}
+
+/// What IBM said last for one API key.
+#[derive(Default)]
+struct IbmToken {
+    token: Option<(HeaderValue, Instant)>,
+    failure: Option<(String, Instant)>,
 }
 
 impl IbmTokens {
@@ -609,17 +616,48 @@ impl IbmTokens {
         Self {
             client,
             url: IBM_TOKEN_URL.to_owned(),
-            current: Mutex::default(),
+            current: std::sync::Mutex::default(),
         }
     }
 
     pub async fn authorization(&self, key: &HeaderValue) -> Result<HeaderValue> {
+        /// Those that waited meanwhile don't ask again after a failure.
+        const SHARED: Duration = Duration::from_secs(2);
+        let own = {
+            let mut all = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+            all.entry(key.as_bytes().to_vec()).or_default().clone()
+        };
         // Holding the lock while refreshing lets waiting requests share one new token.
-        let mut current = self.current.lock().await;
-        current.retain(|_, (_, expires)| Instant::now() + Duration::from_secs(120) < *expires);
-        if let Some((value, _)) = current.get(key.as_bytes()) {
-            return Ok(value.clone());
+        let mut own = own.lock().await;
+        let left = |own: &IbmToken, least: u64| {
+            let (value, expires) = own.token.as_ref()?;
+            let is_good = Instant::now() + Duration::from_secs(least) < *expires;
+            is_good.then(|| value.clone())
+        };
+        if let Some(value) = left(&own, 120) {
+            return Ok(value);
         }
+        let recent = own.failure.as_ref().filter(|(_, at)| at.elapsed() < SHARED);
+        let failed = match recent {
+            Some((reason, _)) => reason.clone(),
+            None => match self.ask(key).await {
+                Ok(token) => {
+                    let value = token.0.clone();
+                    (own.token, own.failure) = (Some(token), None);
+                    return Ok(value);
+                }
+                Err(err) => {
+                    let reason = format!("{err:#}");
+                    own.failure = Some((reason.clone(), Instant::now()));
+                    reason
+                }
+            },
+        };
+        // The old one works until its last moment.
+        left(&own, 5).ok_or_else(|| anyhow!(failed))
+    }
+
+    async fn ask(&self, key: &HeaderValue) -> Result<(HeaderValue, Instant)> {
         let text = key.to_str().context("the watsonx key isn't plain text")?;
         let response = self
             .client
@@ -643,9 +681,7 @@ impl IbmTokens {
         let mut value = HeaderValue::from_str(&format!("Bearer {token}"))?;
         value.set_sensitive(true);
         let lifetime = Duration::from_secs(body["expires_in"].as_u64().unwrap_or(0));
-        let known = (value.clone(), Instant::now() + lifetime);
-        current.insert(key.as_bytes().to_vec(), known);
-        Ok(value)
+        Ok((value, Instant::now() + lifetime))
     }
 }
 
@@ -950,7 +986,11 @@ pub(super) mod tests {
                     "expires_in":lifetime}))
                 .into_response(),
             };
-            async { answer }
+            let pause = Duration::from_millis(if key == "slow" { 1_000 } else { 0 });
+            async move {
+                tokio::time::sleep(pause).await;
+                answer
+            }
         };
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut tokens = IbmTokens::new(reqwest::Client::new());
@@ -968,6 +1008,15 @@ pub(super) mod tests {
         ] {
             assert_eq!(tokens.authorization(&key(asked)).await.unwrap(), given);
         }
+        // One key that waits for an answer doesn't hold up the others.
+        let started = Instant::now();
+        let slow = key("slow");
+        let (_, quick) = tokio::join!(tokens.authorization(&slow), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokens.authorization(&key("one")).await.unwrap();
+            started.elapsed()
+        });
+        assert!(quick < Duration::from_millis(300), "{quick:?}");
         let refused = tokens.authorization(&key("wrong")).await.unwrap_err();
         assert!(!refused.to_string().contains("wrong"), "{refused}");
     }

@@ -987,7 +987,7 @@ impl RouteSettings {
         }
     }
 
-    fn validate_connection(&self) -> Result<()> {
+    pub fn validate_connection(&self) -> Result<()> {
         let name_like = |value: &Option<String>| {
             value.as_ref().is_some_and(|value| {
                 !value.is_empty()

@@ -16,6 +16,9 @@ use super::{
     upstream::SendError,
 };
 
+const EACH: Duration = Duration::from_millis(500);
+/// How long it may fail to answer about an image that it already makes.
+const PATIENCE: Duration = Duration::from_secs(60);
 const LONGEST: Duration = Duration::from_secs(10 * 60);
 const DOMAIN: &str = "bfl.ai";
 
@@ -93,12 +96,14 @@ pub async fn run(
         return Err(SendError::Lost { timed_out: false });
     }
     let started = Instant::now();
-    let mut failures = 0;
+    // Since when it hasn't said how far the image is.
+    let mut silent: Option<Instant> = None;
+    let mut wait = EACH;
     loop {
-        if started.elapsed() > LONGEST || failures > 5 {
+        if started.elapsed() > LONGEST || silent.is_some_and(|since| since.elapsed() > PATIENCE) {
             return Err(SendError::Lost { timed_out: true });
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(wait).await;
         let asked = client
             .get(address)
             .headers(headers.clone())
@@ -114,7 +119,7 @@ pub async fn run(
             Ok(json_response(status, &error))
         };
         match state["status"].as_str() {
-            Some("Pending" | "Reasoning" | "Generating") => failures = 0,
+            Some("Pending" | "Reasoning" | "Generating") => (silent, wait) = (None, EACH),
             Some("Ready") => {
                 let samples = match &state["result"]["samples"] {
                     Value::Array(samples) => samples.iter().collect(),
@@ -145,7 +150,10 @@ pub async fn run(
                     "Black Forest Labs couldn't make this image.",
                 )
             }
-            _ => failures += 1,
+            _ => {
+                silent.get_or_insert_with(Instant::now);
+                wait = (wait * 3 / 2).min(Duration::from_secs(5));
+            }
         }
     }
 }

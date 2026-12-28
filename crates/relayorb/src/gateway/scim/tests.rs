@@ -196,6 +196,23 @@ async fn groups_name_leads_and_admins_of_organizations() {
         .await;
     assert!(user().organizations.contains("science"));
     assert!(!gateway.ledger.has_group::<Team>("Lab-leads").unwrap());
+    // What a changed config no longer gives is taken away.
+    let restart = |scim: Value| {
+        let config =
+            json!({"routes":{"main":{"provider":"openai","model":"gpt-6-luna"}},"scim":scim});
+        let config: Config = serde_json::from_value(config).unwrap();
+        catch_up(&gateway.ledger, &Arc::new(config)).unwrap();
+    };
+    restart(json!({"key_env":"SCIM_TEST_TOKEN","team_groups":{"Lab":"lab"},"create_teams":false}));
+    assert_eq!(user().teams["lab"], TeamRole::Member);
+    assert!(user().organizations.is_empty());
+    restart(
+        json!({"key_env":"SCIM_TEST_TOKEN","team_groups":{"Lab":"lab"},
+        "lead_groups":{"Lab leads":"lab"},"organization_groups":{"Science heads":"science"}}),
+    );
+    assert_eq!(user().teams["lab"], TeamRole::Lead);
+    assert!(user().organizations.contains("science"));
+
     // Without the groups, both end.
     for group in [&leads, &heads] {
         gateway.synced("DELETE", &place(group), Value::Null).await;

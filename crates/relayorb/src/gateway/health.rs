@@ -409,7 +409,12 @@ fn smallest(name: &str, route: &Route, named: bool) -> Result<(Api, Value, Vec<U
     }
     if writes {
         let messages = json!([{"role":"user","content":"Hi"}]);
-        let body = json!({"model":name,"messages":messages,"max_tokens":1});
+        // Some models there have a least length for answers.
+        let most = match route.platform() {
+            Some(super::platforms::Platform::Replicate) => route.max_output_tokens.min(1_024),
+            _ => 1,
+        };
+        let body = json!({"model":name,"messages":messages,"max_tokens":most});
         return Ok((Api::Chat, body, Vec::new()));
     }
     let by_token = media.image_output_micros_per_million.is_some();

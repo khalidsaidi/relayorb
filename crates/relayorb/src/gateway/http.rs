@@ -673,7 +673,12 @@ async fn list_models(
     };
     let searches = mcp::rounds::native::engine(&state, &caller).is_some();
     let app = caller.app;
-    let live = state.live();
+    let mut live = state.live();
+    // Asking about a model doesn't take it in.
+    let named = only.as_ref();
+    if let Some(found) = named.and_then(|id| live.learn(&app, id, prices::today())) {
+        live = Arc::new(found);
+    }
     let mut models: BTreeMap<&String, Value> = BTreeMap::new();
     let own_names = live.config.own_model_names;
     for (alias, routes) in granted_routes(&live, &app) {
@@ -1113,7 +1118,7 @@ async fn count_tokens(
         );
     };
     // The provider reads the text to count it.
-    let live = state.live();
+    let live = state.live_for(&caller.app, value["model"].as_str());
     let model = value["model"].as_str().unwrap_or_default().to_owned();
     let checked = match guard_for(&state, &live, &caller, &headers, model, &mut value) {
         Ok(Some(guard)) => guard.request(&mut value).await,

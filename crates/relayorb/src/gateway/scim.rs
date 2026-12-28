@@ -60,6 +60,10 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_scim (
 
 /// Who the audit log says made these changes.
 pub const ACTOR: &str = "user sync";
+/// How a record of what the directory gave someone tells other things from teams, whose names have
+/// no colons.
+const LEADS: &str = "lead:";
+const MANAGES: &str = "organization:";
 const USER: &str = "user";
 const GROUP: &str = "group";
 /// Someone whom the directory deleted. Their address must not let them in as someone new.
@@ -635,6 +639,9 @@ fn settle_one(
         .filter_map(|id| links.roles.get(id).copied())
         .collect();
     // An admin here can have removed them.
+    let mut given = teams.clone();
+    given.extend(leads.iter().map(|team| format!("{LEADS}{team}")));
+    given.extend(organizations.iter().map(|name| format!("{MANAGES}{name}")));
     if people::group::<User>(db, &name)?.is_some() {
         people::change_user(db, ACTOR, config, &name, |known| {
             let mut now = known.unwrap_or_default();
@@ -650,14 +657,18 @@ fn settle_one(
                 now.teams.entry(team.clone()).or_insert(TeamRole::Member);
             }
             for (team, role) in &mut now.teams {
+                let led_before = user.teams.contains(&format!("{LEADS}{team}"));
                 if leads.contains(team) {
                     *role = TeamRole::Lead;
-                } else if scim.lead_groups.values().any(|led| led == team) {
+                } else if led_before || scim.lead_groups.values().any(|led| led == team) {
                     *role = TeamRole::Member;
                 }
             }
             let from_groups: BTreeSet<&String> = scim.organization_groups.values().collect();
-            now.organizations.retain(|name| !from_groups.contains(name));
+            now.organizations.retain(|name| {
+                let had = user.teams.contains(&format!("{MANAGES}{name}"));
+                !had && !from_groups.contains(name)
+            });
             now.organizations.extend(organizations.iter().cloned());
             if !scim.role_groups.is_empty() {
                 now.role = [Role::Admin, Role::Viewer]
@@ -674,7 +685,7 @@ fn settle_one(
     }
     db.execute(
         "UPDATE gateway_scim SET teams=?2, unsettled=0 WHERE id=?1",
-        args![&user.id, serde_json::to_string(&teams)?],
+        args![&user.id, serde_json::to_string(&given)?],
     )?;
     Ok(())
 }

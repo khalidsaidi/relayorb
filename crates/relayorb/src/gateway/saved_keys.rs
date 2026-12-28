@@ -7,6 +7,7 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
 use super::{
+    cloud::AwsAccount,
     config::{self, Config},
     db::args,
     hidden,
@@ -18,11 +19,11 @@ use super::{
 use crate::store::now_ms;
 
 pub const KIND: &str = "provider_key";
+const AWS: [&str; 2] = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"];
 
 /// Only what the settings in the dashboard may name, so that nothing else changes its meaning.
 fn check_name(name: &str) -> Result<()> {
     const PREFIXES: [&str; 3] = [KEY_PREFIX, "RELAYORB_LOG_", "RELAYORB_GUARDRAIL_"];
-    const AWS: [&str; 2] = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"];
     let is_plain = name
         .bytes()
         .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
@@ -74,14 +75,24 @@ pub fn save(ledger: &Ledger, actor: &Actor, file: &Config, name: &str, value: &s
 }
 
 pub fn remove(ledger: &Ledger, actor: &Actor, file: &Config, name: &str) -> Result<()> {
-    let needs = |route: &config::RouteSettings| route.key_variable() == Some(name);
+    let is_aws = AWS.contains(&name);
+    let has_role = || AwsAccount::for_stores(reqwest::Client::new()).is_ok();
+    let needs = |route: &config::RouteSettings| {
+        route.key_variable() == Some(name) || is_aws && route.uses_aws() && !has_role()
+    };
     // Without it, the gateway wouldn't start again.
     if config::set_outside(name).is_none() {
-        let user = file.routes.iter().find(|(_, route)| needs(route));
+        let route = file.routes.iter().find(|(_, route)| needs(route));
+        let guardrails = &mut file.guardrails.iter();
+        let guardrail = guardrails.find(|(_, it)| {
+            it.key_variable() == Some(name) || is_aws && it.signs_for_aws() && !has_role()
+        });
+        let user = route.map(|(user, _)| user);
+        let user = user.or(guardrail.map(|(user, _)| user));
         ensure!(
             user.is_none(),
             "{} in the config file needs {name}. Set it where the gateway runs first",
-            user.map(|(user, _)| user.as_str()).unwrap_or_default()
+            user.map(String::as_str).unwrap_or_default()
         );
     }
     let name = name.to_owned();

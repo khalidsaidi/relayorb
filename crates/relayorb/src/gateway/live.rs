@@ -130,6 +130,8 @@ pub struct Live {
     pub patterns: BTreeMap<String, Vec<String>>,
     /// The patterns that also take models without a known price.
     open: BTreeMap<String, RouteSettings>,
+    /// Those whose key isn't set, with the reason.
+    closed: BTreeMap<String, String>,
     /// Such models that somebody has asked for, the latest last.
     learned: Vec<String>,
     pub prompts: Prompts,
@@ -168,7 +170,7 @@ impl Live {
         learned.retain(|name| {
             let route = unlisted(&open, name).filter(|_| !config.has_target(name));
             route
-                .map(|route| config.routes.insert(name.clone(), route))
+                .map(|(_, route)| config.routes.insert(name.clone(), route))
                 .is_some()
         });
         // The file's own variables must be there. A route from the dashboard can wait for its key.
@@ -190,16 +192,25 @@ impl Live {
                 fresh
             }
         };
-        let mut without_key = BTreeMap::new();
+        let (mut without_key, mut closed) = (BTreeMap::new(), BTreeMap::new());
         for (name, route) in &managed.routes {
             let Err(err) = credentials.add(route, client) else {
                 continue;
             };
+            if open.contains_key(name) {
+                closed.insert(name.clone(), format!("{err:#}"));
+            }
             let own = [name.clone()];
             for alias in patterns.get(name).map_or(&own[..], Vec::as_slice) {
                 if config.routes.contains_key(alias) && !file.routes.contains_key(alias) {
                     without_key.insert(alias.clone(), format!("{err:#}"));
                 }
+            }
+        }
+        for name in &learned {
+            let reason = unlisted(&open, name).and_then(|(pattern, _)| closed.get(pattern));
+            if let Some(reason) = reason {
+                without_key.insert(name.clone(), reason.clone());
             }
         }
         let mut priced = match previous {
@@ -260,6 +271,7 @@ impl Live {
             managed,
             patterns,
             open,
+            closed,
             learned,
             prompts,
             keyless,
@@ -275,13 +287,18 @@ impl Live {
         if self.open.is_empty() || name.len() > 200 || self.config.has_target(name) {
             return None;
         }
-        let route = unlisted(&self.open, name)?;
+        let (pattern, route) = unlisted(&self.open, name)?;
         let mut config = (*self.config).clone();
         let mut priced = (*self.priced).clone();
         let mut learned = self.learned.clone();
         config.routes.insert(name.to_owned(), route);
         config.target(app, name)?;
         priced.add(&config, name, day);
+        let mut keyless = self.keyless.clone();
+        if let Some(reason) = self.closed.get(pattern) {
+            priced.routes.insert(name.to_owned(), Err(reason.clone()));
+            keyless.insert(name.to_owned());
+        }
         learned.push(name.to_owned());
         if learned.len() > MOST {
             let first = learned.remove(0);
@@ -298,8 +315,9 @@ impl Live {
             managed: self.managed.clone(),
             patterns: self.patterns.clone(),
             open: self.open.clone(),
+            closed: self.closed.clone(),
             prompts: self.prompts.clone(),
-            keyless: self.keyless.clone(),
+            keyless,
             warnings: self.warnings.clone(),
         })
     }
@@ -334,6 +352,7 @@ impl Live {
             managed: self.managed.clone(),
             patterns: self.patterns.clone(),
             open: self.open.clone(),
+            closed: self.closed.clone(),
             learned: self.learned.clone(),
             prompts: self.prompts.clone(),
             keyless: self.keyless.clone(),
@@ -362,11 +381,21 @@ impl Live {
 }
 
 /// The route for a model that isn't on the price list, from the most exact pattern.
-fn unlisted(open: &BTreeMap<String, RouteSettings>, name: &str) -> Option<RouteSettings> {
+/// The pattern that takes a model, and the route for it. A client chose the name, and it can become
+/// a part of the provider's address.
+fn unlisted<'a>(
+    open: &'a BTreeMap<String, RouteSettings>,
+    name: &str,
+) -> Option<(&'a String, RouteSettings)> {
+    let is_plain = name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/@+,=".contains(&byte));
+    let is_path = !name.contains("//") && !name.split('/').any(|part| part == "." || part == "..");
     open.iter()
-        .filter_map(|(pattern, route)| Some((pattern.len(), route.for_unlisted(pattern, name)?)))
-        .max_by_key(|(length, _)| *length)
-        .map(|(_, route)| route)
+        .filter(|_| is_plain && is_path)
+        .filter_map(|(pattern, route)| Some((pattern, route.for_unlisted(pattern, name)?)))
+        .max_by_key(|(pattern, _)| pattern.len())
+        .filter(|(_, route)| route.validate_connection().is_ok())
 }
 
 /// The routes that a gateway with this config has, for commands that don't serve requests.

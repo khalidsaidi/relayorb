@@ -287,6 +287,13 @@ async fn patterns_can_take_models_without_a_known_price() {
     pattern["unlisted"] = json!({"prices":{"input_micros_per_million":3_000_000,"output_micros_per_million":9_000_000}});
     let saved = gateway.admin("PUT", "routes/ds%2F*", pattern.clone()).await;
     assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+    // Looking it up says what it costs, before anyone has used it.
+    let look = gateway
+        .client
+        .get(format!("{}/v1/models/ds/brand-new", gateway.url));
+    let look = look.bearer_auth("app-key").send().await.unwrap();
+    assert_eq!(look.status(), StatusCode::OK);
+
     let answer = gateway.chat("ds/brand-new").await;
     assert_eq!(
         answer.status(),
@@ -313,7 +320,23 @@ async fn patterns_can_take_models_without_a_known_price() {
     gateway.admin("PUT", "routes/no%2F*", missing).await;
     let answer = gateway.chat("no/such").await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
-    assert_eq!(get("no/such").await.0, StatusCode::NOT_FOUND);
+    let listed = async |id: &str| {
+        let all = gateway.client.get(format!("{}/v1/models", gateway.url));
+        let all = all.bearer_auth("app-key").send().await.unwrap();
+        all.text().await.unwrap().contains(id)
+    };
+    assert!(!listed("no/such").await && listed("ds/brand-new").await);
+    // A name can't change the address that gets the provider's key.
+    for name in ["ds/../v2/x", "ds/x?y=1", "ds/x%2Fy"] {
+        assert_eq!(gateway.chat(name).await.status(), StatusCode::FORBIDDEN);
+    }
+
+    // Without its key, the reason is clear.
+    let mut keyless = pattern.clone();
+    keyless["key_env"] = "RELAYORB_ROUTE_NEVER_SET".into();
+    gateway.admin("PUT", "routes/kl%2F*", keyless).await;
+    let answer: Value = gateway.chat("kl/new").await.json().await.unwrap();
+    assert_eq!(answer["error"]["code"], "missing_provider_key", "{answer}");
 
     // It stays when something else changes, and goes with its pattern.
     let other = route(&gateway, json!({}));

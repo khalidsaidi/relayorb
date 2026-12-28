@@ -96,8 +96,9 @@ impl Credentials {
         let mut all = self.renewed(client).unwrap_or_else(|| self.clone());
         for name in gone {
             all.keys.remove(name);
-            if name.starts_with("AWS_") {
-                all.aws = None;
+            if name.starts_with("AWS_") && all.aws.is_some() {
+                // The machine can have a role of its own.
+                all.aws = AwsAccount::from_env(client.clone()).ok().map(Arc::new);
             }
         }
         all
@@ -128,9 +129,11 @@ impl Credentials {
 
     #[cfg(test)]
     pub fn for_test(keys: BTreeMap<String, HeaderValue>) -> Self {
+        let client = reqwest::Client::new();
+        let aws = AwsAccount::fixed(client, "id".to_owned(), "secret".to_owned());
         Self {
             keys,
-            aws: None,
+            aws: Some(Arc::new(aws)),
             google: None,
             ibm: None,
         }
@@ -190,7 +193,9 @@ impl Credentials {
                 headers.insert("api-key", key.clone());
             }
             (_, None) if route.uses_aws() => {
-                if let Some(aws) = &self.aws {
+                let aws = self.aws.as_ref();
+                let aws = aws.context("the gateway has no AWS credentials")?;
+                {
                     let region = route.region.as_deref().unwrap_or_default();
                     let is_bedrock = route.provider == Provider::Bedrock;
                     let (_, component) = platforms::sagemaker_model(&route.model);

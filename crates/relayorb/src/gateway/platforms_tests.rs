@@ -289,6 +289,8 @@ impl Harness {
             "nobody": route("replicate", "no/body", json!({})),
             "flux": route("replicate", "bfl/flux", images.clone()),
             "flux2": route("black_forest_labs", "flux-2-pro", images),
+            "sized": route("black_forest_labs", "flux-2-pro",
+                json!({"prices":{"media":{"micros_per_image":{"1024x1024":3_000,"2048x2048":7_500}}}})),
         });
         let config = dir.path().join("relayorb.json");
         let settings = json!({"apps":{"app":{"key_env":"APP","budget_micros":100_000_000,
@@ -666,6 +668,19 @@ async fn black_forest_labs_makes_images() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("Request Moderated"), "{body}");
     assert_eq!(gateway.last().1, 0);
+
+    // Without a size, the usual one is asked for, and that one's price counts.
+    for size in [Value::Null, json!("auto")] {
+        let body = json!({"model":"sized","prompt":"a dog","size":size});
+        let (status, body) = gateway.post(path, body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = gateway.input().1;
+        assert_eq!(
+            (&sent["width"], &sent["height"]),
+            (&json!(1024), &json!(1024))
+        );
+        assert_eq!(gateway.last().1, 3_000);
+    }
 
     // The key only goes to the provider itself.
     let (status, _) = gateway

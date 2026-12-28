@@ -107,16 +107,7 @@ impl Outside {
             value.set_sensitive(true);
             headers.insert(HeaderName::try_from(name.as_str())?, value);
         }
-        let variable = settings.key_env.as_deref().or_else(|| {
-            match settings.kind {
-                // Without an address of its own, this is OpenAI.
-                Kind::Moderation if settings.url.is_none() => Some("OPENAI_API_KEY"),
-                Kind::Lakera => Some("LAKERA_API_KEY"),
-                Kind::AzureContentSafety => Some("CONTENT_SAFETY_KEY"),
-                _ => None,
-            }
-        });
-        if let Some(variable) = variable {
+        if let Some(variable) = settings.key_variable() {
             let key = config::secret(variable)?;
             let (name, value) = match settings.kind {
                 Kind::AzureContentSafety => (
@@ -157,12 +148,12 @@ impl Outside {
             (Some(url), _) => url.clone(),
             (None, _) => "https://api.openai.com/v1/moderations".to_owned(),
         };
-        let signs = settings.kind == Kind::Bedrock && variable.is_none();
+        let signs = settings.kind == Kind::Bedrock && settings.key_variable().is_none();
         Ok(Self {
             aws: signs
                 .then(|| AwsAccount::from_env(reqwest::Client::new()))
                 .transpose()?,
-            google: (settings.kind == Kind::ModelArmor && variable.is_none())
+            google: (settings.kind == Kind::ModelArmor && settings.key_variable().is_none())
                 .then(|| GoogleTokens::from_env(reqwest::Client::new()))
                 .transpose()?,
             settings: settings.clone(),

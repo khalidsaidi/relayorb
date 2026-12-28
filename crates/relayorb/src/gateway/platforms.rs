@@ -385,7 +385,7 @@ fn embeddings(asked: &Value, mut reply: Value) -> Value {
             if let Some(name) = named {
                 return embeddings(asked, reply[name].take());
             }
-            let Some(results) = reply["results"].as_array_mut() else {
+            let Some(results) = reply.get_mut("results").and_then(Value::as_array_mut) else {
                 return reply.take();
             };
             let vectors = results.iter_mut();

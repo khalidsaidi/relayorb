@@ -131,6 +131,12 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
         return provider::prepare_for(api, body, route);
     }
     if let Some(platform) = route.platform().filter(|_| route.supports(api)) {
+        let media = route.prices.media.as_deref();
+        let by_size = media.is_some_and(|media| !media.micros_per_image.contains_key("any"));
+        let has_no_size = matches!(&body["size"], Value::Null) || body["size"] == "auto";
+        if platform == platforms::Platform::Flux && by_size && has_no_size {
+            body["size"] = json!(USUAL_SIZE);
+        }
         platforms::check(platform, api, route, &body)?;
     }
     ensure!(

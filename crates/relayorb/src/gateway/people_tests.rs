@@ -1099,6 +1099,21 @@ async fn nobody_leaves_the_budget_of_their_team() {
         assert!(status.is_success(), "{body}");
     }
 
+    // The same goes for what an admin sets when they make the key for her.
+    let mut given = make("given", json!("web"));
+    given["settings"]["requests_per_minute"] = json!(10);
+    gateway.ok("POST", "keys", given).await;
+    let lift = json!({"requests_per_minute":null});
+    let (status, body) = ask(&eves, "PATCH", "keys/given", lift.clone()).await;
+    assert!(!status.is_success(), "{body}");
+    // A lead isn't above the limits of a key of their own.
+    let own = json!({"name":"lees","settings":{"user":"lee","team":"web","allowed_routes":["*"],
+        "requests_per_minute":10}});
+    gateway.ok("POST", "keys", own).await;
+    let (status, body) = ask(&lees, "PATCH", "keys/lees", lift.clone()).await;
+    assert!(!status.is_success(), "{body}");
+    gateway.ok("PATCH", "keys/lees", lift).await;
+
     let may = eve(json!({"personal_keys":true}));
     gateway.ok("PUT", "users/eve", may).await;
     let (status, body) = ask(&eves, "PATCH", "keys/k", out).await;
