@@ -108,7 +108,7 @@ The database is `gateway.db` in the same folder. If you imported keys and teams,
 ## What is different {#different}
 
 - **Error codes.** A budget that is used up gives 402 with the code `over_budget`, and a model that a key may not use gives 403 with `route_denied`. Clients that look for the old ones need a change. [All codes](/docs/troubleshooting#requests).
-- **Without its database, RelayOrb stops.** It can't count what a request costs then, so it answers 503. Run PostgreSQL with a standby if that matters to you.
+- **Without its database, RelayOrb stops.** It can't count what a request costs then. Requests wait up to 10 seconds for a PostgreSQL that restarts, and after that they get a 503. Run PostgreSQL with a standby if that matters to you.
 - **Small budgets.** The last cents of a budget often stay unspent, because a request has to fit in full.
 - **The admin API.** `/key/generate` is `POST /admin/api/keys`, `/team/new` is `PUT /admin/api/teams/NAME`, `/user/new` is `PUT /admin/api/users/NAME`, `/model/new` is `PUT /admin/api/routes/NAME`, and `/global/spend` is `GET /admin/api/usage`. `/openapi.json` describes [all of it](/docs/api).
 - **Budget periods.** The old periods roll from when a key was made. RelayOrb uses UTC days, weeks from Monday and calendar months. The import picks the nearest one.

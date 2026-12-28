@@ -30,6 +30,8 @@ pub fn router() -> Router<Arc<Gateway>> {
 pub fn router_for_litellm() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/key/info", get(info))
+        .route("/team/info", get(team_info))
+        .route("/user/info", get(user_info))
         .route("/model/info", get(model_info))
         .route("/v1/model/info", get(model_info))
 }
@@ -374,6 +376,99 @@ async fn info(
         },
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct Whose {
+    team_id: Option<String>,
+    user_id: Option<String>,
+}
+
+/// What a key's team or user has spent and may spend, in LiteLLM's words.
+async fn shared(
+    state: &Gateway,
+    headers: &HeaderMap,
+    asked: Option<String>,
+    id: &str,
+    own: impl Fn(&config::App) -> Option<String>,
+    scope: impl Fn(String) -> Scope,
+) -> Result<(String, Value), Response> {
+    let caller = match state.app(headers).await {
+        Ok(Some(caller)) => caller,
+        Ok(None) => return Err(unauthorized(Api::Chat)),
+        Err(_) => return Err(internal(Api::Chat)),
+    };
+    let name = own(&caller.app).filter(|own| asked.is_none_or(|asked| asked == *own));
+    let Some(name) = name else {
+        return Err(error(
+            Api::Chat,
+            StatusCode::FORBIDDEN,
+            "not_yours",
+            "A key can only look up its own team and user. Admins see all in the dashboard.",
+        ));
+    };
+    let (scope, wanted, names) = (scope(name.clone()), name.clone(), caller.names.clone());
+    let found = state.ledger.clone();
+    let found = database(move || {
+        found.read(move |db| {
+            let (limits, models) = match &scope {
+                Scope::Team(_) => {
+                    let team = people::group::<Team>(db, &wanted)?.unwrap_or_default();
+                    (team.limits, team.allowed_routes)
+                }
+                _ => {
+                    let user = people::group::<User>(db, &wanted)?.unwrap_or_default();
+                    (user.limits, user.allowed_routes)
+                }
+            };
+            let totals = totals_with(db, &[scope], &names, now_ms())?.swap_remove(0);
+            Ok((limits, models, totals))
+        })
+    });
+    let (limits, models, totals) = found.await.map_err(|_| internal(Api::Chat))?;
+    let dollars = |micros: i64| micros as f64 / 1_000_000.0;
+    let (spent, most, period) = match totals.budgets(&limits).next() {
+        Some((period, budget, spent)) => (spent, Some(dollars(budget)), duration(period)),
+        None => (totals.spent_micros, None, None),
+    };
+    let mut shown = json!({
+        "spend": dollars(spent),
+        "max_budget": most,
+        "budget_duration": period,
+        "models": models,
+        "tpm_limit": limits.tokens_per_minute,
+        "rpm_limit": limits.requests_per_minute,
+        "max_parallel_requests": limits.parallel_requests,
+    });
+    shown[id] = json!(name);
+    Ok((name, shown))
+}
+
+async fn team_info(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Query(whose): Query<Whose>,
+) -> Response {
+    let own = |app: &config::App| app.team.clone();
+    match shared(&state, &headers, whose.team_id, "team_id", own, Scope::Team).await {
+        Ok((name, mut team)) => {
+            team["team_alias"] = json!(name);
+            Json(json!({"team_id":name,"team_info":team})).into_response()
+        }
+        Err(refused) => refused,
+    }
+}
+
+async fn user_info(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Query(whose): Query<Whose>,
+) -> Response {
+    let own = |app: &config::App| app.user.clone();
+    match shared(&state, &headers, whose.user_id, "user_id", own, Scope::User).await {
+        Ok((name, user)) => Json(json!({"user_id":name,"user_info":user})).into_response(),
+        Err(refused) => refused,
+    }
 }
 
 /// A period in LiteLLM's words. A lifetime has none.

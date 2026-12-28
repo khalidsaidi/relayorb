@@ -461,6 +461,12 @@ async fn a_key_can_look_itself_up() {
         (&json!(0.000014), &json!("web"))
     );
     assert_eq!(info["metadata"], json!({"app":"x","tags":["shop"]}));
+    let (status, team) = gateway.get(&key, "team/info?team_id=web").await;
+    assert_eq!((status, &team["team_id"]), (StatusCode::OK, &json!("web")));
+    assert_eq!(team["team_info"]["spend"], json!(0.000014));
+    for other in ["team/info?team_id=other", "user/info?user_id=someone"] {
+        assert_eq!(gateway.get(&key, other).await.0, StatusCode::FORBIDDEN);
+    }
     assert_eq!(
         gateway.get(&key, "key/info?key=app-key").await.0,
         StatusCode::FORBIDDEN

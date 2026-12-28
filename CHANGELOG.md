@@ -8,6 +8,11 @@
 - With the same setting, responses run in the background on every text model, and can be cancelled.
 - `gateway import litellm` brings the models that were added in LiteLLM's dashboard, with their keys, and shared credentials.
 - An admin can let a key work without a budget, with `--no-budget` or in the dashboard.
+- `/team/info` and `/user/info` tell a key what its team and user have spent and may spend.
+
+### Changed
+
+- Requests wait up to 10 seconds when PostgreSQL restarts or a standby takes over, instead of failing at once.
 
 ## v1.4.0
 

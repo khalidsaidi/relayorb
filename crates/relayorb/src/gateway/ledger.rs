@@ -1281,6 +1281,7 @@ impl Ledger {
         let state = Writer {
             path: path.clone(),
             db: Some(db),
+            reopening: Reopening::default(),
             unsaved: unsaved.clone(),
             instance: Uuid::new_v4().to_string(),
             serving: false,
@@ -2067,9 +2068,41 @@ fn look<T: Send + 'static>(
         .map_err(|_| anyhow!("could not read the ledger"))?
 }
 
+/// How long requests wait for a database that is gone for a moment, such as when it restarts or a
+/// standby takes over.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Opens a lost connection again.
+#[derive(Default)]
+struct Reopening {
+    down_since: Option<Instant>,
+}
+
+impl Reopening {
+    /// Waits only at the start of an outage. Later, whoever asks hears at once that it's down.
+    fn open(&mut self, path: &Path) -> Option<Db> {
+        loop {
+            let err = match Db::open(path) {
+                Ok(db) => {
+                    self.down_since = None;
+                    return Some(db);
+                }
+                Err(err) => err,
+            };
+            let since = *self.down_since.get_or_insert_with(Instant::now);
+            if postgres_url(path).is_none() || since.elapsed() > PATIENCE {
+                super::http::complain(&format!("{err:#}"));
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
 /// Runs a reader thread.
 fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
     let mut db: Option<Db> = None;
+    let mut reopening = Reopening::default();
     let mut used = Instant::now();
     loop {
         let next = work.lock().unwrap_or_else(PoisonError::into_inner).recv();
@@ -2081,9 +2114,7 @@ fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
             db.probe();
         }
         if db.as_ref().is_none_or(Db::is_lost) {
-            db = Db::open(path)
-                .inspect_err(|err| super::http::complain(&format!("{err:#}")))
-                .ok();
+            db = reopening.open(path);
         }
         // Dropping the work without a connection tells whoever waits for it.
         if let Some(db) = &mut db {
@@ -2097,6 +2128,7 @@ fn read(path: &Path, work: &Mutex<mpsc::Receiver<Work>>) {
 struct Writer {
     path: Arc<PathBuf>,
     db: Option<Db>,
+    reopening: Reopening,
     unsaved: Arc<AtomicU64>,
     instance: String,
     /// Whether this process answers requests, rather than running one command.
@@ -2174,9 +2206,7 @@ impl Writer {
 
     fn connection(&mut self) -> Option<&mut Db> {
         if self.db.as_ref().is_none_or(Db::is_lost) {
-            self.db = Db::open(&self.path)
-                .inspect_err(|err| super::http::complain(&format!("{err:#}")))
-                .ok();
+            self.db = self.reopening.open(&self.path);
         }
         self.db.as_mut()
     }

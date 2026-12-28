@@ -128,7 +128,7 @@ A key can ask for its own limits and spending, and for nobody else's:
 curl http://127.0.0.1:8787/v1/key -H "Authorization: Bearer $RELAYORB_KEY"
 ```
 
-`remaining_micros` is what is left in the tightest budget of the key, its user and its team. `/key/info` gives the same in the form that some other proxies use.
+`remaining_micros` is what is left in the tightest budget of the key, its user and its team. `/key/info`, `/team/info` and `/user/info` give the same in the form that some other proxies use, for the key itself, its team and its user.
 
 ### Correct a cost {#correct}
 

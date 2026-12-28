@@ -282,6 +282,8 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         "What a key can ask about itself.",
         &[
             ("GET /v1/key", Key, "Shows what the key may use, its limits and what is left of them", "", "OwnKey"),
+            ("GET /team/info", Key, "What the key's team spent and may spend, in that form", "", "any"),
+            ("GET /user/info", Key, "What the key's user spent and may spend, in that form", "", "any"),
             ("GET /key/info", Key, "The same in the form that some other proxies use", "", "any"),
         ],
     ),
@@ -1884,6 +1886,8 @@ mod tests {
         )
         .await;
         let limits = json!({"limits":{"daily_budget_micros":5_000_000}});
+        // A key that has a team and a user.
+        let mut shared = String::new();
         for (method, path, body) in [
             ("PUT", "teams/ml", limits.clone()),
             (
@@ -1910,6 +1914,9 @@ mod tests {
         ] {
             let (status, answer) = gateway.admin(method, path, body).await;
             assert!(status.is_success(), "{method} {path}: {answer}");
+            if path == "keys" {
+                answer["key"].as_str().unwrap().clone_into(&mut shared);
+            }
         }
         gateway.chat("main").await;
 
@@ -1925,6 +1932,8 @@ mod tests {
             }
             let key = if path.starts_with("/admin") {
                 "admin-key"
+            } else if ["/team/info", "/user/info"].contains(&path.as_str()) {
+                &shared
             } else {
                 "app-key"
             };
