@@ -580,7 +580,7 @@ async fn skips_waits_that_are_too_long_and_surfaces_permanent_errors() {
 async fn an_attempt_with_unknown_cost_is_charged_and_limits_the_retry() {
     // Enough for one reservation but not two.
     let gateway = Harness::start(
-        json!({"budget_micros":3_000}),
+        json!({"budget_micros":2_400}),
         &[
             ("main", "openai", "crash", json!({"fallbacks":["backup"]})),
             ("backup", "openai", "good", json!({})),
@@ -594,7 +594,7 @@ async fn an_attempt_with_unknown_cost_is_charged_and_limits_the_retry() {
     assert_eq!(gateway.outcomes(), ["interrupted_estimate"]);
     let totals = gateway.ledger.totals("app").unwrap();
     assert_eq!(totals.held_micros, 0);
-    assert!((2_000..=3_000).contains(&totals.spent_micros));
+    assert!((250..=1_000).contains(&totals.spent_micros));
 }
 
 #[tokio::test]
@@ -739,8 +739,8 @@ async fn native_messages_pass_through_and_settle() {
 #[tokio::test]
 async fn cancelled_streams_settle_with_an_estimate() {
     let gateway = Harness::start(json!({}), &[("claude", "anthropic", "claude", json!({}))]).await;
-    // Text is counted by its bytes. Withheld thinking is counted by its duration, up to the limit.
-    for (prompt, output) in [("hang", 5..=5), ("hang thinking", 40..=50)] {
+    // Text is counted by every two bytes. Withheld thinking is counted by its duration, up to the limit.
+    for (prompt, output) in [("hang", 3..=3), ("hang thinking", 40..=50)] {
         let response = gateway
             .message(json!({"model":"claude","max_tokens":50,"stream":true,
                 "messages":[{"role":"user","content":prompt}]}))
@@ -924,6 +924,24 @@ async fn a_pool_lets_a_route_fail_as_often_as_allowed() {
     let failed = servers.iter().filter(|name| *name == "busy").count();
     // The one after those that are allowed ends it.
     assert_eq!(failed, 5);
+}
+
+#[tokio::test]
+async fn a_route_without_another_gets_all_its_retries() {
+    let gateway = Harness::start(
+        json!({"requests_per_minute":100}),
+        &[(
+            "only",
+            "openai",
+            "busy",
+            json!({"retries":1,"allowed_failures":1}),
+        )],
+    )
+    .await;
+    for asked in 1..4 {
+        assert!(!gateway.chat("only").await.status().is_success());
+        assert_eq!(gateway.servers().len(), 2 * asked);
+    }
 }
 
 #[tokio::test]
@@ -1973,7 +1991,7 @@ fn claude_answers_in_json_and_thinks_in_its_own_place() {
 
     let read = |parts: &[&str]| {
         let (wire, now) = (super::config::Wire::Anthropic, std::time::Instant::now());
-        let mut stream = provider::Stream::new(wire, Api::Chat, false, now).only_json(true);
+        let mut stream = provider::Stream::new(wire, Api::Chat, false, now, true).only_json(true);
         let deltas = parts.iter().map(|text| {
             json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}})
         });

@@ -15,6 +15,15 @@ use super::{
 };
 use crate::store::now_ms;
 
+pub fn know_as(db: &mut Db, kind: &str, id: &str, name: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,?4)
+         ON CONFLICT (kind, name) DO UPDATE SET settings=excluded.settings",
+        args![format!("{kind}_id"), id, name, now_ms()],
+    )?;
+    Ok(())
+}
+
 pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_groups (
         kind TEXT NOT NULL,
         name TEXT NOT NULL,
@@ -1140,6 +1149,26 @@ impl Ledger {
     pub fn has_group<G: Group>(&self, name: &str) -> Result<bool> {
         let name = name.to_owned();
         self.read(move |db| Ok(group::<G>(db, &name)?.is_some()))
+    }
+
+    /// Lets clients go on using the ID that a team or user had elsewhere.
+    pub fn know_as(&self, kind: &str, id: &str, name: &str) -> Result<()> {
+        let (kind, id, name) = (kind.to_owned(), id.to_owned(), name.to_owned());
+        self.write(move |db| know_as(db, &kind, &id, &name))
+    }
+
+    /// Those IDs of a kind, with the names.
+    pub fn other_ids(&self, kind: &str) -> Result<BTreeMap<String, String>> {
+        let kind = format!("{kind}_id");
+        self.read(move |db| {
+            db.query(
+                "SELECT name, settings FROM gateway_groups WHERE kind=?1",
+                args![kind],
+            )?
+            .iter()
+            .map(|row| Ok((row.get(0)?, row.get(1)?)))
+            .collect()
+        })
     }
 
     /// Removes a team or user and revokes its keys. What it spent stays in the ledger.

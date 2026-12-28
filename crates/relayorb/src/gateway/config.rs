@@ -888,7 +888,12 @@ impl RouteSettings {
     /// listed platforms reached 250 tokens per second when measured in December 2026. Servers
     /// behind a custom URL can be much faster.
     pub fn hidden_tokens_per_second(&self) -> u64 {
-        if self.other_url().is_none() && self.named().is_none() || self.provider == Provider::Azure
+        // The same models are as fast behind a proxy.
+        let known = ["gpt-", "claude-", "o1", "o3", "o4"];
+        if self.other_url().is_none() && self.named().is_none()
+            || self.provider == Provider::Azure
+            || known.iter().any(|start| self.model.starts_with(start))
+                && !self.model.starts_with("gpt-oss")
         {
             500
         } else {

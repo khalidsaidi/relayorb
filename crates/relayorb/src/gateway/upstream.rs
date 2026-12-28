@@ -411,6 +411,7 @@ impl Charge {
             media.machine_micros = 0;
         }
         let cost = self.route.prices.reserve(Demand {
+            input_tokens: Estimate::likely_input(self.demand.input_tokens),
             output_tokens: u32::try_from(output_tokens).unwrap_or(u32::MAX),
             web_searches: seen.web_searches.min(self.demand.web_searches),
             media,
@@ -1388,6 +1389,7 @@ fn stream(
     let translation = prepared.translation.clone();
     let only_json = provider::wants_only_json(&prepared.body);
     let shown_as = prepared.shown_as.clone();
+    let thinks = provider::thinks(&charge.route, &prepared.body);
     let sent = translation
         .as_ref()
         .map_or(api, |translation| translation.sent);
@@ -1399,9 +1401,14 @@ fn stream(
         }
     };
     tokio::spawn(async move {
-        let mut codec =
-            provider::Stream::new(charge.route.wire(), sent, include_usage, charge.started)
-                .only_json(only_json);
+        let mut codec = provider::Stream::new(
+            charge.route.wire(),
+            sent,
+            include_usage,
+            charge.started,
+            thinks,
+        )
+        .only_json(only_json);
         let mut reply = translation
             .as_ref()
             .map(|translation| translate::Reply::new(translation, include_usage));

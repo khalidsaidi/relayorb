@@ -746,7 +746,14 @@ async fn list_models(
             "first_id":ids.first(),"last_id":ids.last()}))
         .into_response();
     }
-    let mut list = json!({"object":"list","data":models.into_values().collect::<Vec<_>>()});
+    // The names that somebody chose come before the hundreds that a pattern stands for.
+    let many: BTreeSet<&String> = live.patterns.values().flatten().collect();
+    let (many, chosen): (Vec<_>, Vec<_>) =
+        (models.into_iter()).partition(|(name, _)| many.contains(name));
+    let all: Vec<Value> = (chosen.into_iter().chain(many))
+        .map(|(_, model)| model)
+        .collect();
+    let mut list = json!({"object":"list","data":all});
     if searches {
         list["web_search"] = json!(true);
     }
@@ -1782,7 +1789,10 @@ pub(super) async fn run_request(
             {
                 let cooldown = Duration::from_secs(route.cooldown_seconds.into());
                 state.cooldowns.start(alias, cooldown);
-                break;
+                // Without another route, trying again is all that is left.
+                if !queue.is_empty() || !waiting.is_empty() {
+                    break;
+                }
             }
             tokio::select! {
                 _ = client.closed() => {}

@@ -398,6 +398,20 @@ struct Whose {
     user_id: Option<String>,
 }
 
+/// The name behind an ID from before an import.
+async fn real_name(
+    state: &Arc<Gateway>,
+    kind: &'static str,
+    asked: Option<String>,
+) -> Option<String> {
+    let (state, asked) = (state.clone(), asked?);
+    let known = database(move || {
+        let known = admin_api::known_name(&state, kind, asked.clone());
+        Ok(known.unwrap_or(asked))
+    });
+    known.await.ok()
+}
+
 /// What a key's team or user has spent and may spend, in LiteLLM's words.
 async fn shared(
     state: &Gateway,
@@ -467,7 +481,8 @@ async fn team_info(
         return admin_api::team_info(state, &headers, team).await;
     }
     let own = |app: &config::App| app.team.clone();
-    match shared(&state, &headers, whose.team_id, "team_id", own, Scope::Team).await {
+    let asked = real_name(&state, "team", whose.team_id).await;
+    match shared(&state, &headers, asked, "team_id", own, Scope::Team).await {
         Ok((name, mut team)) => {
             team["team_alias"] = json!(name);
             Json(json!({"team_id":name,"team_info":team})).into_response()
@@ -485,7 +500,8 @@ async fn user_info(
         return admin_api::user_info(state, &headers, user).await;
     }
     let own = |app: &config::App| app.user.clone();
-    match shared(&state, &headers, whose.user_id, "user_id", own, Scope::User).await {
+    let asked = real_name(&state, "user", whose.user_id).await;
+    match shared(&state, &headers, asked, "user_id", own, Scope::User).await {
         Ok((name, user)) => Json(json!({"user_id":name,"user_info":user})).into_response(),
         Err(refused) => refused,
     }
@@ -570,8 +586,8 @@ async fn spend_logs(
     let filter = RequestFilter {
         app,
         id: asked.request_id,
-        user: asked.user_id,
-        team: asked.team_id,
+        user: real_name(&state, "user", asked.user_id).await,
+        team: real_name(&state, "team", asked.team_id).await,
         since_ms: days[0].take().flatten().map(|day| day * DAY_MS),
         until_ms: days[1].take().flatten().map(|day| (day + 1) * DAY_MS),
         limit: Some(asked.limit.unwrap_or(100)),

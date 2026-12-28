@@ -41,6 +41,11 @@
 
 ### Fixed
 
+- A model without a fallback gets all its retries, also after `allowed_failures` is used up.
+- A stream that breaks off is charged a much closer estimate, and models that don't reason are no longer charged for waiting.
+- After an import, teams and users can still be named by the IDs that they had. `/team/new` and `/user/new` keep an ID that a script chooses.
+- `/key/generate` refuses a `budget_duration` that there is no budget for, such as `12h`, instead of taking the nearest one.
+- `/v1/models` begins with the names that you chose, before those that a pattern stands for.
 - A very large `max_content_tokens` for Claude's web fetch can no longer make a request look cheap to its budget.
 - A fallback that has only used up its requests of this minute no longer turns a provider's failure into a 402.
 - Two conversations that begin with the same cached answer stay apart.

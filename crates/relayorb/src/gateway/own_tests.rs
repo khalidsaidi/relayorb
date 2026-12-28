@@ -972,8 +972,31 @@ async fn scripts_for_other_proxies_manage_keys_teams_and_users() {
     );
     assert_eq!(team["members_with_roles"][0]["user_id"], "ada@example.com");
     refused("team/new", json!({"team_alias":"Web shop"}), "already").await;
+    // A script can go on using an ID of its own.
     let other = json!({"team_alias":"Research","team_id":"t-42"});
-    refused("team/new", other, "also its ID").await;
+    ok("team/new", other.clone()).await;
+    refused("team/new", other, "already").await;
+    let renamed = ok("team/update", json!({"team_id":"t-42","tpm_limit":900})).await;
+    assert_eq!(renamed["team_id"], "Research");
+    let theirs = ok("key/generate", json!({"team_id":"t-42","key_alias":"r"})).await;
+    assert_eq!(theirs["team_id"], "Research");
+    for path in [
+        "team/info?team_id=t-42",
+        "key/list?team_id=t-42&return_full_object=true",
+    ] {
+        let (status, found) = gateway.get("admin-key", path).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert!(found.to_string().contains("Research"), "{found}");
+    }
+    let own = theirs["key"].as_str().unwrap();
+    let (status, _) = gateway.get(own, "team/info?team_id=t-42").await;
+    assert_eq!(status, StatusCode::OK);
+    ok("team/delete", json!({"team_ids":["t-42"]})).await;
+    // Another period than those here isn't changed quietly.
+    for period in ["12h", "5m", "90d"] {
+        let short = json!({"max_budget":1,"budget_duration":period});
+        refused("key/generate", short, "a day, a week or a month").await;
+    }
     ok("team/update", json!({"team_id":"Web shop","rpm_limit":50})).await;
 
     let made = json!({"key_alias":"bot","team_id":"Web-shop","max_budget":0.5,"budget_duration":"1d",

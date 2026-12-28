@@ -216,7 +216,6 @@ fn measure(data: &str) -> Option<(u64, u64)> {
 
 /// The most input tokens a request can have, if its size says so.
 fn input_bound(body: &Value, route: &Route) -> Option<u64> {
-    const REQUEST_ALLOWANCE: u64 = 2_048;
     const BUILT_IN_TOOLS_ALLOWANCE: u64 = 8_192;
     const CLAUDE_IMAGE_TOKENS: u64 = 4_784;
     // GPT-4o mini counts the most, with 5,667 for each of up to eight tiles.
@@ -2586,7 +2585,22 @@ struct Output {
     /// Time spent on output the provider doesn't send, such as reasoning.
     hidden: Duration,
     hidden_since: Option<Instant>,
+    /// Whether the model may write something that it doesn't send.
+    thinks: bool,
 }
+
+/// Whether a model may reason about a request, which costs output that nobody sees.
+pub fn thinks(route: &Route, body: &Value) -> bool {
+    let effort = body["reasoning_effort"].as_str();
+    let effort = effort.or(body["reasoning"]["effort"].as_str());
+    let name = route.model.rsplit('/').next().unwrap_or_default();
+    let name = name.to_ascii_lowercase();
+    let never = ["gpt-3.5", "gpt-4", "llama-3", "meta-llama-3", "mixtral"];
+    effort != Some("none") && !never.iter().any(|start| name.starts_with(start))
+}
+
+/// Input tokens that providers may add to a request.
+const REQUEST_ALLOWANCE: u64 = 2_048;
 
 /// High estimates for a request whose usage never arrived.
 pub struct Estimate {
@@ -2599,6 +2613,14 @@ pub struct Estimate {
 }
 
 impl Estimate {
+    /// The most that a prompt probably had. What was held for it also covers what a provider may
+    /// add for tools and formats, which is rarely much.
+    pub fn likely_input(held: u32) -> u32 {
+        const USUAL: u32 = 256;
+        held.saturating_sub(REQUEST_ALLOWANCE as u32 - USUAL)
+            .max(held.min(USUAL))
+    }
+
     /// Everything that was held, for a request that may still be running at the provider.
     pub fn all(demand: Demand) -> Self {
         Self {
@@ -2633,7 +2655,7 @@ fn hidden_tokens(route: &Route, time: Duration) -> u64 {
 impl Output {
     fn set_hidden(&mut self, hidden: bool) {
         match (hidden, self.hidden_since) {
-            (true, None) => self.hidden_since = Some(Instant::now()),
+            (true, None) if self.thinks => self.hidden_since = Some(Instant::now()),
             (false, Some(since)) => {
                 self.hidden += since.elapsed();
                 self.hidden_since = None;
@@ -2646,8 +2668,9 @@ impl Output {
         let open = self
             .hidden_since
             .map_or(Duration::ZERO, |since| since.elapsed());
-        // A token covers at least one byte.
+        // A token has three to four bytes in most texts, and one or two in unusual ones.
         self.received_bytes
+            .div_ceil(2)
             .saturating_add(hidden_tokens(route, self.hidden + open))
     }
 }
@@ -2668,7 +2691,7 @@ fn text_bytes(value: &Value) -> u64 {
 
 impl Stream {
     /// `started` is when the request was sent.
-    pub fn new(wire: Wire, api: Api, include_usage: bool, started: Instant) -> Self {
+    pub fn new(wire: Wire, api: Api, include_usage: bool, started: Instant, thinks: bool) -> Self {
         Self {
             wire,
             api,
@@ -2694,7 +2717,8 @@ impl Stream {
                 received_bytes: 0,
                 web_searches: 0,
                 hidden: Duration::ZERO,
-                hidden_since: Some(started),
+                hidden_since: thinks.then_some(started),
+                thinks,
             },
         }
     }

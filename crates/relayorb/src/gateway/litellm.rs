@@ -2871,6 +2871,8 @@ struct People {
     tags: Vec<(String, Tag, i64)>,
     /// Keys that no longer work in LiteLLM.
     stopped: Vec<[u8; 32]>,
+    /// The IDs that teams and users had, with their kind and their name here.
+    ids: Vec<(&'static str, String, String)>,
     /// Teams that don't take part in some guardrails, or in none.
     left_out: Vec<(String, Option<Vec<String>>)>,
 }
@@ -3420,6 +3422,9 @@ impl PeopleConverter<'_> {
                 }
             }
             let spent = micros(number(&mut row, "spend").unwrap_or_default());
+            if id != name {
+                people.ids.push(("team", id.clone(), name.clone()));
+            }
             teams.insert(id, name.clone());
             people.teams.push((name, team, spent));
         }
@@ -3475,6 +3480,9 @@ impl PeopleConverter<'_> {
                 ..User::default()
             };
             let spent = micros(number(&mut row, "spend").unwrap_or_default());
+            if id != name {
+                people.ids.push(("user", id.clone(), name.clone()));
+            }
             users.insert(id, name.clone());
             people.users.push((name, user, spent));
         }
@@ -3884,6 +3892,9 @@ fn save(ledger: &Ledger, people: People, whole: Option<Whole>) -> Result<()> {
         for (name, tag, _) in &people.tags {
             put("tag", name, serde_json::to_string(tag)?)?;
         }
+        for (kind, id, name) in &people.ids {
+            super::people::know_as(db, kind, id, name)?;
+        }
         let mut in_teams: BTreeMap<&String, i64> = BTreeMap::new();
         let mut in_users: BTreeMap<&String, i64> = BTreeMap::new();
         for key in &people.keys {
@@ -4203,9 +4214,11 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
              --monthly-usd 500`",
             short_usd(monthly)
         );
-        if config.apps.contains_key("master") {
+        let master = config.apps.get("master");
+        if let Some(own) = master.and_then(|key| key.monthly_budget_micros) {
             eprintln!(
-                "The master key has the same budget of its own, `monthly_budget_micros` in {}",
+                "The master key may spend {} of that. Change it with `monthly_budget_micros` in {}",
+                short_usd(own),
                 import.out.display()
             );
         }
@@ -5277,6 +5290,10 @@ agents:
             let people = import(spend, &mut notes);
             save(&ledger, people, Some(converted.whole.clone())).unwrap();
         }
+
+        // Scripts go on with the IDs that they know.
+        assert_eq!(ledger.other_ids("team").unwrap()["t1"], "Growth-Team");
+        assert_eq!(ledger.other_ids("user").unwrap()["u1"], "ada@example.com");
 
         // As if the first import was a while ago.
         ledger

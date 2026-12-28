@@ -1,7 +1,7 @@
 //! LiteLLM's calls that manage keys, teams and users, for scripts that already make them. They take
 //! the admin key. A name is also the ID here, and a field that would be dropped is refused.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{bail, ensure, Context, Result};
 use axum::{
@@ -90,8 +90,57 @@ async fn work<T: serde::Serialize + Send + 'static>(
     }
 }
 
-fn fields(body: &Bytes) -> Result<Fields> {
-    serde_json::from_slice(body).context("the body has to be a JSON object")
+/// What a request says, with the names of teams and users in place of the IDs that they had before
+/// an import.
+fn fields(state: &Gateway, body: &Bytes) -> Result<Fields> {
+    let mut fields: Fields =
+        serde_json::from_slice(body).context("the body has to be a JSON object")?;
+    for (kind, places) in [
+        ("team", ["team_id", "team_ids", "teams"].as_slice()),
+        (
+            "user",
+            &["user_id", "user_ids", "member", "members_with_roles"],
+        ),
+    ] {
+        let mut sent = places.iter().filter_map(|place| fields.get(*place));
+        if sent.all(Value::is_null) {
+            continue;
+        }
+        let known = state.ledger.other_ids(kind)?;
+        for place in places {
+            if let Some(value) = fields.get_mut(*place) {
+                rename(value, &known);
+            }
+        }
+    }
+    Ok(fields)
+}
+
+/// Puts names in place of IDs, in a list and in the members of a team too.
+fn rename(value: &mut Value, known: &BTreeMap<String, String>) {
+    match value {
+        Value::String(id) => {
+            if let Some(name) = known.get(id) {
+                id.clone_from(name);
+            }
+        }
+        Value::Array(all) => all.iter_mut().for_each(|one| rename(one, known)),
+        Value::Object(member) => {
+            if let Some(id) = member.get_mut("user_id") {
+                rename(id, known);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The name of a team or user that a client names in an address.
+pub fn known_name(state: &Gateway, kind: &str, asked: String) -> Result<String> {
+    Ok(match state.ledger.other_ids(kind)?.remove(&asked) {
+        Some(name) => name,
+        None if kind == "team" => simple_name(&asked),
+        None => user_name(&asked),
+    })
 }
 
 /// Refuses what is left of a request, unless it asks for nothing.
@@ -190,7 +239,12 @@ fn limit(limits: &mut Limits, fields: &mut Fields) -> Result<()> {
     );
     let period = text(fields, "budget_duration");
     if let Some(period) = &period {
-        lasts(period)?;
+        let days = lasts(period)? / 86_400_000;
+        ensure!(
+            matches!(days, 1 | 7 | 28..=31),
+            "budgets here are for a day, a week or a month, so budget_duration can be 1d, 7d or \
+             30d. Leave it out for a budget that never starts again"
+        );
     }
     if !sets_budget && period.is_none() {
         return Ok(());
@@ -411,7 +465,7 @@ fn members(state: &Gateway) -> Result<Vec<(String, User)>> {
 
 pub async fn team_info(state: Arc<Gateway>, headers: &HeaderMap, name: String) -> Response {
     let look = move |state: &Gateway| {
-        let name = simple_name(&name);
+        let name = known_name(state, "team", name)?;
         let mut teams = state.ledger.groups::<Team>()?.into_iter();
         let found = teams.find(|team| team.name == name);
         let team = found.with_context(|| format!("no team is named {name}"))?;
@@ -427,7 +481,7 @@ pub async fn team_info(state: Arc<Gateway>, headers: &HeaderMap, name: String) -
 
 pub async fn user_info(state: Arc<Gateway>, headers: &HeaderMap, name: String) -> Response {
     let look = move |state: &Gateway| {
-        let name = user_name(&name);
+        let name = known_name(state, "user", name)?;
         let mut users = state.ledger.groups::<User>()?.into_iter();
         let found = users.find(|user| user.name == name);
         let user = found.with_context(|| format!("no user is named {name}"))?;
@@ -493,7 +547,7 @@ async fn generate(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: B
     work(state, &headers, move |state| {
         let mut fields = match body.is_empty() {
             true => Fields::new(),
-            false => fields(&body)?,
+            false => fields(state, &body)?,
         };
         let name = match text(&mut fields, "key_alias") {
             Some(alias) => simple_name(&alias),
@@ -526,7 +580,7 @@ async fn change_key(
     body: Bytes,
 ) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let key = asked_key(state, &mut fields)?;
         let alias = text(&mut fields, "key_alias");
         ensure!(
@@ -561,7 +615,7 @@ async fn delete_keys(
     body: Bytes,
 ) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let mut asked = list(&mut fields, "keys")?.unwrap_or_default();
         asked.extend(list(&mut fields, "key_aliases")?.unwrap_or_default());
         ensure!(!asked.is_empty(), "name the keys in keys or key_aliases");
@@ -590,7 +644,7 @@ async fn set_blocked(
     blocked: bool,
 ) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let key = asked_key(state, &mut fields)?;
         nothing_left(&fields)?;
         let config = state.config();
@@ -635,16 +689,17 @@ async fn list_keys(
         let is = |wanted: &Option<String>, own: Option<&String>| {
             wanted.as_ref().is_none_or(|wanted| Some(wanted) == own)
         };
-        let user = asked.user_id.map(|user| user_name(&user));
+        let real =
+            |kind, asked: Option<String>| asked.map(|id| known_name(state, kind, id)).transpose();
+        let (user, team) = (real("user", asked.user_id)?, real("team", asked.team_id)?);
         let mut keys = keys_of(state, |app| {
-            is(&user, app.user.as_ref()) && is(&asked.team_id, app.team.as_ref())
+            is(&user, app.user.as_ref()) && is(&team, app.team.as_ref())
         })?;
         keys.retain(|key| {
             let alias = asked.key_alias.as_ref();
             alias.is_none_or(|alias| key["key_alias"] == **alias)
         });
-        let digests: std::collections::BTreeMap<_, _> =
-            state.ledger.key_digests()?.into_iter().collect();
+        let digests: BTreeMap<_, _> = state.ledger.key_digests()?.into_iter().collect();
         for key in &mut keys {
             key["token"] = json!(key["key_alias"].as_str().and_then(|name| digests.get(name)));
             if !asked.return_full_object {
@@ -718,18 +773,19 @@ fn one_team(state: &Gateway, name: &str) -> Result<Value> {
 
 async fn new_team(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let (id, alias) = (
             text(&mut fields, "team_id"),
             text(&mut fields, "team_alias"),
         );
-        let known_as = id.as_deref().map(simple_name);
-        let name = simple_name(&alias.or(id).context("team_alias is missing")?);
-        ensure!(
-            known_as.is_none_or(|id| id == name),
-            "a team's name is also its ID here. Leave out team_id, and use the one in the answer, \
-             or leave out team_alias"
-        );
+        let name = alias.as_ref().or(id.as_ref());
+        let name = simple_name(name.context("team_alias is missing")?);
+        if let Some(id) = &id {
+            ensure!(
+                !state.ledger.has_group::<Team>(&simple_name(id))?,
+                "there already is a team with the ID {id}"
+            );
+        }
         ensure!(
             !state.ledger.has_group::<Team>(&name)?,
             "there already is a team named {name}"
@@ -747,6 +803,9 @@ async fn new_team(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: B
             state.ledger.remove_group::<Team>(&ACTOR, &name)?;
             return Err(err);
         }
+        if let Some(id) = id.filter(|id| *id != name) {
+            state.ledger.know_as("team", &id, &name)?;
+        }
         one_team(state, &name)
     })
     .await
@@ -763,7 +822,7 @@ async fn change_team(
     body: Bytes,
 ) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let name = asked_team(&mut fields)?;
         let alias = text(&mut fields, "team_alias");
         ensure!(
@@ -794,7 +853,7 @@ async fn delete_teams(
     body: Bytes,
 ) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let names = list(&mut fields, "team_ids")?.context("team_ids is missing")?;
         let names: Vec<String> = names.iter().map(|name| simple_name(name)).collect();
         for name in &names {
@@ -820,7 +879,8 @@ async fn list_teams(
 ) -> Response {
     work(state, &headers, move |state| {
         let users = members(state)?;
-        let user = asked.user_id.map(|user| user_name(&user));
+        let user = asked.user_id.map(|user| known_name(state, "user", user));
+        let user = user.transpose()?;
         let is_in = |team: &str| {
             user.as_ref().is_none_or(|wanted| {
                 let mut users = users.iter();
@@ -842,7 +902,7 @@ async fn add_members(
     body: Bytes,
 ) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let name = asked_team(&mut fields)?;
         let joining = named_members(fields.shift_remove("member"))?;
         ensure!(!joining.is_empty(), "member is missing");
@@ -859,7 +919,7 @@ async fn remove_member(
     body: Bytes,
 ) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let name = asked_team(&mut fields)?;
         let (id, mail) = (
             text(&mut fields, "user_id"),
@@ -927,7 +987,9 @@ fn asked_user(fields: &mut Fields) -> Result<String> {
 
 async fn new_user(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: Bytes) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
+        let id = fields.get("user_id").and_then(Value::as_str);
+        let id = id.map(str::to_owned);
         let name = asked_user(&mut fields)?;
         ensure!(
             !state.ledger.has_group::<User>(&name)?,
@@ -944,6 +1006,9 @@ async fn new_user(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: B
         state
             .ledger
             .save_user(&ACTOR, &config, &name, |_| Ok(user))?;
+        if let Some(id) = id.filter(|id| *id != name) {
+            state.ledger.know_as("user", &id, &name)?;
+        }
         let mut shown = one_user(state, &name)?;
         if with_key {
             let app = App {
@@ -980,7 +1045,7 @@ async fn change_user(
     body: Bytes,
 ) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let name = asked_user(&mut fields)?;
         let missing = format!("no user is named {name}");
         let starts_again = starts_again(&mut fields)?;
@@ -1006,7 +1071,7 @@ async fn delete_users(
     body: Bytes,
 ) -> Response {
     work(state, &headers, move |state| {
-        let mut fields = fields(&body)?;
+        let mut fields = fields(state, &body)?;
         let names = list(&mut fields, "user_ids")?.context("user_ids is missing")?;
         let names: Vec<String> = names.iter().map(|name| user_name(name)).collect();
         for name in &names {
