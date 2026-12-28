@@ -297,6 +297,10 @@ impl Checker {
         let mut prepared = media_requests::prepare(api, body, &[], route)?;
         ensure!(!prepared.stream, "requests in a batch can't stream");
         ensure!(
+            prepared.demand.media.tool_rounds == 0,
+            "requests in a batch can't fetch pages or run code"
+        );
+        ensure!(
             prepared.demand.media.image_micros == 0,
             "a batch can't be settled on a route that is priced per image"
         );

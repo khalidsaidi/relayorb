@@ -20,9 +20,10 @@ use super::{
     admin_limits, admin_setup,
     config::{self, App, Config},
     http::{database, sent_key, Gateway},
+    keys::KeyRecord,
     ledger::{by_pool, By, Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
     observe::kept,
-    people::{self, Actor, Group, Role, Team, TeamRole, User, Whole},
+    people::{self, Actor, AuditRow, Group, Role, Team, TeamRole, User, Whole},
     prompts, sso,
 };
 use crate::store::now_ms;
@@ -925,9 +926,49 @@ async fn audit(
     Extension(actor): Extension<Actor>,
     Query(filter): Query<AuditFilter>,
 ) -> Response {
-    if !actor.sees_everything() {
-        return forbidden();
-    }
     let limit = filter.limit.unwrap_or(50).min(MAX_REQUESTS);
-    read(move || state.ledger.audit(filter.before_ms, filter.search, limit)).await
+    if actor.sees_everything() {
+        return read(move || state.ledger.audit(filter.before_ms, filter.search, limit)).await;
+    }
+    let Some(own) = actor.organizations().cloned() else {
+        return forbidden();
+    };
+    // Whoever runs an organization sees what happened to it, its teams and their keys.
+    let AuditFilter {
+        mut before_ms,
+        search,
+        ..
+    } = filter;
+    read(move || {
+        let keys = state.ledger.keys()?;
+        let of_team = |key: &&KeyRecord| {
+            let team = key.settings.team.as_ref();
+            team.is_some_and(|team| actor.runs_team(team))
+        };
+        let keys: BTreeSet<String> = keys
+            .iter()
+            .filter(of_team)
+            .map(|key| key.name.clone())
+            .collect();
+        let concerns = |row: &AuditRow| match row.action.split('.').next() {
+            Some("key") => keys.contains(&row.target),
+            Some("team") => actor.runs_team(&row.target),
+            Some("organization") => own.contains(&row.target),
+            _ => false,
+        };
+        let mut found = Vec::new();
+        loop {
+            let rows = state
+                .ledger
+                .audit(before_ms, search.clone(), MAX_REQUESTS)?;
+            let is_last = rows.len() < MAX_REQUESTS as usize;
+            before_ms = rows.last().map(|row| row.at_ms);
+            found.extend(rows.into_iter().filter(concerns));
+            if is_last || found.len() >= limit as usize {
+                found.truncate(limit as usize);
+                return Ok(found);
+            }
+        }
+    })
+    .await
 }

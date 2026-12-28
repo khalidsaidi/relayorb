@@ -39,6 +39,7 @@ A route is a model name that clients can use. It needs a `provider` and a `model
 | `max_output_tokens` | The most output one request may ask for, and what is reserved when it doesn't say. `relayorb start` sets 32,000, or 64,000 for Claude, when the model can write more |
 | `context_tokens` | The model's context window, if the price list doesn't have it |
 | `max_web_searches` | Hosted searches in one request. 3 by default. With 0, the search is left out of requests that also have other tools |
+| `max_web_fetches`, `run_code` | [Web fetch and code](/docs/clients#hosted-tools) at the provider. Off by default |
 | `max_file_searches`, `vector_store_gb` | [Vector stores](/docs/clients#vector-stores) |
 | `cache_prompt` | Asks Claude to cache long prompts |
 | `defaults`, `headers`, `forward_headers`, `extra_fields` | See [what a route adds](#defaults) |

@@ -1368,6 +1368,16 @@ impl Actor {
         }
     }
 
+    /// The organizations whose teams they manage, if there are any.
+    pub fn organizations(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Self::Operator(_) => None,
+            Self::User(_, user) => {
+                Some(&user.organizations).filter(|organizations| !organizations.is_empty())
+            }
+        }
+    }
+
     /// Whether they manage the teams of this organization.
     pub fn runs(&self, organization: &str) -> bool {
         self.is_admin()

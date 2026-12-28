@@ -58,6 +58,8 @@ pub struct Ledger {
     known_keys: Arc<Mutex<KnownKeys>>,
     /// What each key was charged beyond its exact costs, in millionths of a micro.
     ahead: Arc<Mutex<HashMap<String, i128>>>,
+    /// Until when the machines that run code for models are paid.
+    machines: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 type KnownKeys = HashMap<[u8; 32], (Instant, Caller)>;
@@ -183,8 +185,11 @@ pub enum Admission {
 #[derive(Clone, Default)]
 pub struct Grant {
     pub id: String,
+    /// The key that asked.
+    pub app: String,
     /// What the request may cost.
     pub reserve: i64,
+    /// Those with a limit on tokens per minute.
     pub counts_for: Vec<Scope>,
     pub room: Headroom,
 }
@@ -1341,24 +1346,30 @@ impl Ledger {
             unsaved,
             known_keys: Arc::default(),
             ahead: Arc::default(),
+            machines: Arc::default(),
         })
     }
 
     /// What to charge for an exact cost. Rounding up the sum of a key's requests, and not each of
     /// them, keeps many small ones from costing a multiple of their price.
-    pub fn whole_micros(&self, counts_for: &[Scope], exact: i128) -> Result<i64> {
-        let key = counts_for.iter().find_map(|scope| match scope {
-            Scope::Key(name) => Some(name),
-            _ => None,
-        });
-        let Some(key) = key else {
-            return super::config::micros(exact);
-        };
+    pub fn whole_micros(&self, key: &str, exact: i128) -> Result<i64> {
         let mut all = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
-        let ahead = all.entry(key.clone()).or_default();
+        let ahead = all.entry(key.to_owned()).or_default();
         let cost = super::config::micros((exact - *ahead).max(0))?;
         *ahead += i128::from(cost) * 1_000_000 - exact;
         Ok(cost)
+    }
+
+    /// Whether a provider's machine has to be paid, which then counts for this long.
+    pub fn pay_machine(&self, id: &str, lasts: Duration) -> bool {
+        let now = Instant::now();
+        let mut paid = self.machines.lock().unwrap_or_else(PoisonError::into_inner);
+        paid.retain(|_, until| *until > now);
+        if paid.contains_key(id) {
+            return false;
+        }
+        paid.insert(id.to_owned(), now + lasts);
+        true
     }
 
     fn send(&self, job: Job) -> Result<()> {
@@ -2809,6 +2820,7 @@ fn answer(
         } else {
             let grant = Grant {
                 id: id.clone(),
+                app: caller.name.clone(),
                 reserve,
                 counts_for: mine
                     .iter()

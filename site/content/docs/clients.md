@@ -211,6 +211,20 @@ Each search by a model costs $0.0025 and counts toward the budget. OpenAI also c
 
 This part is beta: it is tested against a stand-in for OpenAI.
 
+## Web fetch and code {#hosted-tools}
+
+Claude can read web pages, and Claude and OpenAI models can run code on their provider's machines. Turn that on for a route:
+
+```json
+"claude": { "provider": "anthropic", "model": "claude-sonnet-5-6", "max_web_fetches": 5, "run_code": true }
+```
+
+- **Web fetch** is Anthropic's `web_fetch` tool. It costs only tokens. A request may fetch as many pages as `max_web_fetches` says, and reads 20,000 tokens of each unless it sets `max_content_tokens`. That limit doesn't count for PDFs, so a long PDF can cost more than was held. The budget is charged all of it.
+- **Code** is Anthropic's `code_execution` tool and OpenAI's `code_interpreter`. OpenAI takes $0.03 for a machine with 1 GB for 20 minutes, and more with a larger `memory_limit`. Anthropic takes $0.05 an hour, for at least 5 minutes. RelayOrb charges this once for each machine and period, and doesn't subtract the free hours of an Anthropic account. Code is free in requests with one of Anthropic's newer web tools.
+- Before a request with code runs, RelayOrb holds enough for 10 steps, which can be a dollar or more with large models. What isn't used comes back when it ends.
+- Files that code makes are at `/v1/containers/ID/files` for OpenAI, and at `/v1/files/ID/content` for Claude. Only the key whose request made them can download them. Guardrails check them like files that clients send.
+- Files for OpenAI's code go to `/v1/files` with purpose `assistants`. Claude's `container_upload`, skills, and both tools in batches are refused.
+
 ## Batches {#batches}
 
 Upload a file with purpose `batch`, then create the batch, as with OpenAI. RelayOrb reads the file, reserves the most the whole batch could cost, and settles when it is done. Batch prices apply when the provider has them.
@@ -221,7 +235,7 @@ A file may have 50,000 lines and 200 MB, all for one model and one endpoint. Ant
 
 ## What is refused {#refused}
 
-RelayOrb refuses what it can't price, so nothing runs outside a budget: models without a known price, hosted tools other than web search and file search, stored prompts, fast mode, and server-side compaction. Web search is limited to 3 searches a request, which `max_web_searches` on a route changes.
+RelayOrb refuses what it can't price, so nothing runs outside a budget: models without a known price, hosted tools other than web search, file search and [those that the owner turned on](#hosted-tools), stored prompts, fast mode, and server-side compaction. Web search is limited to 3 searches a request, which `max_web_searches` on a route changes.
 
 ## Cache {#cache}
 

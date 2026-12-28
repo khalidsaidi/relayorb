@@ -29,14 +29,14 @@ use super::{
     cache,
     cloud::{AwsAccount, EventStream, GoogleTokens, IbmTokens, ToSign},
     config::{self, Api, Config, Demand, Prices, Provider, Route, RouteSettings, Usage, Wire},
-    extras, flux,
+    extras, files, flux,
     guard::{self, Guard},
     http::{error, internal, Gateway},
     ledger::{Finish, Grant, Ledger},
     media_requests,
     observe::{self, Listener},
     platforms::{self, Platform},
-    provider::{self, against_policy, prompt_too_long, Estimate, Step},
+    provider::{self, against_policy, prompt_too_long, Estimate, Ran, Step},
     replicate,
     specialists::{self, Content},
     translate,
@@ -262,6 +262,8 @@ pub struct Charge {
     /// Set when `route` has the prices of a service tier. OpenAI can answer with the default one.
     standard: Option<Prices>,
     paid: Arc<OnceLock<i64>>,
+    /// Where the model ran code.
+    machine: Option<String>,
     /// The route's name, and its place among those that are busy.
     alias: String,
     _running: Option<Arc<Running>>,
@@ -286,6 +288,7 @@ impl Charge {
             observed,
             standard: None,
             paid: Arc::default(),
+            machine: None,
             alias: String::new(),
             _running: None,
         }
@@ -317,6 +320,16 @@ impl Charge {
         }
     }
 
+    /// Remembers whose machine and files these are, so that nobody else gets to them.
+    async fn ran(&mut self, ran: Ran) {
+        let ids: Vec<String> = ran.machine.iter().cloned().chain(ran.files).collect();
+        if ran.machine.is_some() {
+            self.machine = ran.machine;
+        }
+        let route = (self.alias.clone(), self.route.settings().clone());
+        files::keep(&self.ledger, self.grant.app.clone(), route, ids).await;
+    }
+
     /// Records the reported usage, or a high estimate when the provider reported none.
     pub(super) fn settle(
         &self,
@@ -324,10 +337,21 @@ impl Charge {
         usage: Option<Usage>,
         estimate: Estimate,
     ) -> Result<()> {
-        let exact = usage.and_then(|usage| {
+        let exact = usage.and_then(|mut usage| {
+            // Providers count the runs of code, but don't say what the machine cost.
+            let is_new = || {
+                let lasts = provider::machine_lasts(self.route.wire());
+                let machine = self.machine.as_ref();
+                machine.is_none_or(|id| self.ledger.pay_machine(id, lasts))
+            };
+            if usage.media.code_runs > 0 && self.demand.media.machine_micros > 0 && is_new() {
+                usage.media.machine_micros = self.demand.media.machine_micros;
+            }
             let exact = self.route.prices.exact_cost(usage).ok()?;
-            let scopes = &self.grant.counts_for;
-            Some((usage, self.ledger.whole_micros(scopes, exact).ok()?))
+            Some((
+                usage,
+                self.ledger.whole_micros(&self.grant.app, exact).ok()?,
+            ))
         });
         let (outcome, usage, cost) = match exact {
             Some((usage, cost)) if cost > self.reserve => ("over_reservation", Some(usage), cost),
@@ -371,7 +395,10 @@ impl Charge {
     fn estimate(&self, seen: Estimate) -> (Option<Usage>, i64) {
         let output_tokens = seen.output_tokens.min(self.demand.output_tokens.into());
         // Searching rereads the prompt, so input reported before a search isn't the total.
-        if let Some(mut usage) = seen.input.filter(|_| seen.web_searches == 0) {
+        if let Some(mut usage) = seen
+            .input
+            .filter(|_| seen.web_searches == 0 && seen.tool_rounds == 0)
+        {
             usage.output = usage.output.max(output_tokens);
             if let Ok(cost) = self.route.prices.cost(usage) {
                 return (Some(usage), cost.min(self.reserve));
@@ -379,6 +406,10 @@ impl Charge {
         }
         let mut media = self.demand.media;
         media.audio_output_tokens = media.audio_output_tokens.min(seen.audio_tokens);
+        media.tool_rounds = media.tool_rounds.min(seen.tool_rounds);
+        if seen.tool_rounds == 0 {
+            media.machine_micros = 0;
+        }
         let cost = self.route.prices.reserve(Demand {
             output_tokens: u32::try_from(output_tokens).unwrap_or(u32::MAX),
             web_searches: seen.web_searches.min(self.demand.web_searches),
@@ -1083,6 +1114,11 @@ pub async fn attempt(
             charge.observed.answered(|answer| answer.read(json));
         }
         charge.served_at(&json["service_tier"]);
+        if charge.demand.media.tool_rounds > 0 {
+            if let Some(ran) = provider::ran(json) {
+                charge.ran(ran).await;
+            }
+        }
         if let Some(id) = json["id"]
             .as_str()
             .filter(|_| upstream_api == Api::Responses)
@@ -1376,6 +1412,9 @@ fn stream(
             };
             let mut step = codec.read(data);
             charge.served_at(codec.tier());
+            if let Some(ran) = codec.take_ran() {
+                charge.ran(ran).await;
+            }
             if codec.has_output() || matches!(step, Ok(Step::Done(_))) || send.capacity() < 2 {
                 tell(Began::Well);
             }

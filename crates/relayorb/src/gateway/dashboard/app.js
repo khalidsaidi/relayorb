@@ -1242,7 +1242,9 @@ async function routeForm(route) {
       field("Retries", "retries", { type: "number", min: 0, max: 5, value: now.retries ?? 1 }),
       field("Temperature", "temperature", { type: "number", min: 0, max: 2, step: "any", value: now.defaults?.temperature ?? "" }, "For requests that set none"),
       tagField(now.tags, "Requests and keys choose by these in a group"),
-      field("File searches in a request, at most", "file_searches", { type: "number", min: 0, max: 50, value: now.max_file_searches || 0 }, "For OpenAI and Azure. 0 turns vector stores off")),
+      field("File searches in a request, at most", "file_searches", { type: "number", min: 0, max: 50, value: now.max_file_searches || 0 }, "For OpenAI and Azure. 0 turns vector stores off"),
+      field("Pages fetched in a request, at most", "web_fetches", { type: "number", min: 0, max: 50, value: now.max_web_fetches || 0 }, "For Claude. 0 turns it off"),
+      field("Run code at the provider", "run_code", { options: [["", "No"], ["yes", "Yes"]], value: now.run_code ? "yes" : "" }, "For OpenAI, Azure and Claude")),
       el("div", { className: "fields one" }, field("System prompt", "system", { rows: 2, value: now.defaults?.system || "" }, "For requests that have none"),
         field("Headers for the provider", "headers", { rows: 2, value: headerLines(now.headers), placeholder: "X-Team: ${RELAYORB_ROUTE_TEAM}", spellcheck: false },
           "One on each line. Keep secrets in variables that start with RELAYORB_ROUTE_ where the gateway runs.")),
@@ -1259,7 +1261,7 @@ async function routeForm(route) {
     const defaults = { ...now.defaults };
     if (fields.temperature.value === "") delete defaults.temperature; else defaults.temperature = Number(fields.temperature.value);
     if (fields.system.value.trim()) defaults.system = fields.system.value.trim(); else delete defaults.system;
-    const settings = { ...now, defaults, headers: readHeaders(fields.headers), tags: commas(fields.tags), max_file_searches: Number(fields.file_searches.value) || 0, provider: fields.provider.value, model: fields.model.value.trim(),
+    const settings = { ...now, defaults, headers: readHeaders(fields.headers), tags: commas(fields.tags), max_file_searches: Number(fields.file_searches.value) || 0, max_web_fetches: Number(fields.web_fetches.value) || 0, run_code: !!fields.run_code.value, provider: fields.provider.value, model: fields.model.value.trim(),
       key_env: fields.key_env.value.trim() || null, base_url: fields.base_url.value.trim() || null, region: fields.region.value.trim() || null,
       project: fields.project.value.trim() || null, price_as: fields.price_as.value.trim() || null, context_tokens: whole(fields.context), max_output_tokens: whole(fields.output),
       retries: Number(fields.retries.value), fallbacks: picked("fallback").map(([model]) => model), prices: Object.keys(prices).length ? prices : null, unlisted: null };
@@ -2385,7 +2387,7 @@ async function playgroundPage() {
 const PAGES = {
   overview: ["Overview", overviewPage], usage: ["Usage", usagePage], requests: ["Requests", requestsPage], playground: ["Playground", playgroundPage, () => canMakeKeys()], keys: ["Keys", keysPage],
   organizations: ["Organizations", organizationsPage, () => seesAll() || !!me.organizations?.length], teams: ["Teams", teamsPage], users: ["Users", usersPage, seesAll], customers: ["Customers", customersPage, seesAll], models: ["Models", modelsPage], prompts: ["Prompts", promptsPage], mcp: ["MCP servers", toolsPage], agents: ["Agents", agentsPage], guardrails: ["Guardrails", railsPage],
-  settings: ["Settings", settingsPage, seesAll], audit: ["Audit log", auditPage, seesAll],
+  settings: ["Settings", settingsPage, seesAll], audit: ["Audit log", auditPage, () => seesAll() || !!me.organizations?.length],
 };
 const current = () => {
   const name = location.hash.replace("#/", "");

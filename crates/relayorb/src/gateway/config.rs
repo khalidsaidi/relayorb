@@ -486,6 +486,12 @@ pub struct RouteSettings {
         skip_serializing_if = "is_default_web_searches"
     )]
     pub max_web_searches: u32,
+    /// The most pages that Claude may fetch in one request. None unless it's set.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_web_fetches: u32,
+    /// Whether models may run code on the provider's machines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_code: bool,
     /// The most searches of vector stores that one request may run. Any number turns vector
     /// stores on.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1185,7 +1191,7 @@ pub struct Demand {
 const FILE_SEARCH_FEE: i128 = 2_500;
 
 /// Input tokens to allow for the results of one hosted search.
-const SEARCH_RESULT_TOKENS: u64 = 20_000;
+pub const SEARCH_RESULT_TOKENS: u64 = 20_000;
 
 impl Demand {
     /// Input tokens including searches. The model rereads the prompt and all earlier results
@@ -1196,8 +1202,13 @@ impl Demand {
             return 0;
         }
         let searches = u64::from(self.web_searches);
-        u64::from(self.input_tokens) * (searches + 1)
-            + SEARCH_RESULT_TOKENS * searches * (searches + 1) / 2
+        let rounds = searches + self.media.tool_rounds;
+        let result = match (searches, self.media.tool_rounds) {
+            (_, 0) => SEARCH_RESULT_TOKENS,
+            (0, _) => self.media.tool_tokens,
+            _ => self.media.tool_tokens.max(SEARCH_RESULT_TOKENS),
+        };
+        u64::from(self.input_tokens) * (rounds + 1) + result * rounds * (rounds + 1) / 2
     }
 
     pub fn with_output(self, output_tokens: u32) -> Self {
@@ -2307,6 +2318,19 @@ impl Config {
             ensure!(
                 route.max_web_searches <= 50,
                 "route {name} allows at most 50 web searches"
+            );
+            ensure!(
+                route.max_web_fetches == 0
+                    || route.max_web_fetches <= 50 && route.provider == Provider::Anthropic,
+                "route {name} allows at most 50 web fetches, and only at Anthropic"
+            );
+            ensure!(
+                !route.run_code
+                    || matches!(
+                        route.provider,
+                        Provider::Openai | Provider::Azure | Provider::Anthropic
+                    ),
+                "route {name} can have run_code only at OpenAI, Azure or Anthropic"
             );
             ensure!(
                 route.max_file_searches == 0

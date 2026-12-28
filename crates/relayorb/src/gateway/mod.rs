@@ -1112,6 +1112,8 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
 #[cfg(test)]
 mod health_tests;
 #[cfg(test)]
+mod hosted_tests;
+#[cfg(test)]
 mod live_tests;
 #[cfg(test)]
 mod media_tests;

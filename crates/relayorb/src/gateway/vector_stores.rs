@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use super::{
     batches::{answer, find_caller, not_found, page, Window},
-    config::{Api, Config, RouteSettings, Target},
+    config::{Api, Config, Provider, RouteSettings, Target},
     db::{args, Db},
     files,
     http::{database, error, guard_for, internal, Gateway},
@@ -67,12 +67,26 @@ pub fn account(route: &RouteSettings) -> String {
     )
 }
 
-/// The route of this key where files for searching go.
-pub fn route<'a>(config: &'a Config, caller: &Caller) -> Option<(&'a String, &'a RouteSettings)> {
-    config
-        .granted(&caller.app.allowed_routes)
-        .filter_map(|name| config.routes.get_key_value(name))
-        .find(|(_, route)| route.max_file_searches > 0)
+/// The route of this key where vector stores are.
+fn route<'a>(config: &'a Config, caller: &'a Caller) -> Option<(&'a String, &'a RouteSettings)> {
+    routes(config, caller).find(|(_, route)| route.max_file_searches > 0)
+}
+
+/// The route of this key where files go, for searching or for code.
+pub fn route_for_files<'a>(
+    config: &'a Config,
+    caller: &'a Caller,
+) -> Option<(&'a String, &'a RouteSettings)> {
+    let for_code = |route: &RouteSettings| route.run_code && route.provider != Provider::Anthropic;
+    route(config, caller).or_else(|| routes(config, caller).find(|(_, route)| for_code(route)))
+}
+
+fn routes<'a>(
+    config: &'a Config,
+    caller: &'a Caller,
+) -> impl Iterator<Item = (&'a String, &'a RouteSettings)> {
+    let granted = config.granted(&caller.app.allowed_routes);
+    granted.filter_map(|name| config.routes.get_key_value(name))
 }
 
 async fn find(state: &Gateway, app: &str, id: &str) -> Result<Option<Store>> {
@@ -156,7 +170,14 @@ pub async fn choose(
             ));
         }
     }
-    for id in files_named(body) {
+    // Claude goes on with the machine of an earlier answer, which has that one's files.
+    let machine = body["container"].as_str().map(str::to_owned);
+    if let Some(id) = &machine {
+        if !matches!(files::owner(state, id).await, Ok(Some(_))) {
+            return Err(format!("This key has no container {id:?}."));
+        }
+    }
+    for id in files_named(body).into_iter().chain(machine) {
         let owner = files::owner(state, &id).await;
         let owner = owner.map_err(|_| format!("Can't look up the file {id:?} now."))?;
         // One that was uploaded without the gateway is between its owner and the provider.
@@ -603,7 +624,7 @@ fn invalid(message: &str) -> Response {
 pub fn off() -> Response {
     invalid(
         "None of this key's routes has file search. The owner can turn it on with \
-         max_file_searches on a route to OpenAI.",
+         max_file_searches on a route to OpenAI, or files for code with run_code.",
     )
 }
 
