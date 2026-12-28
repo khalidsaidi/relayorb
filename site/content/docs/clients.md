@@ -64,7 +64,7 @@ For Bedrock and Google Cloud, name the model in a route, with the credentials th
 }
 ```
 
-These two charge for each search of up to 100 documents. Bedrock doesn't say how many it billed, and counts long documents several times, so its cost here is an estimate from the length of the texts.
+These two charge for each search of up to 100 documents. Bedrock doesn't say how many it billed, and counts long documents several times, so its cost here is an estimate from the length of the texts. It is marked as one, and you can [correct it](/docs/budgets#usage).
 
 ### PDFs and scans as text {#ocr}
 

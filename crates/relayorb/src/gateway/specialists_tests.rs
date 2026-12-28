@@ -722,6 +722,11 @@ async fn ranking_looks_the_same_at_every_provider() {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(read(body.as_bytes())["results"], best, "{model}");
         assert_eq!(gateway.cost(), cost, "{model}");
+        // Amazon doesn't say what it billed, so the cost can be corrected later.
+        let rows = gateway.ledger.report(None, 20).unwrap();
+        let row = rows.iter().find(|row| row.cost_micros.is_some()).unwrap();
+        let is_estimate = row.outcome == "completed_estimate";
+        assert_eq!(is_estimate, model == "bedrock", "{}", row.outcome);
         let (_, _, body) = gateway.post("/v1/rerank", ask(model, json!({}))).await;
         assert_eq!(read(body.as_bytes())["results"], both, "{model}");
         for wrong in [

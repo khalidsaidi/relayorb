@@ -752,10 +752,11 @@ pub async fn respond(
         reply["model"] = json!(charge.route.model);
     }
     let mut used = usage(api, &charge.route, &charge.demand, &reply);
+    let mut estimated = estimate();
     if ranks && used.is_none() {
         let media = charge.route.prices.media.as_deref();
         let by_search = media.is_some_and(|media| media.rerank_micros_per_search.is_some());
-        used = by_search.then(|| Usage {
+        let likely = by_search.then(|| Usage {
             media: MediaUnits {
                 reranks: likely_searches(&charge.route, &prepared.body)
                     .min(charge.demand.media.reranks),
@@ -763,8 +764,13 @@ pub async fn respond(
             },
             ..Usage::default()
         });
+        // Google charges for the documents that were sent. Elsewhere it depends on their length.
+        match format {
+            Some(Format::GoogleRanking) => used = likely,
+            _ => estimated.input = likely,
+        }
     }
-    if charge.settle("completed", used, estimate()).is_err() {
+    if charge.settle("completed", used, estimated).is_err() {
         return internal(api);
     }
     if format.is_some() {
