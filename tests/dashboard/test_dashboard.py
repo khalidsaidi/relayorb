@@ -179,7 +179,7 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.ask(new, "large"), 401)
         # The refusal names the model that was asked for.
         self.go(page, "Requests")
-        page.get_by_label("Result").select_option("route_denied")
+        page.get_by_label("Result").select_option(label="Refused for lack of access")
         expect(page.get_by_role("row", name=re.compile("first small Refused, model not allowed"))).to_be_visible()
 
     def test_a_member_sees_and_changes_only_what_is_theirs(self):
