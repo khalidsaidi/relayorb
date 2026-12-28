@@ -28,7 +28,7 @@ use super::{
     cache,
     cloud::{AwsAccount, EventStream, GoogleTokens, IbmTokens, ToSign},
     config::{self, Api, Config, Demand, Prices, Provider, Route, RouteSettings, Usage, Wire},
-    extras,
+    extras, flux,
     guard::{self, Guard},
     http::{error, internal, Gateway},
     ledger::{Finish, Grant, Ledger},
@@ -85,6 +85,22 @@ impl Credentials {
         }
         // A missing variable shows now, and not with the first request.
         extras::add_headers(&route.headers, &mut HeaderMap::new())
+    }
+
+    /// The same credentials after keys were saved or removed in the dashboard.
+    pub fn after_change<'a>(
+        &self,
+        gone: impl Iterator<Item = &'a String>,
+        client: &reqwest::Client,
+    ) -> Self {
+        let mut all = self.renewed(client).unwrap_or_else(|| self.clone());
+        for name in gone {
+            all.keys.remove(name);
+            if name.starts_with("AWS_") {
+                all.aws = None;
+            }
+        }
+        all
     }
 
     /// The same credentials with what their variables hold now, if that is something else.
@@ -158,6 +174,10 @@ impl Credentials {
                 headers.insert(header::AUTHORIZATION, ibm.authorization(key).await?);
                 return extras::add_headers(&route.headers, headers);
             }
+        }
+        if let Some(key) = key.filter(|_| route.platform() == Some(Platform::Flux)) {
+            headers.insert("x-key", key.clone());
+            return extras::add_headers(&route.headers, headers);
         }
         match (route.provider, key) {
             (Provider::Openai | Provider::Bedrock | Provider::Named(_), Some(key)) => {
@@ -298,7 +318,11 @@ impl Charge {
         usage: Option<Usage>,
         estimate: Estimate,
     ) -> Result<()> {
-        let exact = usage.and_then(|usage| Some((usage, self.route.prices.cost(usage).ok()?)));
+        let exact = usage.and_then(|usage| {
+            let exact = self.route.prices.exact_cost(usage).ok()?;
+            let scopes = &self.grant.counts_for;
+            Some((usage, self.ledger.whole_micros(scopes, exact).ok()?))
+        });
         let (outcome, usage, cost) = match exact {
             Some((usage, cost)) if cost > self.reserve => ("over_reservation", Some(usage), cost),
             Some((usage, cost)) => (outcome, Some(usage), cost),
@@ -582,15 +606,18 @@ async fn send(
     let platform = route.platform();
     let asked = platform.map(|_| body.clone());
     match platform {
-        Some(Platform::Replicate) => {
-            let url = reqwest::Url::parse(&url).map_err(|_| NOT_BUILT)?;
+        Some(platform @ (Platform::Flux | Platform::Replicate)) => {
+            let address = reqwest::Url::parse(&url).map_err(|_| NOT_BUILT)?;
             headers.remove(header::CONTENT_TYPE);
             state
                 .live()
                 .credentials
-                .authorize(route, &url, &[], &mut headers)
+                .authorize(route, &address, &[], &mut headers)
                 .await
                 .map_err(|_| NO_CREDENTIALS)?;
+            if platform == Platform::Flux {
+                return flux::run(http, &url, route, &body, headers).await;
+            }
             return replicate::run(http, &state.replicate, route, api, &body, headers).await;
         }
         Some(platform) => {
@@ -796,11 +823,8 @@ pub async fn attempt(
                     charge.settle(
                         "interrupted",
                         None,
-                        if same_route {
-                            Estimate::hidden(&charge.route, started, prepared.demand)
-                        } else {
-                            Estimate::all(prepared.demand)
-                        },
+                        // It can't have written more than it had time for.
+                        Estimate::hidden(&charge.route, started, prepared.demand),
                     ),
                     if same_route {
                         "RelayOrb lost the connection to the model provider."
@@ -813,7 +837,15 @@ pub async fn attempt(
                 return internal(api).into();
             }
             return Attempt {
-                response: error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
+                response: match same_route {
+                    true => error(api, StatusCode::BAD_GATEWAY, "upstream_connection", message),
+                    false => error(
+                        api,
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "upstream_timeout",
+                        message,
+                    ),
+                },
                 retry: retry(same_route),
                 needs_bridge: false,
                 unwanted: None,
@@ -952,7 +984,7 @@ pub async fn attempt(
     let unwanted = json
         .as_ref()
         .filter(|_| status == StatusCode::BAD_REQUEST && api == Api::Chat && translation.is_none())
-        .and_then(|reply| translate::unwanted_sampling(reply, &charge.route));
+        .and_then(|reply| translate::unwanted_setting(reply, &charge.route));
     let settlement = if status.is_success() {
         let mut estimate = Estimate::hidden(&charge.route, started, prepared.demand);
         estimate.output_tokens = estimate.output_tokens.max(bytes.len() as u64);
@@ -1069,7 +1101,7 @@ pub async fn attempt(
     let needs_bridge = status == StatusCode::BAD_REQUEST
         && api == Api::Chat
         && translation.is_none()
-        && translate::is_openai(&charge.route)
+        && translate::may_be_openai(&charge.route)
         && message.is_some_and(translate::tools_conflict);
     // Keep a provider's error as it is when it has the shape clients expect.
     let mut output = match json {
@@ -1378,9 +1410,10 @@ fn stream(
             let _ = send.send(Ok(error_event(api, name).data(event))).await;
             return;
         }
-        let _ = send
-            .send(Err(io::Error::other("upstream stream interrupted")))
-            .await;
+        // SDKs raise this with its words. A stream that only broke off would tell nothing.
+        let event = provider::cut_off(api).to_string();
+        let name = translate::event_name(&event);
+        let _ = send.send(Ok(error_event(api, name).data(event))).await;
     });
     Sse::new(ReceiverStream::new(receive)).into_response()
 }

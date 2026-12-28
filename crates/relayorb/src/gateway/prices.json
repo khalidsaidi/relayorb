@@ -45965,6 +45965,704 @@
      }
     }
    }
+  },
+  "replicate": {
+   "source": "https://replicate.com/pricing",
+   "checked": "2026-12-27",
+   "models": {
+    "black-forest-labs/flux-1.1-pro-ultra": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 60000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-dev": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 25000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-kontext-max": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-kontext-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 55000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-schnell": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 3000
+       }
+      }
+     }
+    },
+    "bria/fibo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "bria/image-3.2": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "bytedance/seedream-3": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "bytedance/seedream-4": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "bytedance/seedream-4.5": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "bytedance/seedream-5-lite": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 35000
+       }
+      }
+     }
+    },
+    "google/nano-banana": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 39000
+       }
+      }
+     }
+    },
+    "ibm-granite/granite-3.3-8b-instruct": {
+     "context_tokens": 131072,
+     "max_output_tokens": 8192,
+     "prices": {
+      "input_micros_per_million": 30000,
+      "output_micros_per_million": 250000
+     }
+    },
+    "ideogram-ai/ideogram-v2": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v2-turbo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 50000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v2a": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v2a-turbo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 25000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v3-balanced": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 60000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v3-quality": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 90000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v3-turbo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "meta/meta-llama-3-70b-instruct": {
+     "context_tokens": 8192,
+     "max_output_tokens": 4096,
+     "prices": {
+      "input_micros_per_million": 650000,
+      "output_micros_per_million": 2750000
+     }
+    },
+    "meta/meta-llama-3-8b-instruct": {
+     "context_tokens": 8192,
+     "max_output_tokens": 4096,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 250000
+     }
+    },
+    "minimax/image-01": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 10000
+       }
+      }
+     }
+    },
+    "openai/gpt-4.1": {
+     "context_tokens": 1047576,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 2000000,
+      "output_micros_per_million": 8000000
+     }
+    },
+    "openai/gpt-4.1-mini": {
+     "context_tokens": 1047576,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 400000,
+      "output_micros_per_million": 1600000
+     }
+    },
+    "openai/gpt-4o": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 10000000
+     }
+    },
+    "openai/gpt-4o-mini": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 150000,
+      "output_micros_per_million": 600000
+     }
+    },
+    "openai/gpt-5.2": {
+     "context_tokens": 200000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 1750000,
+      "output_micros_per_million": 14000000
+     }
+    },
+    "openai/gpt-5.6-luna": {
+     "context_tokens": 200000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 1000000,
+      "output_micros_per_million": 6000000
+     }
+    },
+    "openai/gpt-5.6-sol": {
+     "context_tokens": 200000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 2000000,
+      "output_micros_per_million": 10000000
+     }
+    },
+    "openai/gpt-5.6-terra": {
+     "context_tokens": 200000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 15000000
+     }
+    },
+    "openai/gpt-oss-120b": {
+     "context_tokens": 131072,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 180000,
+      "output_micros_per_million": 720000
+     }
+    },
+    "openai/gpt-oss-20b": {
+     "context_tokens": 131072,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 90000,
+      "output_micros_per_million": 360000
+     }
+    },
+    "prunaai/flux-fast": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 5000
+       }
+      }
+     }
+    },
+    "prunaai/hidream-l1-fast": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 5000
+       }
+      }
+     }
+    },
+    "prunaai/p-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 5000
+       }
+      }
+     }
+    },
+    "prunaai/wan-2.2-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 20000
+       }
+      }
+     }
+    },
+    "quiverai/arrow-1.1": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 200000
+       }
+      }
+     }
+    },
+    "quiverai/arrow-1.1-max": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 250000
+       }
+      }
+     }
+    },
+    "qwen/qwen-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 25000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v3": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v3-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 250000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4-pro-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 300000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4-styles-pro-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 120000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "tencent/hunyuan-image-3": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "wan-video/wan-2.7-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "wan-video/wan-2.7-image-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "xai/grok-imagine-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 20000
+       }
+      }
+     }
+    }
+   }
+  },
+  "watsonx": {
+   "source": "https://www.ibm.com/products/watsonx-ai/pricing",
+   "checked": "2026-12-27",
+   "models": {
+    "ibm/granite-4-h-small": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 63600,
+      "output_micros_per_million": 265000
+     }
+    },
+    "ibm/granite-embedding-278m-multilingual": {
+     "context_tokens": 512,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 106000
+     }
+    },
+    "ibm/slate-125m-english-rtrvr-v2": {
+     "context_tokens": 512,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 106000
+     }
+    },
+    "ibm/slate-30m-english-rtrvr-v2": {
+     "context_tokens": 512,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 106000
+     }
+    },
+    "intfloat/multilingual-e5-large": {
+     "context_tokens": 512,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 106000
+     }
+    },
+    "meta-llama/llama-3-3-70b-instruct": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 752600,
+      "output_micros_per_million": 752600
+     }
+    },
+    "meta-llama/llama-4-maverick-17b-128e-instruct-fp8": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 371000,
+      "output_micros_per_million": 1484000
+     }
+    },
+    "mistralai/mistral-medium-2505": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 3180000,
+      "output_micros_per_million": 9500000
+     }
+    },
+    "mistralai/mistral-small-3-1-24b-instruct-2503": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 318000
+     }
+    },
+    "openai/gpt-oss-120b": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 159000,
+      "output_micros_per_million": 636000
+     }
+    }
+   }
+  },
+  "black_forest_labs": {
+   "source": "https://bfl.ai/pricing",
+   "checked": "2026-12-27",
+   "models": {
+    "flux-3-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 41000,
+        "768x768": 41000,
+        "1024x768": 48000,
+        "768x1024": 48000,
+        "1280x720": 48000,
+        "720x1280": 48000,
+        "1024x1024": 48000,
+        "1536x1024": 70000,
+        "1024x1536": 70000,
+        "1792x1024": 70000,
+        "1024x1792": 70000,
+        "1920x1080": 70000,
+        "1080x1920": 70000,
+        "2048x2048": 100000
+       }
+      }
+     }
+    },
+    "flux-3-image-klein": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 8000,
+        "768x768": 8000,
+        "1024x768": 9000,
+        "768x1024": 9000,
+        "1280x720": 9000,
+        "720x1280": 9000,
+        "1024x1024": 9000,
+        "1536x1024": 11000,
+        "1024x1536": 11000,
+        "1792x1024": 11000,
+        "1024x1792": 11000,
+        "1920x1080": 11000,
+        "1080x1920": 11000,
+        "2048x2048": 14000
+       }
+      }
+     }
+    },
+    "flux-2-max": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 70000,
+        "768x768": 70000,
+        "1024x768": 70000,
+        "768x1024": 70000,
+        "1280x720": 70000,
+        "720x1280": 70000,
+        "1024x1024": 70000,
+        "1536x1024": 100000,
+        "1024x1536": 100000,
+        "1792x1024": 100000,
+        "1024x1792": 100000,
+        "1920x1080": 100000,
+        "1080x1920": 100000,
+        "2048x2048": 160000
+       }
+      }
+     }
+    },
+    "flux-2-klein-9b": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 15000,
+        "768x768": 15000,
+        "1024x768": 15000,
+        "768x1024": 15000,
+        "1280x720": 15000,
+        "720x1280": 15000,
+        "1024x1024": 15000,
+        "1536x1024": 17000,
+        "1024x1536": 17000,
+        "1792x1024": 17000,
+        "1024x1792": 17000,
+        "1920x1080": 17000,
+        "1080x1920": 17000,
+        "2048x2048": 21000
+       }
+      }
+     }
+    },
+    "flux-2-klein-4b": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 14000,
+        "768x768": 14000,
+        "1024x768": 14000,
+        "768x1024": 14000,
+        "1280x720": 14000,
+        "720x1280": 14000,
+        "1024x1024": 14000,
+        "1536x1024": 15000,
+        "1024x1536": 15000,
+        "1792x1024": 15000,
+        "1024x1792": 15000,
+        "1920x1080": 15000,
+        "1080x1920": 15000,
+        "2048x2048": 17000
+       }
+      }
+     }
+    },
+    "flux-2-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 30000,
+        "768x768": 30000,
+        "1024x768": 30000,
+        "768x1024": 30000,
+        "1280x720": 30000,
+        "720x1280": 30000,
+        "1024x1024": 30000,
+        "1536x1024": 45000,
+        "1024x1536": 45000,
+        "1792x1024": 45000,
+        "1024x1792": 45000,
+        "1920x1080": 45000,
+        "1080x1920": 45000,
+        "2048x2048": 75000
+       }
+      }
+     }
+    },
+    "flux-2-flex": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 50000,
+        "768x768": 50000,
+        "1024x768": 50000,
+        "768x1024": 50000,
+        "1280x720": 50000,
+        "720x1280": 50000,
+        "1024x1024": 50000,
+        "1536x1024": 100000,
+        "1024x1536": 100000,
+        "1792x1024": 100000,
+        "1024x1792": 100000,
+        "1920x1080": 100000,
+        "1080x1920": 100000,
+        "2048x2048": 200000
+       }
+      }
+     }
+    }
+   }
   }
  }
 }

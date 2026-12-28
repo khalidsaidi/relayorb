@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 
 use super::{
     arguments_object,
-    chat::{self, image_part, namespaced, text_part, Conversation, Tools, TEXT_FIELD},
+    chat::{self, file_part, image_part, namespaced, text_part, Conversation, Tools, TEXT_FIELD},
     effort, new_id, Block, Call, End, Reasoning, Tool, Translation,
 };
 use crate::gateway::config::{Api, Route, Usage};
@@ -240,8 +240,20 @@ fn parts(content: &Value) -> Result<(Vec<String>, Vec<Value>)> {
                         )?;
                         images.push(image_part(url));
                     }
+                    Some("input_file") => {
+                        let name = part["filename"].as_str();
+                        let field = ["file_data", "file_url"]
+                            .into_iter()
+                            .find(|field| part[*field].is_string())
+                            .context(
+                                "send files as file_data or file_url. Uploaded files work only \
+                                 with OpenAI models",
+                            )?;
+                        let value = part[field].as_str().unwrap_or_default();
+                        images.push(file_part(field, value, name));
+                    }
                     kind => bail!(
-                        "{} works only with OpenAI models. Send text or images",
+                        "{} works only with OpenAI models. Send text, images or files",
                         kind.unwrap_or("a part without a type")
                     ),
                 }

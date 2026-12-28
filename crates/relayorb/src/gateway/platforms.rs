@@ -1,5 +1,6 @@
 //! Platforms that speak OpenAI's format but for a few fields, their addresses, or how they sign
-//! in: IBM watsonx.ai and Amazon SageMaker. Replicate has a format of its own.
+//! in: IBM watsonx.ai and Amazon SageMaker. Replicate and Black Forest Labs, whose answers take a
+//! while, have formats of their own.
 
 use anyhow::{bail, ensure, Context, Result};
 use axum::{
@@ -14,12 +15,13 @@ use serde_json::{json, Map, Value};
 use super::{
     cloud::{aws_domain, percent_encode, EventStream},
     config::{Api, RouteSettings},
-    extras, replicate,
+    extras, flux, replicate,
     upstream::SendError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
+    Flux,
     Replicate,
     Sagemaker,
     Watsonx,
@@ -35,6 +37,7 @@ pub const COMPONENT_HEADER: &str = "x-amzn-sagemaker-inference-component";
 impl Platform {
     pub fn offers(self, api: Api) -> bool {
         match self {
+            Self::Flux => api == Api::Images,
             Self::Replicate => matches!(api, Api::Chat | Api::Images),
             Self::Sagemaker => matches!(api, Api::Chat | Api::Embeddings),
             Self::Watsonx => matches!(
@@ -59,6 +62,7 @@ pub fn root(platform: Platform, route: &RouteSettings) -> String {
         .as_deref()
         .map(|base| base.trim_end_matches('/'));
     match platform {
+        Platform::Flux => base.unwrap_or("https://api.bfl.ai/v1").to_owned(),
         Platform::Replicate => base.unwrap_or("https://api.replicate.com/v1").to_owned(),
         Platform::Sagemaker => {
             let region = route.region.as_deref().unwrap_or_default();
@@ -80,6 +84,7 @@ pub fn root(platform: Platform, route: &RouteSettings) -> String {
 pub fn endpoint(platform: Platform, route: &RouteSettings, api: Api, stream: bool) -> String {
     let root = root(platform, route);
     match platform {
+        Platform::Flux => format!("{root}/{}", route.model),
         Platform::Replicate => format!("{root}/predictions"),
         Platform::Sagemaker => {
             let (name, _) = sagemaker_model(&route.model);
@@ -114,6 +119,10 @@ pub fn validate(platform: Platform, route: &RouteSettings) -> Result<()> {
         "region must be a name such as us-east-1"
     );
     match platform {
+        Platform::Flux => {
+            ensure!(region.is_none(), "black_forest_labs takes no region");
+            flux::validate(&route.model)
+        }
         Platform::Replicate => {
             ensure!(region.is_none(), "replicate has no regions");
             replicate::validate(&route.model)
@@ -149,6 +158,7 @@ pub fn validate(platform: Platform, route: &RouteSettings) -> Result<()> {
 /// Refuses what the platform can't do, before anything is reserved or sent.
 pub fn check(platform: Platform, api: Api, route: &RouteSettings, body: &Value) -> Result<()> {
     match (platform, api) {
+        (Platform::Flux, _) => flux::request(route, body).map(drop),
         (Platform::Replicate, _) => replicate::check(api, body),
         (_, Api::Chat) => Ok(()),
         _ => request(platform, api, route, body.clone()).map(drop),
@@ -177,7 +187,7 @@ pub fn request(
 ) -> Result<Value> {
     let fields = body.as_object_mut().context("expected a JSON object")?;
     match platform {
-        Platform::Replicate => {}
+        Platform::Flux | Platform::Replicate => {}
         Platform::Sagemaker => {
             // The endpoint decides the model, and servers refuse a name they don't know.
             fields.shift_remove("model");
@@ -422,6 +432,21 @@ fn ranked(asked: &Value, reply: Value) -> Value {
     let tokens = &reply["input_token_count"];
     json!({"object":"list","model":asked["model"],"results":results.collect::<Vec<_>>(),
         "usage":{"prompt_tokens":tokens,"total_tokens":tokens}})
+}
+
+/// Whether an address that a provider sent is one of its own.
+pub fn is_own(root: &str, address: &str, domain: &str) -> bool {
+    let (Ok(root), Ok(url)) = (reqwest::Url::parse(root), reqwest::Url::parse(address)) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    let same = root.host_str() == Some(host)
+        && root.port_or_known_default() == url.port_or_known_default()
+        && root.scheme() == url.scheme();
+    let below = host
+        .strip_suffix(domain)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+    same || url.scheme() == "https" && below
 }
 
 fn lost(error: reqwest::Error) -> std::io::Error {

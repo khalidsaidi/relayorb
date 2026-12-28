@@ -14,6 +14,7 @@ mod config;
 mod db;
 mod extras;
 mod files;
+mod flux;
 mod gemini;
 mod guard;
 mod health;
@@ -33,6 +34,7 @@ mod observe;
 mod outside;
 mod own_key;
 mod pass_through;
+mod pdf;
 mod people;
 mod platforms;
 mod prices;
@@ -42,6 +44,7 @@ mod providers;
 mod realtime;
 mod replicate;
 mod routing;
+mod saved_keys;
 mod scim;
 mod secrets;
 mod similar;
@@ -117,6 +120,18 @@ enum Action {
     },
     /// List the providers a route can name, and which of their keys are set
     Providers,
+    /// Save providers' keys encrypted in the ledger, in place of variables. They work at once
+    ProviderKey {
+        #[command(subcommand)]
+        action: Option<manage::ProviderKeyAction>,
+        #[arg(
+            long,
+            env = "RELAYORB_CONFIG",
+            default_value = "relayorb.json",
+            global = true
+        )]
+        config: PathBuf,
+    },
     /// List guardrails, or try them on a text
     Guardrail {
         #[command(subcommand)]
@@ -882,6 +897,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
         }
         Action::User { action, config } => manage::users(action, &config, &db)?,
         Action::Customer { action, config } => manage::customers(action, &config, &db)?,
+        Action::ProviderKey { action, config } => manage::provider_keys(action, &config, &db)?,
         Action::Tag { action, config } => manage::tags(action, &config, &db)?,
         Action::Limits { limits, config } => manage::whole(limits, &config, &db)?,
         Action::Audit { limit, json } => manage::audit(limit, json, &db)?,

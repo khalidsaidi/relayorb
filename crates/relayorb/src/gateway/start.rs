@@ -75,6 +75,8 @@ fn hosted() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> 
             config::Provider::Named(named) => {
                 !named.base_url.is_empty()
                     && named.platform != Some(super::platforms::Platform::Watsonx)
+                    // Their prices aren't public.
+                    && !["nebius", "nvidia_nim"].contains(&named.name)
             }
             _ => false,
         };

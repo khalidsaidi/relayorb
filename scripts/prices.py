@@ -87,6 +87,10 @@ VOYAGE = "https://docs.voyageai.com/docs/"
 FAL = "https://fal.ai/models/"
 FAL_MODELS = "https://api.fal.ai/v1/models?category=text-to-image&status=active&limit=100"
 RECRAFT = "https://www.recraft.ai/docs/api-reference/"
+REPLICATE = "https://replicate.com/"
+FLUX = "https://bfl.ai/pricing"
+WATSONX = "https://www.ibm.com/products/watsonx-ai/pricing"
+WATSONX_MODELS = "https://us-south.ml.cloud.ibm.com/ml/v1/foundation_model_specs?version=2025-12-02&limit=200"
 COHERE_MODELS = "https://docs.cohere.com/docs/rerank.md"
 
 # Where a person can check each provider's prices.
@@ -138,6 +142,9 @@ SOURCES = {
     "zai": ZAI + "overview/pricing.md",
     "fal": "https://fal.ai/pricing",
     "recraft": RECRAFT + "pricing",
+    "replicate": REPLICATE + "pricing",
+    "black_forest_labs": FLUX,
+    "watsonx": WATSONX,
     "assemblyai": ASSEMBLYAI,
     "databricks": DATABRICKS,
     "deepgram": DEEPGRAM,
@@ -1185,6 +1192,114 @@ def recraft():
     return models, []
 
 
+def replicate_pages():
+    """Yields (name, the page's data) for the models in Replicate's lists of images and language models."""
+    names = set()
+    for page in fetch_all([f"{REPLICATE}collections/{kind}" for kind in ("text-to-image", "language-models")]):
+        names |= set(re.findall(r'href="/([a-z0-9-]+/[A-Za-z0-9_.-]+)"', page))
+    names = sorted(name for name in names if not re.search(r"^docs/|lora|upscal|inpaint|controlnet", name))
+    decoder = json.JSONDecoder()
+    for name, page in zip(names, fetch_all([REPLICATE + name for name in names], optional=True)):
+        found = {}
+        for field in ("billingConfig", "dereferenced_openapi_schema"):
+            for start in re.finditer(f'"{field}": (?={{)', page):
+                found[field] = decoder.raw_decode(page, start.end())[0]
+                break
+        if len(found) == 2:
+            yield name, found["billingConfig"], found["dereferenced_openapi_schema"]
+
+
+# Context and output limits from the cards of the models. Replicate's pages don't say them.
+REPLICATE_LIMITS = {
+    r"meta/meta-llama-3-.*-instruct": (8_192, 4_096),
+    r"ibm-granite/granite-(3\.[1-3]|4\..*)-(2b|8b|h-small)(-instruct)?": (131_072, 8_192),
+    r"openai/gpt-oss-.*": (131_072, 32_768),
+    r"openai/gpt-4o(-mini)?": (128_000, 16_384),
+    r"openai/gpt-4\.1(-mini)?": (1_047_576, 32_768),
+    # Their maker charges more for longer prompts, and the page doesn't say what happens then.
+    r"openai/gpt-5\.[1-9](-luna|-sol|-terra)?": (200_000, 128_000),
+}
+
+
+def replicate():
+    """Models with one price for a token or an image, that need nothing but a prompt."""
+    models = {}
+    for name, billing, schema in replicate_pages():
+        tiers, inputs = billing["current_tiers"], schema["components"]["schemas"].get("Input", {})
+        if len(tiers) != 1 or "prompt" not in inputs.get("properties", {}) or set(inputs.get("required", [])) - {"prompt"}:
+            continue
+        rates = {}
+        for row in tiers[0]["prices"]:
+            unit = re.fullmatch(r"per (million |thousand |)(input token|output token|output image)s?", row["title"])
+            scale = unit and {"million ": 1, "thousand ": 1_000, "": 1_000_000}[unit[1]]
+            # Prices of tokens are kept for a million of them, and those of images for one.
+            rates[row["metric"]] = unit and (micros(row["price"]) * scale if "token" in unit[2] else micros(row["price"]) * scale // 1_000_000)
+        limits = next((limits for pattern, limits in REPLICATE_LIMITS.items() if re.fullmatch(pattern, name)), None)
+        if rates.keys() == {"image_output_count"} and rates["image_output_count"]:
+            models[name] = media_model({"micros_per_image": {"any": rates["image_output_count"]}})
+        elif rates.keys() == {"token_input_count", "token_output_count"} and all(rates.values()) and limits:
+            models[name] = model(*limits, prices({"input": rates["token_input_count"], "output": rates["token_output_count"]}))
+    need(len(models) >= 25, "Replicate's pages of models changed")
+    return models, []
+
+
+FLUX_MODELS = {
+    "FLUX 3 Image": "flux-3-image", "FLUX 3 Image Klein": "flux-3-image-klein", "FLUX.2 [max]": "flux-2-max",
+    "FLUX.2 [pro]": "flux-2-pro", "FLUX.2 [flex]": "flux-2-flex", "FLUX.2 [klein] 9B": "flux-2-klein-9b",
+    "FLUX.2 [klein] 4B": "flux-2-klein-4b",
+}
+
+
+def black_forest_labs():
+    """Models that make an image from a prompt. Their page also has its prices as data, for a megapixel or a size."""
+    models = {}
+    for data in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', fetch(FLUX), re.S):
+        for product in json.loads(data).get("@graph", []):
+            name = FLUX_MODELS.get(product.get("name"))
+            if not name:
+                continue
+            rows = product["offers"]["priceSpecification"]
+            rows = {row["name"]: micros(f"${row['price']}") for row in (rows if isinstance(rows, list) else [rows])}
+            table = {}
+            for shape in IMAGE_SIZES:
+                width, height = map(int, shape.split("x"))
+                megapixels = -(-width * height // 1024 ** 2)
+                if rows.keys() == {"Per megapixel"}:
+                    table[shape] = rows["Per megapixel"] * megapixels
+                elif rows.keys() == {"First megapixel", "Additional megapixels"}:
+                    table[shape] = rows["First megapixel"] + rows["Additional megapixels"] * (megapixels - 1)
+                else:
+                    # A size counts as the next one up.
+                    most = [("768 × 768 image", 768 ** 2), ("1K image", 1024 ** 2), ("1.5K image", 2 * 1024 ** 2), ("2K image", 4 * 1024 ** 2)]
+                    need(rows.keys() >= {tier for tier, _ in most}, f"{name} has other sizes now")
+                    table[shape] = next(rows[tier] for tier, pixels in most if width * height <= pixels)
+            models[name] = media_model({"micros_per_image": table})
+    need(models.keys() == set(FLUX_MODELS.values()), "Black Forest Labs' pages of prices changed")
+    return models, []
+
+
+def watsonx():
+    """The models that IBM runs for everyone. The page has their names without the maker, and written a little differently."""
+    plain = lambda name: re.sub(r"[^a-z0-9]", "", name.split("/")[-1].lower())
+    listed = {}
+    row = r"\|([a-z][a-z0-9.-]+)\|(?:New\|)?(?:[A-Z][A-Za-z ]*\|)?USD ([0-9.]+)(?: per 1M tokens input\|USD ([0-9.]+) ?per 1M tokens output| per million tokens)?(?=\|)"
+    for name, each, output in re.findall(row, words_of(WATSONX)):
+        listed[plain(name)] = (micros("$" + each), micros("$" + (output or each)))
+    models = {}
+    for item in json.loads(fetch(WATSONX_MODELS))["resources"]:
+        does = {kind["id"] for kind in item.get("functions", [])}
+        price = listed.get(plain(item["model_id"]))
+        context = (item.get("model_limits") or {}).get("max_sequence_length")
+        if not price or not context:
+            continue
+        if "text_chat" in does or "image_chat" in does:
+            models[item["model_id"]] = model(context, 16_384, prices({"input": price[0], "output": price[1]}))
+        elif "embedding" in does:
+            embedding(models, item["model_id"], context, price[0])
+    need(len(models) >= 5, "IBM's prices or models changed")
+    return models, []
+
+
 def voyage():
     limits = {}
     for cells in markdown_rows(fetch(VOYAGE + "embeddings.md")):
@@ -2043,7 +2158,8 @@ def collect(today):
         "synthetic": lambda: per_token_list("synthetic", 5, "max_output_length"),
         "venice": venice, "wandb": wandb,
         "assemblyai": assemblyai, "databricks": databricks, "deepgram": deepgram, "elevenlabs": elevenlabs, "voyage": voyage,
-        "fal": fal, "recraft": recraft,
+        "fal": fal, "recraft": recraft, "replicate": replicate, "watsonx": watsonx,
+        "black_forest_labs": black_forest_labs,
     }
     found, errors = {}, {}
     for provider, reader in readers.items():

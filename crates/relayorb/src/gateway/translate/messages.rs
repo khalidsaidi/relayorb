@@ -4,7 +4,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
 
 use super::{
-    chat::{self, image_part, short_name, text_part, Conversation, Tools},
+    chat::{self, file_part, image_part, short_name, text_part, Conversation, Tools},
     effort, new_id, Block, End, Reasoning, Tool, Translation,
 };
 use crate::gateway::config::{Api, Route, Usage};
@@ -274,10 +274,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 Some("image") => parts.push(image(block)?),
-                Some("document") if document(block).is_none() => bail!(
-                    "only Claude models read this kind of document here. Send its text or images \
-                     of its pages, or choose a Claude model"
-                ),
+                Some("document") if document(block).is_none() => parts.push(pdf(block)?),
                 Some(kind) => match other_text(block) {
                     Some(text) => parts.push(text_part(&text)),
                     None => bail!("{kind} blocks work only with Claude models"),
@@ -368,6 +365,24 @@ fn image(block: &Value) -> Result<Value> {
             source["url"].as_str().context("an image has no URL")?,
         )),
         _ => bail!("send images as base64 or a URL. Uploaded files work only with Claude models"),
+    }
+}
+
+fn pdf(block: &Value) -> Result<Value> {
+    let source = &block["source"];
+    let name = block["title"].as_str();
+    match (
+        source["type"].as_str(),
+        source["data"].as_str(),
+        source["url"].as_str(),
+    ) {
+        (Some("base64"), Some(data), _) => {
+            let kind = source["media_type"].as_str().unwrap_or("application/pdf");
+            let data = format!("data:{kind};base64,{data}");
+            Ok(file_part("file_data", &data, name))
+        }
+        (Some("url"), _, Some(url)) => Ok(file_part("file_url", url, name)),
+        _ => bail!("send documents as base64, a URL or text. Uploaded files work only with Claude"),
     }
 }
 

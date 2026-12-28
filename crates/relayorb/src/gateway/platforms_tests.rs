@@ -145,7 +145,7 @@ async fn answers(
     calls: Calls,
 ) -> Response {
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-    let call = (method, uri.to_string(), headers, body.clone());
+    let call = (method, uri.to_string(), headers.clone(), body.clone());
     calls.lock().unwrap().push(call);
     let usage = json!({"prompt_tokens":10,"completion_tokens":5,"total_tokens":15});
     let whole = json!({"id":"c","object":"chat.completion","choices":[{"index":0,
@@ -205,6 +205,30 @@ async fn answers(
                 .into_response()
         }
         "/endpoints/vectors/invocations" => Json(json!([[0.5, 1.0]])).into_response(),
+        "/v1/flux-2-pro" => {
+            assert_eq!(headers["x-key"], "secret");
+            assert!(headers.get("authorization").is_none());
+            let id = if text.contains("rude") {
+                "rude"
+            } else {
+                "good"
+            };
+            let id = if text.contains("astray") { "" } else { id };
+            let next = match id {
+                "" => "https://evil.example/v1/get_result".to_owned(),
+                id => format!("{base}/get_result?id={id}"),
+            };
+            Json(json!({"id":"1","polling_url":next,"cost":3})).into_response()
+        }
+        "/v1/get_result" => {
+            assert_eq!(headers["x-key"], "secret");
+            if uri.query() == Some("id=rude") {
+                return Json(json!({"id":"1","status":"Request Moderated"})).into_response();
+            }
+            let done =
+                json!({"id":"1","status":"Ready","result":{"sample":format!("{base}/image.png")}});
+            Json(done).into_response()
+        }
         path => {
             let path = path.strip_prefix("/v1").unwrap_or(path).to_owned();
             replicate(&path, &body, &base, &calls).await
@@ -263,7 +287,8 @@ impl Harness {
             "gpt": route("replicate", "openai/gpt", json!({})),
             "endless": route("replicate", "some/endless", json!({})),
             "nobody": route("replicate", "no/body", json!({})),
-            "flux": route("replicate", "bfl/flux", images),
+            "flux": route("replicate", "bfl/flux", images.clone()),
+            "flux2": route("black_forest_labs", "flux-2-pro", images),
         });
         let config = dir.path().join("relayorb.json");
         let settings = json!({"apps":{"app":{"key_env":"APP","budget_micros":100_000_000,
@@ -357,13 +382,11 @@ async fn watsonx_chats_embeds_and_ranks() {
     // Without a reason to stop it was cut off, and doesn't look finished.
     let body = json!({"model":"granite","stream":true,
         "messages":[{"role":"user","content":"cut off"}]});
-    let url = format!("{}/v1/chat/completions", gateway.url);
-    let request = gateway.client.post(url).bearer_auth("app-key").json(&body);
-    let ended = match request.send().await {
-        Ok(response) => response.text().await,
-        Err(error) => Err(error),
-    };
-    assert!(ended.is_err(), "{ended:?}");
+    let (_, body) = gateway.post("/v1/chat/completions", body).await;
+    assert!(
+        body.contains("was cut off") && !body.contains("[DONE]"),
+        "{body}"
+    );
     assert_eq!(gateway.last().0, "interrupted_estimate");
 
     let (status, _) = gateway.chat("deployed", "Hi", json!({})).await;
@@ -484,7 +507,11 @@ async fn replicate_waits_streams_and_counts() {
     assert_eq!(gateway.last(), ("provider_error".into(), 0));
 
     for (model, more, why) in [
-        ("llama", json!({"logprobs":true}), "doesn't take logprobs"),
+        (
+            "llama",
+            json!({"audio":{"voice":"a"}}),
+            "doesn't support audio",
+        ),
         ("llama", json!({"stop":[","]}), "comma"),
         ("gpt", json!({"max_tokens":5}), "at least 16"),
         ("endless", json!({}), "no limit for its output"),
@@ -618,4 +645,36 @@ fn addresses_follow_the_region_and_settings_are_checked() {
     ] {
         assert!(settings(route.clone()).is_err(), "{route}");
     }
+}
+
+#[tokio::test]
+async fn black_forest_labs_makes_images() {
+    let gateway = Harness::start().await;
+    let path = "/v1/images/generations";
+    let body = json!({"model":"flux2","prompt":"a dog","size":"1536x1024","quality":"auto",
+        "output_format":"png","response_format":"b64_json","n":1});
+    let (status, body) = gateway.post(path, body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(read(&body)["data"], json!([{"b64_json":"UE5H"}]));
+    let sent = json!({"prompt":"a dog","width":1536,"height":1024,"output_format":"png"});
+    assert_eq!(gateway.input(), ("/v1/flux-2-pro".into(), sent));
+    assert_eq!(gateway.last(), ("completed".into(), 3_000));
+
+    let (status, body) = gateway
+        .post(path, json!({"model":"flux2","prompt":"rude"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("Request Moderated"), "{body}");
+    assert_eq!(gateway.last().1, 0);
+
+    // The key only goes to the provider itself.
+    let (status, _) = gateway
+        .post(path, json!({"model":"flux2","prompt":"astray"}))
+        .await;
+    assert!(status.is_server_error());
+
+    let two = json!({"model":"flux2","prompt":"a dog","n":2});
+    let (status, body) = gateway.post(path, two).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("one image at a time"), "{body}");
 }

@@ -15,7 +15,7 @@ use super::{
     observe::{self, added::Destination},
     parse_usd,
     people::{Actor, Customer, Organization, Role, Tag, Team, TeamRole, User, Whole},
-    secrets, usd, LoggingAction,
+    saved_keys, secrets, usd, LoggingAction,
 };
 use crate::store::now_ms;
 
@@ -617,6 +617,46 @@ pub enum CustomerAction {
     Remove { name: String },
     /// Show every customer with settings of their own
     List,
+}
+
+#[derive(Subcommand)]
+pub enum ProviderKeyAction {
+    /// Save a key under the name of its variable, such as OPENAI_API_KEY. It is asked for, or read
+    /// from a pipe
+    Set { name: String },
+    /// Forget a key
+    Remove { name: String },
+    /// Show which keys are saved
+    List,
+}
+
+pub fn provider_keys(action: Option<ProviderKeyAction>, config: &Path, db: &Path) -> Result<()> {
+    let file = Config::read(config)?;
+    let ledger = Ledger::open(db)?;
+    match action.unwrap_or(ProviderKeyAction::List) {
+        ProviderKeyAction::Set { name } => {
+            let value = saved_keys::ask(&name)?;
+            saved_keys::save(&ledger, &TERMINAL, &file, &name, &value)?;
+            println!("Saved {name}. A running gateway uses it within a second");
+        }
+        ProviderKeyAction::Remove { name } => {
+            saved_keys::remove(&ledger, &TERMINAL, &file, &name)?;
+            println!("Removed {name}");
+        }
+        ProviderKeyAction::List => {
+            super::hidden::use_key(&file);
+            let all = saved_keys::list(&ledger)?;
+            for key in all.as_array().into_iter().flatten() {
+                let state = match (key["readable"] == true, key["used"] == true) {
+                    (false, _) => "can't be read, because the admin key has changed",
+                    (_, false) => "not used, because it is also set where the gateway runs",
+                    _ => "in use",
+                };
+                println!("{}\t{state}", key["name"].as_str().unwrap_or_default());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]

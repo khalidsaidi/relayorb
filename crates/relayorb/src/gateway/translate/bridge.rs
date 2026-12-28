@@ -42,7 +42,11 @@ pub fn can_bridge(body: &Value) -> bool {
     .into_iter()
     .all(absent)
         && (body["n"].is_null() || body["n"] == 1)
-        && parts.all(|part| part["type"] == "text" || part["type"] == "image_url")
+        && parts.all(|part| {
+            ["text", "image_url", "file"]
+                .iter()
+                .any(|kind| part["type"] == *kind)
+        })
 }
 
 pub fn prepare(body: Value, route: &Route, translation: Translation) -> Result<Request> {
@@ -174,6 +178,10 @@ fn part(part: &Value) -> Value {
         if !image["detail"].is_null() {
             input["detail"] = image["detail"].clone();
         }
+        input
+    } else if part["type"] == "file" {
+        let mut input = part["file"].clone();
+        input["type"] = json!("input_file");
         input
     } else {
         json!({"type":"input_text","text":part["text"]})

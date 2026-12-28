@@ -515,10 +515,16 @@ fn ocr(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result
         )
     })?;
     let asked = pages(data.get("pages").unwrap_or(&Value::Null))?;
+    let inside = document["document_url"].as_str();
+    let inside = inside
+        .filter(|url| url.starts_with("data:"))
+        .and_then(provider::pages_in);
     let media = MediaUnits {
         pages: match image.as_str().or(image["url"].as_str()) {
             Some(url) if has_one_page(url) => 1,
-            _ => asked.unwrap_or(MOST_PAGES),
+            _ => asked
+                .unwrap_or(MOST_PAGES)
+                .min(inside.unwrap_or(MOST_PAGES)),
         },
         page_micros: u64::try_from(price).context("invalid price of a page")?,
         ..MediaUnits::default()

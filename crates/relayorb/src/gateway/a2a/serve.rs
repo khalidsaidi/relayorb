@@ -189,6 +189,7 @@ pub fn denied(state: &Gateway, caller: &Caller, name: &str) {
     if let Some((name, _)) = find(&state.config().agents, name) {
         let alias = format!("{AGENT_PREFIX}{name}");
         let served = Served {
+            advice: "",
             provider: AGENTS,
             model: name,
         };

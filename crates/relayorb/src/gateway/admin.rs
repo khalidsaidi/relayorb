@@ -391,9 +391,11 @@ async fn sign_out(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Resp
 }
 
 async fn me(Extension(actor): Extension<Actor>) -> Response {
+    let mut needs_team = false;
     let (role, teams, organizations) = match &actor {
         Actor::Operator(_) => ("admin".into(), json!({}), json!([])),
         Actor::User(_, user) => {
+            needs_team = !actor.is_admin() && !user.teams.is_empty() && !user.personal_keys;
             let mut teams = user.teams.clone();
             // They can do there what a lead can.
             teams.extend(user.runs.iter().map(|team| (team.clone(), TeamRole::Lead)));
@@ -406,6 +408,7 @@ async fn me(Extension(actor): Extension<Actor>) -> Response {
         "role":role,
         "teams":teams,
         "organizations":organizations,
+        "needs_team":needs_team,
         "version":env!("CARGO_PKG_VERSION"),
     }))
     .into_response()

@@ -238,6 +238,7 @@ pub async fn send(
         served: Served {
             provider: PASS_THROUGH,
             model: format!("{method} {path}"),
+            advice: "",
         },
         reserve: target.price_micros,
         record_shortfall: true,

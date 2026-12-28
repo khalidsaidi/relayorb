@@ -23,7 +23,7 @@ use super::{
     config::{Api, RouteSettings},
     extras,
     media::dimensions,
-    platforms::{event, event_response, json_response, root, Platform},
+    platforms::{event, event_response, is_own, json_response, root, Platform},
     upstream::SendError,
 };
 
@@ -49,13 +49,14 @@ pub fn validate(model: &str) -> Result<()> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
     };
     ensure!(
-        name.split('/').count() == 2
-            && name.split('/').all(plain)
-            && version.is_none_or(|version| {
-                !model.starts_with(DEPLOYMENTS)
-                    && version.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    && version.len() == 64
-            }),
+        model == "*"
+            || name.split('/').count() == 2
+                && name.split('/').all(plain)
+                && version.is_none_or(|version| {
+                    !model.starts_with(DEPLOYMENTS)
+                        && version.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && version.len() == 64
+                }),
         "for replicate, model is OWNER/NAME, OWNER/NAME:VERSION or deployments/OWNER/NAME"
     );
     Ok(())
@@ -711,7 +712,7 @@ pub async fn run(
             images.push(match inside {
                 Some((_, data)) => json!({"b64_json":data}),
                 None if body["response_format"] == "b64_json" => {
-                    match download(&running.caller, url).await {
+                    match download(client, &running.caller.root, url, "replicate.delivery").await {
                         Some(data) => json!({"b64_json":STANDARD.encode(data)}),
                         // It was made and is paid for, so the client gets the link instead.
                         None => json!({"url":url}),
@@ -736,26 +737,17 @@ pub async fn run(
     Ok(json_response(StatusCode::OK, &answer))
 }
 
-/// Whether an address that Replicate sent is one of its own.
-fn is_own(root: &str, address: &str, domain: &str) -> bool {
-    let (Ok(root), Ok(url)) = (reqwest::Url::parse(root), reqwest::Url::parse(address)) else {
-        return false;
-    };
-    let host = url.host_str().unwrap_or_default();
-    let same = root.host_str() == Some(host)
-        && root.port_or_known_default() == url.port_or_known_default()
-        && root.scheme() == url.scheme();
-    let below = host
-        .strip_suffix(domain)
-        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
-    same || url.scheme() == "https" && below
-}
-
-async fn download(caller: &Caller, url: &str) -> Option<Vec<u8>> {
-    if !is_own(&caller.root, url, "replicate.delivery") {
+/// Reads an image from the provider's own addresses.
+pub async fn download(
+    client: &reqwest::Client,
+    root: &str,
+    url: &str,
+    domain: &str,
+) -> Option<Vec<u8>> {
+    if !is_own(root, url, domain) {
         return None;
     }
-    let request = caller.client.get(url).timeout(Duration::from_secs(60));
+    let request = client.get(url).timeout(Duration::from_secs(60));
     let response = request.send().await.ok()?;
     if !response.status().is_success() {
         return None;

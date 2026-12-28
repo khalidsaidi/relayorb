@@ -43,7 +43,7 @@ export function exampleRequest(kind: Provider["ask"], model: string) {
 
 /** A route in relayorb.json for the provider's example model. */
 export function exampleRoute({ name, example, key, local }: Provider) {
-  const route: Record<string, string> = { provider: name, model: example };
+  const route: Record<string, unknown> = { provider: name, model: example };
   if (name === "azure") {
     route.base_url = "https://YOUR-RESOURCE.openai.azure.com";
     route.price_as = "gpt-6-luna";
@@ -56,6 +56,14 @@ export function exampleRoute({ name, example, key, local }: Provider) {
     route.base_url = "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1";
   } else if (name === "databricks") {
     route.base_url = "https://YOUR_WORKSPACE/ai-gateway/mlflow/v1";
+  } else if (name === "watsonx") {
+    route.project = "YOUR-PROJECT-ID";
+  } else if (name === "sagemaker") {
+    route.region = "us-east-1";
+  }
+  if (["nebius", "nvidia_nim", "sagemaker"].includes(name)) {
+    // Their prices aren't public, or are by the hour.
+    Object.assign(route, { context_tokens: 128_000, max_output_tokens: 8_000, prices: { input_micros_per_million: 150_000, output_micros_per_million: 600_000 } });
   }
   return { route, needsKey: !local && Boolean(key) };
 }

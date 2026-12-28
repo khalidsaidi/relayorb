@@ -323,6 +323,7 @@ async fn guard(
         watch.caller(&visitor.caller);
         watch.answered(StatusCode::OK);
         let served = Served {
+            advice: "",
             provider: TOOLS,
             model: model.clone(),
         };
@@ -358,6 +359,7 @@ async fn reserve(
         retry_of: None,
         alias: work.name.clone(),
         served: Served {
+            advice: "",
             provider: TOOLS,
             model: model.clone(),
         },

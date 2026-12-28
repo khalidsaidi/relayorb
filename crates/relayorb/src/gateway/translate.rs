@@ -77,13 +77,19 @@ const OTHERS_ON_AZURE: [&str; 13] = [
     "qwen",
 ];
 
+/// Whether OpenAI may be what answers, also from behind a proxy. Only its own words in a refusal
+/// tell.
+pub fn may_be_openai(route: &RouteSettings) -> bool {
+    is_openai(route) || route.provider == Provider::Openai
+}
+
 /// What to remember a refusal of tools by, if the request could go another way. Some models refuse
 /// tools only with some efforts.
 pub fn bridge_key(body: &Value, route: &RouteSettings) -> Option<String> {
     let has_tools = body["tools"]
         .as_array()
         .is_some_and(|tools| !tools.is_empty());
-    if !has_tools || !is_openai(route) || !bridge::can_bridge(body) {
+    if !has_tools || !may_be_openai(route) || !bridge::can_bridge(body) {
         return None;
     }
     let effort = body["reasoning_effort"].as_str().unwrap_or_default();
@@ -95,7 +101,7 @@ pub const SAMPLING: [&str; 2] = ["temperature", "top_p"];
 
 /// Settings that only steer the choice of words or its speed, or tell more about it. They are left
 /// out for models without them.
-const HARMLESS: [&str; 10] = [
+pub const HARMLESS: [&str; 10] = [
     "logprobs",
     "top_logprobs",
     "prediction",
@@ -123,22 +129,22 @@ pub fn left_out(asked: &Value, sent: &Value) -> Option<String> {
     (!fields.is_empty()).then(|| fields.join(", "))
 }
 
-/// What to remember a refusal of a sampling setting by. Some models take them only with some
+/// What to remember a refusal of a setting by. Some models take them only with some
 /// efforts.
-pub fn sampling_key(body: &Value, route: &RouteSettings, field: &str) -> String {
+pub fn setting_key(body: &Value, route: &RouteSettings, field: &str) -> String {
     let effort = body["reasoning_effort"].as_str().unwrap_or_default();
     format!("{} {} {effort} {field}", route.openai_root(), route.model)
 }
 
-/// Which sampling setting OpenAI refused, if that is what this reply says.
-pub fn unwanted_sampling(reply: &Value, route: &RouteSettings) -> Option<&'static str> {
+/// Which harmless setting OpenAI refused, if that is what this reply says.
+pub fn unwanted_setting(reply: &Value, route: &RouteSettings) -> Option<&'static str> {
     let error = &reply["error"];
     let refused = ["unsupported_value", "unsupported_parameter"].map(Value::from);
-    let says_so = is_openai(route) || route.platform() == Some(Platform::Replicate);
+    let says_so = may_be_openai(route) || route.platform() == Some(Platform::Replicate);
     if !says_so || !refused.contains(&error["code"]) {
         return None;
     }
-    SAMPLING.into_iter().find(|field| error["param"] == **field)
+    HARMLESS.into_iter().find(|field| error["param"] == **field)
 }
 
 /// Prepares a chat completion that the provider will see as a response.
@@ -917,6 +923,13 @@ pub fn claude_takes_budgets(route: &Route) -> bool {
     let model = model.to_ascii_lowercase();
     // Sonnet 3.7 was the first that thinks.
     knows_only_budgets(&model) && (!model.contains("claude-3") || model.contains("3-7"))
+}
+
+/// Whether a Claude model can decide for itself how much to think.
+pub fn claude_decides(route: &Route) -> bool {
+    let model = route.price_as.as_deref().unwrap_or(&route.model);
+    let model = model.to_ascii_lowercase();
+    !knows_only_budgets(&model) && !model.contains("opus-4-5")
 }
 
 /// The `reasoning_effort` that a model takes, as close as possible to the wanted one. Most

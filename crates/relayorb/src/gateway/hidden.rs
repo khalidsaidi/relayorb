@@ -25,7 +25,7 @@ fn known() -> Vec<String> {
     KEYS.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-fn remember(key: String) {
+pub(super) fn remember(key: String) {
     let mut keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
     keys.retain(|other| *other != key);
     keys.insert(0, key);
@@ -46,6 +46,16 @@ fn seal(value: &str) -> Result<String> {
     };
     let sealed = Vault::new(&key)?.seal(PLACE, &value)?;
     Ok(format!("{SEALED}{}", STANDARD.encode(sealed)))
+}
+
+/// Like `seal`, for what must not be saved in the clear.
+pub fn seal_strictly(value: &str) -> Result<String> {
+    ensure!(
+        !known().is_empty(),
+        "saved keys are encrypted with the admin key, and this gateway has none that lasts. Name \
+         its variable as admin_key_env in the config"
+    );
+    seal(value)
 }
 
 /// The value itself, if this is one that `seal` made.

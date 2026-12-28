@@ -1088,6 +1088,7 @@ impl Call {
                 .collect();
             let _ = database(move || {
                 let served = Served {
+                    advice: "",
                     provider: TOOLS,
                     model,
                 };

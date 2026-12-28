@@ -505,6 +505,44 @@ pub struct RouteSettings {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Mirror>,
+    /// For a pattern: what its models that aren't on the price list cost and can do. Without it,
+    /// they are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<Unlisted>,
+}
+
+/// What counts for models that nobody has published a price for yet.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unlisted {
+    pub prices: Prices,
+    #[serde(default = "unlisted_context")]
+    pub context_tokens: u32,
+    #[serde(default = "unlisted_output")]
+    pub max_output_tokens: u32,
+}
+
+fn unlisted_context() -> u32 {
+    200_000
+}
+
+fn unlisted_output() -> u32 {
+    32_000
+}
+
+impl RouteSettings {
+    /// The route for a model that this pattern covers and the price list doesn't have.
+    pub fn for_unlisted(&self, pattern: &str, name: &str) -> Option<Self> {
+        let (part, unlisted) = (matched(pattern, name)?, self.unlisted.as_ref()?);
+        Some(Self {
+            model: self.model.replacen('*', part, 1),
+            prices: Some(unlisted.prices.clone()),
+            context_tokens: Some(self.context_tokens.unwrap_or(unlisted.context_tokens)),
+            max_output_tokens: Some(self.max_output_tokens.unwrap_or(unlisted.max_output_tokens)),
+            unlisted: None,
+            ..self.clone()
+        })
+    }
 }
 
 pub fn is_provider(name: &str) -> bool {
@@ -2221,6 +2259,22 @@ impl Config {
                 fallback == name
             })?;
             self.validate_mirror(&format!("route {name}"), route.mirror.as_ref())?;
+            if let Some(one) = route.for_unlisted(name, &name.replacen('*', "x", 1)) {
+                let hand_set = Route::new(
+                    one.clone(),
+                    one.context_tokens.unwrap_or_default(),
+                    one.max_output_tokens.unwrap_or_default(),
+                    one.prices.clone().unwrap_or_else(|| Prices::flat(0)),
+                    None,
+                );
+                hand_set
+                    .validate()
+                    .with_context(|| format!("unlisted of route {name}"))?;
+            }
+            ensure!(
+                route.unlisted.is_none() || name.contains('*'),
+                "route {name} has no * in its name, so give it prices instead of unlisted"
+            );
             if name.contains('*') || route.model.contains('*') {
                 ensure!(
                     name.matches('*').count() == 1 && route.model.matches('*').count() == 1,
@@ -2321,6 +2375,11 @@ impl Config {
     }
 
     /// Whether a route has this name, or a pattern such as `openai/*` that covers it.
+    /// Whether a route or pool has exactly this name.
+    pub fn has_target(&self, name: &str) -> bool {
+        self.routes.contains_key(name) || self.pools.contains_key(name)
+    }
+
     pub fn has_route(&self, name: &str) -> bool {
         if name.contains('*') {
             return false;
@@ -2620,6 +2679,17 @@ pub fn keep_secrets(values: BTreeMap<String, String>) {
     *FROM_STORES.write().unwrap_or_else(PoisonError::into_inner) = values;
 }
 
+/// Keys that admins entered in the dashboard.
+static SAVED: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
+
+pub fn keep_saved<'a>(gone: impl Iterator<Item = &'a String>, values: BTreeMap<String, String>) {
+    let mut saved = SAVED.write().unwrap_or_else(PoisonError::into_inner);
+    for name in gone {
+        saved.remove(name);
+    }
+    saved.extend(values);
+}
+
 /// The value in the file that `NAME_FILE` names, which is how containers get secrets.
 fn from_named_file(name: &str) -> Option<String> {
     let path = env::var_os(format!("{name}_FILE"))?;
@@ -2632,8 +2702,17 @@ fn from_named_file(name: &str) -> Option<String> {
     }
 }
 
-/// A variable from the secret manager that the config names for it, or else from this machine.
+/// A variable from the secret manager that the config names for it, from this machine, or else the
+/// key that an admin saved under this name.
 pub fn variable(name: &str) -> Option<String> {
+    set_outside(name).or_else(|| {
+        let saved = SAVED.read().unwrap_or_else(PoisonError::into_inner);
+        saved.get(name).cloned()
+    })
+}
+
+/// A variable that is set where the gateway runs, and not in the dashboard.
+pub fn set_outside(name: &str) -> Option<String> {
     let stored = FROM_STORES.read().unwrap_or_else(PoisonError::into_inner);
     let stored = stored.get(name).filter(|value| !value.is_empty()).cloned();
     stored.or_else(|| own_variable(name))
@@ -2654,7 +2733,7 @@ pub fn own_variable(name: &str) -> Option<String> {
 
 pub fn secret(name: &str) -> Result<String> {
     let value = variable(name).with_context(|| {
-        format!("{name} isn't set. Export it, or add {name}=… to the file next to the config that has the same name and ends in .env")
+        format!("{name} isn't set. Enter the key in the dashboard under Models, export it, or add {name}=… to the file next to the config that has the same name and ends in .env")
     })?;
     ensure!(
         value.bytes().all(|byte| byte.is_ascii_graphic()),

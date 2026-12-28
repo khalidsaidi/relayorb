@@ -84,6 +84,16 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "black_forest_labs",
+        title: "Black Forest Labs",
+        base_url: "https://api.bfl.ai/v1",
+        other_hosts: &["*.bfl.ai"],
+        key: Some("BFL_API_KEY"),
+        platform: Some(Platform::Flux),
+        docs: "https://docs.bfl.ai",
+        ..HOSTED
+    },
+    Named {
         name: "cerebras",
         title: "Cerebras",
         base_url: "https://api.cerebras.ai/v1",
@@ -329,6 +339,16 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "nebius",
+        title: "Nebius Token Factory",
+        base_url: "https://api.tokenfactory.nebius.com/v1",
+        other_hosts: &["*.tokenfactory.nebius.com", "api.studio.nebius.ai"],
+        key: Some("NEBIUS_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.tokenfactory.nebius.com",
+        ..HOSTED
+    },
+    Named {
         name: "nous",
         title: "Nous Research",
         base_url: "https://inference-api.nousresearch.com/v1",
@@ -342,6 +362,15 @@ pub static NAMED: &[Named] = &[
         base_url: "https://api.novita.ai/openai/v1",
         key: Some("NOVITA_API_KEY"),
         docs: "https://novita.ai/docs/api-reference/model-apis-llm-create-chat-completion",
+        ..HOSTED
+    },
+    Named {
+        name: "nvidia_nim",
+        title: "NVIDIA NIM",
+        base_url: "https://integrate.api.nvidia.com/v1",
+        key: Some("NVIDIA_API_KEY"),
+        embeddings: true,
+        docs: "https://docs.api.nvidia.com/nim/reference/llm-apis",
         ..HOSTED
     },
     Named {

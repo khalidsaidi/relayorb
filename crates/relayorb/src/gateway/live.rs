@@ -12,7 +12,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use super::{
     a2a::Agent,
     batches,
-    config::{self, Config, Mirror, Names, Pool, Provider, RouteSettings},
+    config::{self, App, Config, Mirror, Names, Pool, Provider, RouteSettings},
     db::{args, Db},
     extras,
     guard::{settings::Guardrail, Guards},
@@ -23,7 +23,7 @@ use super::{
     people::{record, Actor},
     prices::{self, List, Priced},
     prompts::{History, Prompts},
-    providers,
+    providers, saved_keys,
     upstream::Credentials,
 };
 use crate::store::now_ms;
@@ -49,6 +49,8 @@ pub struct Managed {
     pub model_groups: BTreeMap<String, ModelGroup>,
     /// Where logs go, besides the destinations in the config file.
     pub logs: Added,
+    /// Providers' keys, encrypted.
+    pub keys: BTreeMap<String, String>,
     /// The rows as stored, to see whether anything changed.
     pub rows: Vec<(String, String, String)>,
     broken: Vec<String>,
@@ -60,7 +62,7 @@ impl Managed {
         let found = db.query(
             "SELECT kind, name, settings FROM gateway_groups
              WHERE kind IN ('route','pool','mcp','guardrail','prompt','models','destination',
-                'agent','agent_stop') AND removed_ms IS NULL ORDER BY kind, name",
+                'agent','agent_stop','provider_key') AND removed_ms IS NULL ORDER BY kind, name",
             args![],
         )?;
         for row in found {
@@ -85,6 +87,9 @@ impl Managed {
                 }),
                 "destination" => serde_json::from_str(&settings).map(|destination| {
                     all.logs.insert(name.clone(), destination);
+                }),
+                saved_keys::KIND => serde_json::from_str(&settings).map(|sealed| {
+                    all.keys.insert(name.clone(), sealed);
                 }),
                 Agent::KIND => serde_json::from_str(&settings).map(|agent| {
                     all.agents.insert(name.clone(), agent);
@@ -122,6 +127,10 @@ pub struct Live {
     pub managed: Managed,
     /// Patterns, with the routes that stand for them.
     pub patterns: BTreeMap<String, Vec<String>>,
+    /// The patterns that also take models without a known price.
+    open: BTreeMap<String, RouteSettings>,
+    /// Such models that somebody has asked for, the latest last.
+    learned: Vec<String>,
     pub prompts: Prompts,
     pub warnings: Vec<String>,
     /// What is in the pools and model groups that limits can name.
@@ -140,10 +149,34 @@ impl Live {
         let list = List::current(ledger, Some(file))?;
         let mut warnings = managed.broken.clone();
         let joined = join(file, &managed, &mut warnings);
-        let (config, patterns) = expand(joined, &list);
+        let new_keys = previous.is_none_or(|live| live.managed.keys != managed.keys);
+        if new_keys {
+            saved_keys::take(&managed, previous.map(|live| &live.managed), &mut warnings);
+        } else if let Some(live) = previous {
+            let lost = |text: &&String| text.starts_with("The key saved as ");
+            warnings.extend(live.warnings.iter().filter(lost).cloned());
+        }
+        let open: BTreeMap<_, _> = (joined.routes.iter())
+            .filter(|(_, route)| route.unlisted.is_some())
+            .map(|(name, route)| (name.clone(), route.clone()))
+            .collect();
+        let (mut config, patterns) = expand(joined, &list);
+        let mut learned = previous.map_or_else(Vec::new, |live| live.learned.clone());
+        learned.retain(|name| {
+            let route = unlisted(&open, name).filter(|_| !config.has_target(name));
+            route
+                .map(|route| config.routes.insert(name.clone(), route))
+                .is_some()
+        });
         // The file's own variables must be there. A route from the dashboard can wait for its key.
         let mut credentials = match previous.map(|live| &*live.credentials).or(credentials) {
-            Some(known) => known.clone(),
+            Some(known) => match previous.filter(|_| new_keys) {
+                Some(live) => {
+                    let gone = live.managed.keys.keys();
+                    known.after_change(gone.filter(|name| config::variable(name).is_none()), client)
+                }
+                None => known.clone(),
+            },
             None => {
                 let mut fresh = Credentials::load(file, client)?;
                 for settings in batches::still_needed(ledger)? {
@@ -186,7 +219,9 @@ impl Live {
             }
         }
         let same = previous.filter(|live| {
-            live.config.guardrails == config.guardrails && live.managed.lost == managed.lost
+            !new_keys
+                && live.config.guardrails == config.guardrails
+                && live.managed.lost == managed.lost
         });
         let guards = match same {
             Some(live) => live.guards.clone(),
@@ -220,8 +255,46 @@ impl Live {
             credentials: Arc::new(credentials),
             managed,
             patterns,
+            open,
+            learned,
             prompts,
             warnings,
+        })
+    }
+
+    /// The same with a route for a model that isn't on the price list, if a pattern takes such
+    /// models and this app may use it.
+    pub fn learn(&self, app: &App, name: &str, day: i64) -> Option<Self> {
+        /// Whoever asks for one name after the other only pushes out what was asked before.
+        const MOST: usize = 200;
+        if self.open.is_empty() || name.len() > 200 || self.config.has_target(name) {
+            return None;
+        }
+        let route = unlisted(&self.open, name)?;
+        let mut config = (*self.config).clone();
+        let mut priced = (*self.priced).clone();
+        let mut learned = self.learned.clone();
+        config.routes.insert(name.to_owned(), route);
+        config.target(app, name)?;
+        priced.add(&config, name, day);
+        learned.push(name.to_owned());
+        if learned.len() > MOST {
+            let first = learned.remove(0);
+            config.routes.remove(&first);
+            priced.routes.remove(&first);
+        }
+        Some(Self {
+            names: Arc::new(config.names()),
+            config: Arc::new(config),
+            priced: Arc::new(priced),
+            learned,
+            guards: self.guards.clone(),
+            credentials: self.credentials.clone(),
+            managed: self.managed.clone(),
+            patterns: self.patterns.clone(),
+            open: self.open.clone(),
+            prompts: self.prompts.clone(),
+            warnings: self.warnings.clone(),
         })
     }
 
@@ -239,6 +312,8 @@ impl Live {
             credentials: Arc::new(credentials),
             managed: self.managed.clone(),
             patterns: self.patterns.clone(),
+            open: self.open.clone(),
+            learned: self.learned.clone(),
             prompts: self.prompts.clone(),
             warnings: self.warnings.clone(),
         }
@@ -264,10 +339,19 @@ impl Live {
     }
 }
 
+/// The route for a model that isn't on the price list, from the most exact pattern.
+fn unlisted(open: &BTreeMap<String, RouteSettings>, name: &str) -> Option<RouteSettings> {
+    open.iter()
+        .filter_map(|(pattern, route)| Some((pattern.len(), route.for_unlisted(pattern, name)?)))
+        .max_by_key(|(length, _)| *length)
+        .map(|(_, route)| route)
+}
+
 /// The routes that a gateway with this config has, for commands that don't serve requests.
 pub fn config(file: &Config, ledger: &Ledger) -> Result<Config> {
     let managed = ledger.read(Managed::read)?;
     let joined = join(file, &managed, &mut Vec::new());
+    saved_keys::take(&managed, None, &mut Vec::new());
     Ok(expand(joined, &List::current(ledger, Some(file))?).0)
 }
 
@@ -430,6 +514,7 @@ pub fn expand(mut config: Config, list: &List) -> (Config, BTreeMap<String, Vec<
                     max_output_tokens: route
                         .max_output_tokens
                         .and_then(|most| Some(most.min(own?))),
+                    unlisted: None,
                     ..route.clone()
                 };
                 config.routes.insert(alias.clone(), route);
@@ -819,6 +904,7 @@ pub fn providers(ledger: &Ledger, file: &Config) -> Result<serde_json::Value> {
             "title": provider.title(),
             "key_env": key,
             "ready": ready,
+            "outside": key.is_some_and(|name| config::set_outside(name).is_some()),
             "models": list.models(provider.name()).collect::<Vec<_>>(),
         })
     });

@@ -9,7 +9,7 @@ use std::{
 use anyhow::{ensure, Result};
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State},
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post, MethodRouter},
@@ -29,7 +29,7 @@ use super::{
     guard::{Guard, Stop, Who},
     health,
     labels::{self, Wish},
-    ledger::{Admission, Caller, Claim, Finish, Headroom, Ledger},
+    ledger::{Admission, Caller, Claim, Finish, Headroom, Ledger, Served},
     live::Live,
     mcp::{self, settings::Access},
     media_requests,
@@ -236,6 +236,20 @@ impl Gateway {
         self.live().priced.clone()
     }
 
+    /// Like `live`, with a route for this model if it isn't on the price list and a pattern takes
+    /// such models.
+    pub(super) fn live_for(&self, app: &App, model: Option<&str>) -> Arc<Live> {
+        let live = self.live();
+        let Some(model) = model.filter(|model| live.config.target(app, model).is_none()) else {
+            return live;
+        };
+        let mut current = self.live.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(learned) = current.learn(app, model, prices::today()) {
+            *current = Arc::new(learned);
+        }
+        current.clone()
+    }
+
     /// Adopts what changed in the ledger: a new price list, routes that were added in the
     /// dashboard here or on another gateway, and prices that take effect on a new day.
     pub(super) fn reload(&self) -> Result<()> {
@@ -326,6 +340,7 @@ impl Gateway {
         let admin = state.admin_key.is_some() || state.file.sso.is_some();
         let api = Router::new()
             .route("/models", get(models))
+            .route("/models/{*id}", get(one_model))
             .route("/chat/completions", post(complete))
             .route("/completions", post(completions))
             .route("/moderations", post(moderations))
@@ -621,7 +636,28 @@ fn native_api(route: &RouteSettings) -> &'static str {
     }
 }
 
-async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+async fn models(state: State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+    list_models(state, None, headers).await
+}
+
+async fn one_model(
+    state: State<Arc<Gateway>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    list_models(state, Some(id), headers).await
+}
+
+fn claude_model(id: &str) -> Value {
+    json!({"type":"model","id":id,"display_name":id,"created_at":"1970-01-01T00:00:00Z"})
+}
+
+/// The models that a key can use, or what is known about one of them.
+async fn list_models(
+    State(state): State<Arc<Gateway>>,
+    only: Option<String>,
+    headers: HeaderMap,
+) -> Response {
     let caller = match state.app(&headers).await {
         Ok(Some(caller)) => caller,
         Ok(None) => return unauthorized(Api::Chat),
@@ -671,12 +707,22 @@ async fn models(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Respon
             }
         }
     }
-    if headers.contains_key("anthropic-version") {
+    let is_claude = headers.contains_key("anthropic-version");
+    if let Some(id) = only {
+        let Some((id, model)) = models.remove_entry(&id) else {
+            let api = if is_claude { Api::Messages } else { Api::Chat };
+            let message = cannot_use(&live, &app, &id.chars().take(200).collect::<String>());
+            return error(api, StatusCode::NOT_FOUND, "model_not_found", &message);
+        };
+        if is_claude {
+            return Json(claude_model(id)).into_response();
+        }
+        return Json(model).into_response();
+    }
+    if is_claude {
         // Claude's clients list models too, in a form of their own.
         let ids: Vec<&String> = models.keys().copied().collect();
-        let all = ids.iter().map(|id| {
-            json!({"type":"model","id":id,"display_name":id,"created_at":"1970-01-01T00:00:00Z"})
-        });
+        let all = ids.iter().map(|id| claude_model(id));
         return Json(json!({"data":all.collect::<Vec<_>>(),"has_more":false,
             "first_id":ids.first(),"last_id":ids.last()}))
         .into_response();
@@ -1145,7 +1191,7 @@ pub(super) async fn run_request(
     };
     let mut value: Value = value;
     // What guardrails may have to hide isn't for the logs yet.
-    let live = state.live();
+    let live = state.live_for(&caller.app, value["model"].as_str());
     let has_guards = !live.guards.is_empty();
     if !has_guards {
         watch.request(&value);
@@ -1398,8 +1444,8 @@ pub(super) async fn run_request(
         extras::apply_defaults(api, &mut body, route);
         if let Some(fields) = body.as_object_mut().filter(|_| api == Api::Chat) {
             let known = unsampled();
-            for field in translate::SAMPLING {
-                if known.contains(&translate::sampling_key(&value, route, field)) {
+            for field in translate::HARMLESS {
+                if known.contains(&translate::setting_key(&value, route, field)) {
                     fields.remove(field);
                 }
             }
@@ -1459,7 +1505,7 @@ pub(super) async fn run_request(
                 let claim = Claim {
                     retry_of: first_id.clone(),
                     alias: alias.to_owned(),
-                    served: route.settings().into(),
+                    served: Served::by(route.settings(), api),
                     reserve,
                     record_shortfall: is_last && !waits,
                     least,
@@ -1550,7 +1596,7 @@ pub(super) async fn run_request(
             }
             if let Some(field) = attempted.unwanted {
                 // Refused before it ran, too. Only a field that was still there starts it over.
-                if unsampled().insert(translate::sampling_key(&value, route, field)) {
+                if unsampled().insert(translate::setting_key(&value, route, field)) {
                     queue.push_front((alias, settings));
                     break;
                 }
@@ -1954,22 +2000,23 @@ fn cannot_use(live: &Live, app: &App, model: &str) -> String {
         .collect();
     let mut text = format!("This key cannot use the model or route {model}.");
     let near = providers::nearest(model, names.iter().copied());
+    let mut patterns = live.patterns.keys();
+    let pattern = patterns.find(|pattern| config::matched(pattern, model).is_some());
     if names.is_empty() {
         text += " No model is set up for it.";
     } else if names.len() <= MOST {
         let names: Vec<&str> = names.into_iter().collect();
         text += &format!(" It can use: {}.", names.join(", "));
     } else {
-        if !near.is_empty() {
+        if !near.is_empty() && pattern.is_none() {
             text += &format!(" Did you mean {}?", near.join(" or "));
         }
         text += " GET /v1/models lists the ones it can use.";
     }
-    let mut patterns = live.patterns.keys();
-    if let Some(pattern) = patterns.find(|pattern| config::matched(pattern, model).is_some()) {
+    if let Some(pattern) = pattern {
         text += &format!(
             " {pattern} covers the models whose price is known. An admin can add a route for this \
-             one, with its price."
+             one, with its price, or set `unlisted` on {pattern} to take them all."
         );
     }
     text

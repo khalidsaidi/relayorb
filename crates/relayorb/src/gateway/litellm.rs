@@ -182,6 +182,22 @@ const PROVIDERS: &[(&str, &str, &[&str])] = &[
     ("fal_ai", "fal", &["FAL_AI_API_KEY", "FAL_KEY"]),
     ("recraft", "recraft", &["RECRAFT_API_KEY"]),
     ("voyage", "voyage", &["VOYAGE_API_KEY"]),
+    ("black_forest_labs", "black_forest_labs", &["BFL_API_KEY"]),
+    ("nebius", "nebius", &["NEBIUS_API_KEY"]),
+    ("nvidia_nim", "nvidia_nim", &["NVIDIA_NIM_API_KEY"]),
+    (
+        "replicate",
+        "replicate",
+        &["REPLICATE_API_KEY", "REPLICATE_API_TOKEN"],
+    ),
+    ("sagemaker", "sagemaker", &[]),
+    ("sagemaker_chat", "sagemaker", &[]),
+    ("sagemaker_nova", "sagemaker", &[]),
+    (
+        "watsonx",
+        "watsonx",
+        &["WX_API_KEY", "WATSONX_API_KEY", "WATSONX_APIKEY"],
+    ),
 ];
 
 /// Providers without a name here that speak OpenAI's format, with the address LiteLLM uses.
@@ -202,16 +218,6 @@ const COMPATIBLE: &[(&str, &str, &str)] = &[
         "HYPERBOLIC_API_KEY",
     ),
     ("lambda_ai", "https://api.lambda.ai/v1", "LAMBDA_API_KEY"),
-    (
-        "nebius",
-        "https://api.studio.nebius.ai/v1",
-        "NEBIUS_API_KEY",
-    ),
-    (
-        "nvidia_nim",
-        "https://integrate.api.nvidia.com/v1",
-        "NVIDIA_NIM_API_KEY",
-    ),
     (
         "volcengine",
         "https://ark.cn-beijing.volces.com/api/v3",
@@ -457,6 +463,11 @@ impl<'a> Converter<'a> {
         }
     }
 
+    /// The first of these variables that is set.
+    fn first(&self, names: &[&str]) -> Option<String> {
+        names.iter().find_map(|name| self.value(name))
+    }
+
     /// A variable that is set here or in the config's `environment_variables`.
     fn value(&self, name: &str) -> Option<String> {
         let found = self.secrets.get(name).cloned();
@@ -644,7 +655,7 @@ impl<'a> Converter<'a> {
             "elevenlabs" | "recraft" if base.matches('/').count() == 2 => format!("{base}/v1"),
             _ => base,
         });
-        if matches!(provider, "bedrock" | "vertex") {
+        if matches!(provider, "bedrock" | "sagemaker" | "vertex") {
             for field in [
                 "aws_access_key_id",
                 "aws_secret_access_key",
@@ -707,6 +718,52 @@ impl<'a> Converter<'a> {
                     .or_else(|| Some("os.environ/AWS_REGION".to_owned()))
                     .and_then(|region| self.resolve(region));
                 route["region"] = json!(region?);
+            }
+            "sagemaker" => {
+                if let Some(component) = text(&mut params, "model_id") {
+                    model = format!("{model}/{component}");
+                }
+                let region = text(&mut params, "aws_region_name")
+                    .or_else(|| Some("os.environ/AWS_REGION".to_owned()))
+                    .and_then(|region| self.resolve(region));
+                route["region"] = json!(region?);
+            }
+            "watsonx" => {
+                params.shift_remove("api_version");
+                let space = text(&mut params, "space_id")
+                    .or_else(|| text(&mut params, "deployment_space_id"));
+                let project = text(&mut params, "project_id");
+                let is_deployed = model.starts_with("deployment/");
+                let place = match (project, space) {
+                    (Some(project), _) => Some(self.resolve(project)?),
+                    (None, Some(space)) => Some(format!("space:{}", self.resolve(space)?)),
+                    (None, None) => self
+                        .first(&["WATSONX_PROJECT_ID", "WX_PROJECT_ID"])
+                        .or_else(|| {
+                            let spaces = [
+                                "WATSONX_DEPLOYMENT_SPACE_ID",
+                                "WATSONX_SPACE_ID",
+                                "WX_SPACE_ID",
+                            ];
+                            self.first(&spaces).map(|space| format!("space:{space}"))
+                        }),
+                };
+                match place {
+                    Some(place) => route["project"] = json!(place),
+                    None if is_deployed => {}
+                    None => {
+                        let id = self.resolve("os.environ/WATSONX_PROJECT_ID".to_owned())?;
+                        route["project"] = json!(id);
+                    }
+                }
+                if let Some(region) = text(&mut params, "region_name") {
+                    route["region"] = json!(self.resolve(region)?);
+                } else if route["base_url"].is_null() {
+                    let base = self.first(&["WATSONX_API_BASE", "WATSONX_URL", "WX_URL"]);
+                    if let Some(base) = base {
+                        route["base_url"] = json!(base.trim_end_matches('/'));
+                    }
+                }
             }
             "vertex" => {
                 let project = text(&mut params, "vertex_project")
@@ -859,9 +916,10 @@ impl<'a> Converter<'a> {
                     "prices on other servers",
                     name,
                     format!(
-                        "are those of {provider}, by the model's name, as in LiteLLM. They stay as \
+                        "are those of {}, by the model's name, as in LiteLLM. They stay as \
                          they are now; change `prices` on the route if this server charges something \
-                         else"
+                         else",
+                        route["model"].as_str().unwrap_or(provider)
                     ),
                 );
             }
@@ -4208,6 +4266,39 @@ mod tests {
     }
 
     #[test]
+    fn platforms_convert_with_their_places() {
+        let (_, _, config) = convert(
+            r#"
+model_list:
+  - model_name: granite
+    litellm_params: {model: watsonx/ibm/granite-4-h-small, project_id: p-1, region_name: eu-de}
+  - model_name: tuned
+    litellm_params: {model: watsonx/deployment/abc, space_id: s-1, api_base: "https://eu-gb.ml.cloud.ibm.com/"}
+    model_info: {max_input_tokens: 8000, max_output_tokens: 800, input_cost_per_token: 0.000001, output_cost_per_token: 0.000001}
+  - model_name: own
+    litellm_params: {model: sagemaker_chat/my-endpoint, model_id: part-1, aws_region_name: us-west-2}
+    model_info: {max_input_tokens: 8000, max_output_tokens: 800, input_cost_per_token: 0.000001, output_cost_per_token: 0.000001}
+  - model_name: llama
+    litellm_params: {model: replicate/meta/meta-llama-3-8b-instruct}
+"#,
+        );
+        let route = |name: &str| {
+            let route = &config.routes[name];
+            let place = route.project.as_deref().or(route.region.as_deref());
+            (route.provider.name(), route.model.as_str(), place)
+        };
+        let granite = ("watsonx", "ibm/granite-4-h-small", Some("p-1"));
+        assert_eq!(route("granite"), granite);
+        assert_eq!(config.routes["granite"].region.as_deref(), Some("eu-de"));
+        let tuned = ("watsonx", "deployment/abc", Some("space:s-1"));
+        assert_eq!(route("tuned"), tuned);
+        let own = ("sagemaker", "my-endpoint/part-1", Some("us-west-2"));
+        assert_eq!(route("own"), own);
+        let llama = ("replicate", "meta/meta-llama-3-8b-instruct", None);
+        assert_eq!(route("llama"), llama);
+    }
+
+    #[test]
     fn named_providers_logging_the_cache_and_sign_in_convert() {
         let (converted, notes, config) = convert(include_str!("../../tests/litellm/startup.yaml"));
         let route = |name: &str| {
@@ -4221,7 +4312,7 @@ mod tests {
             ("together", "deepseek-ai/DeepSeek-V4.1-Flash")
         );
         assert_eq!(route("hf"), ("huggingface", "openai/gpt-oss-120b:cerebras"));
-        assert_eq!(route("nim"), ("openai", "meta/llama-4-maverick"));
+        assert_eq!(route("nim"), ("nvidia_nim", "meta/llama-4-maverick"));
         assert_eq!(
             config.routes["nim"].key_env.as_deref(),
             Some("NVIDIA_NIM_API_KEY")

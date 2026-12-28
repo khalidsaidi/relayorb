@@ -24,7 +24,7 @@ use super::{
         self,
         chain::{Fence, Link},
     },
-    config::{common, App, Limits, Names, RouteSettings, Usage, MOST_TAGS},
+    config::{common, Api, App, Limits, Names, RouteSettings, Usage, MOST_TAGS},
     db::{args, postgres_url, refuses_the_data, Args, Db, Row},
     keys, mcp,
     mcp::settings::Access,
@@ -56,6 +56,8 @@ pub struct Ledger {
     /// Changes that were handed to the writer and aren't saved yet.
     unsaved: Arc<AtomicU64>,
     known_keys: Arc<Mutex<KnownKeys>>,
+    /// What each key was charged beyond its exact costs, in millionths of a micro.
+    ahead: Arc<Mutex<HashMap<String, i128>>>,
 }
 
 type KnownKeys = HashMap<[u8; 32], (Instant, Caller)>;
@@ -423,9 +425,32 @@ pub const AGENT_PREFIX: &str = "a2a/";
 pub struct Served {
     pub provider: &'static str,
     pub model: String,
+    /// What would make a request like this hold less.
+    pub advice: &'static str,
 }
 
+const FEWER_TOKENS: &str =
+    " A lower output limit on the request, or max_output_tokens on its route, holds less.";
+
 impl Served {
+    pub fn by(route: &RouteSettings, api: Api) -> Self {
+        Self {
+            advice: match api {
+                Api::Ocr => " Naming the pages to read holds less.",
+                Api::Images | Api::ImageEdits => {
+                    " Fewer images, a smaller size or a lower quality costs less."
+                }
+                Api::Speech => " A shorter text costs less.",
+                Api::Transcriptions | Api::Translations => " A shorter recording costs less.",
+                Api::Embeddings | Api::Moderations | Api::Rerank | Api::RerankV2 => {
+                    " A shorter input holds less."
+                }
+                _ => FEWER_TOKENS,
+            },
+            ..route.into()
+        }
+    }
+
     fn is_tool(&self) -> bool {
         self.provider == TOOLS
     }
@@ -440,6 +465,7 @@ impl From<&RouteSettings> for Served {
         Self {
             provider: route.provider.name(),
             model: route.model.clone(),
+            advice: FEWER_TOKENS,
         }
     }
 }
@@ -1106,7 +1132,7 @@ fn schema_mark() -> String {
         POSTGRES_ORGANIZATION_TRIGGER,
         super::cache::SCHEMA,
         a2a::store::SCHEMA,
-        "granted, account of a task",
+        "granted, account of a task, cap",
     ];
     let columns = ADDED_COLUMNS.map(|(column, kind)| format!("{column} {kind}"));
     let all = format!("{}{}", parts.concat(), columns.concat());
@@ -1156,6 +1182,9 @@ fn upgrade(db: &mut Db) -> Result<()> {
             if !has_column(db, "gateway_keys", "granted")? {
                 db.batch("ALTER TABLE gateway_keys ADD COLUMN granted TEXT")?;
             }
+            if !has_column(db, "gateway_keys", "cap")? {
+                db.batch("ALTER TABLE gateway_keys ADD COLUMN cap TEXT")?;
+            }
             if !has_column(db, "gateway_groups", "removed_ms")? {
                 db.batch("ALTER TABLE gateway_groups ADD COLUMN removed_ms BIGINT")?;
             }
@@ -1188,6 +1217,9 @@ fn upgrade(db: &mut Db) -> Result<()> {
         db.batch(mcp::oauth::SCHEMA)?;
         if !has_column(db, "gateway_keys", "granted")? {
             db.batch("ALTER TABLE gateway_keys ADD COLUMN granted TEXT")?;
+        }
+        if !has_column(db, "gateway_keys", "cap")? {
+            db.batch("ALTER TABLE gateway_keys ADD COLUMN cap TEXT")?;
         }
         if !has_column(db, "gateway_groups", "removed_ms")? {
             db.batch("ALTER TABLE gateway_groups ADD COLUMN removed_ms INTEGER")?;
@@ -1270,7 +1302,25 @@ impl Ledger {
             reader,
             unsaved,
             known_keys: Arc::default(),
+            ahead: Arc::default(),
         })
+    }
+
+    /// What to charge for an exact cost. Rounding up the sum of a key's requests, and not each of
+    /// them, keeps many small ones from costing a multiple of their price.
+    pub fn whole_micros(&self, counts_for: &[Scope], exact: i128) -> Result<i64> {
+        let key = counts_for.iter().find_map(|scope| match scope {
+            Scope::Key(name) => Some(name),
+            _ => None,
+        });
+        let Some(key) = key else {
+            return super::config::micros(exact);
+        };
+        let mut all = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        let ahead = all.entry(key.clone()).or_default();
+        let cost = super::config::micros((exact - *ahead).max(0))?;
+        *ahead += i128::from(cost) * 1_000_000 - exact;
+        Ok(cost)
     }
 
     fn send(&self, job: Job) -> Result<()> {
@@ -2602,8 +2652,16 @@ fn answer(
                 (reserve, exhausted) = (left, None);
             }
         }
-        let (answer, outcome) = if let Some((scope, limit)) = &limited {
-            let message = format!("{} has reached its {limit} limit.", scope.owner());
+        let (answer, outcome) = if let Some((scope, (limit, most))) = &limited {
+            let mut message = format!("{} has reached its {limit} limit", scope.owner());
+            // As with budgets, what holds for everyone isn't every app's business.
+            if !scope.is_shared() {
+                message += &format!(" of {most}");
+            }
+            message += match limit.ends_with("minute") {
+                true => ". It counts the last 60 seconds.",
+                false => ". Try again when another request has ended.",
+            };
             if scope.is_about_models() && !claim.record_shortfall {
                 // Another route may still take the request.
                 answers.push(Ok(Admission::OverBudget(id.clone(), message, None)));
@@ -2625,9 +2683,8 @@ fn answer(
                     ),
                     short_usd(*budget)
                 );
-                if ![TOOLS, AGENTS].contains(&claim.served.provider) {
-                    message += " A lower output limit on the request, or max_output_tokens on its \
-                                route, holds less.";
+                {
+                    message += claim.served.advice;
                 }
             }
             let budget = Some(((*scope).clone(), *period));
@@ -2707,7 +2764,7 @@ fn answer(
                     .map(Scope::code),
                 limit: limited
                     .as_ref()
-                    .map(|(_, limit)| *limit)
+                    .map(|(_, (limit, _))| *limit)
                     .filter(|limit| *limit != REQUESTS_PER_MINUTE),
                 requests_per_minute: calls.and_then(|balance| balance.limits.requests_per_minute),
                 requests_in_window: calls.map_or(0, |balance| balance.calls),
@@ -2804,10 +2861,15 @@ const REQUESTS_PER_MINUTE: &str = "requests-per-minute";
 
 impl Balance {
     /// The rate limit that leaves no room for another request.
-    fn reached(&self, is_tool: bool, is_first: bool, running: Option<u32>) -> Option<&'static str> {
+    fn reached(
+        &self,
+        is_tool: bool,
+        is_first: bool,
+        running: Option<u32>,
+    ) -> Option<(&'static str, u64)> {
         if is_tool {
             let most = self.limits.tool_calls_per_minute?;
-            return (self.tool_calls >= most).then_some("tool-calls-per-minute");
+            return (self.tool_calls >= most).then_some(("tool-calls-per-minute", most.into()));
         }
         let Limits {
             requests_per_minute,
@@ -2815,18 +2877,13 @@ impl Balance {
             parallel_requests,
             ..
         } = self.limits;
-        if is_first && requests_per_minute.is_some_and(|most| self.calls >= most) {
-            Some(REQUESTS_PER_MINUTE)
-        } else if is_first && tokens_per_minute.is_some_and(|most| self.tokens >= most) {
-            Some("tokens-per-minute")
-        } else if running
-            .zip(parallel_requests)
-            .is_some_and(|(open, most)| open >= most)
-        {
-            Some("parallel requests")
-        } else {
-            None
-        }
+        let calls = requests_per_minute.filter(|most| is_first && self.calls >= *most);
+        let tokens = tokens_per_minute.filter(|most| is_first && self.tokens >= *most);
+        let open = parallel_requests.filter(|most| running.is_some_and(|open| open >= *most));
+        calls
+            .map(|most| (REQUESTS_PER_MINUTE, most.into()))
+            .or(tokens.map(|most| ("tokens-per-minute", most)))
+            .or(open.map(|most| ("parallel requests", most.into())))
     }
 }
 

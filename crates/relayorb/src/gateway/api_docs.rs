@@ -92,6 +92,9 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         "Changes work from the next request on. What is in the config file can only be changed there.",
         &[
             ("GET /admin/api/providers", Admin, "Lists providers, whether their keys are set, and the models with a known price", "", "[ProviderInfo]"),
+            ("GET /admin/api/provider-keys", Admin, "Lists the providers' keys that were entered here, without the keys themselves", "", "[SavedKey]"),
+            ("PUT /admin/api/provider-keys/{name}", Admin, "Saves a provider's key under the name of its variable, such as OPENAI_API_KEY. It is encrypted, never shown again and works at once", "ProviderKey", "Name"),
+            ("DELETE /admin/api/provider-keys/{name}", Admin, "Forgets such a key", "", "Name"),
             ("PUT /admin/api/routes/{name}", Admin, "Adds or replaces a model", "Route", "Name"),
             ("DELETE /admin/api/routes/{name}", Admin, "Removes a model", "", "Name"),
             ("PUT /admin/api/pools/{name}", Admin, "Adds or replaces a group of models that share requests", "Pool", "Name"),
@@ -200,6 +203,7 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         "Models API",
         "What clients use, in the formats of OpenAI, Anthropic and Cohere. Any model works with chat completions, responses and messages. Paths under /v1 also work without it.",
         &[
+            ("GET /v1/models/{*id}", Key, "Says what is known about one model", "", "any"),
             ("GET /v1/models", Key, "Lists the models that the key may use, with their limits and prices", "", "any"),
             ("GET /v1/model/info", Key, "The same in the form that some other proxies use", "", "any"),
             ("GET /model/info", Key, "The same as /v1/model/info", "", "any"),
@@ -600,6 +604,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("role", "string", "admin, viewer or member"),
             ("teams", "{string}", "The role in each team: lead or member"),
             ("organizations", "[string]", "Those whose teams they manage"),
+            ("needs_team", "boolean", "Whether each of their keys has to name one of their teams"),
             ("version", "string", ""),
         ]],
     ),
@@ -805,7 +810,20 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("title", "string", ""),
             ("key_env", "string?", "The variable with its key"),
             ("ready", "boolean", "Whether that is set"),
+            ("outside", "boolean", "Whether it is set where the gateway runs, and not here"),
             ("models", "[string]", "Models with a known price"),
+        ]],
+    ),
+    (
+        "ProviderKey",
+        &[&[("value", "string", "The key. Required")]],
+    ),
+    (
+        "SavedKey",
+        &[&[
+            ("name", "string", "The variable that it stands for"),
+            ("readable", "boolean", "False if the admin key has changed since"),
+            ("used", "boolean", "False if the variable is also set where the gateway runs"),
         ]],
     ),
     (
@@ -876,6 +894,15 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("forward_headers", "[string]", "Headers of the client's that go to the provider"),
             ("tags", "[string]", "Which requests this is for, when a pool has more than one route"),
             ("mirror", "Mirror", "Sends a copy of some requests to another model"),
+            ("unlisted", "Unlisted", "For a name with *: takes models without a known price too, at this one"),
+        ]],
+    ),
+    (
+        "Unlisted",
+        &[&[
+            ("prices", "Prices", "What such a model costs. Required"),
+            ("context_tokens", "integer", "The longest prompt. 200,000 if left out"),
+            ("max_output_tokens", "integer", "The longest answer. 32,000 if left out"),
         ]],
     ),
     (
@@ -1474,6 +1501,11 @@ const USER: &[Field] = &[
     ),
     ("teams", "{string}", "The role in each team: lead or member"),
     ("organizations", "[string]", "Those whose teams they manage"),
+    (
+        "personal_keys",
+        "boolean",
+        "Lets someone who is in teams also have keys that count toward none of them",
+    ),
     ("disabled", "boolean", "Stops their keys and signs them out"),
 ];
 const PRICES: &[Field] = &[

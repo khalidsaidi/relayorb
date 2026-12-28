@@ -277,6 +277,7 @@ impl Visit {
     ) -> Problem {
         let code = problem.refusal.map_or("refused", |(code, _)| code);
         let served = Served {
+            advice: "",
             provider: AGENTS,
             model: self.name.clone(),
         };
@@ -707,6 +708,7 @@ impl Visit {
             retry_of: None,
             alias: self.alias(),
             served: Served {
+                advice: "",
                 provider: AGENTS,
                 model: self.name.clone(),
             },

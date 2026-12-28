@@ -62,12 +62,17 @@ fn every_provider_makes_a_route_from_its_name_and_a_model() {
     {
         let value = if named.is_local() {
             json!({"provider":named.name,"model":"m"})
+        } else if ["nebius", "nvidia_nim"].contains(&named.name) {
+            // These show their prices to customers only.
+            json!({"provider":named.name,"model":"m","context_tokens":8_000,"max_output_tokens":100,
+                "prices":{"input_micros_per_million":1,"output_micros_per_million":1}})
         } else {
             listed(named.name)
         };
         let route = route(value.clone());
         assert_eq!(route.key_variable(), named.key, "{}", named.name);
-        assert_eq!(route.listing.is_some(), !named.is_local(), "{}", named.name);
+        let priced = value["prices"].is_object() || named.is_local();
+        assert_eq!(route.listing.is_some(), !priced, "{}", named.name);
         let base = value["base_url"].as_str().unwrap_or(named.base_url);
         let url = route.endpoint(Api::Chat, false);
         assert_eq!(url, format!("{base}/chat/completions"));

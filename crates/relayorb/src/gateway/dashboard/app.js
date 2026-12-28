@@ -821,7 +821,7 @@ async function keyForm(key) {
   const userNames = admin() ? users.map((user) => user.name) : [me.name];
   const owner = key ? null : el("div", { className: "fields" },
     field("Name", "name", { required: true, pattern: "[A-Za-z0-9._\\-]{1,64}", autocomplete: "off", title: "Letters, digits, dots, dashes and underscores" }),
-    field("Team", "team", { options: [...none, ...teamNames.map((name) => [name, name])], value: !admin() && teamNames.length === 1 ? teamNames[0] : "" }, "Shares the team's limits and counts toward its spending"),
+    field("Team", "team", { options: [...(me.needs_team ? [] : none), ...teamNames.map((name) => [name, name])], value: me.needs_team || !admin() && teamNames.length === 1 ? teamNames[0] : "" }, "Shares the team's limits and counts toward its spending"),
     field("User", "user", { options: [...(admin() || teamNames.some(leads) ? none : []), ...userNames.map((name) => [name, name])], value: admin() ? "" : me.name }, "Shares the person's limits"));
   form(key ? `Edit ${key.app}` : "New key", [
     owner,
@@ -991,7 +991,7 @@ async function usersPage() {
   ];
 }
 // What a change of a user starts from, so that it can't undo someone else's.
-const userSettings = (user) => ({ role: user.role, limits: user.limits || {}, per_model: user.per_model || {}, allowed_routes: user.allowed_routes || [], allowed_mcp: user.allowed_mcp ?? null, allowed_agents: user.allowed_agents ?? null, guardrails: user.guardrails || [], teams: user.teams || {}, organizations: user.organizations || [], disabled: !!user.disabled });
+const userSettings = (user) => ({ role: user.role, limits: user.limits || {}, per_model: user.per_model || {}, allowed_routes: user.allowed_routes || [], allowed_mcp: user.allowed_mcp ?? null, allowed_agents: user.allowed_agents ?? null, guardrails: user.guardrails || [], teams: user.teams || {}, organizations: user.organizations || [], personal_keys: !!user.personal_keys, disabled: !!user.disabled });
 async function userForm(user) {
   const [servers, rails, agents] = await Promise.all([mcpServers(), allRails(), agentList()]);
   form(user ? `Edit ${user.name}` : "Add user", [
@@ -1003,12 +1003,13 @@ async function userForm(user) {
     toolFields(user?.allowed_mcp, servers, "What each key may use"), agentFields(user?.allowed_agents, agents, "What each key may use"),
     railFields(user?.guardrails, rails, "For all keys of this person, besides those that check every request"),
      modelRows(user?.per_model),
-    user ? el("details", {}, text("summary", "More settings"), raiseFields(user.limits?.temporary_budget), resetFor("user", user.name)) : null,
+    el("details", {}, text("summary", "More settings"), check("May also have keys outside their teams, which don't count toward a team's budget", "personal_keys", user?.personal_keys),
+      user ? [raiseFields(user.limits?.temporary_budget), resetFor("user", user.name)] : null),
   ], user ? "Save changes" : "Add user", async (fields) => {
     const name = user?.name || fields.name.value.trim().toLowerCase();
     await api(`users/${path(name)}`, "PUT", { role: fields.role.value, limits: { ...readLimits(fields), temporary_budget: user ? readRaise(fields, user.limits?.temporary_budget) : null },
       per_model: readRows("per_model"), allowed_routes: readModels(fields, []), allowed_mcp: readTools(fields, user?.allowed_mcp), allowed_agents: readAgents(fields, user?.allowed_agents), guardrails: readRails(),
-      teams: user?.teams || {}, disabled: fields.access?.value === "off",
+      teams: user?.teams || {}, disabled: fields.access?.value === "off", personal_keys: fields.personal_keys.checked,
       organizations: user?.organizations || [], ...(user && { was: userSettings(user) }) });
     say(`Saved ${name}`);
     return user ? null : () => linkFor(name);
@@ -1037,6 +1038,7 @@ async function modelsPage() {
   const change = (kind, name, edit) => [button("Edit", edit, "plain"),
     button("Remove", () => confirm(`Remove ${name}?`, "Requests for it are refused from now on.", "Remove", async () => { await api(`${kind}/${path(name)}`, "DELETE"); say(`Removed ${name}`); }), "plain danger")];
   const groups = Object.entries(pools);
+  const saved = admin() ? await api("provider-keys") : [];
   return [
     top("Models", admin() ? [routes.length ? button("Check models", checkModels) : null, button("New group", () => poolForm(null)), button("Add model", () => routeForm(null), "primary")] : null),
     el("section", { className: "panel" }, table([["Name"], ["Provider"], ["In, per million", "num"], ["Out, per million", "num"], ["Price"], [""]], routes.map((route) => {
@@ -1049,6 +1051,12 @@ async function modelsPage() {
       return [name, route.provider, perMillion(price, "input_micros_per_million", "cache_read_micros_per_million"), perMillion(price, "output_micros_per_million"), from(price), actions];
     }), "No models yet."),
     text("p", list.refreshes ? `Prices update every day. This list is from ${list.published.slice(0, 10)}.` : "Daily price updates are off.", "hint")),
+    admin() ? el("section", { className: "panel" }, el("div", { className: "top" }, text("h2", "Provider keys"), button("Add provider key", () => providerKeyForm(null))),
+      text("p", "Keys entered here are encrypted and work at once. A key that is set where the gateway runs counts first.", "hint"),
+      table([["Name"], ["State"], [""]], saved.map((key) => [text("span", key.name, "name"),
+        !key.readable ? text("span", "Can't be read, because the admin key has changed. Enter it again.", "bad") : key.used ? text("span", "In use", "good") : text("span", "Not used, because it is also set where the gateway runs", "hint"),
+        [button("Replace", () => providerKeyForm(key.name), "plain"),
+          button("Remove", () => confirm(`Remove ${key.name}?`, "Models that need it stop working at once.", "Remove key", async () => { await api(`provider-keys/${path(key.name)}`, "DELETE"); say(`Removed ${key.name}`); }), "plain danger")]]), "No keys entered here yet.")) : null,
     groups.length ? el("section", { className: "panel" }, text("h2", "Groups"),
       text("p", "Requests for a group are spread over its models by weight, and move on when one fails.", "hint"),
       table([["Name"], ["Models and weights"], ["If all fail"], [""]], groups.map(([name, pool]) => [text("span", name, "name"),
@@ -1083,6 +1091,25 @@ async function checkModels(event) {
   }
   pressed.disabled = false;
   pressed.textContent = "Check models";
+}
+async function providerKeyForm(name) {
+  const providers = name ? [] : (await api("providers")).filter((one) => one.key_env && !one.outside);
+  const other = field("Name of the variable", "other", { autocomplete: "off", spellcheck: false, placeholder: "RELAYORB_ROUTE_…" }, "What a model or log destination names. It starts with RELAYORB_ROUTE_, RELAYORB_LOG_ or RELAYORB_GUARDRAIL_.");
+  const whose = name ? null : field("Provider", "whose", { options: [...providers.map((one) => [one.key_env, one.title]), ["", "Something else"]] });
+  if (whose) {
+    const follow = () => { other.hidden = Boolean($("select", whose).value); };
+    $("select", whose).addEventListener("change", follow);
+    follow();
+  }
+  form(name ? `Replace ${name}` : "Add provider key", [
+    whose, name ? null : other,
+    field("Key", "value", { type: "password", required: true, autocomplete: "new-password", spellcheck: false }, "Saved encrypted, and never shown again."),
+  ], "Save key", async (fields) => {
+    const title = name || fields.whose.value || fields.other.value.trim();
+    if (!title) throw new Error("Name the variable.");
+    await api(`provider-keys/${path(title)}`, "PUT", { value: fields.value.value });
+    say(`Saved ${title}`);
+  });
 }
 function accessForm(name) {
   const now = name ? data.model_groups[name] : [];
@@ -1149,28 +1176,31 @@ async function routeForm(route) {
   const providers = await api("providers");
   const now = route?.settings || { provider: providers.find((one) => one.ready)?.name || providers[0].name };
   const others = singleModels().filter((name) => name !== route?.name);
-  const price = now.prices || {};
+  const price = now.prices || now.unlisted?.prices || {};
   const known = el("datalist", { id: "known-models" });
-  const provider = field("Provider", "provider", { value: now.provider, options: providers.map((one) => [one.name, one.title + (one.ready ? "" : " (no key found)")]) });
+  const secret = field("API key", "secret", { type: "password", autocomplete: "new-password", spellcheck: false }, " ");
+  const provider = field("Provider", "provider", { value: now.provider, options: providers.map((one) => [one.name, one.title + (one.ready ? "" : " (needs a key)")]) });
   const key = field("Variable with the key", "key_env", { value: now.key_env || "", autocomplete: "off" }, " ");
   const chosen = () => providers.find((one) => one.name === $("select", provider).value);
   const follow = () => {
     known.replaceChildren(...chosen().models.map((name) => el("option", { value: name })));
     $("input", key).placeholder = chosen().key_env || "None";
-    $(".hint", key).textContent = chosen().ready ? "Leave empty to use the one that is set." : "Set it where the gateway runs. The dashboard never asks for keys.";
+    $(".hint", key).textContent = "Leave empty to use the usual one.";
+    secret.hidden = !chosen().key_env;
+    $(".hint", secret).textContent = chosen().outside ? "Set where the gateway runs. Enter one only for another account or address." : chosen().ready ? "Saved. Enter another to replace it." : "Saved encrypted, and never shown again.";
   };
   $("select", provider).addEventListener("change", follow);
   follow();
   const number = (value) => ({ type: "number", min: 0, step: "any", value: value ?? "" });
   form(route ? `Edit ${route.name}` : "Add model", [
     el("div", { className: "fields" }, provider, field("Model", "model", { required: true, value: now.model || "", list: null, autocomplete: "off" }, "As the provider names it"), known,
-      route ? null : field("Name for clients", "name", { placeholder: "Same as the model", autocomplete: "off" })),
+      route ? null : field("Name for clients", "name", { placeholder: "Same as the model", autocomplete: "off" }), secret),
     el("details", { open: Boolean(route) }, text("summary", "More settings"), el("div", { className: "fields" }, key,
       field("Address", "base_url", { type: "url", value: now.base_url || "", placeholder: "The provider's own" }, "For Azure, your own servers and proxies"),
-      field("Region", "region", { value: now.region || "" }, "For Bedrock and Vertex"), field("Project", "project", { value: now.project || "" }, "For Vertex"),
+      field("Region", "region", { value: now.region || "" }, "For Bedrock, SageMaker, Vertex and watsonx"), field("Project", "project", { value: now.project || "" }, "For Vertex and watsonx"),
       field("Same price as", "price_as", { value: now.price_as || "" }, "For Azure deployments: the model behind it"),
       field("Longest prompt, tokens", "context", number(now.context_tokens)), field("Longest answer, tokens", "output", number(now.max_output_tokens)),
-      field("Price in, $ per million", "price_in", number(price.input_micros_per_million === undefined ? "" : price.input_micros_per_million / 1e6), "Empty uses the price list"),
+      field("Price in, $ per million", "price_in", number(price.input_micros_per_million === undefined ? "" : price.input_micros_per_million / 1e6), "Empty uses the price list. With * as the model, this is what models without a known price cost"),
       field("Price out, $ per million", "price_out", number(price.output_micros_per_million === undefined ? "" : price.output_micros_per_million / 1e6)),
       field("Retries", "retries", { type: "number", min: 0, max: 5, value: now.retries ?? 1 }),
       field("Temperature", "temperature", { type: "number", min: 0, max: 2, step: "any", value: now.defaults?.temperature ?? "" }, "For requests that set none"),
@@ -1195,7 +1225,14 @@ async function routeForm(route) {
     const settings = { ...now, defaults, headers: readHeaders(fields.headers), tags: commas(fields.tags), max_file_searches: Number(fields.file_searches.value) || 0, provider: fields.provider.value, model: fields.model.value.trim(),
       key_env: fields.key_env.value.trim() || null, base_url: fields.base_url.value.trim() || null, region: fields.region.value.trim() || null,
       project: fields.project.value.trim() || null, price_as: fields.price_as.value.trim() || null, context_tokens: whole(fields.context), max_output_tokens: whole(fields.output),
-      retries: Number(fields.retries.value), fallbacks: picked("fallback").map(([model]) => model), prices: Object.keys(prices).length ? prices : null };
+      retries: Number(fields.retries.value), fallbacks: picked("fallback").map(([model]) => model), prices: Object.keys(prices).length ? prices : null, unlisted: null };
+    if (settings.model.includes("*") && settings.prices) Object.assign(settings, { unlisted: { ...now.unlisted, prices }, prices: null });
+    if (fields.secret.value.trim()) {
+      const info = chosen();
+      // The usual key goes only to the provider's own servers.
+      if (!settings.key_env && (settings.base_url || info.outside)) settings.key_env = `RELAYORB_ROUTE_${name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").slice(0, 60)}`;
+      await api(`provider-keys/${path(settings.key_env || info.key_env)}`, "PUT", { value: fields.secret.value });
+    }
     await api(`routes/${path(name)}`, "PUT", settings);
     say(`Saved ${name}`);
   });
@@ -1988,7 +2025,7 @@ async function auditPage() {
 
 // It asks the gateway as any client does, with a key of its own, so limits, guardrails and the
 // list of requests see it. The page is made once and stays as it is while others are open.
-const play = { page: null, key: null, models: [], kind: "chat", columns: [], running: null, picture: null, last: null, renewing: null };
+const play = { page: null, key: null, models: [], kind: "chat", columns: [], running: null, picture: null, last: null, renewing: null, team: null };
 const PLAY_KINDS = {
   chat: ["Chat", "chat", "Ask anything"],
   image: ["Image", "image_generation", "Describe the image"],
@@ -2009,14 +2046,14 @@ async function playRenew(kept) {
   data = await api("overview");
   const start = `playground-${(me.operator ? "admin" : me.name).replace(/[^A-Za-z0-9._-]/g, "-")}`.slice(0, 56);
   const own = data.apps.filter((key) => key.source === "key" && (key.app === start || key.app.startsWith(`${start}-`)));
-  const usable = own.find((key) => active(key) && !key.blocked && (key.user ?? null) === (me.operator ? null : me.name));
+  const usable = own.find((key) => active(key) && !key.blocked && (key.user ?? null) === (me.operator ? null : me.name) && (!play.team || key.team === play.team));
   let made;
   if (usable) {
     made = await api(`keys/${path(usable.app)}/rotate`, "POST");
   } else {
     let name = data.apps.some((key) => key.app === start) ? `${start}-${crypto.randomUUID().slice(0, 6)}` : start;
     // Without a budget of one's own, one of the teams has to have one.
-    const teams = Object.keys(me.teams || {}), choices = teams.length === 1 ? teams : [null, ...teams];
+    const teams = Object.keys(me.teams || {}), choices = play.team ? [play.team] : teams.length === 1 ? teams : [null, ...teams];
     while (!made) {
       try {
         made = await api("keys", "POST", { name, settings: { allowed_routes: ["*"], allowed_mcp: [], daily_budget_micros: PLAY_BUDGET, note: "For the playground in the dashboard",
@@ -2239,6 +2276,9 @@ function playReset() {
   playDraw();
 }
 async function playgroundPage() {
+  const mine = Object.keys(me.teams || {});
+  if (!me.needs_team || mine.length < 2) play.team = null;
+  else if (!mine.includes(play.team)) play.team = mine[0];
   const problems = await playCall("model/info").then((response) => response.json()).then(({ data: models }) => {
     // A group has an entry for each of its routes.
     const all = new Map(models.map((model) => [model.model_name, { name: model.model_name, mode: model.model_info.mode }]).reverse());
@@ -2278,8 +2318,13 @@ async function playgroundPage() {
       el("button", { type: "button", id: "play-picture", className: "plain", "data-for": "chat", textContent: "Add a picture", onclick: (event) => {
         if (play.picture) { play.picture = null; event.target.textContent = "Add a picture"; } else picture.click();
       } }), el("button", { name: "send", className: "primary", textContent: "Send" })));
+  const team = play.team ? field("Counts for", "team", { options: mine.map((name) => [name, name]), value: play.team, onchange: (event) => {
+    play.team = event.target.value;
+    // The next request gets the key of that team.
+    sessionStorage.removeItem(`relayorb-playground ${me.name}`);
+  } }) : null;
   const kind = field("For", "kind", { options: Object.entries(PLAY_KINDS).map(([value, [label]]) => [value, label]), value: play.kind, onchange: (event) => { play.kind = event.target.value; playReset(); } });
-  play.page = el("div", { className: "play" }, top("Playground", kind, el("button", { type: "button", id: "play-more", textContent: "Compare with another", onclick: () => {
+  play.page = el("div", { className: "play" }, top("Playground", kind, team, el("button", { type: "button", id: "play-more", textContent: "Compare with another", onclick: () => {
     const used = play.columns.map((column) => column.model.value);
     play.columns.push(playColumn(playModels().find((name) => !used.includes(name))));
     playDraw();

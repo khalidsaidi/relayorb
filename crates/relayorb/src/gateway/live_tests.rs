@@ -202,3 +202,91 @@ async fn a_model_outlives_the_one_that_gets_its_copies() {
     assert!(!config.routes.contains_key("copy"));
     assert!(config.routes["first"].mirror.is_none());
 }
+
+#[tokio::test]
+async fn keys_from_the_dashboard_work_at_once_and_stay_secret() {
+    const NAME: &str = "RELAYORB_ROUTE_SAVED_FOR_TEST";
+    let gateway = start(json!({})).await;
+    super::hidden::remember("admin-key".to_owned());
+    let used = |gateway: &Harness| {
+        let calls = gateway.calls.lock().unwrap();
+        calls.last().unwrap().1["authorization"].clone()
+    };
+    let settings = route(&gateway, json!({"key_env":NAME}));
+    let saved = gateway.admin("PUT", "routes/added", settings).await;
+    assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+    assert!(!gateway.chat("added").await.status().is_success());
+
+    let path = format!("provider-keys/{NAME}");
+    for secret in ["sk-first", "sk-second"] {
+        let saved = gateway.admin("PUT", &path, json!({"value":secret})).await;
+        assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+        assert_eq!(gateway.chat("added").await.status(), StatusCode::OK);
+        assert_eq!(used(&gateway), format!("Bearer {secret}").as_str());
+    }
+    let shown = gateway.admin("GET", "provider-keys", json!({})).await.1;
+    assert_eq!(shown, json!([{"name":NAME,"readable":true,"used":true}]));
+    let rows = gateway
+        .ledger
+        .read(super::live::Managed::read)
+        .unwrap()
+        .rows;
+    let audit = gateway.admin("GET", "audit", json!({})).await.1;
+    assert!(!format!("{rows:?}{audit}").contains("sk-"));
+
+    let refused = gateway.admin("PUT", "provider-keys/PATH", json!({"value":"a"}));
+    assert!(reason(&refused.await).contains("isn't a key that can be saved here"));
+    let removed = gateway.admin("DELETE", &path, json!({})).await;
+    assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
+    assert!(!gateway.chat("added").await.status().is_success());
+}
+
+#[tokio::test]
+async fn patterns_can_take_models_without_a_known_price() {
+    let gateway = start(json!({})).await;
+    const KEY: &str = "RELAYORB_ROUTE_UNLISTED_FOR_TEST";
+    super::hidden::remember("admin-key".to_owned());
+    let path = format!("provider-keys/{KEY}");
+    gateway.admin("PUT", &path, json!({"value":"sk-a"})).await;
+    let mut pattern = route(
+        &gateway,
+        json!({"provider":"deepseek","model":"*","key_env":KEY}),
+    );
+    for name in ["prices", "context_tokens", "max_output_tokens"] {
+        pattern.as_object_mut().unwrap().remove(name);
+    }
+    let saved = gateway.admin("PUT", "routes/ds%2F*", pattern.clone()).await;
+    assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+    let refused = gateway.chat("ds/brand-new").await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    pattern["unlisted"] = json!({"prices":{"input_micros_per_million":3_000_000,"output_micros_per_million":9_000_000}});
+    let saved = gateway.admin("PUT", "routes/ds%2F*", pattern).await;
+    assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+    let answer = gateway.chat("ds/brand-new").await;
+    assert_eq!(
+        answer.status(),
+        StatusCode::OK,
+        "{}",
+        answer.text().await.unwrap()
+    );
+    let get = async |id: &str| {
+        let request = gateway
+            .client
+            .get(format!("{}/v1/models/{id}", gateway.url));
+        let answer = request.bearer_auth("app-key").send().await.unwrap();
+        (answer.status(), answer.json::<Value>().await.unwrap())
+    };
+    let (status, model) = get("ds/brand-new").await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["prices"]["input_micros_per_million"], 3_000_000);
+    assert_eq!(model["context_tokens"], 200_000);
+    assert_eq!(get("nothing").await.0, StatusCode::NOT_FOUND);
+
+    // It stays when something else changes, and goes with its pattern.
+    let other = route(&gateway, json!({}));
+    gateway.admin("PUT", "routes/other", other).await;
+    assert_eq!(get("ds/brand-new").await.0, StatusCode::OK);
+    gateway.admin("DELETE", "routes/ds%2F*", json!({})).await;
+    assert_eq!(get("ds/brand-new").await.0, StatusCode::NOT_FOUND);
+}

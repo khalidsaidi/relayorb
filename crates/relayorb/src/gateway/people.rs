@@ -154,6 +154,9 @@ pub struct User {
     /// The teams in those, which are looked up when they sign in or ask for something.
     #[serde(skip)]
     pub runs: BTreeSet<String>,
+    /// Lets someone who is in teams also have keys that count toward none of them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal_keys: bool,
     /// Stops the user's keys and sessions without deleting anything.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
@@ -709,6 +712,16 @@ pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) 
             || before.is_some_and(|before| before.user == app.user && before.team == app.team),
         "only an admin can make keys for another person; leave the user out"
     );
+    // The budgets of their teams would mean nothing for someone who can leave them out.
+    if let Actor::User(_, user) = actor {
+        let leaves_out = app.team.is_none() && !user.teams.is_empty() && !user.personal_keys;
+        ensure!(
+            !leaves_out || before.is_some_and(|before| before.team.is_none()),
+            "name one of your teams for this key: {}. Only an admin can let you have keys outside \
+             your teams",
+            user.teams.keys().cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
     if let Some(name) = before.and_then(|before| {
         let mut names = before.guardrails.iter();
         names.find(|name| !app.guardrails.contains(name))
@@ -1088,11 +1101,19 @@ impl Ledger {
 
     /// Adds someone without limits of their own, but nobody whom an admin removed.
     pub fn bring_in(&self, actor: &Actor, config: &Config, name: &str) -> Result<()> {
+        ensure!(
+            config.scim.is_none(),
+            "{name} isn't in your directory, which adds the people here. Add them there first"
+        );
         let (name, config) = (name.to_owned(), config.clone());
+        let limits = config.sso.as_ref().map(|sso| sso.new_user_limits.clone());
         self.write_as(actor, move |db, actor| {
             check_not_removed(db, &name)?;
             change_user(db, actor.name(), &config, &name, |user| {
-                Ok(user.unwrap_or_default())
+                Ok(user.unwrap_or(User {
+                    limits: limits.unwrap_or_default(),
+                    ..User::default()
+                }))
             })
         })
     }
