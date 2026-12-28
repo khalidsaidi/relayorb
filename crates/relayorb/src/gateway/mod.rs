@@ -45,6 +45,7 @@ mod providers;
 mod realtime;
 mod replicate;
 mod routing;
+mod saml;
 mod saved_keys;
 mod scim;
 mod secrets;

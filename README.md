@@ -78,7 +78,7 @@ relayorb gateway user set ana@example.com --team research:lead
 relayorb gateway usage
 ```
 
-A request must fit the limits of its key, user, team and the whole gateway. Changes work at once. The dashboard at `/admin` does all of this, on a desktop or a phone. Single sign-on with OpenID Connect and an audit log are included. [Budgets](https://relayorb.com/docs/budgets) · [Teams](https://relayorb.com/docs/teams)
+A request must fit the limits of its key, user, team and the whole gateway. Changes work at once. The dashboard at `/admin` does all of this, on a desktop or a phone. Single sign-on with OpenID Connect or SAML and an audit log are included. [Budgets](https://relayorb.com/docs/budgets) · [Teams](https://relayorb.com/docs/teams)
 
 ## Why the budgets hold
 

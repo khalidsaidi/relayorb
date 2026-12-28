@@ -212,7 +212,7 @@ docker exec relayorb relayorb gateway user link ana@example.com --url https://ai
         heading: "Later",
         body: ["All of this is in the docs under Teams and Scale, and it is free:"],
         list: [
-          "Single sign-on with Google, Microsoft Entra, Okta or any other OpenID Connect provider",
+          "Single sign-on with Google, Microsoft Entra, Okta or any other OpenID Connect or SAML provider",
           "Several gateways that share budgets in PostgreSQL",
           "Alerts by webhook, or in Slack (beta), when a budget is nearly used",
         ],

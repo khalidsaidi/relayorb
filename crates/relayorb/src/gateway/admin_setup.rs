@@ -613,7 +613,7 @@ async fn settings(
     };
     Json(json!({
         "database": if state.ledger.is_postgres() { "PostgreSQL" } else { "SQLite" },
-        "sso": sso.map(|sso| json!({"name":sso.name,"issuer":sso.issuer})),
+        "sso": sso.map(|sso| json!({"name":sso.name,"issuer":sso.issuer().unwrap_or("SAML")})),
         "scim": synced,
         "logging": sinks,
         "secrets": state.freshness.shown(state.file.secrets.as_ref()),

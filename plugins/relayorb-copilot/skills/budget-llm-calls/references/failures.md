@@ -1,6 +1,6 @@
 # Failures
 
-Messages are quoted from RelayOrb 1.5.0. Startup messages are printed to standard error
+Messages are quoted from RelayOrb 1.6.0. Startup messages are printed to standard error
 with the prefix `relayorb: `. HTTP errors have the body
 `{"error":{"code":"<code>","type":"<code>","message":"<message>"}}`.
 

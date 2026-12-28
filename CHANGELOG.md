@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## v1.6.0
 
 ### Added
 
+- Single sign-on with SAML 2.0, for Okta, Microsoft Entra, Google Workspace, Keycloak and others, with the same teams and roles by group as OpenID Connect. Requests can be signed and answers encrypted.
 - Reranking on Amazon Bedrock, Google Cloud, OpenRouter, Jina and DeepInfra, with listed prices, in beta.
 
 ## v1.5.0
