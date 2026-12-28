@@ -35,7 +35,7 @@ A route is a model name that clients can use. It needs a `provider` and a `model
 | `timeout_seconds` | How long to wait for an answer to begin |
 | `fallbacks` | Routes to try, in order, when this one fails, refuses the prompt for its content, or can't fit it |
 | `cooldown_seconds` | How long a failing route is tried last. 30 by default |
-| `allowed_failures` | Failures within a minute that don't start that yet. 0 by default |
+| `allowed_failures` | Failed attempts within a minute that don't start that yet. 0 by default |
 | `max_output_tokens` | The most output one request may ask for, and what is reserved when it doesn't say. `relayorb start` sets 32,000, or 64,000 for Claude, when the model can write more |
 | `context_tokens` | The model's context window, if the price list doesn't have it |
 | `max_web_searches` | Hosted searches in one request. 3 by default. With 0, the search is left out of requests that also have other tools |

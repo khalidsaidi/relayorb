@@ -513,8 +513,15 @@ async fn delete_keys(
         asked.extend(list(&mut fields, "key_aliases")?.unwrap_or_default());
         ensure!(!asked.is_empty(), "name the keys in keys or key_aliases");
         nothing_left(&fields)?;
-        let found = asked.iter().map(|key| find(state, key));
-        for key in found.collect::<Result<Vec<_>>>()? {
+        let mut found = Vec::new();
+        asked.retain(|name| {
+            let key = find(state, name).ok();
+            let is_here = key.is_some();
+            found.extend(key);
+            is_here
+        });
+        ensure!(!found.is_empty(), "no active key is one of those you named");
+        for key in found {
             state.ledger.revoke_key(&ACTOR, &key.name)?;
             state.mcp.forget_owner(&format!("key:{}", key.name));
         }

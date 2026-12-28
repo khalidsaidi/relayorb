@@ -1137,12 +1137,22 @@ pub fn teams(action: TeamAction, config: &Path, db: &Path) -> Result<()> {
                 if !team.settings.allowed_routes.is_empty() {
                     println!("  routes {}", team.settings.allowed_routes.join(","));
                 }
+                const MOST: usize = 20;
+                let mut members = 0;
                 for user in &users {
                     match user.settings.teams.get(&team.name) {
                         Some(TeamRole::Lead) => println!("  {}  lead", user.name),
-                        Some(TeamRole::Member) => println!("  {}", user.name),
+                        Some(TeamRole::Member) => {
+                            members += 1;
+                            if members <= MOST {
+                                println!("  {}", user.name);
+                            }
+                        }
                         None => {}
                     }
+                }
+                if members > MOST {
+                    println!("  and {} more members", members - MOST);
                 }
             }
         }

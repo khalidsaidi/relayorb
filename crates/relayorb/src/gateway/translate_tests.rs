@@ -653,6 +653,25 @@ async fn chat_with_tools_moves_to_responses_only_when_openai_asks_for_it() {
 }
 
 #[tokio::test]
+async fn other_formats_with_tools_move_to_responses_behind_a_proxy_too() {
+    let gateway = Harness::start(plenty(), &[("sol", "openai", "sol", json!({}))]).await;
+    let body = json!({"model":"sol","max_tokens":50,
+        "messages":[{"role":"user","content":"Paris and Rome?"}],
+        "tools":[{"name":"weather","input_schema":{"type":"object","properties":{}}}]});
+    for _ in 0..2 {
+        let answer = post(&gateway, "messages", &body).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let answer: Value = answer.json().await.unwrap();
+        assert_eq!(answer["stop_reason"], "tool_use");
+    }
+    // The refusal cost nothing, and isn't repeated.
+    assert_eq!(
+        gateway.outcomes(),
+        ["provider_rejected", "completed", "completed"]
+    );
+}
+
+#[tokio::test]
 async fn sampling_that_openai_refuses_is_left_out() {
     let gateway = Harness::start(
         plenty(),

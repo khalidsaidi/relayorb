@@ -62,7 +62,9 @@ This keeps prompts and answers in RelayOrb's own database for 30 days and then r
 
 ### Find requests {#find}
 
-**Requests** filters by time, team, key, result, and models or tools, and saves what it shows as CSV with all token counts. `GET /admin/api/requests` takes the same: `since_ms`, `until_ms`, `team`, `app`, `outcome` and `kind=tools`.
+**Overview** shows how often each model failed in the last 24 hours and how long its answers took, and `GET /admin/api/performance?hours=24` has the same.
+
+**Requests** finds one request by its ID, here or at the provider. It filters by time, team, key, result, and models or tools, and saves what it shows as CSV with all token counts. `GET /admin/api/requests` takes the same: `since_ms`, `until_ms`, `team`, `app`, `outcome` and `kind=tools`.
 
 ## A destination for some teams {#teams}
 

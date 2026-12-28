@@ -235,7 +235,7 @@ A file may have 50,000 lines and 200 MB, all for one model and one endpoint. Ant
 
 ## What is refused {#refused}
 
-RelayOrb refuses what it can't price, so nothing runs outside a budget: models without a known price, hosted tools other than web search, file search and [those that the owner turned on](#hosted-tools), stored prompts, fast mode, and server-side compaction. Web search is limited to 3 searches a request, which `max_web_searches` on a route changes.
+RelayOrb refuses what it can't price, so nothing runs outside a budget: models without a known price, hosted tools other than web search, file search and [those that the owner turned on](#hosted-tools), stored prompts, fast mode, and OpenAI's compaction within a response. Web search is limited to 3 searches a request, which `max_web_searches` on a route changes.
 
 ## Cache {#cache}
 

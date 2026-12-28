@@ -327,6 +327,8 @@ struct Converted {
     config: Value,
     secrets: BTreeMap<String, String>,
     whole: Whole,
+    /// Whether LiteLLM had a budget for everything.
+    has_own_budget: bool,
     /// Access groups that couldn't keep their name, because a model has it.
     access: BTreeMap<String, Vec<String>>,
     names: BTreeSet<String>,
@@ -2624,6 +2626,7 @@ impl<'a> Converter<'a> {
                     limits,
                     ..self.whole
                 },
+                has_own_budget: own_budget,
                 access,
                 names: self.groups.into_keys().chain(groups.into_keys()).collect(),
                 agents: agent_names,
@@ -2970,6 +2973,31 @@ impl PeopleConverter<'_> {
                     place,
                     format!("starts again {period}"),
                 );
+            }
+        }
+        let several = match row.shift_remove("budget_limits") {
+            Some(Value::String(text)) => serde_json::from_str(&text).unwrap_or_default(),
+            several => several.unwrap_or_default(),
+        };
+        for one in several.as_array().into_iter().flatten() {
+            let mut one = one.as_object().cloned().unwrap_or_default();
+            let Some(budget) = number(&mut one, "max_budget") else {
+                continue;
+            };
+            let duration = text(&mut one, "budget_duration");
+            let mut other = Limits::default();
+            put_budget(&mut other, budget.max(0.000_001), duration.as_deref());
+            // Two of them can be for the same period here. The lower one holds.
+            for (mine, new) in [
+                (&mut limits.budget_micros, other.budget_micros),
+                (&mut limits.daily_budget_micros, other.daily_budget_micros),
+                (&mut limits.weekly_budget_micros, other.weekly_budget_micros),
+                (
+                    &mut limits.monthly_budget_micros,
+                    other.monthly_budget_micros,
+                ),
+            ] {
+                *mine = mine.iter().copied().chain(new).min();
             }
         }
         // No limit can be 0 here, and none at all would let everything through.
@@ -3401,7 +3429,7 @@ impl PeopleConverter<'_> {
                 continue;
             };
             // Every proxy has this one for its master key.
-            if id == "default_user_id" {
+            if ["default_user_id", "litellm-proxy-budget"].contains(&id.as_str()) {
                 continue;
             }
             let name = text(&mut row, "user_email").unwrap_or_else(|| id.clone());
@@ -4053,7 +4081,8 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
     // The usual limit is for whoever has none, and isn't meant to undo the budgets of teams.
     let wanted = budgets_a_month(&people);
     let limit = &mut converted.whole.limits.monthly_budget_micros;
-    if import.monthly_usd.is_none() && *limit == Some(USUAL_LIMIT) && wanted > USUAL_LIMIT {
+    let is_usual = import.monthly_usd.is_none() && !converted.has_own_budget;
+    if is_usual && *limit == Some(USUAL_LIMIT) && wanted > USUAL_LIMIT {
         *limit = Some(wanted);
     }
     let counts = (people.keys.len(), people.teams.len(), people.users.len());
@@ -4077,6 +4106,20 @@ pub fn run(import: Import, db: &Path) -> Result<()> {
         let ledger = Ledger::open(db)?;
         let mut whole = Some(converted.whole.clone());
         let clashes = fit(&ledger, &mut people, &mut whole, import.replace, &mut notes)?;
+        // A limit that nobody asked for doesn't undo one that somebody chose here.
+        if is_usual
+            && whole.is_some()
+            && ledger
+                .read(|db: &mut Db| super::people::group::<Whole>(db, ""))?
+                .is_some()
+        {
+            whole = None;
+            notes.add(
+                "limits on the whole gateway",
+                "",
+                "stay as they were here, because LiteLLM has no budget for everything",
+            );
+        }
         refuse_clashes(&clashes)?;
         // What was set here since the first import stays.
         monthly = monthly.filter(|_| whole.is_some());
@@ -5192,7 +5235,9 @@ agents:
                         "model_max_budget":{"chat":{"budget_limit":0.1,"time_period":"1d"},"gone":1.0},
                         "metadata":{"tags":["shop"],"model_rpm_limit":{"chat":3},"cost_center":"7",
                             "temp_budget_increase":5,"temp_budget_expiry":"2099-01-01T00:00:00"}},
-                    {"token":token("sk-b"),"key_name":"sk-...wxyz","models":["left-long-ago"]},
+                    {"token":token("sk-b"),"key_name":"sk-...wxyz","models":["left-long-ago"],"budget_limits":[
+                        {"budget_duration":"1d","max_budget":2.0},{"budget_duration":"30d","max_budget":9.0},
+                        {"budget_duration":"12h","max_budget":3.0}]},
                     {"token":token("sk-c"),"key_alias":"c","expires":"2020-01-01T00:00:00.123"},
                     {"token":token("sk-d"),"key_alias":"d","blocked":true}])),
                 budgets: [
@@ -5254,6 +5299,11 @@ agents:
         assert_eq!(caller.app.requests_per_minute, Some(7));
         let narrow = find("sk-b");
         assert_eq!(narrow.name, "key-wxyz");
+        let budgets = (
+            narrow.app.daily_budget_micros,
+            narrow.app.monthly_budget_micros,
+        );
+        assert_eq!(budgets, (Some(2_000_000), Some(9_000_000)));
         assert!(config.target(&narrow.app, "chat").is_none());
         for gone in ["sk-c", "sk-d"] {
             let found = ledger.authenticate(&super::super::config::digest(gone));

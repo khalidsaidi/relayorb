@@ -648,7 +648,7 @@ const NARROW = { team_member: ["member's share", "teams"], key_model: ["model of
   organization: ["organization", "organizations"], organization_model: ["model of an organization", "organizations"],
   gateway_model: ["model", "settings"], provider: ["provider", "settings"], customer: ["customer", "customers"], tag: ["tag", "customers"] };
 async function overviewPage() {
-  const [usage, teams, users, narrow] = await Promise.all([api("usage?days=30&by=model"), api("teams"), api("users"), seesAll() ? api("budgets") : []]);
+  const [usage, teams, users, narrow, performance] = await Promise.all([api("usage?days=30&by=model"), api("teams"), api("users"), seesAll() ? api("budgets") : [], api("performance?hours=24")]);
   const today = Math.floor(data.now_ms / DAY);
   const spent = (days) => usage.filter((row) => row.day > today - days).reduce((sum, row) => sum + row.spent_micros, 0);
   const candidates = [
@@ -677,6 +677,7 @@ async function overviewPage() {
           : text("p", "No key, team or user has a budget yet.", "nothing"),
         candidates.length ? gaugeKey() : null),
       el("section", { className: "panel" }, text("h2", "Spending per day by model"), chart(usage, 30))),
+    performance.length ? performanceTable(performance) : null,
   ];
 }
 
@@ -716,7 +717,7 @@ async function usagePage() {
   ];
 }
 
-const requestView = { offset: 0, outcome: "", app: "", team: "", kind: "", days: "", customer: "", tag: "", model: "", user: "" };
+const requestView = { offset: 0, id: "", outcome: "", app: "", team: "", kind: "", days: "", customer: "", tag: "", model: "", user: "" };
 const allRequests = () => Object.fromEntries(Object.keys(requestView).map((name) => [name, name === "offset" ? 0 : ""]));
 async function requestsPage() {
   const size = 50;
@@ -754,6 +755,7 @@ async function requestsPage() {
       teams.length ? pick("Team", "team", [["", "All teams"], ...teams.map((name) => [name, name])]) : null,
       pick("Key", "app", [["", "All keys"], ...data.apps.map((key) => [key.app, key.app])]),
       pick("Result", "outcome", [["", "All results"], ...Object.entries(RESULTS).map(([label, names]) => [names.join(), label])]),
+      field("Request ID", "id", { value: requestView.id, onchange: change("id"), type: "search", spellcheck: false }),
       rows.length ? button("Download CSV", () => download().catch((error) => say(error.message))) : null),
     el("section", { className: "panel" },
       table([["Time"], ["Key"], ["Model, tool or agent"], ["Result"], ["Tokens in", "num"], ["Tokens out", "num"], ["Cost", "num"], [""]], rows.slice(0, size).map((row) => {
@@ -767,6 +769,18 @@ async function requestsPage() {
       el("div", { className: "actions" },
         requestView.offset ? button("Newer", go(-size)) : null, rows.length > size ? button("Older", go(size)) : null)),
   ];
+}
+const lasted = (ms) => ms === null ? "–" : ms < 1000 ? `${count(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+// How often each model failed, and how long it took.
+function performanceTable(rows) {
+  const failed = RESULTS["Failed at the provider, server or agent"].join();
+  return el("section", { className: "panel" }, text("h2", "How models did in the last 24 hours"),
+    table([["Model"], ["Requests", "num"], ["Failed", "num"], ["Typical time", "num"], ["Slowest 5% took", "num"]], rows.slice(0, 12).map((row) => {
+      const share = row.failed / row.requests;
+      return [[row.route, row.model && row.model !== row.route ? small(row.model) : null], count(row.requests),
+        row.failed ? button(`${(share * 100).toFixed(share < 0.1 ? 1 : 0)}%`, () => showRequests({ model: row.model, outcome: failed, days: "1" }), share >= 0.05 ? "plain danger" : "plain") : "0%",
+        lasted(row.typical_ms), row.slow_ms === null ? "–" : `over ${lasted(row.slow_ms)}`];
+    }), ""), text("p", "Times are until the whole answer was there.", "hint"));
 }
 const showRequests = (only) => { Object.assign(requestView, allRequests(), only); location.hash === "#/requests" ? show() : (location.hash = "#/requests"); };
 const took = (row) => (row.took_ms === null ? "–" : row.took_ms < 1000 ? `${row.took_ms} ms` : row.took_ms < 120000 ? `${(row.took_ms / 1000).toFixed(1)} s` : `${Math.round(row.took_ms / 60000)} min`);
@@ -1064,6 +1078,7 @@ async function modelsPage() {
   const { routes, pools, prices: { routes: priced, list } } = data;
   const perMillion = (price, name, extra) => {
     const long = price.prices.long_context;
+    if (price.prices[name] === undefined) return "–";
     return [usd(price.prices[name]), price.prices[extra] !== undefined ? small(`${usd(price.prices[extra])} cached`) : null,
       long ? small(`${usd(long[name])} above ${count(long.above_input_tokens)}`) : null];
   };

@@ -183,6 +183,7 @@ pub fn router(state: Arc<Gateway>) -> Router<Arc<Gateway>> {
         .route("/admin/api/me", get(me))
         .route("/admin/api/overview", get(overview))
         .route("/admin/api/requests", get(requests))
+        .route("/admin/api/performance", get(performance))
         .route("/admin/api/requests/{id}/reconcile", post(reconcile))
         .route("/admin/api/requests/{id}/content", get(request_content))
         .route("/admin/api/usage", get(usage))
@@ -461,6 +462,19 @@ async fn requests(
     read(move || state.ledger.requests(&actor, filter)).await
 }
 
+#[derive(Deserialize)]
+struct Lately {
+    hours: Option<u32>,
+}
+
+async fn performance(
+    State(state): State<Arc<Gateway>>,
+    Extension(actor): Extension<Actor>,
+    Query(Lately { hours }): Query<Lately>,
+) -> Response {
+    read(move || state.ledger.performance(&actor, hours.unwrap_or(24))).await
+}
+
 /// The prompt and answer of a request, for those who may see the request.
 async fn request_content(
     State(state): State<Arc<Gateway>>,
@@ -613,7 +627,12 @@ async fn update(
         update_key(&config, &state.ledger, &actor, &name, sets_budget, |app| {
             let mut settings = json!(app);
             for (field, value) in fields {
-                settings[field] = value;
+                // It then has the value of a key that never had the field.
+                if let Some(all) = settings.as_object_mut().filter(|_| value.is_null()) {
+                    all.shift_remove(&field);
+                } else {
+                    settings[field] = value;
+                }
             }
             Ok(serde_json::from_value(settings)?)
         })?;
@@ -859,6 +878,10 @@ async fn put_user(
         Err(refused) => return *refused,
     };
     let was = sent.as_object_mut().and_then(|sent| sent.remove("was"));
+    if sent["teams"].is_array() {
+        let message = r#"teams needs a role for each team, such as {"research":"member"}"#;
+        return failure(StatusCode::BAD_REQUEST, message);
+    }
     let settings = |value: Value| serde_json::from_value::<User>(value);
     let (user, was) = match (settings(sent), was.map(settings).transpose()) {
         (Ok(user), Ok(was)) => (user, was),

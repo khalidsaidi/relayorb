@@ -94,6 +94,10 @@ fn by_price(route: &Route) -> Option<&'static str> {
 async fn model_info(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
     let app = match state.app(&headers).await {
         Ok(Some(caller)) => caller.app,
+        Ok(None) if is_admin(&state, &headers) => super::config::App {
+            allowed_routes: vec!["*".to_owned()],
+            ..Default::default()
+        },
         Ok(None) => return unauthorized(Api::Chat),
         Err(_) => return internal(Api::Chat),
     };

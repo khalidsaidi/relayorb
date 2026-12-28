@@ -158,6 +158,10 @@ pub fn read_patience(body: &mut Value) -> Patience {
     if fields.get("drop_params").is_some_and(Value::is_boolean) {
         fields.shift_remove("drop_params");
     }
+    // Its names for what belongs together in its logs.
+    for name in ["litellm_session_id", "litellm_trace_id"] {
+        fields.shift_remove(name);
+    }
     let streams = fields.get("stream") == Some(&Value::Bool(true));
     let mut number = |name: &str| {
         let value = fields.shift_remove(name)?;

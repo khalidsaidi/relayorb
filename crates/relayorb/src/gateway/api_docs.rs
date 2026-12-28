@@ -81,6 +81,7 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("PUT /admin/api/tags/{name}", Admin, "Sets the limits of a tag", "Tag", "Name"),
             ("DELETE /admin/api/tags/{name}", Admin, "Removes a tag's limits", "", "Name"),
             ("GET /admin/api/usage", SignedIn, "Sums up requests, tokens and costs for each day", "", "[UsageRow]"),
+            ("GET /admin/api/performance", SignedIn, "Tells how often each model failed lately, and how long its answers took", "", "[Performance]"),
             ("GET /admin/api/requests", SignedIn, "Lists requests, the latest first", "", "[Request]"),
             ("GET /admin/api/requests/{id}/content", SignedIn, "Shows the prompt and the answer, if logging.keep_content_days keeps them", "", "RequestContent"),
             ("POST /admin/api/requests/{id}/reconcile", Admin, "Records what a request really cost, if the gateway couldn't learn it", "RealCost", "Id"),
@@ -209,10 +210,12 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("GET /model/info", Key, "The same as /v1/model/info", "", "any"),
             ("POST /v1/chat/completions", Key, "OpenAI's chat completions", "any", "any"),
             ("POST /v1/responses", Key, "OpenAI's responses", "any", "any"),
+            ("POST /v1/responses/compact", Key, "Shortens a conversation with a model of OpenAI's", "any", "any"),
             ("GET /v1/responses/{id}", Key, "Reads a response that the gateway keeps", "", "any"),
             ("DELETE /v1/responses/{id}", Key, "Deletes a response that the gateway keeps", "", "any"),
             ("POST /v1/responses/{id}/cancel", Key, "Stops a response in the background", "", "any"),
             ("GET /v1/responses/{id}/input_items", Key, "Lists what was said up to a response", "", "any"),
+            ("POST /v1/responses/input_tokens", Key, "OpenAI's token count, or an estimate for other models", "any", "any"),
             ("POST /v1/messages", Key, "Anthropic's messages", "any", "any"),
             ("POST /v1/messages/count_tokens", Key, "Anthropic's token count", "any", "any"),
             ("POST /v1/completions", Key, "OpenAI's text completions", "any", "any"),
@@ -366,6 +369,10 @@ const QUERIES: &[(&str, &[Field])] = &[
         ],
     ),
     (
+        "GET /admin/api/performance",
+        &[("hours", "integer", "How far back to look. 24 if left out")],
+    ),
+    (
         "GET /admin/api/requests",
         &[
             ("app", "string", "The name of a key"),
@@ -381,7 +388,7 @@ const QUERIES: &[(&str, &[Field])] = &[
             ("tag", "string", "A tag"),
             ("outcome", "string", "Such as completed or over_budget, or several with commas between them"),
             ("guardrail", "string", "Only those in which this guardrail found something, or * for any"),
-            ("id", "string", "A request's ID"),
+            ("id", "string", "A request's ID, here or at the provider"),
             ("kind", "string", "tools for calls of MCP tools, agents for those of agents, or models for the others"),
             ("chain", "string", "Only those in this chain"),
             ("since_ms", "integer", "From this moment on, in milliseconds since 1970"),
@@ -717,6 +724,18 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
         &[&[
             ("admin_key", "boolean", ""),
             ("sso", "string?", "The name of the single sign-on"),
+        ]],
+    ),
+    (
+        "Performance",
+        &[&[
+            ("route", "string", "The model's name here"),
+            ("provider", "string", ""),
+            ("model", "string", "Its name at the provider"),
+            ("requests", "integer", "Those that reached the provider"),
+            ("failed", "integer", "Those that it refused or didn't answer"),
+            ("typical_ms", "integer?", "Half of the answers were complete by then"),
+            ("slow_ms", "integer?", "95 of 100 answers were complete by then"),
         ]],
     ),
     (

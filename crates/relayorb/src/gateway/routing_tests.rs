@@ -1198,6 +1198,25 @@ fn long_context_rates_cover_the_whole_request() {
 }
 
 #[test]
+fn a_summary_before_claudes_answer_is_held_too() {
+    let route = priced(&config(|_| {}).unwrap(), "two");
+    let held = |more: Value| {
+        let mut body = json!({"max_tokens":100,"messages":[{"role":"user","content":"hi"}]});
+        merge(&mut body, more);
+        let prepared = provider::prepare_for(Api::Messages, body, &route);
+        prepared.unwrap().demand
+    };
+    let edits = json!({"context_management":{"edits":[{"type":"compact_20260112"}]}});
+    let with_summary = held(edits);
+    assert_eq!(held(json!({})).output_tokens, 100);
+    assert_eq!(with_summary.output_tokens, 200);
+    assert_eq!(with_summary.media.tool_rounds, 1);
+    // What a thread holds at Anthropic isn't visible here.
+    let thread = held(json!({"thread":{"type":"continue"}}));
+    assert_eq!(thread.input_tokens, 1_000_000);
+}
+
+#[test]
 fn remote_listening_must_be_chosen() {
     assert!(config(|c| c["listen"] = json!("0.0.0.0:8787")).is_err());
     assert!(config(|c| {

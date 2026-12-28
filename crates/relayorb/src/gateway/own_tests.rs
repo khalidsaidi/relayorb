@@ -380,9 +380,20 @@ async fn an_admin_can_choose_block_raise_and_reset() {
     patch(json!({"blocked":true})).await;
     assert_eq!(gateway.status(chosen, json!({})).await, 401);
     patch(json!({"blocked":false})).await;
+    // Null puts any field back.
+    for change in [
+        json!({"cache_ttl_seconds":60}),
+        json!({"cache_ttl_seconds":null}),
+    ] {
+        patch(change).await;
+    }
 
     // The budget runs out, a raise helps while it lasts, and then it's gone by itself.
     while gateway.status(chosen, json!({})).await == 200 {}
+    let lately = gateway.ok("GET", "performance", Value::Null).await;
+    assert_eq!(lately[0]["route"], "main", "{lately}");
+    assert_eq!(lately[0]["failed"], 0);
+    assert!(lately[0]["requests"].as_u64() >= Some(1) && lately[0]["slow_ms"].is_i64());
     let raise =
         |until_ms: i64| json!({"temporary_budget":{"add_micros":4_000,"until_ms":until_ms}});
     patch(raise(now_ms() + 60_000)).await;

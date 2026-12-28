@@ -1185,7 +1185,21 @@ impl RouteSettings {
 
     /// The provider and entry in the price list that describe this route.
     fn listed_as(&self) -> Result<(&'static str, String)> {
-        let by_hand = "set context_tokens, max_output_tokens and prices on the route";
+        let missing = [
+            ("context_tokens", self.context_tokens.is_none()),
+            ("max_output_tokens", self.max_output_tokens.is_none()),
+            ("prices", self.prices.is_none()),
+        ];
+        let missing: Vec<&str> = (missing.into_iter().filter(|(_, is_missing)| *is_missing))
+            .map(|(name, _)| name)
+            .collect();
+        let by_hand = match missing.split_last() {
+            Some((last, rest)) if !rest.is_empty() => {
+                format!("set {} and {last} on the route", rest.join(", "))
+            }
+            Some((last, _)) => format!("set {last} on the route"),
+            None => "set its prices by hand".to_owned(),
+        };
         let host = self.custom_host();
         let provider = match (self.provider, host.as_deref()) {
             (Provider::Openai | Provider::Anthropic, Some("openrouter.ai")) => "openrouter",

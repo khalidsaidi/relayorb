@@ -132,7 +132,7 @@ curl http://127.0.0.1:8787/v1/key -H "Authorization: Bearer $RELAYORB_KEY"
 
 ### Correct a cost {#correct}
 
-If a provider doesn't begin to answer in time, RelayOrb moves on, and holds the request's money until it knows more. An answer that still comes is charged at its exact cost, and one that never comes costs nothing.
+If a provider doesn't begin to answer in time, RelayOrb moves on, and holds the request's money until it knows more. An answer that still comes is charged at its exact cost. One that never comes, or a connection that closes without a word, costs nothing.
 
 A request that is cancelled or cut off often has no reported usage, so RelayOrb charges a high estimate and marks it `interrupted_estimate`. If your provider's bill shows less, correct it:
 

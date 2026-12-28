@@ -12,6 +12,9 @@
 - Chat hears and speaks: `input_audio` and spoken answers with `gpt-audio` models, streamed or not, at OpenAI's prices for audio.
 - `web_search_options` in chat completions uses the own search of Claude and OpenAI models, with the sources in `annotations`, streamed or not. Other models still use a search service.
 - Claude's web fetch, and code that Claude and OpenAI models run on their provider's machines, with the files it makes. `max_web_fetches` and `run_code` turn them on for a route.
+- The dashboard shows how often each model failed in the last 24 hours and how long its answers took, also at `/admin/api/performance`. **Requests** finds a request by its ID, here or at the provider.
+- `/v1/responses/input_tokens`, and `/model/info` with the admin key.
+- `/v1/responses/compact`, and Claude's compaction in messages, both on request and at a threshold.
 - `omni-moderation-latest` works as a route of its own, for free.
 - A provider that hangs no longer uses up budgets. RelayOrb moves on after `timeout_seconds`, holds the money while the old request is open, and charges what it really cost, or nothing if no answer ever came.
 - An answer that breaks off is asked for again, and so is a stream that fails before the client got any of it.
@@ -34,6 +37,13 @@
 
 ### Fixed
 
+- Tools in Anthropic's and Gemini's formats work with OpenAI's reasoning models behind a server of your own, as they did with OpenAI directly.
+- A provider that closes the connection without a word costs nothing, like one that never answers.
+- `allowed_failures` counts each attempt, not only the last one of a request.
+- The import takes several budgets of one key along, takes a budget of exactly $100 for what it is, and leaves a budget for everything that you set here alone when LiteLLM has none.
+- Chat usage says how many tokens were written to the cache, as `prompt_tokens_details.cache_write_tokens`.
+- `null` puts any field of a key back in the admin API.
+- Claude's compaction on request, a new beta, is charged. Anthropic reports its tokens apart from the totals, so it was free before.
 - Costs below a millionth of a dollar add up exactly for every key. Before, only keys with a limit on tokens per minute had that.
 
 ## v1.4.0

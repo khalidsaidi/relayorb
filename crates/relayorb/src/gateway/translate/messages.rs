@@ -454,7 +454,7 @@ pub fn count_tokens(body: &Value) -> u64 {
         }
     }
     let mut files = 0;
-    let total: u64 = ["system", "messages", "tools"]
+    let total: u64 = ["system", "messages", "tools", "input", "instructions"]
         .iter()
         .map(|field| bytes(&body[*field], &mut files))
         .sum();

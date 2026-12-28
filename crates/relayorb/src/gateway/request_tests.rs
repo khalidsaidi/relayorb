@@ -1456,7 +1456,7 @@ fn chat_searches_with_the_providers_own_search() {
     assert!(prepare_for(Api::Chat, asked.clone(), &settings(off)).is_err());
 
     assert!(translate::searches(&asked, &openai));
-    let sent = translate::prepare_bridged(asked.clone(), &openai).unwrap();
+    let sent = translate::prepare_bridged(Api::Chat, asked.clone(), &openai).unwrap();
     assert_eq!(sent.body["tools"][0]["type"], "web_search");
     assert_eq!(sent.body["tools"][0]["user_location"], place);
     assert!(sent.demand.web_searches > 0);

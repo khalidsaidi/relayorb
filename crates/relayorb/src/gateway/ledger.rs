@@ -599,6 +599,20 @@ pub enum Sort {
     Models,
 }
 
+/// How a model did lately.
+#[derive(Serialize)]
+pub struct Performance {
+    pub route: String,
+    pub provider: String,
+    pub model: String,
+    pub requests: u64,
+    pub failed: u64,
+    /// Half of the answers were complete by then.
+    pub typical_ms: Option<i64>,
+    /// 95 of 100 were complete by then.
+    pub slow_ms: Option<i64>,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct UsageFilter {
@@ -1758,13 +1772,18 @@ impl Ledger {
             ("model", filter.model),
             ("provider", filter.provider),
             ("customer", filter.customer),
-            ("id", filter.id),
             ("chain", filter.chain),
         ] {
             if let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) {
                 args.push(wanted.into());
                 condition += &format!(" AND {column}=?{}", args.len());
             }
+        }
+        // Someone who looks for one request may have either ID.
+        if let Some(id) = filter.id.filter(|id| !id.trim().is_empty()) {
+            args.push(id.trim().into());
+            let place = args.len();
+            condition += &format!(" AND (id=?{place} OR provider_request_id=?{place})");
         }
         // An answer that was stopped keeps the outcome of the call that was paid for.
         const STOPPED: &str = "\"action\":\"blocked\"";
@@ -1821,6 +1840,80 @@ impl Ledger {
         condition += &actor.sight(&mut args);
         let (limit, offset) = (filter.limit.unwrap_or(50), filter.offset.unwrap_or(0));
         self.read(move |db| rows(db, &condition, args, limit.into(), offset.into()))
+    }
+
+    /// How often each model failed lately, and how long it took.
+    pub fn performance(&self, actor: &Actor, hours: u32) -> Result<Vec<Performance>> {
+        // The newest tell enough where there are more.
+        const MOST: usize = 200_000;
+        const FAILED: [&str; 4] = [
+            "provider_rejected",
+            "provider_error",
+            "upstream_error",
+            "unanswered",
+        ];
+        let hours = i64::from(hours.clamp(1, 24 * 90));
+        let mut args = args![now_ms() - hours * 3_600_000];
+        let sight = actor.sight(&mut args);
+        let ran = [
+            "completed",
+            "completed_estimate",
+            "interrupted",
+            "interrupted_estimate",
+        ];
+        let known: Vec<String> = (ran.iter().chain(&FAILED))
+            .map(|outcome| format!("'{outcome}'"))
+            .collect();
+        let query = format!(
+            "SELECT route, provider, model, outcome, ended_ms - started_ms FROM gateway_requests
+             WHERE started_ms>=?1 AND route IS NOT NULL AND ended_ms IS NOT NULL
+               AND provider NOT IN ('mcp','a2a') AND outcome IN ({}){sight}
+             ORDER BY started_ms DESC LIMIT {MOST}",
+            known.join(",")
+        );
+        type Seen = (u64, Vec<i64>);
+        let seen = self.read(move |db| {
+            let mut seen: BTreeMap<(String, String, String), Seen> = BTreeMap::new();
+            for row in db.query(&query, args)? {
+                let outcome: String = row.get(3)?;
+                let name = (
+                    row.get(0)?,
+                    row.get::<Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<Option<String>>(2)?.unwrap_or_default(),
+                );
+                let (failed, times) = seen.entry(name).or_default();
+                match outcome.as_str() {
+                    outcome if FAILED.contains(&outcome) => *failed += 1,
+                    // Those that broke off say nothing about how long an answer takes.
+                    outcome if outcome.starts_with("interrupted") => times.push(-1),
+                    _ => times.push(row.get::<i64>(4)?.max(0)),
+                }
+            }
+            Ok(seen)
+        })?;
+        let mut all: Vec<Performance> = seen
+            .into_iter()
+            .map(|((route, provider, model), (failed, mut times))| {
+                let requests = failed + times.len() as u64;
+                times.retain(|time| *time >= 0);
+                times.sort_unstable();
+                let at = |percent: usize| {
+                    let place = (times.len() * percent).div_ceil(100).saturating_sub(1);
+                    times.get(place).copied()
+                };
+                Performance {
+                    route,
+                    provider,
+                    model,
+                    requests,
+                    failed,
+                    typical_ms: at(50),
+                    slow_ms: at(95),
+                }
+            })
+            .collect();
+        all.sort_by_key(|one| std::cmp::Reverse(one.requests));
+        Ok(all)
     }
 
     /// Requests, tokens and spending per day, grouped as asked.

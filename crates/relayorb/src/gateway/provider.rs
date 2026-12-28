@@ -34,7 +34,12 @@ pub struct Request {
     pub without_search: Option<Box<Request>>,
     /// Whether this is such a request.
     pub is_without_search: bool,
+    /// Whether OpenAI shortens the conversation instead of answering.
+    pub compacts: bool,
 }
+
+/// Marks such a request on its way to `prepare`.
+pub const COMPACT: &str = "relayorb_compact";
 
 /// An answer that a short budget still covers has room for at least this many tokens.
 const LEAST_OUTPUT: u32 = 4_096;
@@ -225,9 +230,14 @@ fn input_bound(body: &Value, route: &Route) -> Option<u64> {
         media.look(&body[field]);
     }
     // These add stored context whose size isn't visible in the request.
-    media.unbounded |= ["previous_response_id", "conversation"]
-        .iter()
-        .any(|field| !body[*field].is_null());
+    media.unbounded |= [
+        "previous_response_id",
+        "conversation",
+        "thread",
+        "resumption",
+    ]
+    .iter()
+    .any(|field| !body[*field].is_null());
     // Claude is the same model on every cloud, but a compatible server can run anything.
     let per_image = if route.wire() == Wire::Anthropic && route.other_url().is_none() {
         Some(CLAUDE_IMAGE_TOKENS)
@@ -784,9 +794,45 @@ fn leave_out_search(data: &mut Map<String, Value>) {
     }
 }
 
+/// Prepares a request that shortens a conversation. It costs what its tokens cost.
+fn prepare_compaction(body: Value, route: &Route) -> Result<Request> {
+    ensure!(
+        matches!(route.provider, Provider::Openai | Provider::Azure),
+        "only OpenAI's own models can compact a conversation here"
+    );
+    ensure!(
+        body["previous_response_id"].is_null(),
+        "send the conversation to compact as input, not as previous_response_id"
+    );
+    let mut request = prepare_responses(body, route)?;
+    // This endpoint takes no others.
+    let known = [
+        "image",
+        "input",
+        "instructions",
+        "model",
+        "prompt_cache_key",
+        "prompt_cache_options",
+        "prompt_cache_retention",
+        "service_tier",
+    ];
+    if let Some(fields) = request.body.as_object_mut() {
+        fields.retain(|name, _| known.contains(&name.as_str()));
+    }
+    request.compacts = true;
+    request.stream = false;
+    request.default_limit = None;
+    request.without_search = None;
+    Ok(request)
+}
+
 /// Prepares an OpenAI Responses request. Like native Anthropic requests, fields pass through
 /// unless they would add charges that token prices don't cover.
 fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
+    let mark = body.as_object_mut().and_then(|data| data.remove(COMPACT));
+    if mark.is_some() {
+        return prepare_compaction(body, route);
+    }
     translate::remove_sealed(&mut body);
     let default_output = default_output(&body, route);
     let data = body.as_object_mut().context("expected a JSON object")?;
@@ -797,13 +843,16 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
         "background needs stored_responses, which an admin can turn on in the config, and can't \
          have store turned off. Or stream the response"
     );
-    for field in ["background_options", "context_management"] {
-        ensure!(
-            data.get(field)
-                .is_none_or(|value| value.is_null() || value.as_array().is_some_and(Vec::is_empty)),
-            "{field} is not priced by this gateway"
-        );
-    }
+    ensure!(
+        data.get("context_management")
+            .is_none_or(|value| value.is_null() || value.as_array().is_some_and(Vec::is_empty)),
+        "OpenAI doesn't say what compacting within a response costs. Send the conversation to \
+         /v1/responses/compact instead"
+    );
+    ensure!(
+        data.get("background_options").is_none_or(Value::is_null),
+        "background_options is not priced by this gateway"
+    );
     ensure!(
         data.get("prompt_cache_options")
             .is_none_or(|options| options["ttl"].is_null() || options["ttl"] == "30m"),
@@ -922,6 +971,7 @@ fn prepare_responses(mut body: Value, route: &Route) -> Result<Request> {
         default_limit: (!is_limited).then_some("max_output_tokens"),
         without_search,
         is_without_search: false,
+        compacts: false,
     })
 }
 
@@ -969,6 +1019,7 @@ fn prepare_search(mut body: Value, route: &Route) -> Result<Request> {
         default_limit: None,
         without_search: None,
         is_without_search: false,
+        compacts: false,
     })
 }
 
@@ -1058,6 +1109,7 @@ fn prepare_embeddings(mut body: Value, route: &Route) -> Result<Request> {
         default_limit: None,
         without_search: None,
         is_without_search: false,
+        compacts: false,
     })
 }
 
@@ -1112,6 +1164,7 @@ fn prepare_moderations(mut body: Value, route: &Route) -> Result<Request> {
         default_limit: None,
         without_search: None,
         is_without_search: false,
+        compacts: false,
     })
 }
 
@@ -1182,17 +1235,12 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
             .is_some_and(|messages| !messages.is_empty()),
         "messages must be a nonempty array"
     );
-    if let Some(edits) = data
-        .get("context_management")
-        .and_then(|value| value["edits"].as_array())
-    {
-        ensure!(
-            !edits.iter().any(|edit| edit["type"]
-                .as_str()
-                .is_some_and(|kind| kind.starts_with("compact"))),
-            "server-side compaction is not priced by this gateway"
-        );
-    }
+    let edits = data.get("context_management");
+    let edits = edits.and_then(|value| value["edits"].as_array());
+    let compacts = edits.into_iter().flatten().any(|edit| {
+        let kind = edit["type"].as_str();
+        kind.is_some_and(|kind| kind.starts_with("compact"))
+    });
     let mut web_searches = 0;
     let mut media = MediaUnits::default();
     // Newer web tools run code of their own, for free.
@@ -1272,6 +1320,15 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
             media.machine_micros = CLAUDE_MACHINE_MICROS;
         }
     }
+    let mut output_tokens = max_output;
+    if compacts {
+        // Claude can write a summary before each step, and reads it instead of the rest.
+        let steps = 1 + media.tool_rounds + u64::from(web_searches);
+        media.tool_rounds += steps;
+        media.tool_tokens = media.tool_tokens.max(max_output.into());
+        let steps = u32::try_from(steps).unwrap_or(u32::MAX);
+        output_tokens = max_output.saturating_mul(steps.saturating_add(1));
+    }
     if route.first_party() {
         data.insert("service_tier".into(), json!("standard_only"));
     }
@@ -1281,7 +1338,7 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
     Ok(Request {
         demand: Demand {
             input_tokens: input_ceiling(&body, route),
-            output_tokens: max_output,
+            output_tokens,
             cache: cache_writes(&body),
             web_searches,
             media,
@@ -1294,6 +1351,7 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
         default_limit: None,
         without_search: None,
         is_without_search: false,
+        compacts: false,
     })
 }
 
@@ -1656,6 +1714,7 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         default_limit: limit_field.filter(|_| !limited),
         without_search: None,
         is_without_search: false,
+        compacts: false,
     })
 }
 
@@ -2299,16 +2358,24 @@ pub fn reported_usage(wire: Wire, api: Api, response: &Value) -> Option<Usage> {
             })
         }
         Wire::Anthropic => {
-            let written = raw["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-            let one_hour = raw["cache_creation"]["ephemeral_1h_input_tokens"]
-                .as_u64()
-                .unwrap_or(0);
+            raw["input_tokens"].as_u64()?;
+            raw["output_tokens"].as_u64()?;
+            // The totals leave out what it took to summarize the conversation.
+            let steps = raw["iterations"].as_array().into_iter().flatten();
+            let summaries = steps.filter(|step| step["type"] == "compaction");
+            let parts: Vec<&Value> = std::iter::once(raw).chain(summaries).collect();
+            let sum = |find: &dyn Fn(&Value) -> &Value| {
+                let counts = parts.iter().map(|part| find(part).as_u64().unwrap_or(0));
+                counts.fold(0, u64::saturating_add)
+            };
+            let written = sum(&|part| &part["cache_creation_input_tokens"]);
+            let one_hour = sum(&|part| &part["cache_creation"]["ephemeral_1h_input_tokens"]);
             Some(Usage {
-                input: raw["input_tokens"].as_u64()?,
-                cache_read: raw["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                input: sum(&|part| &part["input_tokens"]),
+                cache_read: sum(&|part| &part["cache_read_input_tokens"]),
                 cache_write: written.checked_sub(one_hour)?,
                 cache_write_1h: one_hour,
-                output: raw["output_tokens"].as_u64()?,
+                output: sum(&|part| &part["output_tokens"]),
                 web_searches: raw["server_tool_use"]["web_search_requests"]
                     .as_u64()
                     .unwrap_or(0),
@@ -2329,9 +2396,14 @@ pub fn reported_usage(wire: Wire, api: Api, response: &Value) -> Option<Usage> {
 
 pub fn client_usage(usage: Usage) -> Value {
     let input = usage.total_input();
-    json!({"prompt_tokens":input,"completion_tokens":usage.output,
+    let mut shown = json!({"prompt_tokens":input,"completion_tokens":usage.output,
         "total_tokens":input.saturating_add(usage.output),
-        "prompt_tokens_details":{"cached_tokens":usage.cache_read}})
+        "prompt_tokens_details":{"cached_tokens":usage.cache_read}});
+    let written = usage.cache_write.saturating_add(usage.cache_write_1h);
+    if written > 0 {
+        shown["prompt_tokens_details"]["cache_write_tokens"] = json!(written);
+    }
+    shown
 }
 
 /// Adds how many of the tokens Claude spent on thinking, if it says so.

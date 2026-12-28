@@ -779,21 +779,25 @@ fn form(body: Value, files: &[Upload]) -> Form {
 pub async fn count_tokens(
     state: &Gateway,
     route: &RouteSettings,
+    api: Api,
     mut body: Value,
     client: &HeaderMap,
 ) -> Option<(StatusCode, Bytes)> {
-    provider::target_messages(&mut body, route).ok()?;
-    // Other providers' reasoning, which Anthropic would refuse.
-    translate::remove_sealed(&mut body);
-    let url = format!(
-        "{}/count_tokens",
-        endpoint(state, route, Api::Messages, false)
-    );
+    let name = if api == Api::Responses {
+        body["model"] = json!(route.model);
+        "input_tokens"
+    } else {
+        provider::target_messages(&mut body, route).ok()?;
+        // Other providers' reasoning, which Anthropic would refuse.
+        translate::remove_sealed(&mut body);
+        "count_tokens"
+    };
+    let url = format!("{}/{name}", endpoint(state, route, api, false));
     let counted = async {
         let response = send(
             state,
             route,
-            Api::Messages,
+            api,
             url,
             body,
             Cow::Borrowed(&[]),
@@ -834,7 +838,7 @@ async fn late(
             // These were asked again and again, and said that they were at work.
             let is_polled = charge.route.platform().is_some();
             let _ = match failure {
-                SendError::Lost { timed_out } if is_polled || !timed_out => {
+                SendError::Lost { .. } if is_polled => {
                     charge.settle("interrupted", None, hidden(charge.started))
                 }
                 _ => {
@@ -910,7 +914,10 @@ pub async fn attempt(
             cool_down: same_route || !is_hurried,
         })
     };
-    let url = endpoint(state, &charge.route, upstream_api, prepared.stream);
+    let mut url = endpoint(state, &charge.route, upstream_api, prepared.stream);
+    if prepared.compacts {
+        url += "/compact";
+    }
     let mut sending = {
         let (state, route) = (state.clone(), charge.route.clone());
         let (body, waits) = (prepared.body.clone(), !prepared.stream);
@@ -956,9 +963,11 @@ pub async fn attempt(
             let same_route = !matches!(failure, SendError::Lost { timed_out: true });
             let (settled, message) = match failure {
                 SendError::NotSent(message) => (charge.not_charged("upstream_error"), message),
-                SendError::Lost { timed_out: true } if charge.route.platform().is_none() => {
-                    (charge.not_charged("unanswered"), "")
-                }
+                // Not a word came, so there is nothing to pay for that anyone knows of.
+                SendError::Lost { .. } if charge.route.platform().is_none() => (
+                    charge.not_charged("unanswered"),
+                    "RelayOrb lost the connection to the model provider.",
+                ),
                 SendError::Lost { .. } => (
                     charge.settle(
                         "interrupted",
@@ -1244,8 +1253,7 @@ pub async fn attempt(
         return output.into();
     }
     let needs_bridge = status == StatusCode::BAD_REQUEST
-        && api == Api::Chat
-        && translation.is_none()
+        && translation.map_or(api == Api::Chat, |known| known.sent == Api::Chat)
         && translate::may_be_openai(&charge.route)
         && message.is_some_and(translate::tools_conflict);
     // Keep a provider's error as it is when it has the shape clients expect.

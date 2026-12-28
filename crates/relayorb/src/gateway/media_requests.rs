@@ -171,6 +171,7 @@ pub fn prepare(api: Api, mut body: Value, files: &[Upload], route: &Route) -> Re
         default_limit: None,
         without_search: None,
         is_without_search: false,
+        compacts: false,
     })
 }
 

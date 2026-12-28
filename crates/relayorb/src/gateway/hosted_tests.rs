@@ -58,6 +58,12 @@ async fn provider(seen: Seen, method: Method, uri: Uri, body: Bytes) -> Response
             {"type":"code_interpreter_call","container_id":sent["input"]},{"type":"message"}]}),
         "/v1/messages" if sent["tools"][0]["name"] == "code_execution" => json!({"id":"m",
             "content":[used, code, text],"container":{"id":"container_1"},"usage":usage}),
+        "/v1/responses/compact" => json!({"id":"c","object":"response.compaction","usage":usage,
+            "output":[{"type":"compaction","encrypted_content":"x"}]}),
+        "/v1/messages" if !sent["compaction"].is_null() => json!({"id":"m",
+            "content":[{"type":"compaction","content":"short","signature":"s"}],
+            "usage":{"input_tokens":0,"output_tokens":0,"iterations":[
+                {"type":"compaction","input_tokens":100,"output_tokens":10}]}}),
         "/v1/messages" => json!({"id":"m","content":[text],"usage":usage}),
         _ => json!({"path":path,"query":uri.query()}),
     })
@@ -302,5 +308,45 @@ async fn fetches_and_code_stay_within_what_the_owner_allows() {
         let reply = shop.post(path, body).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{says}");
         assert!(reply.text.contains(says), "{says}: {}", reply.text);
+    }
+}
+
+#[tokio::test]
+async fn shortening_a_conversation_costs_its_tokens() {
+    let shop = Shop::open(json!({})).await;
+    let body = json!({"model":"gpt","input":"long","stream":true,"max_output_tokens":50});
+    let reply = shop.post("/responses/compact", body.clone()).await;
+    assert_eq!(reply.cost(), TOKENS);
+    let (path, sent) = shop.seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(path, "POST /v1/responses/compact");
+    assert_eq!(sent["input"], "long");
+    // The endpoint refuses these.
+    assert!(sent["max_output_tokens"].is_null() && sent["stream"].is_null());
+
+    // Claude's totals leave out what the summary took.
+    let mut claude = claude(json!([]));
+    claude["compaction"] = json!({"type":"summarize"});
+    assert_eq!(shop.post("/messages", claude.clone()).await.cost(), TOKENS);
+
+    let mut other = body.clone();
+    other["model"] = json!("claude");
+    let mut earlier = body.clone();
+    earlier["previous_response_id"] = json!("resp_1");
+    claude["model"] = json!("plain");
+    let mut within = body;
+    within["context_management"] = json!([{"type":"compaction","compact_threshold":1_000}]);
+    for (path, body) in [
+        ("/responses/compact", other),
+        ("/responses/compact", earlier),
+        ("/messages", claude),
+        ("/responses", within),
+    ] {
+        let reply = shop.post(path, body).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{path} {}",
+            reply.text
+        );
     }
 }
