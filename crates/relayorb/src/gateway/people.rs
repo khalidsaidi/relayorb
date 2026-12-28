@@ -690,8 +690,9 @@ pub fn check_owner(db: &mut Db, name: &str, app: &App) -> Result<()> {
     let whole: Whole = group(db, "")?.unwrap_or_default();
     budgets.extend(whole.limits.budgets());
     ensure!(
-        budgets.iter().any(Option::is_some),
-        "key {name} needs a lifetime, daily, weekly or monthly budget, or a team or user with one"
+        app.no_budget || budgets.iter().any(Option::is_some),
+        "key {name} needs a lifetime, daily, weekly or monthly budget, or a team or user with \
+         one. An admin can also let it work without any"
     );
     Ok(())
 }
@@ -796,7 +797,11 @@ pub fn check_grant(db: &mut Db, actor: &Actor, before: Option<&App>, app: &App) 
         "only an admin can let this key work without the pass of an agent"
     );
     ensure!(
-        budgets.iter().any(Option::is_some),
+        !app.no_budget || was.no_budget,
+        "only an admin can let this key work without a budget"
+    );
+    ensure!(
+        app.no_budget || budgets.iter().any(Option::is_some),
         "ask an admin for a budget first, or choose a team that has one"
     );
     Ok(())

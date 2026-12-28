@@ -2640,6 +2640,8 @@ fn answer(
             // These only narrow what others may spend.
             _ => false,
         });
+        // Whoever has the key can't lift the budgets that an admin set beside this.
+        let covered = covered || current.no_budget && current.within_grant;
         let mut reserve = claim.reserve;
         let mut exhausted = tightest
             .filter(|(_, totals, _, budget, spent)| !totals.fits(*budget, *spent, claim.reserve));
@@ -3028,6 +3030,8 @@ struct Current {
     within_grant: bool,
     /// Whether an admin gave it a budget of its own.
     has_grant: bool,
+    /// Whether an admin lets it work without any budget.
+    no_budget: bool,
 }
 
 /// Each key as it is now. None if it stopped working.
@@ -3048,6 +3052,7 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
                 scopes: scopes(&caller.name, &caller.app),
                 within_grant: true,
                 has_grant: true,
+                no_budget: caller.app.no_budget,
             }),
         );
         if caller.stored {
@@ -3077,6 +3082,7 @@ fn current_callers(db: &mut Db, asks: &[&Ask], now: i64) -> Result<Callers> {
                 per_model: app.per_model,
                 within_grant,
                 has_grant,
+                no_budget: app.no_budget,
             })
         });
         callers.insert(name, current);

@@ -386,6 +386,9 @@ pub struct AboutArgs {
     /// for whoever called the agent
     #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
     needs_pass: Option<bool>,
+    /// Let the key work without any budget. What it spends is counted all the same
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+    no_budget: Option<bool>,
 }
 
 fn parse_pair(text: &str) -> Result<(String, String)> {
@@ -405,6 +408,9 @@ impl AboutArgs {
         }
         if let Some(needs_pass) = self.needs_pass {
             app.needs_pass = needs_pass;
+        }
+        if let Some(no_budget) = self.no_budget {
+            app.no_budget = no_budget;
         }
         for (name, value) in self.metadata {
             if value.is_empty() {

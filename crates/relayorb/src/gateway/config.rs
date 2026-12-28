@@ -297,6 +297,9 @@ pub struct App {
     /// spend outside its caller's budget.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_pass: bool,
+    /// Lets it work without any budget. What it spends is counted all the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_budget: bool,
     /// Guardrails that check its requests, besides those that check everyone's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guardrails: Vec<String>,
@@ -2440,8 +2443,8 @@ impl Config {
             .with_context(|| format!("app {name}"))?;
         // A key made at runtime may lean on the budget of its team or user instead.
         ensure!(
-            app.key_env.is_none() || limits.budgets().iter().any(Option::is_some),
-            "app {name} needs a lifetime, daily, weekly or monthly budget"
+            app.key_env.is_none() || app.no_budget || limits.budgets().iter().any(Option::is_some),
+            "app {name} needs a lifetime, daily, weekly or monthly budget, or \"no_budget\": true"
         );
         ensure!(
             app.key_env.is_none() || (app.team.is_none() && app.user.is_none()),

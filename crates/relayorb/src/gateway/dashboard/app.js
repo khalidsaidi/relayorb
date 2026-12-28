@@ -860,6 +860,7 @@ async function keyForm(key) {
   form(key ? `Edit ${key.app}` : "New key", [
     owner,
     limitFields(key || (admin() ? { daily_budget_micros: 5e6, requests_per_minute: 60 } : {}), "The key stops before it passes any of these. Leave all empty to use only the limits of its team or user."),
+    admin() ? check("May work without a budget. What it spends is counted all the same", "no_budget", key?.no_budget) : null,
     modelFields(key?.allowed_routes, "All models, also new ones"),
     toolFields(key?.allowed_mcp, servers, "What its team and user may use"),
     agentFields(key?.allowed_agents, agents, "What its team and user may use"),
@@ -877,6 +878,7 @@ async function keyForm(key) {
   ], key ? "Save changes" : "Make key", async (fields) => {
     const settings = { ...readLimits(fields), allowed_routes: readModels(fields, ["*"]), allowed_mcp: readTools(fields, key?.allowed_mcp), allowed_agents: readAgents(fields, key?.allowed_agents), guardrails: readRails(), cache_ttl_seconds: Number(fields.cache.value) || 0,
       cache_similarity: Number(fields.similar.value) || null, tags: commas(fields.tags), note: fields.note.value.trim(),
+      ...(fields.no_budget ? { no_budget: fields.no_budget.checked } : {}),
       ...(fields.needs_pass ? { needs_pass: fields.needs_pass.checked } : {}),
       ...(!key || admin() ? { per_model: readRows("per_model") } : {}), ...(key && admin() ? { temporary_budget: readRaise(fields, key.temporary_budget) } : {}) };
     if (key) {

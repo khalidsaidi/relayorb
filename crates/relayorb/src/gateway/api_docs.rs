@@ -1346,6 +1346,11 @@ const KEY: &[Field] = &[
     ),
     ("allowed_agents", "[string]?", "Agents that it may use"),
     (
+        "no_budget",
+        "boolean",
+        "Works without any budget. Only admins can change it",
+    ),
+    (
         "needs_pass",
         "boolean",
         "Works only with the pass that an agent got with a message. Only admins can change it",

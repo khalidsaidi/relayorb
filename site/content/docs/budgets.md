@@ -31,6 +31,8 @@ Every key, user and team, and the gateway as a whole, can have:
 | `--model-limit a2a/NAME:rpm=10` | One [agent](/docs/agents). What it does for its caller counts toward the caller's budgets too |
 | `--tool-rpm` | Calls of [MCP tools](/docs/tools#access) in any 60 seconds |
 
+A key needs a budget of its own, or one of its team, its user or the gateway. That way nothing spends without an end by mistake. An admin can let a key work without any, with `--no-budget` or the box in the dashboard. RelayOrb still counts what it spends.
+
 A request must fit all limits that apply to it. `--route` names the models a key may use and can end in `*`. Without it, a key may use all of them. `--expires-days 30` ends a key by itself.
 
 The limits on requests and tokens also show in each answer, in the `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests` and `x-ratelimit-limit-tokens` headers that OpenAI's clients know. They are those of the limit with the least left.
