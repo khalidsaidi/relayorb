@@ -171,6 +171,12 @@ const PROVIDERS: &[(&str, &str, &[&str])] = &[
     ("synthetic", "synthetic", &["SYNTHETIC_API_KEY"]),
     ("wandb", "wandb", &["WANDB_API_KEY"]),
     ("zai", "zai", &["ZAI_API_KEY"]),
+    ("assemblyai", "assemblyai", &["ASSEMBLYAI_API_KEY"]),
+    (
+        "databricks",
+        "databricks",
+        &["DATABRICKS_API_KEY", "DATABRICKS_TOKEN"],
+    ),
     ("deepgram", "deepgram", &["DEEPGRAM_API_KEY"]),
     ("elevenlabs", "elevenlabs", &["ELEVENLABS_API_KEY"]),
     ("fal_ai", "fal", &["FAL_AI_API_KEY", "FAL_KEY"]),
@@ -615,6 +621,9 @@ impl<'a> Converter<'a> {
                     Some(base) => base,
                     None => self.resolve(format!("os.environ/{named}"))?,
                 })
+            }
+            None if from == "databricks" => {
+                self.resolve("os.environ/DATABRICKS_API_BASE".to_owned())
             }
             None if from == "azure_ai" => self.resolve("os.environ/AZURE_AI_API_BASE".to_owned()),
             None if from == "cloudflare" => {
@@ -1625,7 +1634,7 @@ impl<'a> Converter<'a> {
             );
         }
         let mut logging = Fields::new();
-        let mut webhooks = Vec::new();
+        let (mut webhooks, mut tracing) = (Vec::new(), Vec::new());
         for name in names {
             let mut custom = match own.get(&name).map(|it| &it["callback_type"]) {
                 Some(kind) if kind == "generic_api" => section(own, &name),
@@ -1637,6 +1646,21 @@ impl<'a> Converter<'a> {
                 let headers = !section(&mut custom, "headers").is_empty()
                     || self.value("GENERIC_LOGGER_HEADERS").is_some();
                 webhooks.extend(self.webhook(url, headers, &name));
+                continue;
+            }
+            if let Some((value, missing)) = self.tracing(&name) {
+                if missing.is_empty() {
+                    tracing.push(value);
+                } else {
+                    let missing = missing.join(" and ");
+                    self.notes.add(
+                        &name,
+                        "",
+                        format!(
+                            "was left out, because it needs {missing}. Set it and import again"
+                        ),
+                    );
+                }
                 continue;
             }
             let (field, value, missing) = match name.as_str() {
@@ -1747,8 +1771,11 @@ impl<'a> Converter<'a> {
         if !webhooks.is_empty() {
             logging.insert("webhooks".to_owned(), json!(webhooks));
         }
+        if !tracing.is_empty() {
+            logging.insert("tracing".to_owned(), json!(tracing));
+        }
         self.team_logging(settings, &mut logging);
-        if ["langfuse", "datadog", "webhooks"]
+        if ["langfuse", "tracing", "datadog", "webhooks"]
             .iter()
             .any(|name| logging.contains_key(*name))
         {
@@ -1759,6 +1786,98 @@ impl<'a> Converter<'a> {
             );
         }
         logging
+    }
+
+    /// A tool for traces that has a name of its own here, and what it needs that isn't set.
+    fn tracing(&self, name: &str) -> Option<(Value, Vec<&'static str>)> {
+        // The service, then variables with its key, project, space and address.
+        let (service, key, project, space, url) = match name {
+            "langsmith" => (
+                "langsmith",
+                "LANGSMITH_API_KEY",
+                "LANGSMITH_PROJECT",
+                "",
+                "LANGSMITH_BASE_URL",
+            ),
+            "braintrust" => ("braintrust", "BRAINTRUST_API_KEY", "", "", ""),
+            "arize" => (
+                "arize",
+                "ARIZE_API_KEY",
+                "ARIZE_PROJECT_NAME",
+                "ARIZE_SPACE_ID",
+                "ARIZE_HTTP_ENDPOINT",
+            ),
+            "arize_phoenix" => (
+                "phoenix",
+                "PHOENIX_API_KEY",
+                "PHOENIX_PROJECT_NAME",
+                "",
+                "PHOENIX_COLLECTOR_HTTP_ENDPOINT",
+            ),
+            "posthog" => ("posthog", "POSTHOG_API_KEY", "", "", "POSTHOG_API_URL"),
+            "mlflow" => (
+                "mlflow",
+                "MLFLOW_TRACKING_TOKEN",
+                "MLFLOW_EXPERIMENT_ID",
+                "",
+                "MLFLOW_TRACKING_URI",
+            ),
+            "weave_otel" | "weave" => ("weave", "WANDB_API_KEY", "WANDB_PROJECT_ID", "", ""),
+            "opik" => (
+                "opik",
+                "OPIK_API_KEY",
+                "OPIK_PROJECT_NAME",
+                "OPIK_WORKSPACE",
+                "OPIK_URL_OVERRIDE",
+            ),
+            _ => return None,
+        };
+        let mut missing = Vec::new();
+        let mut value = json!({"service":service});
+        if self.value(key).is_some() {
+            value["api_key_env"] = json!(key);
+        } else if !matches!(service, "phoenix" | "mlflow") {
+            missing.push(key);
+        }
+        if let Some(project) = self.value(project) {
+            value["project"] = json!(project);
+        }
+        if let Some(space) = self.value(space) {
+            value["space"] = json!(space);
+        }
+        if let Some(url) = self.value(url) {
+            let url = url.trim_end_matches('/');
+            value["url"] = json!(match service {
+                "langsmith" if !url.ends_with("/otel") => format!("{url}/otel"),
+                "opik" if !url.ends_with("/otel") => format!("{url}/v1/private/otel"),
+                _ => url.to_owned(),
+            });
+        }
+        match service {
+            // Its projects are chosen for each request there, with this one for the rest.
+            "braintrust" => value["project"] = json!("RelayOrb"),
+            "weave" => match self
+                .value(project)
+                .as_deref()
+                .and_then(|it| it.split_once('/'))
+            {
+                Some((entity, project)) => {
+                    value["space"] = json!(entity);
+                    value["project"] = json!(project);
+                }
+                None => missing.push("WANDB_PROJECT_ID as entity/project"),
+            },
+            "mlflow" if value.get("project").is_none() => missing.push("MLFLOW_EXPERIMENT_ID"),
+            "arize" | "opik" if value.get("space").is_none() => missing.push(space),
+            _ => {}
+        }
+        if missing.is_empty() {
+            let read = serde_json::from_value::<super::observe::settings::Tracing>(value.clone());
+            if read.map_or(true, |it| it.validate().is_err()) {
+                missing.push("a valid address that starts with https");
+            }
+        }
+        Some((value, missing))
     }
 
     /// Where requests are kept, and whether the keys for it are set.
@@ -4360,6 +4479,49 @@ router_settings:
         // This one can't work, and the rest of the import does.
         let (converted, ..) = convert(&file("http://logs.example.com/in"));
         assert!(converted.config["logging"]["webhooks"].is_null());
+    }
+
+    #[test]
+    fn tracing_tools_keep_their_projects_and_addresses() {
+        let (_, notes, config) = convert(
+            r#"
+environment_variables:
+  LANGSMITH_API_KEY: ls
+  LANGSMITH_PROJECT: shop
+  LANGSMITH_BASE_URL: https://eu.api.smith.langchain.com
+  ARIZE_API_KEY: az
+  PHOENIX_COLLECTOR_HTTP_ENDPOINT: http://localhost:6006/v1/traces
+  WANDB_API_KEY: wb
+  WANDB_PROJECT_ID: team/shop
+  OPIK_API_KEY: op
+  OPIK_WORKSPACE: space
+  OPIK_URL_OVERRIDE: http://insecure.example.com/api
+model_list:
+  - model_name: a
+    litellm_params: { model: openai/gpt-6-luna, api_key: sk-1 }
+litellm_settings:
+  callbacks: ["langsmith", "arize", "arize_phoenix", "weave_otel", "opik"]
+"#,
+        );
+        let logging = config.logging.unwrap();
+        let addresses: Vec<String> = logging
+            .tracing
+            .iter()
+            .map(|it| it.address().unwrap().into())
+            .collect();
+        assert_eq!(
+            addresses,
+            [
+                "http://localhost:6006/v1/traces",
+                "https://eu.api.smith.langchain.com/otel/v1/traces",
+                "https://trace.wandb.ai/otel/v1/traces"
+            ]
+        );
+        let weave = &logging.tracing[2];
+        assert_eq!(weave.space.as_deref(), Some("team"));
+        assert_eq!(weave.project.as_deref(), Some("shop"));
+        assert!(notes.open["arize"].0.contains("ARIZE_SPACE_ID"));
+        assert!(notes.open["opik"].0.contains("valid address"));
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod s3;
 pub mod settings;
 #[cfg(test)]
 mod tests;
+mod tracing;
 mod trial;
 mod webhook;
 
@@ -794,6 +795,10 @@ impl Destinations {
         }
         for settings in &whole.langfuse {
             let sink = otlp::langfuse(settings, env)?;
+            events.push(for_audience(sink, settings.audience(), whole));
+        }
+        for settings in &whole.tracing {
+            let sink = tracing::tracing(settings, env)?;
             events.push(for_audience(sink, settings.audience(), whole));
         }
         for settings in &whole.datadog {

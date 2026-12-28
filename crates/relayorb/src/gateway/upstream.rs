@@ -534,6 +534,12 @@ async fn send(
         let Ok(sent) = specialists::request(format, api, route, &body, &files) else {
             return Err(NOT_BUILT);
         };
+        if format == specialists::Format::Assemblyai {
+            let Ok(model) = route.model.parse() else {
+                return Err(NOT_BUILT);
+            };
+            headers.insert("x-aai-model", model);
+        }
         url = route.openai_root() + &sent.path;
         query = sent.query;
         files = Cow::Borrowed(&[]);
@@ -641,7 +647,12 @@ fn form(body: Value, files: &[Upload]) -> Form {
     for file in files {
         let length = file.data.len() as u64;
         let part = |name: &str| {
-            Part::stream_with_length(file.data.clone(), length).file_name(name.to_owned())
+            let part = Part::stream_with_length(file.data.clone(), length);
+            // Settings that go as JSON next to a file have no name.
+            match name.is_empty() && file.content_type.as_deref() == Some("application/json") {
+                true => part,
+                false => part.file_name(name.to_owned()),
+            }
         };
         let typed = file
             .content_type

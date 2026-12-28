@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::settings::{
     Audience, Datadog, Email, Langfuse, Logging, MicrosoftTeams, OpenTelemetry, PagerDuty, Slack,
-    Webhook, S3,
+    Tracing, Webhook, S3,
 };
 use crate::gateway::{
     config::Config,
@@ -23,6 +23,7 @@ pub const KEY_PREFIX: &str = "RELAYORB_LOG_";
 pub enum Destination {
     OpenTelemetry(OpenTelemetry),
     Langfuse(Langfuse),
+    Tracing(Tracing),
     Datadog(Datadog),
     Webhook(Webhook),
     S3(S3),
@@ -45,6 +46,7 @@ impl Destination {
         match self.clone() {
             Self::OpenTelemetry(it) => logging.opentelemetry.push(it),
             Self::Langfuse(it) => logging.langfuse.push(it),
+            Self::Tracing(it) => logging.tracing.push(it),
             Self::Datadog(it) => logging.datadog.push(it),
             Self::Webhook(it) => logging.webhooks.push(it),
             Self::S3(it) => logging.s3.push(it),
@@ -60,6 +62,7 @@ impl Destination {
         match self {
             Self::OpenTelemetry(_) => "opentelemetry",
             Self::Langfuse(_) => "langfuse",
+            Self::Tracing(_) => "tracing",
             Self::Datadog(_) => "datadog",
             Self::Webhook(_) => "webhook",
             Self::S3(_) => "s3",
@@ -75,6 +78,7 @@ impl Destination {
         match self {
             Self::OpenTelemetry(it) => it.audience(),
             Self::Langfuse(it) => it.audience(),
+            Self::Tracing(it) => it.audience(),
             Self::Datadog(it) => it.audience(),
             Self::Webhook(it) => it.audience(),
             Self::S3(it) => it.audience(),
@@ -94,6 +98,10 @@ impl Destination {
                 it.headers_env.iter().collect(),
             ),
             Self::Langfuse(it) => (clean(&it.url), vec![&it.secret_key_env]),
+            Self::Tracing(it) => (
+                it.address().map(String::from).unwrap_or_default(),
+                it.api_key_env.iter().collect(),
+            ),
             Self::Datadog(it) => (it.site.clone(), vec![&it.api_key_env]),
             Self::Webhook(it) => (clean(&it.url), vec![&it.secret_env]),
             Self::S3(it) => (
@@ -123,6 +131,7 @@ impl Destination {
         let mut all = Vec::new();
         all.extend(logging.opentelemetry.into_iter().map(Self::OpenTelemetry));
         all.extend(logging.langfuse.into_iter().map(Self::Langfuse));
+        all.extend(logging.tracing.into_iter().map(Self::Tracing));
         all.extend(logging.datadog.into_iter().map(Self::Datadog));
         all.extend(logging.webhooks.into_iter().map(Self::Webhook));
         all.extend(logging.s3.into_iter().map(Self::S3));

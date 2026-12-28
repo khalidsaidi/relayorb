@@ -34,8 +34,12 @@ fn listed(provider: &str) -> Value {
     let chat = |model: &Value| model["max_output_tokens"].as_u64() > Some(1);
     let (model, _) = models.iter().find(|(_, model)| chat(model)).unwrap();
     let mut route = json!({"provider":provider,"model":model});
-    if provider == "cloudflare" {
-        route["base_url"] = json!(CLOUDFLARE);
+    match provider {
+        "cloudflare" => route["base_url"] = json!(CLOUDFLARE),
+        "databricks" => {
+            route["base_url"] = json!("https://abc.cloud.databricks.com/ai-gateway/mlflow/v1");
+        }
+        _ => {}
     }
     route
 }
@@ -329,6 +333,8 @@ fn only_model_apis_belong_to_a_cloud() {
         ("generativelanguage.googleapis.com", Some("gemini")),
         ("internal-llm-1.us-east-1.elb.amazonaws.com", None),
         ("vm.westeurope.cloudapp.azure.com", None),
+        ("abc.cloud.databricks.com", Some("databricks")),
+        ("cloud.databricks.com", None),
     ] {
         assert_eq!(hosted_at(host), provider, "{host}");
     }

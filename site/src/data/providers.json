@@ -765,5 +765,42 @@
   "example": "glm-5.3",
   "not_live": "no account was available. Its server was reached and refused a wrong key, as expected",
   "notes": []
+ },
+ {
+  "name": "assemblyai",
+  "title": "AssemblyAI",
+  "key": "ASSEMBLYAI_API_KEY",
+  "docs": "https://www.assemblyai.com/docs/sync-stt/getting-started/quickstart",
+  "base_url": "https://sync.assemblyai.com/v1",
+  "responses": false,
+  "embeddings": false,
+  "local": false,
+  "example": "universal-3-6-pro",
+  "only": [
+   "Transcription"
+  ],
+  "ask": "transcription",
+  "not_live": "no account was available. We followed its documentation and reached its server",
+  "notes": [
+   "Recordings can be up to 20 minutes long.",
+   "To keep them in Europe or the US, set `base_url` to `https://sync.eu.assemblyai.com/v1` or `https://sync.us.assemblyai.com/v1`."
+  ]
+ },
+ {
+  "name": "databricks",
+  "title": "Databricks",
+  "key": "DATABRICKS_TOKEN",
+  "docs": "https://docs.databricks.com/aws/en/machine-learning/model-serving/score-foundation-models",
+  "base_url": "",
+  "responses": false,
+  "embeddings": true,
+  "local": false,
+  "example": "databricks-kimi-k3",
+  "not_live": "no account was available. We followed its documentation and reached its server",
+  "notes": [
+   "Every workspace has its own address, so set `base_url` with yours. An address that ends in `/serving-endpoints` works too.",
+   "The list has the open models, priced by the token at Databricks' rate for its usual regions, $0.07 a unit. If your region or contract has another, set `prices` on the route.",
+   "For models of OpenAI, Anthropic and Google, and for endpoints of your own, add `price_as` or `prices`."
+  ]
  }
 ]

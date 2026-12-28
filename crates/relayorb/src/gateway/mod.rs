@@ -356,7 +356,7 @@ enum LoggingAction {
     /// Add or change a destination, which running gateways use within seconds
     Set {
         name: String,
-        /// The same JSON as in the config, with a type: opentelemetry, langfuse, datadog, webhook,
+        /// The same JSON as in the config, with a type: opentelemetry, langfuse, tracing, datadog, webhook,
         /// s3, slack, microsoft_teams, pagerduty or email. Use - to read it from standard input
         settings: String,
         /// Only for this team. Repeat it for more

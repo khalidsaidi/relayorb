@@ -938,10 +938,16 @@ impl RouteSettings {
         match self.provider {
             Provider::Openai | Provider::Anthropic => {}
             Provider::Named(named) => {
+                let example = match named.name {
+                    "databricks" => "address, such as https://WORKSPACE_HOST/ai-gateway/mlflow/v1",
+                    _ => {
+                        "account ID, such as \
+                         https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1"
+                    }
+                };
                 ensure!(
                     self.base_url.is_some() || !named.base_url.is_empty(),
-                    "{} needs a base_url with your account ID, such as \
-                     https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1",
+                    "{} needs a base_url with your {example}",
                     named.name
                 );
                 if named.is_local() {

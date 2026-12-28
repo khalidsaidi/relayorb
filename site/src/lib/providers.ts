@@ -54,6 +54,8 @@ export function exampleRoute({ name, example, key, local }: Provider) {
     route.project = "YOUR-PROJECT";
   } else if (name === "cloudflare") {
     route.base_url = "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1";
+  } else if (name === "databricks") {
+    route.base_url = "https://YOUR_WORKSPACE/ai-gateway/mlflow/v1";
   }
   return { route, needsKey: !local && Boolean(key) };
 }

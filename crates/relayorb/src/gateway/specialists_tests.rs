@@ -62,6 +62,10 @@ async fn answers(
             "words":[{"text":"Hi","type":"word","start":0.1,"end":0.2},{"text":" ","type":"spacing","start":0.2,"end":0.3},
                 {"text":"you","type":"word","start":3661.5,"end":3662.0}]}))
         .into_response(),
+        "/v1/transcribe" => Json(json!({"text":"Hi there. Bye","audio_duration_ms":2_400,"session_id":"s",
+            "words":[{"text":"Hi","start":100,"end":200},{"text":"there.","confidence":0.9},
+                {"text":"Bye","start":2_000,"end":2_300}]}))
+        .into_response(),
         "/v1/images/generations" => Json(json!({"created":1,"credits":35,"data":[{"url":"https://img/1"}]}))
             .into_response(),
         "/v1/fal-ai/flux/dev" => {
@@ -113,7 +117,8 @@ impl Harness {
             "deep-ear": route("deepgram", "nova-3", hour.clone()),
             "deep-ears": diarizes,
             "eleven-voice": route("elevenlabs", "eleven_v4", letters),
-            "eleven-ear": route("elevenlabs", "scribe_v3", hour),
+            "eleven-ear": route("elevenlabs", "scribe_v3", hour.clone()),
+            "assembly-ear": route("assemblyai", "universal-3-6-pro", hour),
             "fal": route("fal", "fal-ai/flux/dev", json!({"media":{"micros_per_image":{"1024x1024":25_000,"1536x1024":50_000}}})),
             "recraft": route("recraft", "recraftv4_1", json!({"media":{"micros_per_image":{"any":35_000}}})),
             "embed": embed,
@@ -232,6 +237,42 @@ async fn speech_goes_out_in_each_format() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(read(body.as_bytes())["error"]["message"], "No such voice.");
     assert_eq!(gateway.cost(), 0);
+}
+
+#[tokio::test]
+async fn assemblyai_gets_the_model_in_a_header_and_settings_next_to_the_sound() {
+    let gateway = Harness::start().await;
+    let (status, _, body) = gateway.hear("assembly-ear", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let usage = json!({"type":"duration","seconds":3});
+    assert_eq!(
+        read(body.as_bytes()),
+        json!({"text":"Hi there. Bye","usage":usage})
+    );
+    let (url, headers, sent) = gateway.sent();
+    assert_eq!(url, "/v1/transcribe");
+    assert_eq!(headers["authorization"], "secret");
+    assert_eq!(headers["x-aai-model"], "universal-3-6-pro");
+    let sent = String::from_utf8_lossy(&sent).to_lowercase();
+    assert!(sent.contains("name=\"config\"\r\ncontent-type: application/json\r\n"));
+    assert!(sent.contains("\r\n\r\n{}\r\n") && sent.contains("name=\"audio\"; filename="));
+    assert!(sent.contains("content-type: audio/"));
+
+    let fields = [("response_format", "srt"), ("language", "en")];
+    let (_, _, body) = gateway.hear("assembly-ear", &fields).await;
+    assert!(
+        body.contains("00:00:02,000 --> 00:00:02,300\nBye"),
+        "{body}"
+    );
+    let (_, _, sent) = gateway.sent();
+    let sent = String::from_utf8_lossy(&sent).into_owned();
+    assert!(
+        sent.contains(r#"{"language_codes":["en"],"timestamps":true}"#),
+        "{sent}"
+    );
+    // It would cost more.
+    let (status, ..) = gateway.hear("assembly-ear", &[("prompt", "A call")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

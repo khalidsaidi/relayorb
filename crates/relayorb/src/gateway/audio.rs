@@ -24,6 +24,18 @@ pub fn seconds(file: &[u8]) -> Result<u64> {
     Ok(length.ceil() as u64)
 }
 
+/// The type of a file that `seconds` can measure, whatever its name says.
+pub fn content_type(file: &[u8]) -> &'static str {
+    match file {
+        [b'R', b'I', b'F', b'F', ..] => "audio/wav",
+        [b'f', b'L', b'a', b'C', ..] => "audio/flac",
+        [b'O', b'g', b'g', b'S', ..] => "audio/ogg",
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => "audio/webm",
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "audio/mp4",
+        _ => "audio/mpeg",
+    }
+}
+
 fn le(bytes: &[u8]) -> u64 {
     bytes
         .iter()

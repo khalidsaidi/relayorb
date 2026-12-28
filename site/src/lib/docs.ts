@@ -53,7 +53,7 @@ export const docs = files.map(read);
 
 export const docPath = (slug: string) => (slug ? `/docs/${slug}` : "/docs");
 
-const MANUAL = ["azure", "bedrock", "cloudflare", "vertex"];
+const MANUAL = ["azure", "bedrock", "cloudflare", "databricks", "vertex"];
 const wholeConfig = (alias: string, route: object) =>
   JSON.stringify({ admin_key_env: "RELAYORB_ADMIN_KEY", routes: { [alias]: route } }, null, 2);
 

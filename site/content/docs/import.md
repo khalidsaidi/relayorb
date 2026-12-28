@@ -95,7 +95,7 @@ The database is `gateway.db` in the same folder. If you imported keys and teams,
 | `max_budget` of the proxy | A limit on everything together |
 | Prices of your own | Prices on the route |
 | `generic_api` callbacks | [Webhooks](/docs/logging), signed with a secret that the import makes |
-| Langfuse, OpenTelemetry, Prometheus, S3, Datadog (beta), Slack (beta), a Langfuse project per team | [Logging](/docs/logging) |
+| Langfuse, LangSmith, Braintrust, Arize, Phoenix, PostHog, MLflow, Weave, Opik, OpenTelemetry, Prometheus, S3, Datadog (beta), Slack (beta), a Langfuse project per team | [Logging](/docs/logging) |
 | `key_management_system` for AWS, Google, Azure and Vault | [Secrets](/docs/deploy#secrets) |
 | `mcp_servers`, also with `spec_path` or `is_byok`, and `mcp_semantic_tool_filter` | [MCP gateway](/docs/tools). Tools of a REST API keep the names in its file, with capital letters |
 | Agents that speak A2A, from the config and the database, with prices, limits, headers and who may use them | [Agents](/docs/agents). LangGraph's are reached over A2A, which its server speaks too. Agents that speak only an API of their own are listed as not converted |

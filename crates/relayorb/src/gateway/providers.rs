@@ -63,6 +63,16 @@ pub static NAMED: &[Named] = &[
         ..HOSTED
     },
     Named {
+        name: "assemblyai",
+        title: "AssemblyAI",
+        base_url: "https://sync.assemblyai.com/v1",
+        other_hosts: &["sync.us.assemblyai.com", "sync.eu.assemblyai.com"],
+        key: Some("ASSEMBLYAI_API_KEY"),
+        format: Some(Format::Assemblyai),
+        docs: "https://www.assemblyai.com/docs/sync-stt/getting-started/quickstart",
+        ..HOSTED
+    },
+    Named {
         name: "baseten",
         title: "Baseten",
         base_url: "https://inference.baseten.co/v1",
@@ -115,6 +125,19 @@ pub static NAMED: &[Named] = &[
         embeddings: true,
         docs:
             "https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions",
+        ..HOSTED
+    },
+    Named {
+        name: "databricks",
+        title: "Databricks",
+        other_hosts: &[
+            "*.cloud.databricks.com",
+            "*.azuredatabricks.net",
+            "*.gcp.databricks.com",
+        ],
+        key: Some("DATABRICKS_TOKEN"),
+        embeddings: true,
+        docs: "https://docs.databricks.com/aws/en/machine-learning/model-serving/score-foundation-models",
         ..HOSTED
     },
     Named {
@@ -506,7 +529,13 @@ impl Named {
     }
 
     pub fn has_host(&self, host: &str) -> bool {
-        self.other_hosts.contains(&host)
+        // A star stands for the part that each account has for itself.
+        self.other_hosts
+            .iter()
+            .any(|known| match known.strip_prefix('*') {
+                Some(end) => host.len() > end.len() && host.ends_with(end),
+                None => *known == host,
+            })
             || reqwest::Url::parse(self.base_url).is_ok_and(|url| url.host_str() == Some(host))
     }
 }

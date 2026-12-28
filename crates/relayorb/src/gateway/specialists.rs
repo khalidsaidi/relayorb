@@ -6,6 +6,7 @@ use axum::http::HeaderValue;
 use serde_json::{json, Map, Value};
 
 use super::{
+    audio,
     config::{Api, RouteSettings},
     extras,
     media::dimensions,
@@ -14,6 +15,7 @@ use super::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
+    Assemblyai,
     Voyage,
     Deepgram,
     Elevenlabs,
@@ -58,6 +60,7 @@ pub enum Content {
 impl Format {
     pub fn offers(self, api: Api) -> bool {
         match self {
+            Self::Assemblyai => api == Api::Transcriptions,
             Self::Voyage => matches!(api, Api::Embeddings | Api::Rerank | Api::RerankV2),
             Self::Deepgram | Self::Elevenlabs => {
                 matches!(api, Api::Speech | Api::Transcriptions)
@@ -69,6 +72,7 @@ impl Format {
     /// What it is for, in the message to a client that asks for something else.
     pub fn purpose(self) -> &'static str {
         match self {
+            Self::Assemblyai => "transcription",
             Self::Voyage => "embeddings and reranking",
             Self::Deepgram | Self::Elevenlabs => "speech and transcription",
             Self::Fal | Self::Recraft => "making images",
@@ -81,13 +85,14 @@ impl Format {
             Self::Deepgram => Some("/projects"),
             Self::Elevenlabs => Some("/models"),
             Self::Recraft => Some("/users/me"),
-            Self::Voyage | Self::Fal => None,
+            Self::Assemblyai | Self::Voyage | Self::Fal => None,
         }
     }
 
     pub fn key_header(self, key: &HeaderValue) -> Result<(&'static str, HeaderValue)> {
         let after = |scheme: &[u8]| HeaderValue::from_bytes(&[scheme, key.as_bytes()].concat());
         let (name, mut value) = match self {
+            Self::Assemblyai => ("authorization", key.clone()),
             Self::Voyage | Self::Recraft => ("authorization", after(b"Bearer ")?),
             Self::Fal => ("authorization", after(b"Key ")?),
             Self::Deepgram => ("authorization", after(b"Token ")?),
@@ -114,6 +119,7 @@ pub fn request(
     asked.take("model");
     asked.take("user");
     match (format, api) {
+        (Format::Assemblyai, Api::Transcriptions) => assemblyai_transcription(asked, files),
         (Format::Voyage, Api::Embeddings) => voyage_embeddings(asked),
         (Format::Voyage, Api::Rerank | Api::RerankV2) => voyage_rerank(asked),
         (Format::Deepgram, Api::Speech) => deepgram_speech(asked),
@@ -429,6 +435,37 @@ fn elevenlabs_transcription(mut asked: Asked, files: &[Upload]) -> Result<Sent> 
     })
 }
 
+/// The model goes in a header, which `upstream` adds.
+fn assemblyai_transcription(mut asked: Asked, files: &[Upload]) -> Result<Sent> {
+    let format = asked.fields.get("response_format").and_then(Value::as_str);
+    let timed = format.is_some_and(|format| ["verbose_json", "srt", "vtt"].contains(&format));
+    let mut file = only_words(&mut asked, files)?;
+    // It has no such setting, and no other changes the words less.
+    asked.take("temperature");
+    let mut config = json!({});
+    if let Some(language) = asked.text("language")? {
+        config["language_codes"] = json!([language]);
+    }
+    if timed {
+        config["timestamps"] = json!(true);
+    }
+    let config = with(asked.rest()?, config).to_string();
+    let settings = Upload {
+        field: "config".to_owned(),
+        filename: String::new(),
+        content_type: Some("application/json".to_owned()),
+        data: config.into(),
+    };
+    file.field = "audio".to_owned();
+    // It goes by the type, and clients often send a general one.
+    file.content_type = Some(audio::content_type(&file.data).to_owned());
+    Ok(Sent {
+        path: "/transcribe".to_owned(),
+        query: Vec::new(),
+        body: Content::Form(json!({}), vec![settings, file]),
+    })
+}
+
 /// Leaves out what only asks for the usual image.
 fn only_image(asked: &mut Asked) {
     for (name, usual) in [
@@ -546,6 +583,28 @@ fn fal_images(mut reply: Value) -> Value {
 /// that `written` can need.
 pub fn answer(format: Format, api: Api, mut reply: Value) -> Value {
     match (format, api) {
+        (Format::Assemblyai, _) => {
+            let Some(text) = reply["text"].as_str() else {
+                return reply;
+            };
+            let gap = if text.contains(' ') { " " } else { "" };
+            let mut words = Vec::new();
+            for word in reply["words"].as_array().into_iter().flatten() {
+                // Words that couldn't be placed in time have none.
+                let (Some(start), Some(end)) = (word["start"].as_f64(), word["end"].as_f64())
+                else {
+                    continue;
+                };
+                words.push(Word {
+                    text: word["text"].as_str().unwrap_or_default().to_owned(),
+                    gap: if words.is_empty() { "" } else { gap }.to_owned(),
+                    start: start / 1_000.0,
+                    end: end / 1_000.0,
+                });
+            }
+            let seconds = reply["audio_duration_ms"].as_f64().map(|ms| ms / 1_000.0);
+            transcript(text, None, &json!(seconds), &words)
+        }
         (Format::Voyage, Api::Embeddings) => {
             let total = reply["usage"]["total_tokens"].clone();
             if !total.is_null() {

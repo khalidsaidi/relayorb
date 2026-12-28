@@ -33,6 +33,13 @@ pub struct Logging {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub langfuse: Vec<Langfuse>,
+    /// Other tools for traces of AI, by name.
+    #[serde(
+        default,
+        deserialize_with = "one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub tracing: Vec<Tracing>,
     #[serde(
         default,
         deserialize_with = "one_or_more",
@@ -112,6 +119,43 @@ pub struct Langfuse {
     /// The project ID, or the public key.
     pub project: String,
     pub secret_key_env: String,
+    /// Overrides `logging.content` for this destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Whose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Whose>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Service {
+    Arize,
+    Braintrust,
+    Langsmith,
+    Mlflow,
+    Opik,
+    Phoenix,
+    Posthog,
+    Weave,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tracing {
+    pub service: Service,
+    /// For another region, or a server of your own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The project's name. MLflow wants the ID of an experiment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Arize's space, Opik's workspace or Weave's entity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
     /// Overrides `logging.content` for this destination.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<bool>,
@@ -256,7 +300,7 @@ macro_rules! audience {
         }
     )*};
 }
-audience!(OpenTelemetry, Langfuse, Datadog, Webhook, S3);
+audience!(OpenTelemetry, Langfuse, Tracing, Datadog, Webhook, S3);
 
 /// These get alerts, which have no prompts.
 macro_rules! alert_audience {
@@ -378,6 +422,7 @@ impl Default for Logging {
             prometheus: None,
             opentelemetry: Vec::new(),
             langfuse: Vec::new(),
+            tracing: Vec::new(),
             datadog: Vec::new(),
             webhooks: Vec::new(),
             s3: Vec::new(),
@@ -438,6 +483,7 @@ impl Logging {
         let mut all: Vec<Audience> = Vec::new();
         all.extend(self.opentelemetry.iter().map(OpenTelemetry::audience));
         all.extend(self.langfuse.iter().map(Langfuse::audience));
+        all.extend(self.tracing.iter().map(Tracing::audience));
         all.extend(self.datadog.iter().map(Datadog::audience));
         all.extend(self.webhooks.iter().map(Webhook::audience));
         all.extend(self.s3.iter().map(S3::audience));
@@ -481,6 +527,7 @@ impl Logging {
                 address("logging.opentelemetry.endpoint", endpoint)?;
             }
         }
+        self.tracing.iter().try_for_each(Tracing::validate)?;
         for settings in &self.langfuse {
             address("logging.langfuse.url", &settings.url)?;
         }

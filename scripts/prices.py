@@ -76,6 +76,10 @@ LISTINGS = {
 WANDB = "https://wandb.ai/site/pricing/inference/"
 WANDB_MODELS = "https://docs.coreweave.com/products/inference/serverless/models.md"
 COHERE = "https://cohere.com/pricing"
+ASSEMBLYAI = "https://www.assemblyai.com/pricing"
+ASSEMBLYAI_MODELS = "https://www.assemblyai.com/docs/sync-stt/getting-started/transcribe-a-short-audio-file.md"
+DATABRICKS = "https://www.databricks.com/product/pricing/foundation-model-serving"
+DATABRICKS_MODELS = "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models"
 DEEPGRAM = "https://deepgram.com/pricing"
 DEEPGRAM_VOICES = "https://developers.deepgram.com/reference/text-to-speech/speak-request.md"
 ELEVENLABS = "https://elevenlabs.io/pricing/api"
@@ -87,11 +91,6 @@ COHERE_MODELS = "https://docs.cohere.com/docs/rerank.md"
 
 # Where a person can check each provider's prices.
 SOURCES = {
-    "fal": "https://fal.ai/pricing",
-    "recraft": RECRAFT + "pricing",
-    "deepgram": DEEPGRAM,
-    "elevenlabs": ELEVENLABS,
-    "voyage": VOYAGE + "pricing",
     "openai": OPENAI + "pricing",
     "anthropic": ANTHROPIC + "about-claude/pricing",
     "azure": "https://azure.microsoft.com/en-us/pricing/details/azure-openai/",
@@ -137,6 +136,13 @@ SOURCES = {
     "wandb": WANDB,
     "xai": XAI + "models",
     "zai": ZAI + "overview/pricing.md",
+    "fal": "https://fal.ai/pricing",
+    "recraft": RECRAFT + "pricing",
+    "assemblyai": ASSEMBLYAI,
+    "databricks": DATABRICKS,
+    "deepgram": DEEPGRAM,
+    "elevenlabs": ELEVENLABS,
+    "voyage": VOYAGE + "pricing",
 }
 PUBLISHED = "https://relayorb.com/prices/v3.json"
 WEB_SEARCH = "web_search_micros_per_call"
@@ -1010,6 +1016,69 @@ def cohere_rerank():
 
 
 # Speech, images and embeddings
+
+
+def words_of(address):
+    """The text of a page, with | wherever it had tags."""
+    page = re.sub(r"<(script|style).*?</\1>", "", fetch(address), flags=re.S)
+    return html.unescape(re.sub(r"(?:\s*<[^>]+>\s*)+", "|", page))
+
+
+def assemblyai():
+    """The model of the API that answers at once. Prompts cost extra there, so gateways refuse them."""
+    price = re.search(r"\|Models\|Pay as you go\|(?:Custom\|)?Sync API\|(?:New\|)?[^|]*\|(\$[0-9.]+)\|/hr\|", words_of(ASSEMBLYAI))
+    name = re.search(r"^`model` selects the sync speech model\. Set it to `([a-z0-9.-]+)`", fetch(ASSEMBLYAI_MODELS), re.M)
+    need(price and name, "AssemblyAI's price or model moved")
+    return {name[1]: media_model({"audio_micros_per_hour": micros(price[1])})}, []
+
+
+# The pages name models differently. Models of OpenAI, Anthropic and Google aren't in this table.
+DATABRICKS_NAMES = {
+    "Kimi K3.1 Pro": "kimi-k3-1-pro", "Kimi K3.1 Pro Fast": "kimi-k3-1-pro-fast", "Kimi K3": "kimi-k3",
+    "GLM-5.3 Flash": "glm-5-3-flash", "DeepSeek V4.1 Flash (1214)": "deepseek-v4-1-flash-1214",
+    "DeepSeek V4.1 Flash (1214) Fast": "deepseek-v4-1-flash-1214-fast",
+    "DeepSeek V4.1 Flash (1017)": "deepseek-v4-1-flash-1017",
+    "DeepSeek V4.1 Flash (1017) Fast": "deepseek-v4-1-flash-1017-fast", "Qwen 3.5 122B": "qwen35-122b-a10b",
+    "Llama 4 Maverick": "llama-4-maverick", "Llama 3.3 70B": "meta-llama-3-3-70b-instruct",
+    "Qwen 3 80B Instruct": "qwen3-next-80b-a3b-instruct", "GPT-OSS-120B": "gpt-oss-120b",
+    "Gemma 3 12B": "gemma-3-12b", "Llama 3.1 8B": "meta-llama-3-1-8b-instruct", "GPT-OSS-20B": "gpt-oss-20b",
+    "GTE": "gte-large-en", "BGE Large": "bge-large-en", "Qwen 3 0.6B Embedding": "qwen3-embedding-0-6b",
+}
+
+
+def databricks():
+    """Prices are in units that cost $0.07 in the usual regions of each cloud. Those with a mark cost a tenth more where
+    data stays in one region, and the list has that higher price, so that a budget holds there too."""
+    page = words_of(DATABRICKS)
+    unit = re.search(r"SKU price is\|\$([0-9.]+) / DBU\|", page)
+    rows = re.search(r"\|Pay Per Token \(DBU Per 1M Tokens\)\|Input\|Output\|Cache read\|(.*?)\|Priority Pay Per Token\|", page)
+    need(unit and rows, "Databricks' prices moved")
+    limits = {}
+    for part in words_of(DATABRICKS_MODELS).split("|Model service name|")[1:]:
+        name = re.search(r"\|Endpoint name\|:?\|?databricks-([a-z0-9-]+)\|", part)
+        said = re.search(
+            r"(?:context|window)[^|.]{0,50}? ~?([0-9][0-9,]*)( million|K)? tokens|([0-9][0-9,]*)(K)?[ -]token context"
+            r"|([0-9]+)(K) context", part)
+        if name and said:
+            count, scale = [pair for pair in zip(said.groups()[::2], said.groups()[1::2]) if pair[0]][0]
+            context = number(count) * {"K": 1_024, " million": 1_048_576, None: 1}[scale]
+            output = re.search(r"up to ([0-9,]+)(K)? output tokens", part)
+            service = re.match(r":?\|?(system\.ai\.[a-z0-9.-]+)\|", part)
+            limits[name[1]] = (context, output and number(output[1]) * (1_024 if output[2] else 1),
+                               [f"databricks-{name[1]}"] + ([service[1]] if service else []))
+    models = {}
+    for title, mark, *cells in re.findall(r"([^|]+?)( ⌖)?\|([0-9.]+)\|([0-9.]+|-)\|([0-9.]+|-)(?:\||$)", rows[1]):
+        names = [f"glm-5-{minor}" for minor in "234"] if title == "GLM-5.2, 5.3, 5.4" else [DATABRICKS_NAMES.get(title)]
+        rates = [None if cell == "-" else exact(Decimal(cell) * Decimal(unit[1]) * (Decimal("1.1") if mark else 1)) for cell in cells]
+        for name in names:
+            context, output, called = limits.get(name, (None, None, []))
+            for one in called:
+                if rates[1] is None:
+                    embedding(models, one, context, rates[0])
+                else:
+                    add(models, one, context, output, dict(zip(["input", "output", "cache_read"], rates)))
+    need(len(models) >= 12, "Databricks' table of prices or its models moved")
+    return models, []
 
 
 def deepgram():
@@ -1956,7 +2025,7 @@ def collect(today):
         "publicai": lambda: per_million_list("publicai", 3), "requesty": requesty,
         "synthetic": lambda: per_token_list("synthetic", 5, "max_output_length"),
         "venice": venice, "wandb": wandb,
-        "deepgram": deepgram, "elevenlabs": elevenlabs, "voyage": voyage,
+        "assemblyai": assemblyai, "databricks": databricks, "deepgram": deepgram, "elevenlabs": elevenlabs, "voyage": voyage,
         "fal": fal, "recraft": recraft,
     }
     found, errors = {}, {}
