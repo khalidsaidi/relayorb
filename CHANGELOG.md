@@ -8,7 +8,9 @@
 - With the same setting, responses run in the background on every text model, and can be cancelled.
 - `gateway import litellm` brings the models that were added in LiteLLM's dashboard, with their keys, and shared credentials.
 - An admin can let a key work without a budget, with `--no-budget` or in the dashboard.
-- `/team/info` and `/user/info` tell a key what its team and user have spent and may spend.
+- `/team/info` and `/user/info` tell a key what its team and user have spent and may spend, `/spend/logs` lists requests, and `/global/spend` has the total for the admin key.
+- `allowed_failures` on a route lets it fail a few times a minute before it is tried last.
+- Webhooks can send headers of your own, with `headers_env`. An import takes over both from a LiteLLM config.
 
 ### Changed
 

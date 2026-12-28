@@ -163,7 +163,7 @@ Email, Slack, Microsoft Teams, PagerDuty and webhooks can tell you when a budget
 - **Microsoft Teams**: in the channel's **Workflows**, choose the one that posts when a webhook request is received, and put its address in the variable.
 - **PagerDuty**: add an **Events API v2** integration to a service and put its key in the variable. A used-up budget and a failing provider are critical, the rest are warnings. Accounts in Europe also need `"url": "https://events.eu.pagerduty.com/v2/enqueue"`.
 
-A webhook gets requests and alerts, unless `"requests": false` or `"alerts": false` leaves one out. Webhooks are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can check them.
+A webhook gets requests and alerts, unless `"requests": false` or `"alerts": false` leaves one out. Webhooks are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so its libraries can check them. `headers_env` names a variable with headers to send as well, written as `name=value,name2=value2`.
 
 ## If a destination is down {#delivery}
 

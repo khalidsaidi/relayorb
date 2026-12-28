@@ -82,21 +82,7 @@ impl Target {
             None => variable("HEADERS").filter(|_| shares_headers),
         };
         let from = own.unwrap_or("OTEL_EXPORTER_OTLP_HEADERS");
-        for pair in pairs.unwrap_or_default().split(',') {
-            if pair.trim().is_empty() {
-                continue;
-            }
-            // The value can be a secret, so the message leaves it out.
-            let (name, value) = pair
-                .split_once('=')
-                .and_then(|(name, value)| {
-                    let mut value = HeaderValue::from_str(&decode(value.trim())).ok()?;
-                    value.set_sensitive(true);
-                    Some((HeaderName::try_from(name.trim()).ok()?, value))
-                })
-                .with_context(|| format!("{from} must look like name=value,name2=value2"))?;
-            headers.insert(name, value);
-        }
+        add_headers(&mut headers, &pairs.unwrap_or_default(), from)?;
         let timeout = variable("TIMEOUT")
             .and_then(|value| value.parse().ok())
             .map_or(TIMEOUT, Duration::from_millis);
@@ -124,6 +110,23 @@ pub fn json_headers() -> HeaderMap {
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     )])
+}
+
+/// Reads headers written as `name=value,name2=value2` in the variable `from`.
+pub fn add_headers(headers: &mut HeaderMap, pairs: &str, from: &str) -> Result<()> {
+    for pair in pairs.split(',').filter(|pair| !pair.trim().is_empty()) {
+        // The value can be a secret, so the message leaves it out.
+        let (name, value) = pair
+            .split_once('=')
+            .and_then(|(name, value)| {
+                let mut value = HeaderValue::from_str(&decode(value.trim())).ok()?;
+                value.set_sensitive(true);
+                Some((HeaderName::try_from(name.trim()).ok()?, value))
+            })
+            .with_context(|| format!("{from} must look like name=value,name2=value2"))?;
+        headers.insert(name, value);
+    }
+    Ok(())
 }
 
 /// Undoes percent encoding.

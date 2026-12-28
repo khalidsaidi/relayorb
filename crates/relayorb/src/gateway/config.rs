@@ -460,6 +460,9 @@ pub struct RouteSettings {
         skip_serializing_if = "is_default_cooldown"
     )]
     pub cooldown_seconds: u32,
+    /// Failures within a minute that don't start a cooldown yet.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub allowed_failures: u32,
     /// How long to wait for an answer to begin before giving up on this route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u32>,

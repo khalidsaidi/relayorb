@@ -362,13 +362,14 @@ async fn webhooks_are_signed_the_standard_way() {
     let (destination, url) = Destination::start().await;
     let secret = STANDARD.encode("0123456789abcdef01234567");
     let logging = json!({"webhooks":[{"url":format!("{url}/hook"),"alerts":false,
-        "secret_env":format!("whsec_{secret}")}]});
+        "headers_env":"X-Team=a%2C b", "secret_env":format!("whsec_{secret}")}]});
     let setup = Setup::new(logging, json!({})).await;
     setup.ask("main", false).await;
     let (headers, body) = destination.first("hook").await;
     let text = |name: &str| headers[name].to_str().unwrap();
     let time: i64 = text("webhook-timestamp").parse().unwrap();
     assert!((crate::store::now_ms() / 1_000 - time).abs() < 10);
+    assert_eq!(text("x-team"), "a, b");
     let signed = format!("{}.{time}.{body}", text("webhook-id"));
     let signature = STANDARD
         .decode(text("webhook-signature").strip_prefix("v1,").unwrap())

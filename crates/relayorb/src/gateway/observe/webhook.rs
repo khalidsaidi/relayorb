@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::hmac;
 use serde_json::json;
@@ -14,7 +14,7 @@ use serde_json::json;
 use super::{
     alerts::{Alert, Channel, Delivery},
     deliver::{batch, Call, Pace, Sink, TIMEOUT},
-    otlp::json_headers,
+    otlp::{add_headers, json_headers},
     secret,
     settings::{address, MicrosoftTeams, PagerDuty, Slack, Webhook},
     Env, Event,
@@ -32,8 +32,15 @@ fn webhook_advice(status: StatusCode) -> &'static str {
 
 /// A call that is signed each time it's sent, because receivers refuse old timestamps. A repeated
 /// delivery has the same ID.
-fn signed(url: &reqwest::Url, key: &hmac::Key, id: String, body: Vec<u8>) -> Result<Call> {
+fn signed(
+    url: &reqwest::Url,
+    key: &hmac::Key,
+    own: &HeaderMap,
+    id: String,
+    body: Vec<u8>,
+) -> Result<Call> {
     let mut headers = json_headers();
+    headers.extend(own.clone());
     headers.insert("webhook-id", HeaderValue::try_from(&id)?);
     let key = key.clone();
     Ok(Call {
@@ -57,17 +64,22 @@ fn signed(url: &reqwest::Url, key: &hmac::Key, id: String, body: Vec<u8>) -> Res
 
 pub fn webhook(settings: &Webhook, env: Env) -> Result<(Option<Sink<Event>>, Option<Channel>)> {
     let url = address("a webhook's url", &settings.url)?;
-    let secret = secret(env, &settings.secret_env)?;
-    let key = match secret.strip_prefix("whsec_") {
+    let signing = secret(env, &settings.secret_env)?;
+    let key = match signing.strip_prefix("whsec_") {
         Some(encoded) => STANDARD
             .decode(encoded)
             .with_context(|| format!("{} must have base64 after whsec_", settings.secret_env))?,
-        None => secret.into_bytes(),
+        None => signing.into_bytes(),
     };
     let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
+    let mut own = HeaderMap::new();
+    if let Some(variable) = &settings.headers_env {
+        let pairs = env(variable).with_context(|| format!("set the {variable} variable"))?;
+        add_headers(&mut own, &pairs, variable)?;
+    }
     let name = format!("webhook {}", url.host_str().unwrap_or_default());
     let requests = settings.requests.then(|| {
-        let (url, key) = (url.clone(), key.clone());
+        let (url, key, own) = (url.clone(), key.clone(), own.clone());
         Sink {
             name: name.clone(),
             render: Arc::new(move |events: &[Arc<Event>]| {
@@ -76,7 +88,7 @@ pub fn webhook(settings: &Webhook, env: Env) -> Result<(Option<Sink<Event>>, Opt
                 let time = super::timestamp(super::now_nanos());
                 let before = format!(r#"{{"type":"requests","timestamp":"{time}","data":["#);
                 let body = batch(&before, events.iter().map(|event| event.json()), "]}")?;
-                signed(&url, &key, id, body)
+                signed(&url, &key, &own, id, body)
             }),
             wants: Arc::new(|_| true),
             pace: Pace::default(),
@@ -93,6 +105,7 @@ pub fn webhook(settings: &Webhook, env: Env) -> Result<(Option<Sink<Event>>, Opt
             Ok(Delivery::Web(signed(
                 &url,
                 &key,
+                &own,
                 id,
                 serde_json::to_vec(&body)?,
             )?))

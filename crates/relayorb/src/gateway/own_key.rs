@@ -16,9 +16,9 @@ use serde_json::{json, Value};
 use super::{
     config::{self, Api, Limits, Route},
     http::{database, error, granted_routes, internal, sent_key, unauthorized, Gateway},
-    ledger::{totals_with, Caller, Ledger, Scope, Totals},
+    ledger::{totals_with, Caller, Ledger, RequestFilter, Scope, Totals},
     media::MediaPrices,
-    people::{self, Team, User},
+    people::{self, Actor, Team, User},
 };
 use crate::{show::format_utc, store::now_ms};
 
@@ -30,6 +30,8 @@ pub fn router() -> Router<Arc<Gateway>> {
 pub fn router_for_litellm() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/key/info", get(info))
+        .route("/global/spend", get(whole_spend))
+        .route("/spend/logs", get(spend_logs))
         .route("/team/info", get(team_info))
         .route("/user/info", get(user_info))
         .route("/model/info", get(model_info))
@@ -469,6 +471,104 @@ async fn user_info(
         Ok((name, user)) => Json(json!({"user_id":name,"user_info":user})).into_response(),
         Err(refused) => refused,
     }
+}
+
+fn is_admin(state: &Gateway, headers: &HeaderMap) -> bool {
+    let known = state.admin_key.zip(sent_key(headers));
+    known.is_some_and(|(expected, actual)| config::matches_key(&expected, &actual))
+}
+
+/// What everything together has cost, for the admin key.
+async fn whole_spend(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return unauthorized(Api::Chat);
+    }
+    let ledger = state.ledger.clone();
+    let found = database(move || ledger.whole()).await;
+    let Ok((whole, totals)) = found else {
+        return internal(Api::Chat);
+    };
+    let budget = totals.budgets(&whole.limits).next();
+    let most = budget.map(|(_, budget, _)| budget as f64 / 1_000_000.0);
+    let spent = totals.spent_micros as f64 / 1_000_000.0;
+    Json(json!({"spend":spent,"max_budget":most})).into_response()
+}
+
+#[derive(Deserialize)]
+struct LogsAsked {
+    request_id: Option<String>,
+    user_id: Option<String>,
+    team_id: Option<String>,
+    /// Days such as 2027-01-31. The last one counts as a whole.
+    start_date: Option<String>,
+    end_date: Option<String>,
+    limit: Option<u32>,
+}
+
+/// Requests in the form of LiteLLM's spend logs: all of them for the admin key, and for other keys
+/// their own.
+async fn spend_logs(
+    State(state): State<Arc<Gateway>>,
+    headers: HeaderMap,
+    Query(asked): Query<LogsAsked>,
+) -> Response {
+    let app = if is_admin(&state, &headers) {
+        None
+    } else {
+        match state.app(&headers).await {
+            Ok(Some(caller)) => Some(caller.name),
+            Ok(None) => return unauthorized(Api::Chat),
+            Err(_) => return internal(Api::Chat),
+        }
+    };
+    let mut days = [asked.start_date, asked.end_date]
+        .map(|date| date.map(|date| super::prices::day_number(date.get(..10).unwrap_or(&date))));
+    if days.contains(&Some(None)) {
+        let status = StatusCode::BAD_REQUEST;
+        let message = "Write dates as 2027-01-31.";
+        return error(Api::Chat, status, "invalid_date", message);
+    }
+    const DAY_MS: i64 = 86_400_000;
+    let filter = RequestFilter {
+        app,
+        id: asked.request_id,
+        user: asked.user_id,
+        team: asked.team_id,
+        since_ms: days[0].take().flatten().map(|day| day * DAY_MS),
+        until_ms: days[1].take().flatten().map(|day| (day + 1) * DAY_MS),
+        limit: Some(asked.limit.unwrap_or(100)),
+        ..RequestFilter::default()
+    };
+    let ledger = state.ledger.clone();
+    let found = database(move || ledger.requests(&Actor::Operator("api"), filter)).await;
+    let Ok(rows) = found else {
+        return internal(Api::Chat);
+    };
+    let time = |ms: i64| format_utc(ms).replace(' ', "T") + "Z";
+    let shown = rows.into_iter().map(|row| {
+        let usage = row.usage.unwrap_or_default();
+        let ok = row.outcome == "completed";
+        json!({
+            "request_id": row.id,
+            "api_key": row.app,
+            "key_alias": row.app,
+            "spend": row.cost_micros.unwrap_or(0) as f64 / 1_000_000.0,
+            "prompt_tokens": usage.total_input(),
+            "completion_tokens": usage.output,
+            "total_tokens": usage.total_tokens(),
+            "startTime": time(row.started_ms),
+            "endTime": row.took_ms.map(|took| time(row.started_ms + took)),
+            "model": row.model,
+            "model_group": row.route,
+            "custom_llm_provider": row.provider,
+            "user": row.user,
+            "team_id": row.team,
+            "end_user": row.customer,
+            "request_tags": row.tags,
+            "status": if ok { "success" } else { row.outcome.as_str() },
+        })
+    });
+    Json(shown.collect::<Vec<_>>()).into_response()
 }
 
 /// A period in LiteLLM's words. A lifetime has none.

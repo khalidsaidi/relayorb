@@ -1645,7 +1645,7 @@ impl<'a> Converter<'a> {
     }
 
     /// Webhooks in place of LiteLLM's callback that posts each request to an address.
-    fn webhook(&mut self, url: Option<String>, headers: bool, name: &str) -> Option<Value> {
+    fn webhook(&mut self, url: Option<String>, headers: &str, name: &str) -> Option<Value> {
         let Some(url) = url.and_then(|url| self.resolve(url)) else {
             self.notes.add(
                 name,
@@ -1672,14 +1672,13 @@ impl<'a> Converter<'a> {
             "",
             "became a webhook. Its events have other fields, listed in the guide to logging",
         );
-        if headers {
-            self.notes.add(
-                "headers of a callback",
-                name,
-                "aren't sent. The receiver can check the signature of each event instead",
-            );
+        let mut webhook = json!({"url":url,"secret_env":secret});
+        if !headers.is_empty() {
+            let variable = secret.replace("_SECRET", "_HEADERS");
+            self.secrets.insert(variable.clone(), headers.to_owned());
+            webhook["headers_env"] = variable.into();
         }
-        Some(json!({"url":url,"secret_env":secret}))
+        Some(webhook)
     }
 
     fn logging(&mut self, settings: &mut Fields, general: &mut Fields, own: &mut Fields) -> Fields {
@@ -1712,9 +1711,20 @@ impl<'a> Converter<'a> {
             if name == "generic_api" || name == "generic" || !custom.is_empty() {
                 let url =
                     text(&mut custom, "endpoint").or_else(|| self.value("GENERIC_LOGGER_ENDPOINT"));
-                let headers = !section(&mut custom, "headers").is_empty()
-                    || self.value("GENERIC_LOGGER_HEADERS").is_some();
-                webhooks.extend(self.webhook(url, headers, &name));
+                // A comma or a percent sign in a value would end it there.
+                let written: Vec<String> = section(&mut custom, "headers")
+                    .into_iter()
+                    .filter_map(|(name, value)| {
+                        let value = self.resolve(value.as_str()?.to_owned())?;
+                        let value = value.replace('%', "%25").replace(',', "%2C");
+                        Some(format!("{name}={value}"))
+                    })
+                    .collect();
+                let headers = match written.is_empty() {
+                    true => self.value("GENERIC_LOGGER_HEADERS").unwrap_or_default(),
+                    false => written.join(","),
+                };
+                webhooks.extend(self.webhook(url, &headers, &name));
                 continue;
             }
             if let Some((value, missing)) = self.tracing(&name) {
@@ -2341,6 +2351,8 @@ impl<'a> Converter<'a> {
         }
         let retries = number(&mut router, "num_retries").or(number(&mut settings, "num_retries"));
         let cooldown = number(&mut router, "cooldown_time");
+        let allowed =
+            number(&mut router, "allowed_fails").or(number(&mut settings, "allowed_fails"));
         let timeout = number(&mut router, "timeout").or(number(&mut settings, "request_timeout"));
         for route in self.routes.values_mut() {
             if let (Some(retries), true) = (retries, route["retries"].is_null()) {
@@ -2351,6 +2363,9 @@ impl<'a> Converter<'a> {
             }
             if let Some(cooldown) = cooldown {
                 route["cooldown_seconds"] = json!(cooldown.max(0.0).ceil() as u64);
+            }
+            if let Some(allowed) = allowed.filter(|allowed| *allowed >= 1.0) {
+                route["allowed_failures"] = json!(allowed as u32);
             }
         }
         let mut lists = Vec::new();
@@ -4624,7 +4639,8 @@ router_settings:
             format!(
                 "model_list:\n  - model_name: luna\n    litellm_params: {{ model: gpt-6-luna, \
                  api_key: sk-1 }}\nlitellm_settings:\n  callbacks: [\"mine\"]\ncallback_settings:\n  \
-                 mine: {{ callback_type: generic_api, endpoint: \"{url}\" }}\n"
+                 mine: {{ callback_type: generic_api, endpoint: \"{url}\", \
+                 headers: {{ X-Team: \"a, b\" }} }}\nrouter_settings:\n  allowed_fails: 3\n"
             )
         };
         let (converted, ..) = convert(&file("https://logs.example.com/in"));
@@ -4632,6 +4648,9 @@ router_settings:
         assert_eq!(webhook["url"], "https://logs.example.com/in");
         let secret = webhook["secret_env"].as_str().unwrap();
         assert!(converted.secrets[secret].len() > 20);
+        let headers = webhook["headers_env"].as_str().unwrap();
+        assert_eq!(converted.secrets[headers], "X-Team=a%2C b");
+        assert_eq!(converted.config["routes"]["luna"]["allowed_failures"], 3);
         // This one can't work, and the rest of the import does.
         let (converted, ..) = convert(&file("http://logs.example.com/in"));
         assert!(converted.config["logging"]["webhooks"].is_null());

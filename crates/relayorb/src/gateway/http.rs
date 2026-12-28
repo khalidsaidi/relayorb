@@ -1673,7 +1673,11 @@ pub(super) async fn run_request(
                 .after
                 .unwrap_or(Duration::from_millis(500 * (1 << attempt)));
             if attempt == retries || !retry.same_route || wait > MAX_RETRY_WAIT {
-                if retry.cool_down {
+                // A provider that names a pause gets it.
+                let ends = retry.cool_down
+                    && (retry.after.is_some()
+                        || state.cooldowns.too_many(alias, route.allowed_failures));
+                if ends {
                     let cooldown = Duration::from_secs(route.cooldown_seconds.into());
                     let wanted = retry.after.unwrap_or_default().min(MAX_COOLDOWN);
                     state.cooldowns.start(alias, cooldown.max(wanted));

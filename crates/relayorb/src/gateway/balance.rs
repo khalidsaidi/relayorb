@@ -16,6 +16,8 @@ use super::config::{Strategy, Target};
 pub struct Cooldowns(
     Mutex<BTreeMap<String, Instant>>,
     Mutex<BTreeMap<String, Instant>>,
+    /// The failures of the last minute that were allowed.
+    Mutex<BTreeMap<String, VecDeque<Instant>>>,
 );
 
 impl Cooldowns {
@@ -27,6 +29,22 @@ impl Cooldowns {
                 .expect("cooldown lock")
                 .insert(route.to_owned(), until);
         }
+    }
+
+    /// Notes a failure. Says whether the route may have no more of them within a minute.
+    pub fn too_many(&self, route: &str, allowed: u32) -> bool {
+        if allowed == 0 {
+            return true;
+        }
+        let mut all = self.2.lock().expect("cooldown lock");
+        let failures = all.entry(route.to_owned()).or_default();
+        failures.retain(|at| at.elapsed() < Duration::from_secs(60));
+        failures.push_back(Instant::now());
+        if failures.len() <= allowed as usize {
+            return false;
+        }
+        failures.clear();
+        true
     }
 
     /// Notes that a route answered.
@@ -328,6 +346,9 @@ mod tests {
     #[test]
     fn cooldowns_end_and_can_be_cleared() {
         let cooldowns = Cooldowns::default();
+        let many = [(); 4].map(|()| cooldowns.too_many("a", 2));
+        assert_eq!(many, [false, false, true, false]);
+        assert!(cooldowns.too_many("b", 0));
         cooldowns.start("a", Duration::from_secs(60));
         cooldowns.start("b", Duration::from_millis(1));
         cooldowns.start("c", Duration::ZERO);

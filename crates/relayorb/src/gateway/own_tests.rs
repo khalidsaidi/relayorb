@@ -461,6 +461,18 @@ async fn a_key_can_look_itself_up() {
         (&json!(0.000014), &json!("web"))
     );
     assert_eq!(info["metadata"], json!({"app":"x","tags":["shop"]}));
+    let (status, logs) = gateway.get(&key, "spend/logs?start_date=2026-01-01").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(logs[0]["key_alias"], "k");
+    assert_eq!(logs[0]["spend"], json!(0.000014));
+    let past = "spend/logs?start_date=2026-01-01&end_date=2026-01-02";
+    assert_eq!(gateway.get(&key, past).await.1, json!([]));
+    let bad = gateway.get(&key, "spend/logs?start_date=soon").await;
+    assert_eq!(bad.0, StatusCode::BAD_REQUEST);
+    let whole = gateway.get(&key, "global/spend").await;
+    assert_eq!(whole.0, StatusCode::UNAUTHORIZED);
+    let (_, whole) = gateway.get("admin-key", "global/spend").await;
+    assert_eq!(whole["spend"], json!(0.000014));
     let (status, team) = gateway.get(&key, "team/info?team_id=web").await;
     assert_eq!((status, &team["team_id"]), (StatusCode::OK, &json!("web")));
     assert_eq!(team["team_info"]["spend"], json!(0.000014));

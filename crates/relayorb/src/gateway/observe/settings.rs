@@ -192,6 +192,9 @@ pub struct Datadog {
 pub struct Webhook {
     pub url: String,
     pub secret_env: String,
+    /// The variable with headers to send, written as `name=value,name2=value2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_env: Option<String>,
     #[serde(default = "enabled")]
     pub requests: bool,
     #[serde(default = "enabled")]

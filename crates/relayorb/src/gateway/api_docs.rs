@@ -284,6 +284,8 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("GET /v1/key", Key, "Shows what the key may use, its limits and what is left of them", "", "OwnKey"),
             ("GET /team/info", Key, "What the key's team spent and may spend, in that form", "", "any"),
             ("GET /user/info", Key, "What the key's user spent and may spend, in that form", "", "any"),
+            ("GET /spend/logs", Key, "The key's requests in that form, or everyone's with the admin key", "", "any"),
+            ("GET /global/spend", Admin, "What everything together has cost, in that form", "", "any"),
             ("GET /key/info", Key, "The same in the form that some other proxies use", "", "any"),
         ],
     ),
@@ -869,6 +871,11 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
                 "cooldown_seconds",
                 "integer",
                 "How long a failing model is tried last",
+            ),
+            (
+                "allowed_failures",
+                "integer",
+                "Failures within a minute that don't count as failing yet",
             ),
             (
                 "timeout_seconds",
@@ -1930,7 +1937,7 @@ mod tests {
             if schema.is_null() || path.contains('{') || has_own_tests {
                 continue;
             }
-            let key = if path.starts_with("/admin") {
+            let key = if path.starts_with("/admin") || path == "/global/spend" {
                 "admin-key"
             } else if ["/team/info", "/user/info"].contains(&path.as_str()) {
                 &shared
