@@ -3153,6 +3153,13 @@
    "source": "https://aws.amazon.com/bedrock/pricing/",
    "checked": "2026-12-25",
    "models": {
+    "amazon.rerank-v1:0": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
+     }
+    },
     "anthropic.claude-fable-5": {
      "context_tokens": 1000000,
      "max_output_tokens": 128000,
@@ -3595,6 +3602,13 @@
       "cache_read_micros_per_million": 220000,
       "cache_write_micros_per_million": 2750000,
       "cache_write_1h_micros_per_million": 4400000
+     }
+    },
+    "cohere.rerank-v3-5:0": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 2000
+      }
      }
     }
    }
@@ -4477,6 +4491,62 @@
        }
       }
      }
+    },
+    "semantic-ranker-default-002": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
+     }
+    },
+    "semantic-ranker-default-003": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
+     }
+    },
+    "semantic-ranker-default-004": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
+     }
+    },
+    "semantic-ranker-default-005": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
+     }
+    },
+    "semantic-ranker-default@latest": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
+     }
+    },
+    "semantic-ranker-fast-004": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
+     }
+    },
+    "semantic-ranker-fast-005": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
+     }
+    },
+    "semantic-ranker-fast@latest": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
+     }
     }
    }
   },
@@ -4681,6 +4751,13 @@
      "prices": {
       "input_micros_per_million": 800000,
       "output_micros_per_million": 3200000
+     }
+    },
+    "amazon/rerank-v1": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 1000
+      }
      }
     },
     "anthropic/claude-fable-5": {
@@ -5051,6 +5128,43 @@
      "prices": {
       "input_micros_per_million": 37500,
       "output_micros_per_million": 150000
+     }
+    },
+    "cohere/rerank-4-fast": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 2200
+      }
+     }
+    },
+    "cohere/rerank-4-pro": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 2750
+      }
+     }
+    },
+    "cohere/rerank-5-fast": {
+     "context_tokens": 32768,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "cohere/rerank-5-pro": {
+     "context_tokens": 32768,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "cohere/rerank-v3.5": {
+     "prices": {
+      "media": {
+       "rerank_micros_per_search": 2000
+      }
      }
     },
     "deepseek/deepseek-chat": {
@@ -5970,6 +6084,38 @@
       "cache_read_micros_per_million": 10000
      }
     },
+    "mongodb/rerank-2.5": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "mongodb/rerank-2.5-lite": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
+    "mongodb/rerank-3": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "mongodb/rerank-3-lite": {
+     "context_tokens": 32000,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 20000,
+      "output_micros_per_million": 20000
+     }
+    },
     "moonshotai/kimi-k2.5": {
      "context_tokens": 262144,
      "max_output_tokens": 235929,
@@ -6115,6 +6261,14 @@
      "prices": {
       "input_micros_per_million": 0,
       "output_micros_per_million": 0
+     }
+    },
+    "nvidia/nemotron-3.5-rerank-8b": {
+     "context_tokens": 32768,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
      }
     },
     "nvidia/nemotron-3.5-super-vl": {
@@ -7074,6 +7228,22 @@
      "prices": {
       "input_micros_per_million": 90000,
       "output_micros_per_million": 1100000
+     }
+    },
+    "qwen/qwen3-reranker-0.6b": {
+     "context_tokens": 32768,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 200000,
+      "output_micros_per_million": 200000
+     }
+    },
+    "qwen/qwen3-reranker-8b": {
+     "context_tokens": 40960,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 200000,
+      "output_micros_per_million": 200000
      }
     },
     "qwen/qwen3-vl-235b-a22b-instruct": {
@@ -8659,6 +8829,30 @@
       "output_micros_per_million": 1100000
      }
     },
+    "Qwen/Qwen3-Reranker-0.6B": {
+     "context_tokens": 32768,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 10000,
+      "output_micros_per_million": 10000
+     }
+    },
+    "Qwen/Qwen3-Reranker-4B": {
+     "context_tokens": 32768,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 25000,
+      "output_micros_per_million": 25000
+     }
+    },
+    "Qwen/Qwen3-Reranker-8B": {
+     "context_tokens": 32768,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
     "Qwen/Qwen3-VL-235B-A22B-Instruct": {
      "context_tokens": 262144,
      "max_output_tokens": 262144,
@@ -9288,7 +9482,23 @@
       "cache_read_micros_per_million": 20000
      }
     },
+    "nvidia/Nemotron-3.5-Rerank-8B-BF16": {
+     "context_tokens": 32768,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
     "nvidia/llama-nemotron-embed-vl-1b-v2": {
+     "context_tokens": 10240,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 10000,
+      "output_micros_per_million": 10000
+     }
+    },
+    "nvidia/llama-nemotron-rerank-vl-1b-v2": {
      "context_tokens": 10240,
      "max_output_tokens": 1,
      "prices": {
@@ -22446,6 +22656,118 @@
      "prices": {
       "input_micros_per_million": 500000,
       "output_micros_per_million": 2000000
+     }
+    },
+    "jina-ai/jina-reranker-m0": {
+     "context_tokens": 10240,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-ai/jina-reranker-v1-base-en": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-ai/jina-reranker-v1-tiny-en": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-ai/jina-reranker-v1-turbo-en": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-ai/jina-reranker-v2-base-multilingual": {
+     "context_tokens": 1024,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-ai/jina-reranker-v3": {
+     "context_tokens": 134144,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-ai/jina-reranker-v3.5": {
+     "context_tokens": 131072,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-reranker-m0": {
+     "context_tokens": 10240,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-reranker-v1-base-en": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-reranker-v1-tiny-en": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-reranker-v1-turbo-en": {
+     "context_tokens": 8192,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-reranker-v2-base-multilingual": {
+     "context_tokens": 1024,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-reranker-v3": {
+     "context_tokens": 134144,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
+     }
+    },
+    "jina-reranker-v3.5": {
+     "context_tokens": 131072,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 50000
      }
     }
    }

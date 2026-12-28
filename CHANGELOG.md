@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Reranking on Amazon Bedrock, Google Cloud, OpenRouter, Jina and DeepInfra, with listed prices, in beta.
+
 ## v1.5.0
 
 ### Added

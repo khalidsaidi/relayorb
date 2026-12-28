@@ -24,6 +24,10 @@ pub enum Format {
     Recraft,
     /// Images of Google's, which its API in OpenAI's format has no exact costs for.
     Google,
+    /// Reranking at providers whose other models have OpenAI's or Anthropic's format.
+    BedrockRanking,
+    DeepinfraRanking,
+    GoogleRanking,
 }
 
 /// What a route of Deepgram's has after a model that hears several languages in one recording,
@@ -70,6 +74,9 @@ impl Format {
             }
             Self::Fal | Self::Recraft => api == Api::Images,
             Self::Google => matches!(api, Api::Images | Api::ImageEdits),
+            Self::BedrockRanking | Self::DeepinfraRanking | Self::GoogleRanking => {
+                matches!(api, Api::Rerank | Api::RerankV2)
+            }
         }
     }
 
@@ -80,6 +87,7 @@ impl Format {
             Self::Voyage => "embeddings and reranking",
             Self::Deepgram | Self::Elevenlabs => "speech and transcription",
             Self::Fal | Self::Recraft | Self::Google => "making images",
+            Self::BedrockRanking | Self::DeepinfraRanking | Self::GoogleRanking => "reranking",
         }
     }
 
@@ -89,7 +97,7 @@ impl Format {
             Self::Deepgram => Some("/projects"),
             Self::Elevenlabs => Some("/models"),
             Self::Recraft => Some("/users/me"),
-            Self::Assemblyai | Self::Voyage | Self::Fal | Self::Google => None,
+            _ => None,
         }
     }
 
@@ -97,7 +105,11 @@ impl Format {
         let after = |scheme: &[u8]| HeaderValue::from_bytes(&[scheme, key.as_bytes()].concat());
         let (name, mut value) = match self {
             Self::Assemblyai => ("authorization", key.clone()),
-            Self::Voyage | Self::Recraft => ("authorization", after(b"Bearer ")?),
+            Self::Voyage
+            | Self::Recraft
+            | Self::BedrockRanking
+            | Self::DeepinfraRanking
+            | Self::GoogleRanking => ("authorization", after(b"Bearer ")?),
             Self::Fal => ("authorization", after(b"Key ")?),
             Self::Deepgram => ("authorization", after(b"Token ")?),
             Self::Elevenlabs => ("xi-api-key", key.clone()),
@@ -134,6 +146,10 @@ pub fn request(
         (Format::Fal, Api::Images) => fal_image(asked),
         (Format::Recraft, Api::Images) => recraft_image(asked),
         (Format::Google, Api::Images | Api::ImageEdits) => google_image(asked, files),
+        (
+            Format::BedrockRanking | Format::DeepinfraRanking | Format::GoogleRanking,
+            Api::Rerank | Api::RerankV2,
+        ) => ranking(format, asked),
         _ => bail!("{} is for {}", route.provider.title(), format.purpose()),
     }
 }
@@ -229,7 +245,8 @@ fn voyage_embeddings(mut asked: Asked) -> Result<Sent> {
     })
 }
 
-fn voyage_rerank(mut asked: Asked) -> Result<Sent> {
+/// The documents to rank, as plain texts.
+fn texts(asked: &mut Asked) -> Result<Vec<String>> {
     let documents = asked.take("documents");
     let documents = documents
         .as_ref()
@@ -240,7 +257,83 @@ fn voyage_rerank(mut asked: Asked) -> Result<Sent> {
         document => document["text"].as_str().map(str::to_owned),
     };
     let documents: Option<Vec<String>> = documents.iter().map(text).collect();
-    let documents = documents.context("Voyage AI reranks documents that are texts")?;
+    let title = asked.route.provider.title();
+    documents.with_context(|| format!("{title} reranks documents that are texts"))
+}
+
+/// A request to rank texts, at providers that answer with scores alone. `ranked` adds the texts.
+fn ranking(format: Format, mut asked: Asked) -> Result<Sent> {
+    let documents = texts(&mut asked)?;
+    let query = asked.text("query")?.context("query is required")?;
+    let top = asked.take("top_n");
+    ensure!(
+        top.as_ref().is_none_or(|top| top.as_u64() > Some(0)),
+        "top_n must be a whole number above 0"
+    );
+    asked.take("return_documents");
+    let route = asked.route;
+    let rest = asked.rest()?;
+    let body = match format {
+        Format::BedrockRanking => {
+            let sources = documents.into_iter().map(|text| {
+                json!({"type":"INLINE","inlineDocumentSource":
+                    {"type":"TEXT","textDocument":{"text":text}}})
+            });
+            let mut model = json!({"modelArn":route.ranking_model()});
+            if !rest.is_empty() {
+                model["additionalModelRequestFields"] = Value::Object(rest);
+            }
+            let mut settings = json!({"modelConfiguration":model});
+            if let Some(top) = top {
+                settings["numberOfResults"] = top;
+            }
+            json!({"queries":[{"type":"TEXT","textQuery":{"text":query}}],
+                "sources":sources.collect::<Vec<_>>(),
+                "rerankingConfiguration":{"type":"BEDROCK_RERANKING_MODEL",
+                    "bedrockRerankingConfiguration":settings}})
+        }
+        Format::GoogleRanking => {
+            let records = documents.into_iter().enumerate();
+            let records =
+                records.map(|(index, text)| json!({"id":index.to_string(),"content":text}));
+            let body = json!({"model":route.model,"query":query,"topN":top,
+                "records":records.collect::<Vec<_>>(),"ignoreRecordDetailsInResponse":true});
+            with(rest, body)
+        }
+        // It wants a query for every document.
+        _ => with(
+            rest,
+            json!({"queries":vec![query; documents.len()],"documents":documents}),
+        ),
+    };
+    Ok(Sent {
+        path: String::new(),
+        query: Vec::new(),
+        body: Content::Json(body),
+    })
+}
+
+/// Finishes the answer of `ranking` with what the client asked for.
+pub fn ranked(asked: &Value, reply: &mut Value) {
+    let Some(results) = reply["results"].as_array_mut() else {
+        return;
+    };
+    if let Some(top) = asked["top_n"].as_u64() {
+        results.truncate(usize::try_from(top).unwrap_or(usize::MAX));
+    }
+    if asked["return_documents"] != true {
+        return;
+    }
+    for result in results {
+        let index = result["index"].as_u64().unwrap_or(u64::MAX);
+        let document = &asked["documents"][usize::try_from(index).unwrap_or(usize::MAX)];
+        let text = document.as_str().or(document["text"].as_str());
+        result["document"] = json!({"text":text});
+    }
+}
+
+fn voyage_rerank(mut asked: Asked) -> Result<Sent> {
+    let documents = texts(&mut asked)?;
     let mut body = json!({"model":asked.route.model,"documents":documents});
     for (name, own) in [
         ("query", "query"),
@@ -801,6 +894,40 @@ pub fn answer(format: Format, api: Api, mut reply: Value) -> Value {
                 reply["usage"]["prompt_tokens"] = total;
             }
             reply
+        }
+        (Format::BedrockRanking, _) => match reply["results"].as_array() {
+            Some(results) => {
+                let results = results.iter().map(|result| {
+                    json!({"index":result["index"],"relevance_score":result["relevanceScore"]})
+                });
+                json!({"object":"list","results":results.collect::<Vec<_>>()})
+            }
+            None => reply,
+        },
+        (Format::GoogleRanking, _) => match reply["records"].as_array() {
+            Some(records) => {
+                let results = records.iter().map(|record| {
+                    let index = record["id"].as_str().and_then(|id| id.parse::<u64>().ok());
+                    json!({"index":index,"relevance_score":record["score"]})
+                });
+                json!({"object":"list","results":results.collect::<Vec<_>>()})
+            }
+            None => reply,
+        },
+        (Format::DeepinfraRanking, _) => {
+            let Some(scores) = reply["scores"].as_array() else {
+                return reply;
+            };
+            let mut scores: Vec<(usize, f64)> = (scores.iter().enumerate())
+                .map(|(index, score)| (index, score.as_f64().unwrap_or_default()))
+                .collect();
+            scores.sort_by(|one, other| other.1.total_cmp(&one.1));
+            let results = scores
+                .into_iter()
+                .map(|(index, score)| json!({"index":index,"relevance_score":score}));
+            let tokens = &reply["input_tokens"];
+            json!({"object":"list","results":results.collect::<Vec<_>>(),
+                "usage":{"prompt_tokens":tokens,"total_tokens":tokens}})
         }
         (Format::Voyage, _) => {
             let mut results = reply["data"].take();

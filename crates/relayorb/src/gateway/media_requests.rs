@@ -436,10 +436,35 @@ fn transcription(
     ))
 }
 
+/// The tokens in a part of a long document, which counts as a document of its own.
+const PART: u64 = 500;
+
+/// How many searches are billed for ranking these documents, each with up to 100 of them.
+fn searches(route: &Route, query: u64, sizes: &[u64], bytes_per_token: u64) -> u64 {
+    let parts: u64 = match route.format_for(Api::Rerank) {
+        // Google counts what was sent.
+        Some(Format::GoogleRanking) => sizes.len() as u64,
+        _ => {
+            // A part holds the query too.
+            let room = (PART * bytes_per_token).saturating_sub(query).max(1);
+            sizes.iter().map(|size| size.div_ceil(room)).sum()
+        }
+    };
+    parts.div_ceil(100)
+}
+
+/// The searches of a request that was answered, when the answer doesn't say. Two bytes for a token
+/// are still fewer than most texts have.
+fn likely_searches(route: &Route, asked: &Value) -> u64 {
+    let documents = asked["documents"].as_array().into_iter().flatten();
+    let sizes: Vec<u64> = documents
+        .map(|document| document.to_string().len() as u64)
+        .collect();
+    let query = asked["query"].as_str().unwrap_or_default().len() as u64;
+    searches(route, query, &sizes, 2)
+}
+
 fn rerank(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Result<Bounds> {
-    /// Documents that one search covers, and the tokens in a part of a long document.
-    const DOCUMENTS: u64 = 100;
-    const PART: u64 = 500;
     known_fields(data, &RERANK_FIELDS, route)?;
     let query = required(data, "query")?.len() as u64;
     let documents = data
@@ -465,11 +490,9 @@ fn rerank(data: &Map<String, Value>, prices: &MediaPrices, route: &Route) -> Res
         let tokens = sizes.into_iter().map(read).sum::<u64>() + 64;
         return Ok((demand(tokens, 0, MediaUnits::default())?, false, false));
     };
-    // A part holds the query too. A token has at least one byte.
-    let room = PART.saturating_sub(query).max(1);
-    let parts: u64 = sizes.into_iter().map(|size| size.div_ceil(room)).sum();
     let media = MediaUnits {
-        reranks: parts.div_ceil(DOCUMENTS),
+        // A token has at least one byte.
+        reranks: searches(route, query, &sizes, 1),
         ..MediaUnits::default()
     };
     Ok((demand(0, 0, media)?, false, false))
@@ -640,7 +663,9 @@ pub fn usage(api: Api, route: &Route, demand: &Demand, reply: &Value) -> Option<
             let billed = &reply["meta"]["billed_units"];
             if prices.rerank_micros_per_search.is_some() {
                 return known(MediaUnits {
-                    reranks: amount(&billed["search_units"])?,
+                    // OpenRouter has them with the rest of the usage.
+                    reranks: amount(&billed["search_units"])
+                        .or_else(|| amount(&raw["search_units"]))?,
                     ..MediaUnits::default()
                 });
             }
@@ -713,7 +738,24 @@ pub async fn respond(
     if let Some(format) = format {
         reply = specialists::answer(format, api, reply);
     }
-    let used = usage(api, &charge.route, &charge.demand, &reply);
+    let ranks = matches!(api, Api::Rerank | Api::RerankV2);
+    if ranks && reply.is_object() && format.is_some_and(|format| format != Format::Voyage) {
+        specialists::ranked(&prepared.body, &mut reply);
+        reply["model"] = json!(charge.route.model);
+    }
+    let mut used = usage(api, &charge.route, &charge.demand, &reply);
+    if ranks && used.is_none() {
+        let media = charge.route.prices.media.as_deref();
+        let by_search = media.is_some_and(|media| media.rerank_micros_per_search.is_some());
+        used = by_search.then(|| Usage {
+            media: MediaUnits {
+                reranks: likely_searches(&charge.route, &prepared.body)
+                    .min(charge.demand.media.reranks),
+                ..MediaUnits::default()
+            },
+            ..Usage::default()
+        });
+    }
     if charge.settle("completed", used, estimate()).is_err() {
         return internal(api);
     }

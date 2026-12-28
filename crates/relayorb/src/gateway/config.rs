@@ -805,6 +805,16 @@ impl RouteSettings {
 
     /// The provider's own format for one kind of request.
     pub fn format_for(&self, api: Api) -> Option<Format> {
+        if matches!(api, Api::Rerank | Api::RerankV2) {
+            match self.provider {
+                Provider::Bedrock => return Some(Format::BedrockRanking),
+                Provider::Vertex => return Some(Format::GoogleRanking),
+                provider if provider.name() == "deepinfra" => {
+                    return Some(Format::DeepinfraRanking)
+                }
+                _ => {}
+            }
+        }
         let is_image = matches!(api, Api::Images | Api::ImageEdits);
         let is_google = match self.provider {
             Provider::Vertex => self.wire() == Wire::Openai,
@@ -814,6 +824,47 @@ impl RouteSettings {
             true => Some(Format::Google),
             false => self.format(),
         }
+    }
+
+    /// Where a provider ranks texts, if that isn't next to its other endpoints.
+    pub fn ranking_endpoint(&self) -> String {
+        let base = self.base_url.as_deref();
+        let base = base.map(|base| base.trim_end_matches('/'));
+        match self.provider {
+            Provider::Bedrock => {
+                let region = self.region.as_deref().unwrap_or_default();
+                let domain = super::cloud::aws_domain(region);
+                let own = format!("https://bedrock-agent-runtime.{region}.{domain}");
+                format!("{}/rerank", base.unwrap_or(&own))
+            }
+            Provider::Vertex => format!(
+                "{}/v1/projects/{}/locations/global/rankingConfigs/default_ranking_config:rank",
+                base.unwrap_or("https://discoveryengine.googleapis.com"),
+                self.project.as_deref().unwrap_or_default()
+            ),
+            _ => {
+                let root = self.openai_root();
+                let root = root.trim_end_matches("/openai");
+                format!("{root}/inference/{}", self.model)
+            }
+        }
+    }
+
+    /// The full name of a model that ranks on Amazon Bedrock.
+    pub fn ranking_model(&self) -> String {
+        if self.model.starts_with("arn:") {
+            return self.model.clone();
+        }
+        let region = self.region.as_deref().unwrap_or_default();
+        let partition = match region {
+            _ if region.starts_with("us-gov-") => "aws-us-gov",
+            _ if region.starts_with("cn-") => "aws-cn",
+            _ => "aws",
+        };
+        format!(
+            "arn:{partition}:bedrock:{region}::foundation-model/{}",
+            self.model
+        )
     }
 
     /// Where Google's own API has this model.

@@ -39,9 +39,32 @@ The endpoints for these are OpenAI's, whichever provider answers. OpenAI's SDKs 
 | Transcription, also as SRT and VTT subtitles (not with Groq) | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [AssemblyAI](/docs/providers/assemblyai), [Groq](/docs/providers/groq) |
 | Embeddings | OpenAI, Azure, [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [Mistral](/docs/providers/mistral), [watsonx.ai](/docs/providers/watsonx) and [others](/docs/providers) |
 | [Reading documents](#ocr) (beta) | [Mistral](/docs/providers/mistral) |
-| Reranking | [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [watsonx.ai](/docs/providers/watsonx) |
+| [Reranking](#rerank) | [Voyage AI](/docs/providers/voyage), [Cohere](/docs/providers/cohere), [watsonx.ai](/docs/providers/watsonx). Amazon Bedrock, Google Cloud, [OpenRouter](/docs/providers/openrouter), [Jina](/docs/providers/jina) and [DeepInfra](/docs/providers/deepinfra) are in beta |
 
 A request for something that a provider can't do is refused with the reason, or goes to the route's fallback.
+
+### Reranking {#rerank}
+
+`/v1/rerank` and `/v2/rerank` take Cohere's requests for every provider, with `query`, `documents`, `top_n` and `return_documents`:
+
+```sh
+curl http://127.0.0.1:8787/v1/rerank \
+  -H "Authorization: Bearer $RELAYORB_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"rerank","query":"capital of Italy","documents":["Paris","Rome"],"top_n":1}'
+```
+
+For Bedrock and Google Cloud, name the model in a route, with the credentials that your other models there use:
+
+```json
+{
+  "routes": {
+    "rerank": {"provider": "bedrock", "region": "us-east-1", "model": "cohere.rerank-v3-5:0"},
+    "rerank-google": {"provider": "vertex", "project": "my-project", "model": "semantic-ranker-default-005"}
+  }
+}
+```
+
+These two charge for each search of up to 100 documents. Bedrock doesn't say how many it billed, and counts long documents several times, so the cost shown for them is an estimate that is rather too high.
 
 ### PDFs and scans as text {#ocr}
 

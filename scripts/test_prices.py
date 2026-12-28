@@ -181,7 +181,8 @@ class PriceScript(unittest.TestCase):
             # The script expects a long list.
             *(listed(f"b/{number}") for number in range(100)),
         ]
-        with mock.patch.object(prices, "fetch", lambda url: json.dumps({"data": items})):
+        ranks = [{"id": "b/rank", "context_length": 512, "pricing": {"prompt": "0", "request": "0.001"}}]
+        with mock.patch.object(prices, "fetch", lambda url: json.dumps({"data": ranks if "rerank" in url else items})):
             models, _ = prices.openrouter()
         names = [name for name in models if not name.startswith("b/")]
         self.assertEqual(names, ["a/plain", "google/gemini-x"])
@@ -205,6 +206,26 @@ class PriceScript(unittest.TestCase):
             mock.patch.object(prices, "need", need),
         ):
             return {name: prices.describe(model) for name, model in source()[0].items()}
+
+    def test_models_that_rank_have_a_price_for_each_search_or_token(self):
+        listed = {"data": [
+            {"id": "a/by-search", "context_length": 512, "pricing": {"prompt": "0", "request": "0.001"}},
+            {"id": "a/by-token", "context_length": 900, "pricing": {"prompt": "0.00000005", "completion": "0"}},
+            {"id": "a/by-both", "context_length": 900, "pricing": {"prompt": "0.00000005", "request": "0.001"}},
+        ]}
+        with mock.patch.object(prices, "fetch", lambda url: json.dumps(listed)):
+            models = prices.openrouter_ranking()
+        self.assertEqual(models["a/by-search"], prices.search_price("0.001"))
+        self.assertEqual(models["a/by-token"]["prices"]["input_micros_per_million"], 50_000)
+        self.assertEqual(len(models), 2)
+
+        pages = {
+            "/pricing": "<h2>Rank documents</h2> <td>Item</td> <td>Ranking</td> <td>$1.00 / 1,000 count</td>",
+            "/ranking": "semantic-ranker-default-005 semantic-ranker-fast-005",
+        }
+        with mock.patch.object(prices, "fetch", lambda url: next(text for end, text in pages.items() if url.endswith(end))):
+            models = prices.google_ranking()
+        self.assertEqual(models["semantic-ranker-fast-005"]["prices"]["media"]["rerank_micros_per_search"], 1_000)
 
     def test_a_page_that_changed_fails_instead_of_emptying_the_list(self):
         page = '{"data":[]}<table><tr><td>New design</td></tr></table>'

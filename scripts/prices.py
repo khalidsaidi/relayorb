@@ -92,6 +92,10 @@ FLUX = "https://bfl.ai/pricing"
 WATSONX = "https://www.ibm.com/products/watsonx-ai/pricing"
 WATSONX_MODELS = "https://us-south.ml.cloud.ibm.com/ml/v1/foundation_model_specs?version=2025-12-02&limit=200"
 COHERE_MODELS = "https://docs.cohere.com/docs/rerank.md"
+GOOGLE_RANKING = "https://docs.cloud.google.com/generative-ai-app-builder/docs/ranking"
+GOOGLE_RANKING_PRICES = "https://cloud.google.com/generative-ai-app-builder/pricing"
+OPENROUTER_RANKING = "https://openrouter.ai/api/v1/rerank/models"
+DEEPINFRA_MODELS = "https://api.deepinfra.com/models/list"
 
 # Where a person can check each provider's prices.
 SOURCES = {
@@ -781,7 +785,29 @@ def bedrock():
             above = long_tables[name][0] if long else None
             models[name_id + suffix] = model(*limits[name], prices(short, long, above))
     need(len(models) >= 10, "Bedrock's price file changed")
-    return models, []
+    return models | bedrock_rerank(offers, offer), []
+
+
+def search_price(dollars):
+    """A model that only ranks, at a price for each search of up to 100 documents."""
+    return {"prices": {"media": {"rerank_micros_per_search": exact(dollars)}}}
+
+
+def bedrock_rerank(offers, offer):
+    """Amazon sells its own model in another list than those of others, and not in us-east-1."""
+    regions = json.loads(fetch(AWS + offers["AmazonBedrock"]["currentRegionIndexUrl"]))
+    own = json.loads(fetch(AWS + regions["regions"]["us-west-2"]["currentVersionUrl"]))
+    models = {}
+    for source, name, wanted in [
+        (offer, "cohere.rerank-v3-5:0", lambda about: about.get("model") == "Rerank 3.5"),
+        (own, "amazon.rerank-v1:0", lambda about: about.get("usagetype", "").endswith("AmazonRerank-v1-searchunits")),
+    ]:
+        [product] = [product for product in source["products"].values() if wanted(product["attributes"])]
+        [term] = source["terms"]["OnDemand"][product["sku"]].values()
+        [price] = term["priceDimensions"].values()
+        need(price["unit"] == "Search Units", f"Bedrock has a new unit for {name}")
+        models[name] = search_price(price["pricePerUnit"]["USD"])
+    return models
 
 
 # Google Cloud
@@ -956,7 +982,18 @@ def claude_on_google():
 def vertex(today):
     # The global endpoint has the prices of the Gemini API for these.
     images = gemini_images(fetch(GEMINI_API + "pricing.md.txt"))
-    return {**gemini(today), **claude_on_google(), **images}, []
+    return {**gemini(today), **claude_on_google(), **images, **google_ranking()}, []
+
+
+def google_ranking():
+    """The models that rank texts, which have one price."""
+    page = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", fetch(GOOGLE_RANKING_PRICES)))
+    price = re.search(r"Rank documents .{0,400}? Ranking \$([0-9.]+) / 1,000 count", page)
+    need(price, "Google's price for ranking moved")
+    names = set(re.findall(r"semantic-ranker-(?:default|fast)-[0-9]{3}", fetch(GOOGLE_RANKING)))
+    need(names, "Google's ranking models moved")
+    names |= {"semantic-ranker-default@latest", "semantic-ranker-fast@latest"}
+    return {name: search_price(Decimal(price[1]) / 1_000) for name in names}
 
 
 # Groq
@@ -1406,7 +1443,19 @@ def openrouter(url=OPENROUTER):
                    search and int(Decimal(search) * 1_000_000)),
         )
     need(len(models) >= 100, f"{url} lists too few models")
-    return models, []
+    return models | (openrouter_ranking() if url == OPENROUTER else {}), []
+
+
+def openrouter_ranking():
+    models = {}
+    for item in json.loads(fetch(OPENROUTER_RANKING))["data"]:
+        table = {kind: Decimal(price) for kind, price in item["pricing"].items() if Decimal(price)}
+        if table.keys() == {"request"}:
+            models[item["id"]] = search_price(table["request"])
+        elif table.keys() == {"prompt"}:
+            embedding(models, item["id"], item["context_length"], per_token(table["prompt"]))
+    need(models, "OpenRouter lists no models for ranking")
+    return models
 
 
 # Providers that a route names. The first ones publish their prices as JSON, without a key.
@@ -1488,6 +1537,10 @@ def deepinfra():
         elif "embed" in tags:
             embedding(models, item["id"], about["context_length"], exact(table["input_tokens"]))
     need(len(models) >= 40, "DeepInfra lists too few models")
+    for item in json.loads(fetch(DEEPINFRA_MODELS)):
+        table = item["pricing"]
+        if item["type"] == "reranker" and not item["deprecated"] and table["type"] == "input_tokens":
+            embedding(models, item["model_name"], item["max_tokens"], exact(table["cents_per_input_token"], 10_000))
     return models, []
 
 
@@ -1521,7 +1574,11 @@ def per_token_list(provider, least, output):
         if not table or not known >= table.keys() or Decimal(table.get("request", 0)) or Decimal(table.get("image", 0)) > Decimal(table["prompt"]):
             continue
         context = item.get("context_length") or (item.get("context_window") or {}).get("context_length")
-        if kinds == ["embeddings"]:
+        if "-reranker-" in item["id"] and provider == "jina":
+            # Its documentation leaves out the first part of the name.
+            for name in (item["id"], item["id"].split("/")[-1]):
+                embedding(models, name, context, per_token(table["prompt"]))
+        elif kinds == ["embeddings"]:
             embedding(models, item["id"], context, per_token(table["prompt"]))
         elif kinds == ["text"]:
             # Their makers charge more for longer prompts, and these lists don't say what happens then.
