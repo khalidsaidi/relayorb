@@ -1203,6 +1203,23 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
     }
     data.retain(|key, value| !value.is_null() || allowed.contains(&key.as_str()));
     let speaks = speech(data, route)?;
+    let search = data
+        .get("web_search_options")
+        .is_some_and(Value::is_object)
+        .then(|| data.remove("web_search_options"))
+        .flatten();
+    let web_searches = match &search {
+        None => 0,
+        Some(_) => {
+            ensure!(
+                route.wire() == Wire::Anthropic && route.allows_web_search(),
+                "web_search_options needs a model of OpenAI or Claude that may search, or a \
+                 search service. OpenAI's models don't search together with stop, seed, n, \
+                 penalties, logprobs or audio"
+            );
+            search_limit(route, &Value::Null)?
+        }
+    };
     let answers = match data.remove("n") {
         None | Some(Value::Null) => 1,
         Some(n) => n
@@ -1300,7 +1317,10 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
     {
         // SDKs echo assistant messages back with these keys present but empty.
         message.retain(|key, value| {
-            let empty = value.is_null() || value.as_array().is_some_and(Vec::is_empty);
+            // The sources of an earlier answer are for people.
+            let empty = value.is_null()
+                || value.as_array().is_some_and(Vec::is_empty)
+                || key == "annotations";
             !(empty && IGNORED_WHEN_EMPTY.contains(&key.as_str())
                 || route.wire() == Wire::Anthropic && REASONING_FIELDS.contains(&key.as_str()))
         });
@@ -1429,6 +1449,17 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         Wire::Anthropic => {
             let mut body = claude_body(data, route, max_output, stream)?;
             think(data, thinking, &mut body, route);
+            if let Some(options) = &search {
+                let mut tool = json!({"type":"web_search_20250305","name":"web_search",
+                    "max_uses":web_searches});
+                if let Some(place) = place(options) {
+                    tool["user_location"] = place;
+                }
+                match body["tools"].as_array_mut() {
+                    Some(tools) => tools.push(tool),
+                    None => body["tools"] = json!([tool]),
+                }
+            }
             extras::add_passed(data, &mut body, route);
             limit_field = Some("max_tokens");
             body
@@ -1446,7 +1477,7 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
                 Wire::Openai if route.named().is_none() => openai_cache(route),
                 _ => cache_writes(&wire),
             },
-            web_searches: 0,
+            web_searches,
             media: MediaUnits {
                 audio_input_tokens: heard * u64::from(prompts),
                 // Any part of the answer can be speech.
@@ -1464,6 +1495,23 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
         is_without_search: false,
     })
 }
+
+/// Where someone searches from, as both OpenAI's and Claude's search tools take it.
+pub fn place(options: &Value) -> Option<Value> {
+    let mut place = options.pointer("/user_location/approximate")?.clone();
+    place.as_object_mut()?.retain(|_, value| value.is_string());
+    place["type"] = json!("approximate");
+    Some(place)
+}
+
+/// A source in the form of chat completions, for the text between two places.
+pub fn cited(source: &Value, start: usize, end: usize) -> Value {
+    json!({"type":"url_citation","url_citation":{"start_index":start,"end_index":end,
+        "title":source["title"],"url":source["url"]}})
+}
+
+/// What goes between the text before a search and the one after it.
+const AFTER_SEARCH: &str = "\n\n";
 
 /// Whether an answer is to be spoken. Takes `modalities` away if it asks for text only.
 fn speech(data: &mut Map<String, Value>, route: &Route) -> Result<bool> {
@@ -2130,12 +2178,23 @@ fn finish_reason(reason: &Value) -> Value {
 pub fn claude_completion(value: &Value, usage: Option<Usage>, only_json: bool) -> Result<Value> {
     let (mut content, mut thoughts) = (String::new(), String::new());
     let mut tools = Vec::new();
+    let mut annotations = Vec::new();
     let parts = value["content"]
         .as_array()
         .context("missing Claude content")?;
     for part in parts {
         match part["type"].as_str() {
-            Some("text") => content.push_str(part["text"].as_str().context("missing Claude text")?),
+            Some("text") => {
+                let start = content.chars().count();
+                content.push_str(part["text"].as_str().context("missing Claude text")?);
+                let end = content.chars().count();
+                let sources = part["citations"].as_array().into_iter().flatten();
+                let sources = sources.filter(|source| source["url"].is_string());
+                annotations.extend(sources.map(|source| cited(source, start, end)));
+            }
+            Some("web_search_tool_result") if !content.is_empty() => {
+                content.push_str(AFTER_SEARCH);
+            }
             Some("thinking") => thoughts.push_str(part["thinking"].as_str().unwrap_or_default()),
             Some("tool_use") => tools.push(json!({"id":part["id"],"type":"function",
                 "function":{"name":part["name"],"arguments":part["input"].to_string()}})),
@@ -2147,6 +2206,9 @@ pub fn claude_completion(value: &Value, usage: Option<Usage>, only_json: bool) -
         content = json.push(&content) + &json.rest();
     }
     let mut message = json!({"role":"assistant","content":content});
+    if !annotations.is_empty() {
+        message["annotations"] = json!(annotations);
+    }
     if !thoughts.is_empty() {
         message["reasoning_content"] = json!(thoughts);
     }
@@ -2185,6 +2247,10 @@ pub struct Stream {
     tier: Value,
     response_id: Option<String>,
     only_json: Option<OnlyJson>,
+    /// Characters of the answer so far, those before the current text, and its sources.
+    written: usize,
+    block_start: usize,
+    sources: Vec<Value>,
 }
 
 /// The text of an error, in any of the shapes providers use.
@@ -2350,6 +2416,9 @@ impl Stream {
             tier: Value::Null,
             response_id: None,
             only_json: None,
+            written: 0,
+            block_start: 0,
+            sources: Vec::new(),
             output: Output {
                 audio_bytes: 0,
                 received_bytes: 0,
@@ -2371,6 +2440,7 @@ impl Stream {
             Some(json) => json.push(text),
             None => text.to_owned(),
         };
+        self.written += text.chars().count();
         (!text.is_empty()).then(|| self.chunk(json!({"content":text}), Value::Null))
     }
 
@@ -2536,7 +2606,10 @@ impl Stream {
             }
             Some("content_block_start") => {
                 let block = &value["content_block"];
-                if block["type"] == "tool_use" {
+                self.block_start = self.written;
+                if block["type"] == "web_search_tool_result" && self.written > 0 {
+                    output.extend(self.text(AFTER_SEARCH));
+                } else if block["type"] == "tool_use" {
                     let index = value["index"]
                         .as_u64()
                         .context("missing Claude tool block index")?;
@@ -2550,21 +2623,27 @@ impl Stream {
             }
             Some("content_block_delta") => {
                 let delta = &value["delta"];
-                if let Some(text) = delta["text"].as_str() {
+                if delta["citation"]["url"].is_string() {
+                    self.sources.push(delta["citation"].clone());
+                } else if let Some(text) = delta["text"].as_str() {
                     output.extend(self.text(text));
                 } else if let Some(thought) = delta["thinking"].as_str() {
                     let delta = json!({"reasoning_content":thought});
                     output.push(self.chunk(delta, Value::Null));
                 } else if let Some(arguments) = delta["partial_json"].as_str() {
-                    let index = value["index"]
-                        .as_u64()
-                        .and_then(|index| self.tools.get(&index))
-                        .context("unknown Claude tool block")?;
-                    output.push(self.chunk(
-                        json!({"tool_calls":[{"index":index,"function":{"arguments":arguments}}]}),
-                        Value::Null,
-                    ));
+                    // Claude's own search isn't a call that the client answers.
+                    let index = value["index"].as_u64();
+                    if let Some(index) = index.and_then(|index| self.tools.get(&index)) {
+                        let call = json!({"index":index,"function":{"arguments":arguments}});
+                        output.push(self.chunk(json!({"tool_calls":[call]}), Value::Null));
+                    }
                 }
+            }
+            Some("content_block_stop") if !self.sources.is_empty() => {
+                let (start, end) = (self.block_start, self.written);
+                let sources = std::mem::take(&mut self.sources);
+                let sources: Vec<_> = sources.iter().map(|it| cited(it, start, end)).collect();
+                output.push(self.chunk(json!({"annotations":sources}), Value::Null));
             }
             Some("message_delta") => {
                 self.merge_usage(&value["usage"]);

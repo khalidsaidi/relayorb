@@ -67,7 +67,7 @@ Any API with an OpenAPI or Swagger file works like an MCP server. Each operation
 
 ## Search the web with any model {#web}
 
-Add a search service, and every model can search:
+Claude and OpenAI models search by themselves, through every API. In chat completions, send `web_search_options`, and the sources come back in `annotations`. For other models, add a search service:
 
 ```json
 "mcp_servers": {

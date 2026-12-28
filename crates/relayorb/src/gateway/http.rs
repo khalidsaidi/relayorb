@@ -1458,7 +1458,8 @@ pub(super) async fn run_request(
             .then(|| translate::bridge_key(&value, route))
             .flatten();
         let bridged = || state.bridged.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_bridged = bridge.as_ref().is_some_and(|key| bridged().contains(key));
+        let is_bridged = bridge.as_ref().is_some_and(|key| bridged().contains(key))
+            || api == Api::Chat && translate::searches(&value, route);
         let unsampled = || {
             let known = state.unsampled.lock();
             known.unwrap_or_else(PoisonError::into_inner)

@@ -660,6 +660,14 @@ impl List {
             route.validate()?;
             return Ok(route);
         }
+        if settings.provider == Provider::Openai
+            && settings.first_party()
+            && settings.prices.is_none()
+            && settings.model.starts_with("omni-moderation")
+        {
+            // OpenAI's moderation is free. Without limits, the route takes nothing else.
+            return Ok(Route::new(settings.clone(), 0, 0, Prices::flat(0), None));
+        }
         let found = if settings.uses_list() {
             Some(self.find(settings)?)
         } else {

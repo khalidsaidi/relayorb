@@ -222,7 +222,10 @@ impl MediaPrices {
             .filter(|(entry, _)| fits(entry))
             .map(|(_, price)| *price)
             .max()
-            .context("this route has no price for that image size and quality")?;
+            .with_context(|| match self.micros_per_image.is_empty() {
+                true => "this model makes no images, or has no price for them",
+                false => "this route has no price for that image size and quality",
+            })?;
         u64::try_from(price).context("invalid image price")
     }
 

@@ -96,6 +96,14 @@ pub fn bridge_key(body: &Value, route: &RouteSettings) -> Option<String> {
     Some(format!("{} {} {effort}", route.openai_root(), route.model))
 }
 
+/// Whether a chat completion asks for a search that OpenAI has only in the Responses API.
+pub fn searches(body: &Value, route: &Route) -> bool {
+    body["web_search_options"].is_object()
+        && is_openai(route)
+        && route.allows_web_search()
+        && bridge::can_bridge(body)
+}
+
 /// The sampling settings that OpenAI's reasoning models may refuse.
 pub const SAMPLING: [&str; 2] = ["temperature", "top_p"];
 

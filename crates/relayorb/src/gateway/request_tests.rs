@@ -1425,3 +1425,68 @@ fn audio_in_chat_has_its_own_price_and_bounds() {
     spelled["base_url"] = json!("https://api.openai.com/v1/");
     assert!(settings(spelled).first_party());
 }
+
+#[test]
+fn chat_searches_with_the_providers_own_search() {
+    let settings = |extra: Value| {
+        let settings: RouteSettings = serde_json::from_value(extra).unwrap();
+        List::shipped().resolve(&settings, today()).unwrap()
+    };
+    let claude = json!({"provider":"anthropic","model":"claude-haiku-5-5","key_env":"K"});
+    let openai = settings(json!({"provider":"openai","model":"gpt-6-luna","key_env":"K"}));
+    let options = json!({"search_context_size":"low",
+        "user_location":{"type":"approximate","approximate":{"country":"CA","city":null}}});
+    let place = json!({"type":"approximate","country":"CA"});
+    // What an SDK sends back from an earlier answer goes along.
+    let asked = chat(json!({"web_search_options":options,"messages":[
+        {"role":"user","content":"hi"},{"role":"assistant","content":"a","annotations":[{}]},
+        {"role":"user","content":"News?"}]}));
+
+    let route = settings(claude.clone());
+    let sent = prepare_for(Api::Chat, asked.clone(), &route).unwrap();
+    let tool = &sent.body["tools"][0];
+    assert_eq!(
+        (&tool["name"], &tool["user_location"]),
+        (&json!("web_search"), &place)
+    );
+    assert_eq!(tool["max_uses"], sent.demand.web_searches);
+    assert!(sent.demand.web_searches > 0);
+    let mut off = claude;
+    off["max_web_searches"] = json!(0);
+    assert!(prepare_for(Api::Chat, asked.clone(), &settings(off)).is_err());
+
+    assert!(translate::searches(&asked, &openai));
+    let sent = translate::prepare_bridged(asked.clone(), &openai).unwrap();
+    assert_eq!(sent.body["tools"][0]["type"], "web_search");
+    assert_eq!(sent.body["tools"][0]["user_location"], place);
+    assert!(sent.demand.web_searches > 0);
+    // The Responses API has no stop words.
+    let mut stops = asked;
+    stops["stop"] = json!("x");
+    assert!(!translate::searches(&stops, &openai));
+    assert!(prepare_for(Api::Chat, stops, &openai).is_err());
+
+    let answer = json!({"stop_reason":"end_turn","content":[{"type":"text","text":"Één moment."},
+        {"type":"server_tool_use","name":"web_search"},{"type":"web_search_tool_result","content":[]},
+        {"type":"text","text":"It "},
+        {"type":"text","text":"rains","citations":[{"url":"https://a.example","title":"A"}]}]});
+    let answer = provider::claude_completion(&answer, None, false).unwrap();
+    let message = &answer["choices"][0]["message"];
+    assert_eq!(message["content"], "Één moment.\n\nIt rains");
+    let source = &message["annotations"][0]["url_citation"];
+    assert_eq!(
+        (&source["start_index"], &source["end_index"]),
+        (&json!(16), &json!(21))
+    );
+    assert_eq!(source["url"], "https://a.example");
+}
+
+#[test]
+fn moderation_is_free_and_takes_nothing_else() {
+    let settings = json!({"provider":"openai","model":"omni-moderation-latest","key_env":"K"});
+    let settings: RouteSettings = serde_json::from_value(settings).unwrap();
+    let route = List::shipped().resolve(&settings, today()).unwrap();
+    let sent = prepare_for(Api::Moderations, json!({"input":"hi"}), &route).unwrap();
+    assert_eq!(route.prices.reserve(sent.demand).unwrap(), 0);
+    assert!(prepare_for(Api::Chat, chat(json!({})), &route).is_err());
+}

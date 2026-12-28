@@ -49,6 +49,9 @@ fn by_price(route: &Route) -> Option<&'static str> {
     }
     // The price list gives models for embeddings an output of one token.
     let is_listed = route.listing.is_some() && route.prices.media.is_none();
+    if route.model.contains("moderation") {
+        return Some("moderation");
+    }
     let embeds = route.model.contains("embed") || is_listed && route.max_output_tokens == 1;
     if embeds && route.supports(Api::Embeddings) {
         return Some("embedding");
