@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::{
-    extract::{Query, State},
+    extract::{rejection::QueryRejection, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -508,7 +508,10 @@ async fn whole_spend(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> R
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LogsAsked {
+    /// The name of a key, its digest, or the key itself.
+    api_key: Option<String>,
     request_id: Option<String>,
     user_id: Option<String>,
     team_id: Option<String>,
@@ -523,8 +526,15 @@ struct LogsAsked {
 async fn spend_logs(
     State(state): State<Arc<Gateway>>,
     headers: HeaderMap,
-    Query(asked): Query<LogsAsked>,
+    asked: Result<Query<LogsAsked>, QueryRejection>,
 ) -> Response {
+    let asked = match asked {
+        Ok(Query(asked)) => asked,
+        Err(err) => {
+            let status = StatusCode::BAD_REQUEST;
+            return error(Api::Chat, status, "invalid_request", &err.body_text());
+        }
+    };
     let app = if is_admin(&state, &headers) {
         None
     } else {
@@ -533,6 +543,21 @@ async fn spend_logs(
             Ok(None) => return unauthorized(Api::Chat),
             Err(_) => return internal(Api::Chat),
         }
+    };
+    let app = match asked.api_key {
+        Some(key) => {
+            let state = state.clone();
+            let found = database(move || Ok(admin_api::name_of(&state, &key))).await;
+            let Ok(wanted) = found else {
+                return internal(Api::Chat);
+            };
+            if app.is_some_and(|own| own != wanted) {
+                let message = "A key sees only its own requests.";
+                return error(Api::Chat, StatusCode::FORBIDDEN, "not_allowed", message);
+            }
+            Some(wanted)
+        }
+        None => app,
     };
     let mut days = [asked.start_date, asked.end_date]
         .map(|date| date.map(|date| super::prices::day_number(date.get(..10).unwrap_or(&date))));

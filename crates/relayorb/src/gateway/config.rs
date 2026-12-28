@@ -788,6 +788,39 @@ impl RouteSettings {
         self.named().and_then(|named| named.format)
     }
 
+    /// The provider's own format for one kind of request.
+    pub fn format_for(&self, api: Api) -> Option<Format> {
+        let is_image = matches!(api, Api::Images | Api::ImageEdits);
+        let is_google = match self.provider {
+            Provider::Vertex => self.wire() == Wire::Openai,
+            provider => provider.name() == "gemini",
+        };
+        match is_image && is_google {
+            true => Some(Format::Google),
+            false => self.format(),
+        }
+    }
+
+    /// Where Google's own API has this model.
+    pub fn google_model(&self) -> String {
+        let model = self.model.trim_start_matches("google/");
+        if self.provider == Provider::Vertex {
+            let chat = self.endpoint(Api::Chat, false);
+            let parent = chat.trim_end_matches("/endpoints/openapi/chat/completions");
+            return format!("{parent}/publishers/google/models/{model}:generateContent");
+        }
+        let root = self.openai_root();
+        let root = root.trim_end_matches("/openai");
+        format!("{root}/models/{model}:generateContent")
+    }
+
+    /// Whether this model draws, and Google charges its pictures by the token.
+    pub fn draws_for_google(&self) -> bool {
+        let model = self.price_as.as_deref().unwrap_or(&self.model);
+        self.format_for(Api::Images) == Some(Format::Google)
+            && ["-image", "banana"].iter().any(|part| model.contains(part))
+    }
+
     pub fn platform(&self) -> Option<Platform> {
         self.named().and_then(|named| named.platform)
     }
@@ -849,7 +882,7 @@ impl RouteSettings {
     }
 
     pub fn supports(&self, api: Api) -> bool {
-        if let Some(format) = self.format() {
+        if let Some(format) = self.format_for(api) {
             return format.offers(api);
         }
         if let Some(platform) = self.platform() {
@@ -1202,13 +1235,15 @@ impl Demand {
             return 0;
         }
         let searches = u64::from(self.web_searches);
-        let rounds = searches + self.media.tool_rounds;
+        let rounds = searches.saturating_add(self.media.tool_rounds).min(1 << 20);
         let result = match (searches, self.media.tool_rounds) {
             (_, 0) => SEARCH_RESULT_TOKENS,
             (0, _) => self.media.tool_tokens,
             _ => self.media.tool_tokens.max(SEARCH_RESULT_TOKENS),
         };
-        u64::from(self.input_tokens) * (rounds + 1) + result * rounds * (rounds + 1) / 2
+        let read = u64::from(self.input_tokens).saturating_mul(rounds + 1);
+        let results = result.saturating_mul(rounds.saturating_mul(rounds + 1) / 2);
+        read.saturating_add(results)
     }
 
     pub fn with_output(self, output_tokens: u32) -> Self {

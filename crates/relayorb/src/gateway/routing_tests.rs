@@ -902,6 +902,64 @@ async fn pools_avoid_failing_routes_until_they_recover() {
 }
 
 #[tokio::test]
+async fn a_pool_lets_a_route_fail_as_often_as_allowed() {
+    let gateway = Harness::start_with(
+        json!({"pools":{"team":{"routes":{"bad":1_000_000,"fine":1}}}}),
+        json!({"allowed_routes":["team"],"requests_per_minute":100}),
+        &[
+            (
+                "bad",
+                "openai",
+                "busy",
+                json!({"retries":1,"allowed_failures":4}),
+            ),
+            ("fine", "openai", "good", json!({})),
+        ],
+    )
+    .await;
+    for _ in 0..8 {
+        assert_eq!(gateway.chat("team").await.status(), StatusCode::OK);
+    }
+    let servers = gateway.servers();
+    let failed = servers.iter().filter(|name| *name == "busy").count();
+    // The one after those that are allowed ends it.
+    assert_eq!(failed, 5);
+}
+
+#[tokio::test]
+async fn only_a_budget_makes_a_failure_final() {
+    let dear = json!({"prices":{"input_micros_per_million":900_000_000,
+        "output_micros_per_million":900_000_000}});
+    let start = async |app: Value| {
+        let down = json!({"retries":0,"cooldown_seconds":0,"fallbacks":["dear","small"]});
+        let short = json!({"retries":0,"cooldown_seconds":0,"fallbacks":["spare"]});
+        Harness::start(
+            app,
+            &[
+                ("main", "openai", "busy", down),
+                ("dear", "openai", "good", dear.clone()),
+                ("small", "openai", "offline", json!({"retries":0})),
+                ("other", "openai", "busy", short),
+                ("spare", "openai", "good", json!({})),
+            ],
+        )
+        .await
+    };
+    // One that the budget covers was tried as well, so trying again can help.
+    let gateway = start(json!({"requests_per_minute":50})).await;
+    let status = gateway.chat("main").await.status();
+    assert!(status.is_server_error(), "{status}");
+
+    // The same when a fallback has only had its requests of this minute.
+    let limits = json!({"requests_per_minute":50,
+        "per_model":{"spare":{"requests_per_minute":1}}});
+    let gateway = start(limits).await;
+    assert_eq!(gateway.chat("other").await.status(), StatusCode::OK);
+    let status = gateway.chat("other").await.status();
+    assert!(status.is_server_error(), "{status}");
+}
+
+#[tokio::test]
 async fn cached_answers_cost_nothing_and_stay_with_their_app() {
     let gateway = Harness::start(
         json!({"requests_per_minute":4,"cache_ttl_seconds":60}),

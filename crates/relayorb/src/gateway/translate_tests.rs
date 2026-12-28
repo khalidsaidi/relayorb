@@ -495,8 +495,14 @@ async fn cached_answers_keep_the_clients_format() {
         let first = post(&gateway, path, &body).await.text().await.unwrap();
         let again = post(&gateway, path, &body).await;
         assert_eq!(again.headers()["x-relayorb-cache"], "hit");
-        assert_eq!(again.text().await.unwrap(), without_cost(&first));
-        read(&first);
+        let mut again = again.text().await.unwrap();
+        // A response has an ID of its own, so that a conversation can go on from it.
+        let id = |text: &str| read(text)[0]["response"]["id"].as_str().map(str::to_owned);
+        if let (Some(old), Some(new)) = (id(&first), id(&again)) {
+            assert_ne!(old, new);
+            again = again.replace(&new, &old);
+        }
+        assert_eq!(again, without_cost(&first));
     }
     assert_eq!(gateway.servers().len(), 2);
 }
@@ -993,6 +999,42 @@ fn harmless_fields_dont_stop_a_chat_completion() {
             .to_string()
     };
     assert!(refused(json!({"made_up":1}), &claude).contains("made_up"));
+}
+
+#[tokio::test]
+async fn a_cached_answer_starts_a_conversation_of_its_own() {
+    let mut app = plenty();
+    app["cache_ttl_seconds"] = json!(60);
+    let gateway = Harness::start_with(
+        json!({"stored_responses":{"days":30}}),
+        app,
+        &[("m", "friendli", "words", json!({}))],
+    )
+    .await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let answer = post(&gateway, "responses", &json!({"model":"m","input":"a"})).await;
+        let answer: Value = answer.json().await.unwrap();
+        ids.push(answer["id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(gateway.servers().len(), 1);
+    assert_ne!(ids[0], ids[1]);
+    for id in &ids {
+        let request = (gateway.client).get(format!("{}/v1/responses/{id}", gateway.url));
+        let kept = request.bearer_auth("app-key").send().await.unwrap();
+        assert_eq!(kept.status(), StatusCode::OK);
+    }
+    let body = json!({"model":"m","input":"s","stream":true});
+    let first = post(&gateway, "responses", &body).await.text().await;
+    let second = post(&gateway, "responses", &body).await.text().await;
+    let id = |text: &str| {
+        let events = read(text);
+        let id = |event: &Value| event["response"]["id"].as_str().map(str::to_owned);
+        let (first, last) = (id(&events[0]), id(events.last().unwrap()));
+        assert_eq!(first, last);
+        first.unwrap()
+    };
+    assert_ne!(id(&first.unwrap()), id(&second.unwrap()));
 }
 
 #[tokio::test]

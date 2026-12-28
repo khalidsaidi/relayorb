@@ -1606,7 +1606,7 @@ pub(super) async fn run_request(
             let grant = match admission {
                 Ok(Admission::Accepted(grant)) => grant,
                 // A cheaper fallback may still fit, so keep the provider's error and move on.
-                Ok(Admission::OverBudget(_, message, _) | Admission::Held(_, message))
+                Ok(Admission::OverBudget(_, message, Some(_)) | Admission::Held(_, message))
                     if failure.is_some() =>
                 {
                     if takes_over {
@@ -1614,6 +1614,8 @@ pub(super) async fn run_request(
                     }
                     break;
                 }
+                // It has only used up its requests of this minute.
+                Ok(Admission::OverBudget(..)) if failure.is_some() => break,
                 Ok(Admission::OverBudget(..) | Admission::Held(..)) if !last_chance => {
                     if too_dear.is_none_or(|(name, _)| !target.is_primary(name)) {
                         too_dear = Some((alias, settings));
@@ -1625,6 +1627,7 @@ pub(super) async fn run_request(
                 Ok(limited) => return denial(watch, api, alias, limited),
                 Err(_) => return failure.unwrap_or_else(|| internal(api)),
             };
+            unaffordable = None;
             let id = grant.id.clone();
             let mut reserve = reserve;
             let mut shorter = None;
@@ -1750,10 +1753,9 @@ pub(super) async fn run_request(
                 tried.insert(alias, (attempt + 1, Instant::now() + wait));
                 let others = queue.iter().filter(|(name, _)| target.is_primary(name));
                 queue.insert(others.count(), (alias, settings));
-                let too_many = || {
-                    state.cooldowns.failed_again(alias, retries)
-                        || route.allowed_failures > 0
-                            && state.cooldowns.too_many(alias, route.allowed_failures)
+                let too_many = || match route.allowed_failures {
+                    0 => state.cooldowns.failed_again(alias, retries),
+                    allowed => state.cooldowns.too_many(alias, allowed),
                 };
                 if retry.cool_down && too_many() {
                     let cooldown = Duration::from_secs(route.cooldown_seconds.into());
@@ -2214,7 +2216,11 @@ async fn serve_cached(
         None => answer.read_cached(&entry.body),
     });
     observed.settled("cached", None, 0);
-    let mut response = Response::new(Body::from(entry.body));
+    let body = match api {
+        Api::Responses => conversations::with_new_id(entry.body),
+        _ => entry.body,
+    };
+    let mut response = Response::new(Body::from(body));
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, entry.content_type);
     let found = if is_similar { "similar" } else { "hit" };

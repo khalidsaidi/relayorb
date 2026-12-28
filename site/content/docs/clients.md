@@ -33,7 +33,7 @@ The endpoints for these are OpenAI's, whichever provider answers. OpenAI's SDKs 
 
 | For | Providers |
 |---|---|
-| Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft), [Replicate](/docs/providers/replicate), [Black Forest Labs](/docs/providers/black_forest_labs) |
+| Images | OpenAI, Azure, [fal](/docs/providers/fal), [Recraft](/docs/providers/recraft), [Replicate](/docs/providers/replicate), [Black Forest Labs](/docs/providers/black_forest_labs). Google's image models on Gemini and Vertex AI are in beta |
 | [Videos](#videos) | [xAI](/docs/providers/xai), [fal](/docs/providers/fal), [Google](/docs/providers/gemini) |
 | Text to speech | OpenAI, Azure, [ElevenLabs](/docs/providers/elevenlabs), [Deepgram](/docs/providers/deepgram), [Groq](/docs/providers/groq) |
 | Transcription, also as SRT and VTT subtitles (not with Groq) | OpenAI, Azure, [Deepgram](/docs/providers/deepgram), [ElevenLabs](/docs/providers/elevenlabs), [AssemblyAI](/docs/providers/assemblyai), [Groq](/docs/providers/groq) |

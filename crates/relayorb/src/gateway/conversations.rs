@@ -173,6 +173,31 @@ fn history(db: &mut Db, last: &[u8]) -> Result<Option<Result<Before, &'static st
     Ok(Some(Ok(Before::Items(items))))
 }
 
+/// Gives an answer from the cache an ID of its own, so that two conversations don't become one. An
+/// answer that its provider keeps has to keep the ID.
+pub fn with_new_id(body: Bytes) -> Bytes {
+    let Ok(text) = std::str::from_utf8(&body) else {
+        return body;
+    };
+    // A stream begins with an event that has the response in it.
+    let first = text.lines().find_map(|line| line.strip_prefix("data:"));
+    let Ok(first) = serde_json::from_str::<Value>(first.unwrap_or(text)) else {
+        return body;
+    };
+    let response = match first["response"].is_object() {
+        true => &first["response"],
+        false => &first,
+    };
+    let id = response["id"].as_str().filter(|id| id.len() > 8);
+    match id.filter(|_| response["store"] == false) {
+        Some(id) => {
+            let new = format!("resp_{}", uuid::Uuid::new_v4().simple());
+            text.replace(id, &new).into()
+        }
+        None => body,
+    }
+}
+
 /// What is needed to keep an answer.
 #[derive(Clone)]
 struct Keeper {

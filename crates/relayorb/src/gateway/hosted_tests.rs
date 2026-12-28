@@ -273,10 +273,15 @@ async fn fetches_and_code_stay_within_what_the_owner_allows() {
         (&tool["max_uses"], &tool["max_content_tokens"]),
         (&json!(3), &json!(30_000))
     );
-    // More than the budget has.
-    let asked = json!({"max_content_tokens":90_000_000});
+    // A number that is too large for the sum doesn't make it small, or go to the provider.
+    let asked = json!({"max_uses":1,"max_content_tokens":1_u64 << 63});
     let reply = shop.post("/messages", fetch(asked)).await;
-    assert_eq!(reply.status, StatusCode::PAYMENT_REQUIRED, "{}", reply.text);
+    if reply.status == StatusCode::OK {
+        let most = shop.sent()["tools"][0]["max_content_tokens"].clone();
+        assert!(most.as_u64().unwrap() < 10_000_000, "{most}");
+    } else {
+        assert_eq!(reply.status, StatusCode::PAYMENT_REQUIRED, "{}", reply.text);
+    }
 
     let off = |mut body: Value, model: &str| {
         body["model"] = json!(model);

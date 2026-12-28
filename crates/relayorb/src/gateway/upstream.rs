@@ -162,7 +162,7 @@ impl Credentials {
             return extras::add_headers(&route.headers, headers);
         }
         let is_own_format = route.provider.name() == "gemini"
-            && ["/v1beta/interactions", "/v1beta/files"]
+            && ["/v1beta/interactions", "/v1beta/files", ":generateContent"]
                 .iter()
                 .any(|part| url.path().contains(part));
         if let Some(key) = key.filter(|_| is_own_format) {
@@ -616,7 +616,7 @@ async fn send(
     extras::forward_headers(&route.forward_headers, client, &mut headers);
     let mut query = Vec::new();
     let mut whole = None;
-    if let Some(format) = route.format() {
+    if let Some(format) = route.format_for(api) {
         let Ok(sent) = specialists::request(format, api, route, &body, &files) else {
             return Err(NOT_BUILT);
         };
@@ -626,7 +626,10 @@ async fn send(
             };
             headers.insert("x-aai-model", model);
         }
-        url = route.openai_root() + &sent.path;
+        url = match format {
+            specialists::Format::Google => route.google_model(),
+            _ => route.openai_root() + &sent.path,
+        };
         query = sent.query;
         files = Cow::Borrowed(&[]);
         match sent.body {
@@ -856,7 +859,8 @@ async fn late(
         let _ = charge.settle("interrupted", None, hidden(Instant::now()));
         return;
     }
-    let reply = match sent.is_media() {
+    // A picture says nothing about its cost, but a refusal says that there is none.
+    let reply = match sent.is_media() && status.is_success() {
         true => None,
         false => response.bytes().await.ok(),
     };
@@ -1058,7 +1062,7 @@ pub async fn attempt(
         }
     };
     let mut json = serde_json::from_slice::<Value>(&bytes).ok();
-    if let Some((format, reply)) = charge.route.format().zip(json.as_mut()) {
+    if let Some((format, reply)) = charge.route.format_for(api).zip(json.as_mut()) {
         if status.is_success() {
             *reply = specialists::answer(format, api, reply.take());
             bytes = reply.to_string().into();

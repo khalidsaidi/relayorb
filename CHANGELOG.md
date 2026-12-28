@@ -15,6 +15,7 @@
 - The dashboard shows how often each model failed in the last 24 hours and how long its answers took, also at `/admin/api/performance`. **Requests** finds a request by its ID, here or at the provider.
 - `/v1/responses/input_tokens`, and `/model/info` with the admin key.
 - `/v1/responses/compact`, and Claude's compaction in messages, both on request and at a threshold.
+- Google's image models on Gemini and Vertex AI, through `/v1/images/generations` and `/v1/images/edits`, charged by the tokens that Google counts. They are in beta.
 - `omni-moderation-latest` works as a route of its own, for free.
 - A provider that hangs no longer uses up budgets. RelayOrb moves on after `timeout_seconds`, holds the money while the old request is open, and charges what it really cost, or nothing if no answer ever came.
 - An answer that breaks off is asked for again, and so is a stream that fails before the client got any of it.
@@ -37,6 +38,10 @@
 
 ### Fixed
 
+- A very large `max_content_tokens` for Claude's web fetch can no longer make a request look cheap to its budget.
+- A fallback that has only used up its requests of this minute no longer turns a provider's failure into a 402.
+- Two conversations that begin with the same cached answer stay apart.
+- `/spend/logs` takes `api_key`, and refuses filters that it doesn't know.
 - Tools in Anthropic's and Gemini's formats work with OpenAI's reasoning models behind a server of your own, as they did with OpenAI directly.
 - A provider that closes the connection without a word costs nothing, like one that never answers.
 - `allowed_failures` counts each attempt, not only the last one of a request.

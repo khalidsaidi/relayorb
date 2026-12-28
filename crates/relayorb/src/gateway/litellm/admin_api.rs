@@ -96,11 +96,10 @@ fn fields(body: &Bytes) -> Result<Fields> {
 
 /// Refuses what is left of a request, unless it asks for nothing.
 fn nothing_left(rest: &Fields) -> Result<()> {
-    const HARMLESS: [&str; 6] = [
+    const HARMLESS: [&str; 5] = [
         "key_type",
         "send_invite_email",
         "soft_budget_cooldown",
-        "spend",
         "updated_by",
         "created_by",
     ];
@@ -130,6 +129,20 @@ fn list(fields: &mut Fields, name: &str) -> Result<Option<Vec<String>>> {
         Some(value) => serde_json::from_value(value)
             .map(Some)
             .with_context(|| format!("{name} has to be a list of names")),
+    }
+}
+
+/// Whether a request sets spending back, which is the only change of it there is.
+fn starts_again(fields: &mut Fields) -> Result<bool> {
+    match fields.shift_remove("spend") {
+        None | Some(Value::Null) => Ok(false),
+        Some(spend) => {
+            ensure!(
+                spend.as_f64() == Some(0.0),
+                "spend can only be set back to 0"
+            );
+            Ok(true)
+        }
     }
 }
 
@@ -182,6 +195,28 @@ fn limit(limits: &mut Limits, fields: &mut Fields) -> Result<()> {
     if !sets_budget && period.is_none() {
         return Ok(());
     }
+    let several = limits.budgets().into_iter().flatten().count() > 1;
+    if several {
+        let period = period.as_deref().context(
+            "it has several budgets. Say which one to change with budget_duration, or use the API \
+             under /admin/api",
+        )?;
+        ensure!(sets_budget, "max_budget is missing");
+        // Only the budget for this period changes.
+        let mut new = Limits::default();
+        put_budget(&mut new, amount.unwrap_or(1.0).max(0.000_001), Some(period));
+        for (now, new) in [
+            (&mut limits.budget_micros, new.budget_micros),
+            (&mut limits.daily_budget_micros, new.daily_budget_micros),
+            (&mut limits.weekly_budget_micros, new.weekly_budget_micros),
+            (&mut limits.monthly_budget_micros, new.monthly_budget_micros),
+        ] {
+            if new.is_some() {
+                *now = new.filter(|_| amount.is_some());
+            }
+        }
+        return Ok(());
+    }
     let had = limits.budgets().into_iter().flatten().next();
     let amount = match sets_budget {
         true => amount,
@@ -224,7 +259,7 @@ fn change_app(app: &mut App, fields: &mut Fields) -> Result<()> {
         };
     }
     if fields.contains_key("team_id") {
-        app.team = text(fields, "team_id");
+        app.team = text(fields, "team_id").map(|team| simple_name(&team));
     }
     if fields.contains_key("user_id") {
         app.user = text(fields, "user_id").map(|user| user_name(&user));
@@ -241,14 +276,19 @@ fn change_app(app: &mut App, fields: &mut Fields) -> Result<()> {
     if let Some(tags) = list(fields, "tags")? {
         app.tags = tags;
     }
-    if let Some(blocked) = fields.shift_remove("blocked") {
-        app.blocked = blocked == true;
+    match fields.shift_remove("blocked") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(blocked)) => app.blocked = blocked,
+        Some(_) => bail!("blocked has to be true or false"),
     }
+    let sets_budget = fields.contains_key("max_budget");
     let mut limits = app.limits();
     limit(&mut limits, fields)?;
     app.set_limits(&limits);
     // There a key without a budget may spend what its team, its user and the gateway may.
-    app.no_budget = limits.budgets().iter().all(Option::is_none);
+    if sets_budget {
+        app.no_budget = limits.budgets().iter().all(Option::is_none);
+    }
     nothing_left(fields)
 }
 
@@ -342,6 +382,11 @@ fn find(state: &Gateway, asked: &str) -> Result<KeyRecord> {
         .context("no active key is the one you named")
 }
 
+/// The name of a key that is named in any of these ways. One that is gone goes by its name.
+pub fn name_of(state: &Gateway, asked: &str) -> String {
+    find(state, asked).map_or_else(|_| asked.to_owned(), |key| key.name)
+}
+
 fn describe(state: &Gateway, key: &KeyRecord) -> Result<Value> {
     let totals = state
         .ledger
@@ -366,6 +411,7 @@ fn members(state: &Gateway) -> Result<Vec<(String, User)>> {
 
 pub async fn team_info(state: Arc<Gateway>, headers: &HeaderMap, name: String) -> Response {
     let look = move |state: &Gateway| {
+        let name = simple_name(&name);
         let mut teams = state.ledger.groups::<Team>()?.into_iter();
         let found = teams.find(|team| team.name == name);
         let team = found.with_context(|| format!("no team is named {name}"))?;
@@ -460,6 +506,8 @@ async fn generate(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: B
             allowed_routes: vec!["*".to_owned()],
             ..App::default()
         };
+        starts_again(&mut fields)?;
+        fields.entry("max_budget").or_insert(Value::Null);
         change_app(&mut app, &mut fields)?;
         make_key(state, &name, &app, expires_ms, chosen)
     })
@@ -486,6 +534,7 @@ async fn change_key(
             "a key keeps its name, because its spending counts for it"
         );
         let sets_budget = fields.contains_key("max_budget");
+        let starts_again = starts_again(&mut fields)?;
         update_key(
             &state.config(),
             &state.ledger,
@@ -497,6 +546,10 @@ async fn change_key(
                 Ok(app)
             },
         )?;
+        if starts_again {
+            let scope = Scope::Key(key.name.clone());
+            state.ledger.reset_spending(&ACTOR, scope)?;
+        }
         describe(state, &find(state, &key.name)?)
     })
     .await
@@ -670,26 +723,38 @@ async fn new_team(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: B
             text(&mut fields, "team_id"),
             text(&mut fields, "team_alias"),
         );
+        let known_as = id.as_deref().map(simple_name);
         let name = simple_name(&alias.or(id).context("team_alias is missing")?);
+        ensure!(
+            known_as.is_none_or(|id| id == name),
+            "a team's name is also its ID here. Leave out team_id, and use the one in the answer, \
+             or leave out team_alias"
+        );
         ensure!(
             !state.ledger.has_group::<Team>(&name)?,
             "there already is a team named {name}"
         );
         let joining = named_members(fields.shift_remove("members_with_roles"))?;
         let mut team = Team::default();
+        starts_again(&mut fields)?;
         change_settings(&mut team, &mut fields)?;
         let config = state.config();
         state
             .ledger
             .save_group(&ACTOR, &config, &name, |_| Ok(team))?;
-        put_in_team(state, &name, joining)?;
+        if let Err(err) = put_in_team(state, &name, joining) {
+            // Or the next try would find a team without its members.
+            state.ledger.remove_group::<Team>(&ACTOR, &name)?;
+            return Err(err);
+        }
         one_team(state, &name)
     })
     .await
 }
 
 fn asked_team(fields: &mut Fields) -> Result<String> {
-    text(fields, "team_id").context("team_id is missing")
+    let id = text(fields, "team_id").context("team_id is missing")?;
+    Ok(simple_name(&id))
 }
 
 async fn change_team(
@@ -706,6 +771,7 @@ async fn change_team(
             "a team keeps its name, because its spending counts for it"
         );
         let missing = format!("no team is named {name}");
+        let starts_again = starts_again(&mut fields)?;
         let config = state.config();
         let change = move |team: Option<Team>| {
             let mut team = team.context(missing)?;
@@ -713,6 +779,10 @@ async fn change_team(
             Ok(team)
         };
         state.ledger.save_group(&ACTOR, &config, &name, change)?;
+        if starts_again {
+            let scope = Scope::Team(name.clone());
+            state.ledger.reset_spending(&ACTOR, scope)?;
+        }
         Ok(json!({"team_id":name,"data":one_team(state, &name)?}))
     })
     .await
@@ -726,6 +796,7 @@ async fn delete_teams(
     work(state, &headers, move |state| {
         let mut fields = fields(&body)?;
         let names = list(&mut fields, "team_ids")?.context("team_ids is missing")?;
+        let names: Vec<String> = names.iter().map(|name| simple_name(name)).collect();
         for name in &names {
             one_team(state, name)?;
         }
@@ -832,6 +903,7 @@ fn change_person(user: &mut User, fields: &mut Fields) -> Result<()> {
         let role = |team: &String| had.get(team).copied().unwrap_or_default();
         user.teams = teams
             .into_iter()
+            .map(|team| simple_name(&team))
             .map(|team| (team.clone(), role(&team)))
             .collect();
     }
@@ -864,6 +936,7 @@ async fn new_user(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: B
         let with_key = fields.shift_remove("auto_create_key") != Some(Value::Bool(false));
         let alias = text(&mut fields, "key_alias");
         let mut user = User::default();
+        starts_again(&mut fields)?;
         change_person(&mut user, &mut fields)?;
         // Without this, a key of someone in a team has to be in that team.
         user.personal_keys = !user.teams.is_empty();
@@ -887,7 +960,14 @@ async fn new_user(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: B
                     &end[..6]
                 )
             });
-            shown["key"] = new_key(state, &simple_name(&alias), &app, None)?["key"].take();
+            match new_key(state, &simple_name(&alias), &app, None) {
+                Ok(mut made) => shown["key"] = made["key"].take(),
+                Err(err) => {
+                    // Or the next try would find a user without a key.
+                    state.ledger.remove_group::<User>(&ACTOR, &name)?;
+                    return Err(err);
+                }
+            }
         }
         Ok(shown)
     })
@@ -903,6 +983,7 @@ async fn change_user(
         let mut fields = fields(&body)?;
         let name = asked_user(&mut fields)?;
         let missing = format!("no user is named {name}");
+        let starts_again = starts_again(&mut fields)?;
         let config = state.config();
         let change = move |user: Option<User>| {
             let mut user = user.context(missing)?;
@@ -910,6 +991,10 @@ async fn change_user(
             Ok(user)
         };
         state.ledger.save_user(&ACTOR, &config, &name, change)?;
+        if starts_again {
+            let scope = Scope::User(name.clone());
+            state.ledger.reset_spending(&ACTOR, scope)?;
+        }
         Ok(json!({"user_id":name,"data":one_user(state, &name)?}))
     })
     .await

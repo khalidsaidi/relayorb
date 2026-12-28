@@ -71,6 +71,13 @@ async fn answers(
         .into_response(),
         "/v1/images/generations" => Json(json!({"created":1,"credits":35,"data":[{"url":"https://img/1"}]}))
             .into_response(),
+        "/v1/models/gemini-nano-banana-3:generateContent" => Json(json!({
+            "candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+                {"thought":true,"inlineData":{"mimeType":"image/png","data":"U0tFVENI"}},
+                {"inlineData":{"mimeType":"image/png","data":"QUJD"}}]}}],
+            "usageMetadata":{"promptTokenCount":1_000,"candidatesTokenCount":1_120,"thoughtsTokenCount":200,
+                "candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":1_120}]}}))
+        .into_response(),
         "/v1/fal-ai/flux/dev" => {
             let url = match text.contains("sync_mode") {
                 true => "data:image/png;base64,QUJD",
@@ -113,6 +120,15 @@ impl Harness {
             route["context_tokens"] = json!(32_000);
             route["max_output_tokens"] = json!(1);
         }
+        let mut banana = route(
+            "gemini",
+            "gemini-nano-banana-3",
+            json!({"input_micros_per_million":1_500_000,"output_micros_per_million":7_500_000,
+                "media":{"image_input_micros_per_million":1_500_000,"image_output_micros_per_million":30_000_000,
+                    "image_output_tokens":{"1K":1_142,"2K":1_714}}}),
+        );
+        banana["context_tokens"] = json!(131_072);
+        banana["max_output_tokens"] = json!(65_536);
         let mut diarizes = route("deepgram", "nova-3:multilingual", hour.clone());
         diarizes["extra_fields"] = json!(["diarize"]);
         let routes = json!({
@@ -124,6 +140,7 @@ impl Harness {
             "ocr": route("mistral", "mistral-ocr-latest", json!({"media":{"micros_per_page":4_000,"micros_per_annotated_page":5_000}})),
             "assembly-ear": route("assemblyai", "universal-3-6-pro", hour),
             "fal": route("fal", "fal-ai/flux/dev", json!({"media":{"micros_per_image":{"1024x1024":25_000,"1536x1024":50_000}}})),
+            "banana": banana,
             "recraft": route("recraft", "recraftv4_1", json!({"media":{"micros_per_image":{"any":35_000}}})),
             "embed": embed,
             "rerank": rerank,
@@ -535,6 +552,63 @@ async fn images_come_from_fal_and_recraft() {
         body.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
+        let (status, _, body) = gateway.post(path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn googles_images_cost_what_google_counts() {
+    let gateway = Harness::start().await;
+    let body = json!({"model":"banana","prompt":"A dot","size":"1536x1024","quality":"auto"});
+    let (status, _, body) = gateway.post("/v1/images/generations", body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = read(body.as_bytes());
+    // Not the sketch from its thoughts.
+    assert_eq!(reply["data"], json!([{"b64_json":"QUJD"}]));
+    assert_eq!(
+        reply["usage"]["output_tokens_details"]["image_tokens"],
+        1_120
+    );
+    // 1,000 in, 200 of thought, and the picture.
+    assert_eq!(gateway.cost(), 1_500 + 1_500 + 33_600);
+    let (_, headers, sent) = gateway.sent();
+    assert_eq!(headers["x-goog-api-key"], "secret");
+    let settings = &read(&sent)["generationConfig"]["imageConfig"];
+    assert_eq!(settings, &json!({"aspectRatio":"3:2"}));
+
+    let picture = Part::bytes(b"ABC".to_vec())
+        .file_name("dot.png")
+        .mime_str("image/png");
+    let form = Form::new()
+        .text("model", "banana")
+        .text("prompt", "Make it red")
+        .part("image", picture.unwrap());
+    let request = (gateway.client)
+        .post(format!("{}/v1/images/edits", gateway.url))
+        .multipart(form);
+    let (status, _, body) = gateway.answer(request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let parts = &read(&gateway.sent().2)["contents"][0]["parts"];
+    assert_eq!(
+        parts[1]["inlineData"],
+        json!({"mimeType":"image/png","data":"QUJD"})
+    );
+
+    let path = "/v1/images/generations";
+    for (path, more) in [
+        (path, json!({"n":2})),
+        (path, json!({"size":"4K"})),
+        (path, json!({"size":"3000x100"})),
+        (path, json!({"response_format":"url"})),
+        // Its pictures cost more than the text that chats are charged for.
+        (
+            "/v1/chat/completions",
+            json!({"messages":[{"role":"user","content":"Draw"}]}),
+        ),
+    ] {
+        let mut body = json!({"model":"banana","prompt":"A dot"});
+        (body.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
         let (status, _, body) = gateway.post(path, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }

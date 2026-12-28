@@ -608,6 +608,11 @@ pub fn prepare_for(api: Api, body: Value, route: &Route) -> Result<Request> {
         route.context_tokens > 0 || matches!(api, Api::Search | Api::Moderations),
         "this route has no context_tokens, so it takes no text requests"
     );
+    ensure!(
+        !route.draws_for_google(),
+        "this model makes images, which cost more than text. Use it with /v1/images/generations or \
+         /v1/images/edits"
+    );
     if matches!(api, Api::Chat | Api::Messages | Api::Responses) {
         ensure!(
             route.max_output_tokens > 0 && route.prices.has_output(),
@@ -1281,6 +1286,8 @@ pub fn prepare_messages(mut body: Value, route: &Route) -> Result<Request> {
                 Value::Null => SEARCH_RESULT_TOKENS,
                 asked => asked.as_u64().context("invalid max_content_tokens")?,
             };
+            // No model can read more than it has room for.
+            let tokens = tokens.min(route.context_tokens.into());
             tool["max_uses"] = json!(limit);
             tool["max_content_tokens"] = json!(tokens);
             media.tool_tokens = media.tool_tokens.max(tokens);

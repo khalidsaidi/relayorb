@@ -102,10 +102,26 @@ pub(super) fn add(
         Value::Object(entry) => Some(entry),
         _ => None,
     });
-    for mut entry in listed.chain(credentials) {
+    let listed = listed.map(|entry| (entry, false));
+    let stored = credentials.into_iter().map(|entry| (entry, true));
+    for (mut entry, is_stored) in listed.chain(stored) {
         if let Some(name) = text(&mut entry, "credential_name") {
             let mut values = section(&mut entry, "credential_values");
             open_all(&mut values, key);
+            let before = values.len();
+            values.retain(|_, value| {
+                !value.as_str().is_some_and(|value| {
+                    value.starts_with("v2:gcm:") || is_stored && is_sealed(value)
+                })
+            });
+            if values.len() < before {
+                notes.add(
+                    "shared credentials",
+                    &name,
+                    "are encrypted, and couldn't be read. Set LITELLM_SALT_KEY, or \
+                     LITELLM_MASTER_KEY if there is no salt key, to what LiteLLM has, and import again",
+                );
+            }
             known.insert(name, values);
         }
     }
@@ -264,5 +280,13 @@ mod tests {
         // Without the key, those of the file still come.
         add(&mut again, models, shared(), None, &mut notes);
         assert_eq!(again["model_list"].as_array().unwrap().len(), 1);
+
+        // What can't be read is no key.
+        let mut file = row(json!({"model_list":[{"model_name":"a",
+            "litellm_params":{"model":"openai/a","litellm_credential_name":"theirs"}}]}));
+        let mut notes = Notes::default();
+        add(&mut file, Vec::new(), shared(), None, &mut notes);
+        let params = &file["model_list"][0]["litellm_params"];
+        assert_eq!(params, &json!({"model":"openai/a"}));
     }
 }

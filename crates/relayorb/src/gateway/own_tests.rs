@@ -972,6 +972,9 @@ async fn scripts_for_other_proxies_manage_keys_teams_and_users() {
     );
     assert_eq!(team["members_with_roles"][0]["user_id"], "ada@example.com");
     refused("team/new", json!({"team_alias":"Web shop"}), "already").await;
+    let other = json!({"team_alias":"Research","team_id":"t-42"});
+    refused("team/new", other, "also its ID").await;
+    ok("team/update", json!({"team_id":"Web shop","rpm_limit":50})).await;
 
     let made = json!({"key_alias":"bot","team_id":"Web-shop","max_budget":0.5,"budget_duration":"1d",
         "rpm_limit":100,"duration":"30d","metadata":{"tags":["nightly"]}});
@@ -1009,7 +1012,41 @@ async fn scripts_for_other_proxies_manage_keys_teams_and_users() {
     let (_, found) = gateway.get("admin-key", "key/info?key=bot").await;
     assert_eq!(found["info"]["max_budget"], 2.0);
 
+    // Spending starts again, and only there.
+    ok("key/update", json!({"key":key,"spend":0})).await;
+    let (_, found) = gateway.get("admin-key", "key/info?key=bot").await;
+    assert_eq!(found["info"]["spend"], 0.0);
+    refused("key/update", json!({"key":key,"spend":3}), "back to 0").await;
+
+    // One of several budgets changes, and the others stay.
+    let two = json!({"daily_budget_micros":2_000_000,"monthly_budget_micros":9_000_000});
+    gateway.ok("PATCH", "keys/bot", two).await;
+    let larger = json!({"key":key,"max_budget":20,"budget_duration":"30d"});
+    ok("key/update", larger).await;
+    let keys = gateway.ledger.keys().unwrap();
+    let bot = &keys.iter().find(|key| key.name == "bot").unwrap().settings;
+    let budgets = (bot.daily_budget_micros, bot.monthly_budget_micros);
+    assert_eq!(budgets, (Some(2_000_000), Some(20_000_000)));
+    refused(
+        "key/update",
+        json!({"key":key,"max_budget":3}),
+        "several budgets",
+    )
+    .await;
+
+    // Requests of one key only, and no filter is dropped quietly.
+    let (_, logs) = gateway
+        .get("admin-key", &format!("spend/logs?api_key={key}"))
+        .await;
+    assert_eq!(logs.as_array().unwrap().len(), 1, "{logs}");
+    let (_, logs) = gateway.get("admin-key", "spend/logs?api_key=other").await;
+    assert_eq!(logs, json!([]));
+    let (status, _) = gateway.get("admin-key", "spend/logs?colour=red").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
     ok("key/block", json!({"key":key})).await;
+    // What a client doesn't fill in changes nothing.
+    ok("key/update", json!({"key":key,"blocked":null})).await;
     assert_eq!(
         gateway.get(&key, "v1/models").await.0,
         StatusCode::UNAUTHORIZED
@@ -1017,6 +1054,9 @@ async fn scripts_for_other_proxies_manage_keys_teams_and_users() {
     ok("key/unblock", json!({"key":key})).await;
     assert_eq!(gateway.get(&key, "v1/models").await.0, StatusCode::OK);
 
+    // Nobody is left behind by a request that fails.
+    let taken = json!({"user_id":"bob","key_alias":"bot"});
+    refused("user/new", taken, "bot").await;
     let user = ok("user/new", json!({"user_id":"bob","max_budget":1})).await;
     assert!(user["key"].is_string());
     ok(

@@ -4036,6 +4036,41 @@
       }
      }
     },
+    "gemini-3-pro-image": {
+     "context_tokens": 65536,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 2000000,
+      "output_micros_per_million": 12000000,
+      "media": {
+       "image_input_micros_per_million": 2000000,
+       "image_output_micros_per_million": 120000000,
+       "image_output_tokens": {
+        "1K": 1139,
+        "2K": 1139,
+        "4K": 2040
+       }
+      }
+     }
+    },
+    "gemini-3.1-flash-image": {
+     "context_tokens": 131072,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 500000,
+      "output_micros_per_million": 3000000,
+      "media": {
+       "image_input_micros_per_million": 500000,
+       "image_output_micros_per_million": 60000000,
+       "image_output_tokens": {
+        "512": 765,
+        "1K": 1139,
+        "2K": 1717,
+        "4K": 2567
+       }
+      }
+     }
+    },
     "gemini-3.1-flash-lite": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
@@ -4043,6 +4078,21 @@
       "input_micros_per_million": 250000,
       "output_micros_per_million": 1500000,
       "cache_read_micros_per_million": 25000
+     }
+    },
+    "gemini-3.1-flash-lite-image": {
+     "context_tokens": 65536,
+     "max_output_tokens": 4096,
+     "prices": {
+      "input_micros_per_million": 250000,
+      "output_micros_per_million": 1500000,
+      "media": {
+       "image_input_micros_per_million": 250000,
+       "image_output_micros_per_million": 30000000,
+       "image_output_tokens": {
+        "1K": 1142
+       }
+      }
      }
     },
     "gemini-3.1-flash-lite:regional": {
@@ -4392,6 +4442,41 @@
        }
       }
      ]
+    },
+    "gemini-nano-banana-2.1": {
+     "context_tokens": 131072,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "media": {
+       "image_input_micros_per_million": 1500000,
+       "image_output_micros_per_million": 30000000,
+       "image_output_tokens": {
+        "1K": 1142,
+        "2K": 1714,
+        "4K": 3842
+       }
+      }
+     }
+    },
+    "gemini-nano-banana-3": {
+     "context_tokens": 131072,
+     "max_output_tokens": 65536,
+     "prices": {
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "media": {
+       "image_input_micros_per_million": 1500000,
+       "image_output_micros_per_million": 30000000,
+       "image_output_tokens": {
+        "1K": 1142,
+        "2K": 1714,
+        "4K": 3842,
+        "8K": 11567
+       }
+      }
+     }
     }
    }
   },
@@ -9691,6 +9776,41 @@
       "cache_read_micros_per_million": 50000
      }
     },
+    "gemini-3-pro-image": {
+     "context_tokens": 65536,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 2000000,
+      "output_micros_per_million": 12000000,
+      "media": {
+       "image_input_micros_per_million": 2000000,
+       "image_output_micros_per_million": 120000000,
+       "image_output_tokens": {
+        "1K": 1139,
+        "2K": 1139,
+        "4K": 2040
+       }
+      }
+     }
+    },
+    "gemini-3.1-flash-image": {
+     "context_tokens": 131072,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 500000,
+      "output_micros_per_million": 3000000,
+      "media": {
+       "image_input_micros_per_million": 500000,
+       "image_output_micros_per_million": 60000000,
+       "image_output_tokens": {
+        "512": 765,
+        "1K": 1139,
+        "2K": 1717,
+        "4K": 2567
+       }
+      }
+     }
+    },
     "gemini-3.1-flash-lite": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
@@ -9698,6 +9818,21 @@
       "input_micros_per_million": 250000,
       "output_micros_per_million": 1500000,
       "cache_read_micros_per_million": 25000
+     }
+    },
+    "gemini-3.1-flash-lite-image": {
+     "context_tokens": 65536,
+     "max_output_tokens": 4096,
+     "prices": {
+      "input_micros_per_million": 250000,
+      "output_micros_per_million": 1500000,
+      "media": {
+       "image_input_micros_per_million": 250000,
+       "image_output_micros_per_million": 30000000,
+       "image_output_tokens": {
+        "1K": 1142
+       }
+      }
      }
     },
     "gemini-3.1-pro-preview": {
@@ -9851,6 +9986,41 @@
        }
       }
      ]
+    },
+    "gemini-nano-banana-2.1": {
+     "context_tokens": 131072,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "media": {
+       "image_input_micros_per_million": 1500000,
+       "image_output_micros_per_million": 30000000,
+       "image_output_tokens": {
+        "1K": 1142,
+        "2K": 1714,
+        "4K": 3842
+       }
+      }
+     }
+    },
+    "gemini-nano-banana-3": {
+     "context_tokens": 131072,
+     "max_output_tokens": 65536,
+     "prices": {
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "media": {
+       "image_input_micros_per_million": 1500000,
+       "image_output_micros_per_million": 30000000,
+       "image_output_tokens": {
+        "1K": 1142,
+        "2K": 1714,
+        "4K": 3842,
+        "8K": 11567
+       }
+      }
+     }
     }
    }
   },

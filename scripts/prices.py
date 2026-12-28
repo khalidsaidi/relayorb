@@ -954,7 +954,9 @@ def claude_on_google():
 
 
 def vertex(today):
-    return {**gemini(today), **claude_on_google()}, []
+    # The global endpoint has the prices of the Gemini API for these.
+    images = gemini_images(fetch(GEMINI_API + "pricing.md.txt"))
+    return {**gemini(today), **claude_on_google(), **images}, []
 
 
 # Groq
@@ -2139,7 +2141,42 @@ def gemini_api(today):
             most = number(output[1]) if output else 65_536
             models[name] = model(number(context[1]), most, now[-1], changes)
     need(len(models) >= 8, "Google's Gemini API price page changed")
-    return models, []
+    return models | gemini_images(page), []
+
+
+def gemini_images(page):
+    """The models that make images. A picture's tokens follow from its price."""
+    found = {}
+    for section in re.split(r"^## ", page, flags=re.M)[1:]:
+        names = re.findall(r"\[`(gemini-[a-z0-9.-]*(?:image|banana)[a-z0-9.-]*)`\]", section.split("Standard")[0])
+        table = next(html_tables(section), None)
+        if not names or not table:
+            continue
+        rows = {row[0].split(" (")[0]: row[-1] for row in table if len(row) == 3}
+        text = re.search(r"\$([0-9.]+) \([^)]*text", rows.get("Input price", ""))
+        written = re.search(r"\$([0-9.]+) \(text and thinking\)", rows.get("Output price", ""))
+        drawn = re.search(r"\$([0-9.]+) \(images\)", rows.get("Output price", ""))
+        each = re.findall(r"\$([0-9.]+) per ([0-9.]+K(?:/[0-9.]+K)*) (?:resolution )?image", rows.get("Output price", ""))
+        if not (text and written and drawn and each):
+            continue
+        tokens = {}
+        for price, sizes in each:
+            for size in sizes.split("/"):
+                # The prices are rounded, and this is the most that a picture may take.
+                tokens["512" if size == "0.5K" else size] = round(float(price) / float(drawn[1]) * 1_020_000)
+        for name in names:
+            about = fetch_optional(f"{GEMINI_API}models/{name}.md.txt")
+            context = re.search(r"\*\*Input token limit\*\*\s*([0-9,]+)", about)
+            output = re.search(r"\*\*Output token limit\*\*\s*([0-9,]+)", about)
+            if context and output:
+                rates = prices({"input": micros("$" + text[1]), "output": micros("$" + written[1])})
+                rates["media"] = {
+                    "image_input_micros_per_million": micros("$" + text[1]),
+                    "image_output_micros_per_million": micros("$" + drawn[1]),
+                    "image_output_tokens": tokens,
+                }
+                found[name] = model(number(context[1]), number(output[1]), rates)
+    return found
 
 
 # Commands
