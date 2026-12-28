@@ -278,6 +278,28 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         ],
     ),
     (
+        "Keys, teams and users in another form",
+        "For scripts that already manage some other proxies. They need the gateway's admin key. New ones do better with the dashboard's API.",
+        &[
+            ("POST /key/generate", Admin, "Makes a key", "any", "any"),
+            ("POST /key/update", Admin, "Changes a key", "any", "any"),
+            ("POST /key/delete", Admin, "Revokes keys", "any", "any"),
+            ("POST /key/block", Admin, "Refuses a key for now", "any", "any"),
+            ("POST /key/unblock", Admin, "Allows it again", "any", "any"),
+            ("GET /key/list", Admin, "Lists the keys, in pages", "", "any"),
+            ("POST /team/new", Admin, "Makes a team", "any", "any"),
+            ("POST /team/update", Admin, "Changes a team", "any", "any"),
+            ("POST /team/delete", Admin, "Removes teams", "any", "any"),
+            ("GET /team/list", Admin, "Lists the teams with their members", "", "any"),
+            ("POST /team/member_add", Admin, "Puts people in a team", "any", "any"),
+            ("POST /team/member_delete", Admin, "Takes someone out of a team", "any", "any"),
+            ("POST /user/new", Admin, "Adds a user, with a key unless auto_create_key is false", "any", "any"),
+            ("POST /user/update", Admin, "Changes a user", "any", "any"),
+            ("POST /user/delete", Admin, "Removes users", "any", "any"),
+            ("GET /user/list", Admin, "Lists the users", "", "any"),
+        ],
+    ),
+    (
         "The key itself",
         "What a key can ask about itself.",
         &[
@@ -1938,7 +1960,10 @@ mod tests {
             if schema.is_null() || path.contains('{') || has_own_tests {
                 continue;
             }
-            let key = if path.starts_with("/admin") || path == "/global/spend" {
+            let key = if path.starts_with("/admin")
+                || ["/global/spend", "/key/list", "/team/list", "/user/list"]
+                    .contains(&path.as_str())
+            {
                 "admin-key"
             } else if ["/team/info", "/user/info"].contains(&path.as_str()) {
                 &shared

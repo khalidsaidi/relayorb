@@ -20,7 +20,7 @@ use super::{
     admin_limits, admin_setup,
     config::{self, App, Config},
     http::{database, sent_key, Gateway},
-    ledger::{Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
+    ledger::{by_pool, By, Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
     observe::kept,
     people::{self, Actor, Group, Role, Team, TeamRole, User, Whole},
     prompts, sso,
@@ -513,7 +513,13 @@ async fn usage(
     Query(filter): Query<UsageFilter>,
 ) -> Response {
     let as_csv = filter.format == Some(Format::Csv);
-    let rows = match database(move || state.ledger.usage(&actor, filter)).await {
+    let is_pooled = matches!(filter.by, Some(By::Pool));
+    let config = state.config();
+    let found = database(move || state.ledger.usage(&actor, filter)).await;
+    let rows = match found.map(|rows| match is_pooled {
+        true => by_pool(rows, &config),
+        false => rows,
+    }) {
         Ok(rows) => rows,
         Err(_) => return unreadable(),
     };

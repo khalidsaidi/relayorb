@@ -10,7 +10,7 @@ use super::{
     config::{self, App, Config, Limits, Temporary},
     db::postgres_url,
     guard::{walk::Place, Guards},
-    ledger::{Format, Ledger, Scope, Totals, UsageFilter},
+    ledger::{by_pool, By, Format, Ledger, Scope, Totals, UsageFilter},
     live::{self, Addition},
     observe::{self, added::Destination},
     parse_usd,
@@ -1449,9 +1449,13 @@ pub fn tags(action: TagAction, config: &Path, db: &Path) -> Result<()> {
 }
 
 /// Shows usage for each day, in lines for people or as a table for spreadsheets.
-pub fn usage(filter: UsageFilter, json: bool, db: &Path) -> Result<()> {
+pub fn usage(filter: UsageFilter, json: bool, db: &Path, config: &Path) -> Result<()> {
     let as_csv = filter.format == Some(Format::Csv);
-    let rows = Ledger::open(db)?.usage(&TERMINAL, filter)?;
+    let is_pooled = matches!(filter.by, Some(By::Pool));
+    let mut rows = Ledger::open(db)?.usage(&TERMINAL, filter)?;
+    if is_pooled {
+        rows = by_pool(rows, &Config::read(config)?);
+    }
     if as_csv {
         print!("{}", admin_limits::table(&rows));
         return Ok(());

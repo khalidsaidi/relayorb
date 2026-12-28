@@ -625,6 +625,31 @@ pub enum By {
     Provider,
     #[default]
     Model,
+    /// The routes as they are called in the config.
+    Route,
+    /// The same by the names that clients use, so that the routes of a pool count together.
+    Pool,
+}
+
+/// Adds up the routes that clients know by one name.
+pub fn by_pool(rows: Vec<UsageRow>, config: &super::config::Config) -> Vec<UsageRow> {
+    let mut whole: Vec<UsageRow> = Vec::new();
+    for mut row in rows {
+        row.name = config.public_name(&row.name).to_owned();
+        let same = |other: &&mut UsageRow| {
+            (other.day, &other.name, &other.split) == (row.day, &row.name, &row.split)
+        };
+        match whole.iter_mut().find(same) {
+            Some(sum) => {
+                sum.requests += row.requests;
+                sum.input_tokens += row.input_tokens;
+                sum.output_tokens += row.output_tokens;
+                sum.spent_micros += row.spent_micros;
+            }
+            None => whole.push(row),
+        }
+    }
+    whole
 }
 
 #[derive(Serialize)]
@@ -724,6 +749,15 @@ const ADDED_COLUMNS: [(&str, &str); 26] = [
     ("video_seconds", "INTEGER"),
     ("pages", "INTEGER"),
 ];
+
+/// The same columns as in `gateway_usage`, with the route, which only the requests have.
+const ROUTE_USAGE: &str = "(SELECT started_ms, started_ms/86400000 AS day, app,
+    COALESCE(team,'') AS team, COALESCE(member,'') AS member, COALESCE(provider,'') AS provider,
+    COALESCE(model,'') AS model, COALESCE(route,'') AS route, 1 AS requests,
+    COALESCE(input_tokens+cache_read_tokens+cache_write_tokens
+        +COALESCE(cache_write_1h_tokens,0),0) AS input_tokens,
+    COALESCE(output_tokens,0) AS output_tokens, cost_micros AS spent_micros
+    FROM gateway_requests WHERE cost_micros IS NOT NULL) AS route_usage";
 
 const SCHEMA_V1: &str = "CREATE INDEX IF NOT EXISTS gateway_requests_time
         ON gateway_requests(started_ms DESC);
@@ -1799,12 +1833,17 @@ impl Ledger {
             By::User => "member",
             By::Provider => "provider",
             By::Model => "model",
+            By::Route | By::Pool => "route",
         };
         let group = column(by);
+        ensure!(
+            !matches!(filter.split, Some(By::Pool)),
+            "split by route instead of pool"
+        );
         let split = filter.split.map(column).filter(|split| *split != group);
         ensure!(
             split != Some("label")
-                && (group != "label" || !matches!(split, Some("provider" | "model"))),
+                && (group != "label" || !matches!(split, Some("provider" | "model" | "route"))),
             "customers, tags and organizations can only be split by key, team or user"
         );
         let split = split.map_or(String::new(), |split| format!(", {split}"));
@@ -1813,6 +1852,10 @@ impl Ledger {
                 "gateway_label_usage",
                 format!(" AND SUBSTR(label,1,{}) = '{start}'", start.len()),
             ),
+            None if group == "route" || split == ", route" => {
+                args.push(((today - days + 1) * DAY_MS).into());
+                (ROUTE_USAGE, format!(" AND started_ms >= ?{}", args.len()))
+            }
             None => ("gateway_usage", String::new()),
         };
         let skipped = labels.map_or(0, str::len);

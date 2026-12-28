@@ -76,6 +76,8 @@ pub struct RouteInfo {
     pub model: String,
     /// The provider's host and port.
     pub server: Option<(String, u16)>,
+    /// What clients call it, if that is the name of a pool.
+    pub pool: Option<String>,
 }
 
 impl RouteInfo {
@@ -93,6 +95,7 @@ impl RouteInfo {
             provider: route.provider.name(),
             model: route.model.clone(),
             server,
+            pool: None,
         }
     }
 
@@ -103,6 +106,7 @@ impl RouteInfo {
             provider: PASS_THROUGH,
             model: path.to_owned(),
             server: None,
+            pool: None,
         }
     }
 
@@ -113,6 +117,7 @@ impl RouteInfo {
             provider: AGENTS,
             model: name.to_owned(),
             server: None,
+            pool: None,
         }
     }
 
@@ -123,6 +128,7 @@ impl RouteInfo {
             provider: TOOLS,
             model: tool.to_owned(),
             server: None,
+            pool: None,
         }
     }
 }
@@ -336,6 +342,7 @@ impl Event {
             "team": self.team,
             "user": self.user,
             "route": route.map(|route| &route.alias),
+            "pool": route.and_then(|route| route.pool.as_ref()),
             "provider": route.map(|route| route.provider),
             "model": route.map(|route| &route.model),
             "api": self.api.name(),
@@ -382,6 +389,7 @@ impl Event {
             provider: "openai",
             model: "relayorb-test".to_owned(),
             server: None,
+            pool: None,
         });
         let id = uuid::Uuid::now_v7().to_string();
         let text = |role, text: &str| vec![content::Message::text(role, text)];
@@ -681,7 +689,14 @@ impl Observer {
         *routes = config
             .routes
             .iter()
-            .map(|(alias, route)| (alias.clone(), Arc::new(RouteInfo::new(alias, route))))
+            .map(|(alias, route)| {
+                let pool = config.public_name(alias);
+                let info = RouteInfo {
+                    pool: (pool != alias).then(|| pool.to_owned()),
+                    ..RouteInfo::new(alias, route)
+                };
+                (alias.clone(), Arc::new(info))
+            })
             .collect();
         // What a route did with other settings says nothing about it now.
         lock(&self.metrics)
@@ -1142,7 +1157,14 @@ impl Watch {
 
     /// Follows one attempt at a provider. The route may be gone from the config by now.
     pub fn attempt(&self, id: &str, alias: &str, route: &RouteSettings, reserved: i64) -> Try {
-        self.follow(id, reserved, || RouteInfo::new(alias, route))
+        self.follow(id, reserved, || {
+            let open = self.0.as_ref();
+            let known = open.and_then(|open| open.observer.route(alias));
+            RouteInfo {
+                pool: known.and_then(|known| known.pool.clone()),
+                ..RouteInfo::new(alias, route)
+            }
+        })
     }
 
     /// Follows a call of a tool, which is named `server/tool`.

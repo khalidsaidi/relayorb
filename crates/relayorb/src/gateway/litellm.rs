@@ -1,6 +1,7 @@
 //! Converts a LiteLLM Proxy setup: its `config.yaml`, and the keys, teams, users and spending in
 //! its database. Whatever has no equivalent here is listed instead of being dropped quietly.
 
+pub mod admin_api;
 mod agents;
 mod stored;
 mod tools;
@@ -2358,7 +2359,20 @@ impl<'a> Converter<'a> {
         let cooldown = number(&mut router, "cooldown_time");
         let allowed =
             number(&mut router, "allowed_fails").or(number(&mut settings, "allowed_fails"));
-        let timeout = number(&mut router, "timeout").or(number(&mut settings, "request_timeout"));
+        let (timeout, overall) = (
+            number(&mut router, "timeout"),
+            number(&mut settings, "request_timeout"),
+        );
+        if let (Some(timeout), Some(overall)) = (timeout, overall) {
+            if timeout.to_bits() != overall.to_bits() {
+                self.notes.add(
+                    "request_timeout",
+                    "every route",
+                    format!("isn't used, because the router's timeout of {timeout} seconds is"),
+                );
+            }
+        }
+        let timeout = timeout.or(overall);
         for route in self.routes.values_mut() {
             if let (Some(retries), true) = (retries, route["retries"].is_null()) {
                 route["retries"] = json!((retries.max(0.0) as u64).min(5));

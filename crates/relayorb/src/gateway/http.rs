@@ -2079,6 +2079,8 @@ fn cannot_use(live: &Live, app: &App, model: &str) -> String {
     let near = providers::nearest(model, names.iter().copied());
     let mut patterns = live.patterns.keys();
     let pattern = patterns.find(|pattern| config::matched(pattern, model).is_some());
+    // Without leave to use it, the price isn't what stands in the way.
+    let pattern = pattern.filter(|_| config::includes(&app.allowed_routes, model));
     if names.is_empty() {
         text += " No model is set up for it.";
     } else if names.len() <= MOST {

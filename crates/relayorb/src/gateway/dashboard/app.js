@@ -683,7 +683,7 @@ async function overviewPage() {
 const usageView = { days: 30, by: "model", split: "" };
 async function usagePage() {
   const LABELS = ["customer", "tag", "organization"], isLabel = LABELS.includes(usageView.by);
-  const split = usageView.split === usageView.by || (isLabel && ["model", "provider"].includes(usageView.split)) ? "" : usageView.split;
+  const split = usageView.split === usageView.by || (usageView.by === "pool" && usageView.split === "route") || (isLabel && ["model", "provider", "route"].includes(usageView.split)) ? "" : usageView.split;
   const query = `usage?days=${usageView.days}&by=${usageView.by}${split && `&split=${split}`}`;
   const rows = await api(query);
   const totals = new Map();
@@ -702,12 +702,12 @@ async function usagePage() {
     saveCsv(`relayorb-usage-by-${usageView.by}${split && `-and-${split}`}.csv`, [["day", "name", ...(split ? ["split"] : []), "requests", "input_tokens", "output_tokens", "spent_usd"],
       ...rows.map((row) => [new Date(row.day * DAY).toISOString().slice(0, 10), row.name, ...(split ? [row.split] : []), row.requests, row.input_tokens, row.output_tokens, row.spent_micros / 1e6])]);
   };
-  const names = { model: "Model", key: "Key", team: "Team", user: "User", ...((seesAll() || me.organizations?.length) && { organization: "Organization" }), customer: "Customer", tag: "Tag", provider: "Provider" };
+  const names = { model: "Model", pool: "Name in requests", route: "Route", key: "Key", team: "Team", user: "User", ...((seesAll() || me.organizations?.length) && { organization: "Organization" }), customer: "Customer", tag: "Tag", provider: "Provider" };
   return [
     top("Usage",
       pick("Time", "days", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "A year"]]),
       pick("Show by", "by", Object.entries(names)),
-      pick("And by", "split", [["", "Nothing else"], ...Object.entries(names).filter(([name]) => ![...LABELS, usageView.by, ...(isLabel ? ["model", "provider"] : [])].includes(name))]), button("Download CSV", download)),
+      pick("And by", "split", [["", "Nothing else"], ...Object.entries(names).filter(([name]) => ![...LABELS, "pool", usageView.by, ...(usageView.by === "pool" ? ["route"] : []), ...(isLabel ? ["model", "provider", "route"] : [])].includes(name))]), button("Download CSV", download)),
     el("section", { className: "panel" }, usageView.by === "tag" ? text("p", "A request with several tags counts for each of them.", "hint") : null, chart(rows, usageView.days)),
     el("section", { className: "panel" }, table(
       [[names[usageView.by]], ...(split ? [[names[split]]] : []), ["Requests", "num"], ["Tokens in", "num"], ["Tokens out", "num"], ["Spent", "num"]],

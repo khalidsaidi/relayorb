@@ -12,6 +12,10 @@
 - Chat hears and speaks: `input_audio` and spoken answers with `gpt-audio` models, streamed or not, at OpenAI's prices for audio.
 - `web_search_options` in chat completions uses the own search of Claude and OpenAI models, with the sources in `annotations`, streamed or not. Other models still use a search service.
 - `omni-moderation-latest` works as a route of its own, for free.
+- A provider that hangs no longer uses up budgets. RelayOrb moves on after `timeout_seconds`, holds the money while the old request is open, and charges what it really cost, or nothing if no answer ever came.
+- An answer that breaks off is asked for again, and so is a stream that fails before the client got any of it.
+- `/key/generate`, `/team/new`, `/user/new` and 13 more calls that other proxies use for keys, teams and users work with the admin key.
+- Usage by route, and by the name that clients use, which webhooks have as `pool`.
 - A Grafana dashboard and alert rules for Prometheus, in `deploy/grafana`.
 - Metrics for the requests and tokens of each key, retries, fallbacks, time per token, the time that RelayOrb adds, web searches, and models that are tried last after failures. Refusals say which key they were for.
 - `fallbacks_need_access` on a pool keeps a key from falling back to models that it may not use by itself. An import sets it.

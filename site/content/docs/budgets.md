@@ -118,7 +118,7 @@ relayorb gateway usage --by customer --days 30 --csv > customers.csv
 relayorb gateway usage --by user --split model
 ```
 
-`--by` gives totals for each day by key, team, user, customer, tag, provider or model. A request with two tags counts for both. `--split` divides each total by one more of these, except by customer and tag. With the admin key, the gateway has the same at `/admin/api/usage?by=user&split=model&days=30&format=csv`.
+`--by` gives totals for each day by key, team, user, customer, tag, provider, model, route or pool. `pool` counts under the name that clients use, so the routes of one pool add up. A request with two tags counts for both. `--split` divides each total by one more of these, except by customer and tag. With the admin key, the gateway has the same at `/admin/api/usage?by=user&split=model&days=30&format=csv`.
 
 ### What a key can see {#own}
 
@@ -132,7 +132,9 @@ curl http://127.0.0.1:8787/v1/key -H "Authorization: Bearer $RELAYORB_KEY"
 
 ### Correct a cost {#correct}
 
-A cancelled request often has no reported usage, so RelayOrb charges a high estimate and marks it `interrupted_estimate`. If your provider's bill shows less, correct it:
+If a provider doesn't begin to answer in time, RelayOrb moves on, and holds the request's money until it knows more. An answer that still comes is charged at its exact cost, and one that never comes costs nothing.
+
+A request that is cancelled or cut off often has no reported usage, so RelayOrb charges a high estimate and marks it `interrupted_estimate`. If your provider's bill shows less, correct it:
 
 ```sh
 relayorb gateway reconcile REQUEST_ID --cost-micros 1200

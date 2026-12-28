@@ -926,3 +926,122 @@ async fn a_list_that_a_limit_names_stays() {
     gateway.ok("PUT", "teams/crew", json!({})).await;
     gateway.ok("DELETE", "model-groups/fast", json!({})).await;
 }
+
+#[tokio::test]
+async fn scripts_for_other_proxies_manage_keys_teams_and_users() {
+    let gateway = start(json!({}), many()).await;
+    let post = async |path: &str, body: Value| {
+        let request = gateway.client.post(format!("{}/{path}", gateway.url));
+        let response = request.bearer_auth("admin-key").json(&body).send();
+        let response = response.await.unwrap();
+        let status = response.status();
+        (status, response.json::<Value>().await.unwrap())
+    };
+    let ok = async |path: &str, body: Value| {
+        let (status, answer) = post(path, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        answer
+    };
+    let refused = async |path: &str, body: Value, says: &str| {
+        let (status, answer) = post(path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
+        assert!(answer.to_string().contains(says), "{answer}");
+    };
+    // Only for the admin key, and the answer says so.
+    let (status, answer) = gateway.get("app-key", "team/list").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer["error"]["code"], "admin_key_needed");
+
+    let team = json!({"team_alias":"Web shop","models":["main"],"max_budget":5,
+        "budget_duration":"30d","members_with_roles":[{"user_id":"Ada@Example.com","role":"admin"}]});
+    let team = ok("team/new", team).await;
+    assert_eq!(
+        (&team["team_id"], &team["budget_duration"]),
+        (&json!("Web-shop"), &json!("1mo"))
+    );
+    assert_eq!(team["members_with_roles"][0]["user_id"], "ada@example.com");
+    refused("team/new", json!({"team_alias":"Web shop"}), "already").await;
+
+    let made = json!({"key_alias":"bot","team_id":"Web-shop","max_budget":0.5,"budget_duration":"1d",
+        "rpm_limit":100,"duration":"30d","metadata":{"tags":["nightly"]}});
+    let made = ok("key/generate", made).await;
+    let key = made["key"].as_str().unwrap().to_owned();
+    let chat = json!({"model":"main","messages":[{"role":"user","content":"hi"}]});
+    let request = gateway
+        .client
+        .post(format!("{}/v1/chat/completions", gateway.url));
+    let answer = request.bearer_auth(&key).json(&chat).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    // By the key, its digest or its name.
+    for name in [&key, made["token"].as_str().unwrap(), "bot"] {
+        let (_, found) = gateway
+            .get("admin-key", &format!("key/info?key={name}"))
+            .await;
+        assert_eq!(found["info"]["max_budget"], 0.5, "{found}");
+        assert!(found["info"]["spend"].as_f64().unwrap() > 0.0);
+    }
+
+    // What isn't named stays, and what can't be done here isn't dropped quietly.
+    let changed = ok("key/update", json!({"key":key,"max_budget":2.0})).await;
+    assert_eq!(changed["max_budget"], 2.0);
+    assert_eq!(
+        (&changed["budget_duration"], &changed["rpm_limit"]),
+        (&json!("1d"), &json!(100))
+    );
+    refused(
+        "key/update",
+        json!({"key":key,"max_budget":9,"aliases":{"a":"b"}}),
+        "aliases",
+    )
+    .await;
+    refused("key/update", json!({"key":key,"max_budget":0}), "above 0").await;
+    let (_, found) = gateway.get("admin-key", "key/info?key=bot").await;
+    assert_eq!(found["info"]["max_budget"], 2.0);
+
+    ok("key/block", json!({"key":key})).await;
+    assert_eq!(
+        gateway.get(&key, "v1/models").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    ok("key/unblock", json!({"key":key})).await;
+    assert_eq!(gateway.get(&key, "v1/models").await.0, StatusCode::OK);
+
+    let user = ok("user/new", json!({"user_id":"bob","max_budget":1})).await;
+    assert!(user["key"].is_string());
+    ok(
+        "team/member_add",
+        json!({"team_id":"Web-shop","member":{"user_id":"bob","role":"user"}}),
+    )
+    .await;
+    let (_, teams) = gateway.get("admin-key", "team/list?user_id=bob").await;
+    assert_eq!(teams[0]["members_with_roles"].as_array().unwrap().len(), 2);
+    ok(
+        "team/member_delete",
+        json!({"team_id":"Web-shop","user_id":"bob"}),
+    )
+    .await;
+    let (_, bob) = gateway.get("admin-key", "user/info?user_id=bob").await;
+    assert_eq!(bob["user_info"]["teams"], json!([]));
+    assert_eq!(bob["keys"].as_array().unwrap().len(), 1);
+    let (_, keys) = gateway
+        .get("admin-key", "key/list?size=1&return_full_object=true")
+        .await;
+    assert_eq!(
+        (&keys["total_count"], &keys["total_pages"]),
+        (&json!(2), &json!(2))
+    );
+    let (_, usage) = gateway
+        .get("admin-key", "admin/api/usage?by=route&name=main")
+        .await;
+    assert_eq!(usage[0]["requests"], 1);
+
+    ok("key/delete", json!({"keys":[key]})).await;
+    assert_eq!(
+        gateway.get(&key, "v1/models").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    ok("team/delete", json!({"team_ids":["Web-shop"]})).await;
+    ok("user/delete", json!({"user_ids":["bob"]})).await;
+    let (_, users) = gateway.get("admin-key", "user/list").await;
+    assert_eq!(users["total"], 1);
+}

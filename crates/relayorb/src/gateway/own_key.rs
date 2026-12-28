@@ -17,6 +17,7 @@ use super::{
     config::{self, Api, Limits, Route},
     http::{database, error, granted_routes, internal, sent_key, unauthorized, Gateway},
     ledger::{totals_with, Caller, Ledger, RequestFilter, Scope, Totals},
+    litellm::admin_api::{self, is_admin},
     media::MediaPrices,
     people::{self, Actor, Team, User},
 };
@@ -36,6 +37,7 @@ pub fn router_for_litellm() -> Router<Arc<Gateway>> {
         .route("/user/info", get(user_info))
         .route("/model/info", get(model_info))
         .route("/v1/model/info", get(model_info))
+        .merge(admin_api::router())
 }
 
 /// The models that a key can use, as LiteLLM describes them. Prices are in dollars per token.
@@ -310,6 +312,9 @@ async fn info(
     headers: HeaderMap,
     Query(asked): Query<Asked>,
 ) -> Response {
+    if let Some(key) = asked.key.clone().filter(|_| is_admin(&state, &headers)) {
+        return admin_api::key_info(state, &headers, key).await;
+    }
     let (caller, rules) = match look_up(&state, &headers).await {
         Ok(found) => found,
         Err(refused) => return refused,
@@ -322,7 +327,7 @@ async fn info(
                 Api::Chat,
                 StatusCode::FORBIDDEN,
                 "not_your_key",
-                "A key can only look itself up. Admins see all keys in the dashboard.",
+                "A key can only look itself up. The admin key can look up any.",
             );
         }
     }
@@ -409,7 +414,7 @@ async fn shared(
             Api::Chat,
             StatusCode::FORBIDDEN,
             "not_yours",
-            "A key can only look up its own team and user. Admins see all in the dashboard.",
+            "A key can only look up its own team and user. The admin key can look up any.",
         ));
     };
     let (scope, wanted, names) = (scope(name.clone()), name.clone(), caller.names.clone());
@@ -454,6 +459,9 @@ async fn team_info(
     headers: HeaderMap,
     Query(whose): Query<Whose>,
 ) -> Response {
+    if let Some(team) = whose.team_id.clone().filter(|_| is_admin(&state, &headers)) {
+        return admin_api::team_info(state, &headers, team).await;
+    }
     let own = |app: &config::App| app.team.clone();
     match shared(&state, &headers, whose.team_id, "team_id", own, Scope::Team).await {
         Ok((name, mut team)) => {
@@ -469,6 +477,9 @@ async fn user_info(
     headers: HeaderMap,
     Query(whose): Query<Whose>,
 ) -> Response {
+    if let Some(user) = whose.user_id.clone().filter(|_| is_admin(&state, &headers)) {
+        return admin_api::user_info(state, &headers, user).await;
+    }
     let own = |app: &config::App| app.user.clone();
     match shared(&state, &headers, whose.user_id, "user_id", own, Scope::User).await {
         Ok((name, user)) => Json(json!({"user_id":name,"user_info":user})).into_response(),
@@ -476,15 +487,10 @@ async fn user_info(
     }
 }
 
-fn is_admin(state: &Gateway, headers: &HeaderMap) -> bool {
-    let known = state.admin_key.zip(sent_key(headers));
-    known.is_some_and(|(expected, actual)| config::matches_key(&expected, &actual))
-}
-
 /// What everything together has cost, for the admin key.
 async fn whole_spend(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
     if !is_admin(&state, &headers) {
-        return unauthorized(Api::Chat);
+        return admin_api::admins_only();
     }
     let ledger = state.ledger.clone();
     let found = database(move || ledger.whole()).await;
@@ -547,6 +553,7 @@ async fn spend_logs(
     let Ok(rows) = found else {
         return internal(Api::Chat);
     };
+    let config = state.config();
     let time = |ms: i64| format_utc(ms).replace(' ', "T") + "Z";
     let shown = rows.into_iter().map(|row| {
         let usage = row.usage.unwrap_or_default();
@@ -562,7 +569,7 @@ async fn spend_logs(
             "startTime": time(row.started_ms),
             "endTime": row.took_ms.map(|took| time(row.started_ms + took)),
             "model": row.model,
-            "model_group": row.route,
+            "model_group": row.route.as_deref().map(|route| config.public_name(route)),
             "custom_llm_provider": row.provider,
             "user": row.user,
             "team_id": row.team,

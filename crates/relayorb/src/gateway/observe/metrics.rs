@@ -800,6 +800,7 @@ mod tests {
                 provider: "openai",
                 model: "m".to_owned(),
                 server: Some(("localhost".to_owned(), port)),
+                pool: None,
             });
             event.attempts[0].route = route.clone();
             let mut failed = event.attempts[0].clone();

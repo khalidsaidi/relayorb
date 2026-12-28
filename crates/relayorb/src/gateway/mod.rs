@@ -679,7 +679,11 @@ async fn serve(
         );
     }
     let shown = start::reachable(address);
-    eprintln!("RelayOrb gateway listening at http://{shown}/v1");
+    if shown == address {
+        eprintln!("RelayOrb gateway listening at http://{shown}/v1");
+    } else {
+        eprintln!("RelayOrb gateway listening on {address}, here at http://{shown}/v1");
+    }
     if server.admin_key.is_some() {
         eprintln!("Dashboard at http://{shown}/admin");
     }
@@ -923,7 +927,7 @@ pub async fn run(command: Command, db: PathBuf) -> Result<()> {
                     format: csv.then_some(ledger::Format::Csv),
                 };
                 ensure!(app.is_none(), "--by shows all keys; leave --app out");
-                return manage::usage(filter, json, &db);
+                return manage::usage(filter, json, &db, &config);
             }
             // Keys and what they spent are in the ledger.
             let config = match config.exists() {
