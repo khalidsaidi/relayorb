@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Serialize};
+use serde_json::json;
 
 use super::{
     a2a::Agent,
@@ -202,7 +203,10 @@ impl Live {
             }
             let own = [name.clone()];
             for alias in patterns.get(name).map_or(&own[..], Vec::as_slice) {
-                if config.routes.contains_key(alias) && !file.routes.contains_key(alias) {
+                let same = |route: &RouteSettings| {
+                    (file.routes.get(alias)).is_some_and(|own| json!(own) == json!(route))
+                };
+                if config.routes.get(alias).is_some_and(|used| !same(used)) {
                     without_key.insert(alias.clone(), format!("{err:#}"));
                 }
             }
@@ -410,19 +414,26 @@ pub fn config(file: &Config, ledger: &Ledger) -> Result<Config> {
 fn join(file: &Config, managed: &Managed, warnings: &mut Vec<String>) -> Config {
     hidden::use_key(file);
     let mut config = file.clone();
-    let taken = |name: &String| file.routes.contains_key(name) || file.pools.contains_key(name);
-    for (name, route) in managed.routes.iter().filter(|(name, _)| !taken(name)) {
-        config.routes.insert(name.clone(), route.clone());
-    }
-    for (name, pool) in managed.pools.iter().filter(|(name, _)| !taken(name)) {
-        config.pools.insert(name.clone(), pool.clone());
-    }
-    for name in managed.routes.keys().chain(managed.pools.keys()) {
-        if taken(name) {
-            warnings.push(format!(
-                "{name} is in the config file too, so the one from the dashboard isn't used."
-            ));
+    // A change replaces what the file has under this name, but a group can't replace a model.
+    let mut unused: BTreeSet<&String> = BTreeSet::new();
+    for (name, route) in &managed.routes {
+        if file.pools.contains_key(name) {
+            unused.insert(name);
+        } else {
+            config.routes.insert(name.clone(), route.clone());
         }
+    }
+    for (name, pool) in &managed.pools {
+        if file.routes.contains_key(name) {
+            unused.insert(name);
+        } else {
+            config.pools.insert(name.clone(), pool.clone());
+        }
+    }
+    for name in &unused {
+        warnings.push(format!(
+            "{name} is in the config file too, so the one from the dashboard isn't used."
+        ));
     }
     for (name, server) in &managed.mcp_servers {
         if file.mcp_servers.contains_key(name) {
@@ -476,7 +487,7 @@ fn join(file: &Config, managed: &Managed, warnings: &mut Vec<String>) -> Config 
             .routes
             .keys()
             .chain(managed.pools.keys())
-            .filter(|name| !taken(name))
+            .filter(|name| !unused.contains(name))
             .filter(|name| {
                 let route = config.routes.get(*name).map(|route| &route.mirror);
                 let mirror = route.or(config.pools.get(*name).map(|pool| &pool.mirror));
@@ -499,14 +510,22 @@ fn join(file: &Config, managed: &Managed, warnings: &mut Vec<String>) -> Config 
             .routes
             .keys()
             .chain(managed.pools.keys())
-            .filter(|name| !taken(name))
-            .find_map(|name| Some((name.clone(), config.check(name).err()?)));
+            .filter(|name| !unused.contains(name))
+            .find_map(|name| Some((name, config.check(name).err()?)));
         let Some((name, err)) = wrong else {
             return config;
         };
         warnings.push(format!("{name} from the dashboard isn't used: {err:#}"));
-        config.routes.remove(&name);
-        config.pools.remove(&name);
+        config.routes.remove(name);
+        config.pools.remove(name);
+        // What it changed is there again.
+        if let Some(route) = file.routes.get(name) {
+            config.routes.insert(name.clone(), route.clone());
+        }
+        if let Some(pool) = file.pools.get(name) {
+            config.pools.insert(name.clone(), pool.clone());
+        }
+        unused.insert(name);
     }
 }
 
@@ -585,6 +604,10 @@ pub trait Addition: Serialize + DeserializeOwned + Send + 'static {
     fn is_in(file: &Config, name: &str) -> bool {
         file.routes.contains_key(name) || file.pools.contains_key(name)
     }
+    /// What the config file has under this name, if a change here replaces it.
+    fn in_file(_: &Config, _: &str) -> Option<serde_json::Value> {
+        None
+    }
     fn put(self, managed: &mut Managed, name: &str);
     fn check(&self, name: &str, file: &Config, list: &List) -> Result<()>;
     /// Checks it next to all routes and pools, also those from the dashboard.
@@ -596,6 +619,14 @@ pub trait Addition: Serialize + DeserializeOwned + Send + 'static {
 impl Addition for RouteSettings {
     const KIND: &'static str = "route";
     const RIVAL: Option<&'static str> = Some("pool");
+
+    fn is_in(file: &Config, name: &str) -> bool {
+        file.pools.contains_key(name)
+    }
+
+    fn in_file(file: &Config, name: &str) -> Option<serde_json::Value> {
+        Some(json!(file.routes.get(name)?))
+    }
 
     fn put(self, managed: &mut Managed, name: &str) {
         managed.routes.insert(name.to_owned(), self);
@@ -613,6 +644,14 @@ impl Addition for RouteSettings {
 impl Addition for Pool {
     const KIND: &'static str = "pool";
     const RIVAL: Option<&'static str> = Some("route");
+
+    fn is_in(file: &Config, name: &str) -> bool {
+        file.routes.contains_key(name)
+    }
+
+    fn in_file(file: &Config, name: &str) -> Option<serde_json::Value> {
+        Some(json!(file.pools.get(name)?))
+    }
 
     fn put(self, managed: &mut Managed, name: &str) {
         managed.pools.insert(name.to_owned(), self);
@@ -753,16 +792,23 @@ impl Addition for Guardrail {
 /// Whoever may add routes must not be able to send the machine's other secrets to a server of
 /// their choice.
 fn check_key(route: &RouteSettings, file: &Config) -> Result<()> {
+    let same_place = |other: &RouteSettings| {
+        other.provider == route.provider && other.base_url == route.base_url
+    };
     if route.uses_aws() || route.provider == Provider::Vertex {
         ensure!(
-            route.other_url().is_none(),
+            route.other_url().is_none() || file.routes.values().any(same_place),
             "a {} route with its own address has to be in the config file",
             route.provider.name()
         );
     }
+    let mut sent_there = Vec::new();
+    for other in file.routes.values().filter(|other| same_place(other)) {
+        sent_there.extend(extras::header_variables(other)?);
+    }
     for name in extras::header_variables(route)? {
         ensure!(
-            name.starts_with(KEY_PREFIX),
+            name.starts_with(KEY_PREFIX) || sent_there.contains(&name),
             "a header can use {name} only in the config file. Here, its name has to start with \
              {KEY_PREFIX}"
         );
@@ -774,11 +820,8 @@ fn check_key(route: &RouteSettings, file: &Config) -> Result<()> {
         key_env: None,
         ..route.clone()
     };
-    let same_server = |other: &RouteSettings| {
-        other.provider == route.provider
-            && other.base_url == route.base_url
-            && other.key_variable() == Some(variable)
-    };
+    let same_server =
+        |other: &RouteSettings| same_place(other) && other.key_variable() == Some(variable);
     ensure!(
         without.key_variable() == Some(variable)
             || variable.starts_with(KEY_PREFIX)
@@ -832,7 +875,8 @@ pub fn save<T: Addition>(
             .iter()
             .find(|(kind, there, _)| kind == T::KIND && *there == name)
             .map(|(.., settings)| serde_json::from_str::<serde_json::Value>(settings))
-            .transpose()?;
+            .transpose()?
+            .or_else(|| T::in_file(&file, &name));
         let mut after = serde_json::to_value(&settings)?;
         hidden::settle(before.as_ref(), &mut after)?;
         let settings: T = serde_json::from_value(after.clone())?;
@@ -872,12 +916,23 @@ pub fn save<T: Addition>(
 
 /// Removes a route or pool that came from the dashboard.
 pub fn remove(ledger: &Ledger, actor: &Actor, kind: &'static str, name: &str) -> Result<()> {
+    take_back(ledger, actor, kind, name, false)
+}
+
+/// The same for something that can also be in the config file. That one counts again then.
+pub fn take_back(
+    ledger: &Ledger,
+    actor: &Actor,
+    kind: &'static str,
+    name: &str,
+    in_file: bool,
+) -> Result<()> {
     let name = name.to_owned();
     ledger.write_as(actor, move |db, actor| {
         let managed = Managed::read(db)?;
         let mut users = BTreeSet::new();
         // Only routes and pools name each other.
-        let named = [RouteSettings::KIND, Pool::KIND].contains(&kind);
+        let named = [RouteSettings::KIND, Pool::KIND].contains(&kind) && !in_file;
         for (other, route) in managed.routes.iter().filter(|_| named) {
             let mirrors = route.mirror.as_ref();
             if route.fallbacks.contains(&name) || mirrors.is_some_and(|to| to.route == name) {
@@ -897,7 +952,7 @@ pub fn remove(ledger: &Ledger, actor: &Actor, kind: &'static str, name: &str) ->
             bail!("{user} uses {name}; change that first");
         }
         // Without the list, a limit on what is in it would end without a word.
-        if [Pool::KIND, ModelGroup::KIND].contains(&kind) {
+        if [Pool::KIND, ModelGroup::KIND].contains(&kind) && !in_file {
             if let Some(owner) = super::people::who_limits(db, &name)? {
                 bail!("{owner} has a limit on {name}; change that first");
             }

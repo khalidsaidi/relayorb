@@ -207,6 +207,48 @@ fn a_usual_key_stays_with_its_provider() {
 }
 
 #[test]
+fn servers_on_the_own_network_need_only_an_address() {
+    let server = |more: Value| {
+        let mut route =
+            json!({"provider":"openai","model":"qwen","base_url":"http://10.0.0.5:8000/v1"});
+        for (name, value) in more.as_object().unwrap() {
+            route[name] = value.clone();
+        }
+        route
+    };
+    let free = json!({"input_micros_per_million":0,"output_micros_per_million":0});
+    for more in [
+        json!({}),
+        json!({"prices":free}),
+        json!({"context_tokens":4_000}),
+    ] {
+        let own = route(server(more.clone()));
+        assert!(own.has_no_limits() && own.prices.are_free(), "{more}");
+        // The server knows best how long its answers can be.
+        let request = prepare(chat(json!({})), &own).unwrap();
+        assert!(request.body["max_tokens"].is_null(), "{more}");
+    }
+    // One that is only passed on from there isn't free.
+    let list = List::shipped();
+    let (name, _) = (list.models("openai").map(|name| (name, ())))
+        .find(|(name, ())| name.starts_with("gpt-6"))
+        .unwrap();
+    let passed = route(server(json!({"model":name})));
+    assert!(passed.prices.output_micros_per_million > 0 && !passed.has_no_limits());
+    // With a price, a limit is needed, so there is a usual one.
+    let priced = json!({"input_micros_per_million":5,"output_micros_per_million":5});
+    let far = json!({"base_url":"https://llm.example.com/v1","prices":priced});
+    let far = route(server(far));
+    assert_eq!(
+        (far.context_tokens, far.max_output_tokens),
+        (131_072, 16_384)
+    );
+    let unknown = server(json!({"base_url":"https://llm.example.com/v1"}));
+    let refused = list.resolve(&settings(&unknown), today()).err().unwrap();
+    assert!(refused.to_string().contains("doesn't cover"), "{refused}");
+}
+
+#[test]
 fn local_servers_are_free_and_unlimited() {
     let local =
         route(json!({"provider":"ollama","model":"m","base_url":"http://10.0.0.5:11434/v1"}));

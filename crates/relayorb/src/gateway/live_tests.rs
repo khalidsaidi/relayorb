@@ -100,7 +100,7 @@ async fn answers_of_a_removed_route_are_not_kept() {
 }
 
 #[tokio::test]
-async fn the_dashboard_cannot_send_other_secrets_away_or_change_the_file() {
+async fn the_dashboard_cannot_send_other_secrets_away() {
     let gateway = start(json!({})).await;
     let elsewhere = |variable: &str| {
         let own = json!({"key_env":variable,"base_url":"https://example.com/v1"});
@@ -134,9 +134,6 @@ async fn the_dashboard_cannot_send_other_secrets_away_or_change_the_file() {
     let refused = gateway.chat("later").await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
 
-    let own = route(&gateway, json!({}));
-    let refused = gateway.admin("PUT", "routes/main", own).await;
-    assert!(reason(&refused).contains("is in the config file"));
     let unpriced = json!({"provider":"openai","model":"gpt-none"});
     let refused = gateway.admin("PUT", "routes/none", unpriced).await;
     assert!(reason(&refused).contains("gpt-none"));
@@ -172,6 +169,66 @@ async fn a_pattern_stands_for_every_model_with_a_price() {
     assert!(live.config.target(&all, google).is_none());
     let one = app(json!(["openai/gpt-4o-mini"]));
     assert!(live.config.target(&one, "openai/gpt-4o").is_none());
+}
+
+#[tokio::test]
+async fn models_of_the_config_file_can_be_changed_and_put_back() {
+    let gateway = start(json!({"pools":{"team":{"routes":{"down":1}}}})).await;
+    let find = async |name: &str| {
+        let shown = gateway.admin("GET", "overview", json!({})).await.1;
+        let routes = shown["routes"].as_array().unwrap().clone();
+        routes
+            .into_iter()
+            .find(|route| route["name"] == name)
+            .unwrap()
+    };
+    let before = find("down").await;
+    assert_eq!(
+        (&before["managed"], &before["in_file"]),
+        (&json!(false), &json!(true))
+    );
+    assert!(!gateway.chat("down").await.status().is_success());
+
+    // Its key may go on to another server only if the file says so.
+    let elsewhere = json!({"base_url":"https://example.com/v1","key_env":"PROVIDER"});
+    let refused = gateway
+        .admin("PUT", "routes/down", route(&gateway, elsewhere))
+        .await;
+    assert!(reason(&refused).contains("PROVIDER"));
+    let changed = gateway
+        .admin("PUT", "routes/down", route(&gateway, json!({})))
+        .await;
+    assert_eq!(changed.0, StatusCode::OK, "{}", changed.1);
+    assert_eq!(gateway.chat("down").await.status(), StatusCode::OK);
+    let after = find("down").await;
+    assert_eq!(
+        (&after["managed"], &after["in_file"]),
+        (&json!(true), &json!(true))
+    );
+    let audit = gateway.admin("GET", "audit", json!({})).await.1;
+    assert!(audit.to_string().contains("down-model"), "{audit}");
+
+    // The same for groups, but one can't take the name of the other.
+    let pool = json!({"routes":{"main":1}});
+    let saved = gateway.admin("PUT", "pools/team", pool.clone()).await;
+    assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+    let answer = gateway.chat("team").await;
+    assert_eq!(answer.headers()["x-relayorb-route"], "main");
+    let refused = gateway.admin("PUT", "pools/main", pool).await;
+    assert!(reason(&refused).contains("config file"));
+    let refused = gateway
+        .admin("PUT", "routes/team", route(&gateway, json!({})))
+        .await;
+    assert!(reason(&refused).contains("config file"));
+
+    // Groups that use it are no reason against it, because it stays.
+    for path in ["routes/down", "pools/team"] {
+        let removed = gateway.admin("DELETE", path, json!({})).await;
+        assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
+    }
+    assert_eq!(find("down").await["settings"], before["settings"]);
+    let config = gateway.another().config();
+    assert!(config.pools["team"].routes.contains_key("down"));
 }
 
 #[tokio::test]

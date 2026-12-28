@@ -1082,20 +1082,22 @@ async function modelsPage() {
     return [usd(price.prices[name]), price.prices[extra] !== undefined ? small(`${usd(price.prices[extra])} cached`) : null,
       long ? small(`${usd(long[name])} above ${count(long.above_input_tokens)}`) : null];
   };
-  const from = ({ listing }) => {
-    if (!listing) return "Set by hand";
+  const from = ({ listing, prices, by_hand }) => {
+    if (!listing) return by_hand ? "Set by hand" : prices.input_micros_per_million || prices.output_micros_per_million ? "As the provider's own" : "Free, on your network";
     const age = listing.age_days === 0 ? "today" : listing.age_days === 1 ? "yesterday" : `${listing.age_days} days ago`;
     return [el("a", { href: listing.source, target: "_blank", rel: "noreferrer", textContent: "Provider's price page" }), small(`Checked ${age}`)];
   };
-  const change = (kind, name, edit) => [button("Edit", edit, "plain"),
-    button("Remove", () => confirm(`Remove ${name}?`, "Requests for it are refused from now on.", "Remove", async () => { await api(`${kind}/${path(name)}`, "DELETE"); say(`Removed ${name}`); }), "plain danger")];
+  // One of the config file can be changed here, and put back.
+  const change = (kind, name, edit, own, inFile) => [button("Edit", edit, "plain"), !inFile ? null : !own ? text("div", "In the config file", "hint") : text("div", "Changed here", "hint"),
+    !own ? null : inFile ? button("Put back", () => confirm(`Put ${name} back?`, "What the config file says about it counts again.", "Put back", async () => { await api(`${kind}/${path(name)}`, "DELETE"); say(`${name} is as in the config file`); }), "plain")
+    : button("Remove", () => confirm(`Remove ${name}?`, "Requests for it are refused from now on.", "Remove", async () => { await api(`${kind}/${path(name)}`, "DELETE"); say(`Removed ${name}`); }), "plain danger")];
   const groups = Object.entries(pools);
   const saved = admin() ? await api("provider-keys") : [];
   return [
     top("Models", admin() ? [routes.length ? button("Check models", checkModels) : null, button("New group", () => poolForm(null)), button("Add model", () => routeForm(null), "primary")] : null),
     el("section", { className: "panel" }, table([["Name"], ["Provider"], ["In, per million", "num"], ["Out, per million", "num"], ["Price"], [""]], routes.map((route) => {
       const price = priced[route.name] || {};
-      const actions = admin() ? (route.managed ? change("routes", route.name, () => routeForm(route)) : text("span", "In the config file", "hint")) : null;
+      const actions = admin() ? change("routes", route.name, () => routeForm(route), route.managed, route.in_file) : null;
       const name = [text("span", route.name, "name"), route.model === route.name ? null : small(route.model),
         route.fallbacks?.length ? small(`then ${route.fallbacks.join(", ")}`) : null, doing(route)];
       if (route.stands_for !== null) return [name, route.provider, "–", "–", `${plural(route.stands_for, "model")} from the price list`, actions];
@@ -1114,11 +1116,11 @@ async function modelsPage() {
       table([["Name"], ["Models and weights"], ["If all fail"], [""]], groups.map(([name, pool]) => [text("span", name, "name"),
         [Object.entries(pool.routes).map(([route, weight]) => text("div", `${route}, ${weight}${pool.hard_routes?.includes(route) ? ", hard prompts" : ""}`)),
           pool.strategy ? small(STRATEGIES[pool.strategy]) : null, pool.session_affinity ? small("Keeps conversations together") : null, pool.mirror ? small(`Copies ${pool.mirror.percent}% to ${pool.mirror.route}`) : null], (pool.fallbacks || []).join(", ") || "–",
-        admin() ? (data.managed_pools?.includes(name) ? change("pools", name, () => poolForm(name)) : text("span", "In the config file", "hint")) : null]), "")) : null,
+        admin() ? change("pools", name, () => poolForm(name), data.managed_pools?.includes(name), data.file_pools?.includes(name)) : null]), "")) : null,
     accessLists().length || admin() ? el("section", { className: "panel" }, el("div", { className: "top" }, text("h2", "Access lists"), admin() ? button("New access list", () => accessForm(null)) : null),
       text("p", "One name for several models. Give it to keys, teams and users, and change what they may use in one place.", "hint"),
       table([["Name"], ["Models"], [""]], Object.entries(data.model_groups).map(([name, parts]) => [text("span", name, "name"), parts.join(", ") || "Nothing",
-        admin() ? (data.managed_model_groups.includes(name) ? change("model-groups", name, () => accessForm(name)) : text("span", "In the config file", "hint")) : null]), "No access lists yet.")) : null,
+        admin() ? (data.managed_model_groups.includes(name) ? change("model-groups", name, () => accessForm(name), true) : text("span", "In the config file", "hint")) : null]), "No access lists yet.")) : null,
   ];
 }
 // What is known about whether a model works, from the last check or from requests.

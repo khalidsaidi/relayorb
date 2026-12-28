@@ -1099,7 +1099,7 @@ async fn keys_can_be_managed_without_a_restart() {
     );
     assert_eq!(overview["daily"][0]["spent_micros"], 14);
     let listed = overview.to_string();
-    assert!(!listed.contains(&key) && !listed.contains("PROVIDER") && !listed.contains("digest"));
+    assert!(!listed.contains(&key) && !listed.contains("digest"));
 
     assert_eq!(
         gateway.admin("DELETE", "keys/alice", json!({})).await.0,

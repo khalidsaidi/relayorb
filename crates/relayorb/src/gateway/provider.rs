@@ -1656,7 +1656,10 @@ pub fn prepare(mut body: Value, route: &Route) -> Result<Request> {
             } else if is_openai {
                 data.insert("max_completion_tokens".into(), json!(max_output));
                 limit_field = Some("max_completion_tokens");
-            } else if limited || !route.is_local() || route.settings().max_output_tokens.is_some() {
+            } else if limited
+                || !route.has_no_limits()
+                || route.settings().max_output_tokens.is_some()
+            {
                 // Compatible servers widely accept only the original name for the output limit.
                 // OpenAI's newer models refuse that one, also behind a proxy.
                 let name = route.model.rsplit('/').next().unwrap_or_default();

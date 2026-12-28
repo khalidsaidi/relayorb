@@ -616,6 +616,13 @@ impl Route {
         }
     }
 
+    /// Whether nobody said how much this model takes, and it costs nothing, so that the server
+    /// itself can decide.
+    pub fn has_no_limits(&self) -> bool {
+        self.settings.is_local()
+            || self.listing.is_none() && self.settings.on_own_network() && self.prices.are_free()
+    }
+
     /// Puts a discount or a margin on what the provider asks. Doing it again starts over.
     pub fn adjust(&mut self, adjustment: Option<&Adjustment>) {
         if let Some(own) = self.provider_prices.take() {
@@ -774,6 +781,14 @@ impl RouteSettings {
     pub fn custom_host(&self) -> Option<String> {
         let url = reqwest::Url::parse(self.other_url()?).ok()?;
         url.host_str().map(str::to_owned)
+    }
+
+    /// Whether the address is of this machine or a private network.
+    pub fn on_own_network(&self) -> bool {
+        matches!(self.provider, Provider::Openai | Provider::Anthropic)
+            && (self.other_url())
+                .and_then(|url| reqwest::Url::parse(url).ok())
+                .is_some_and(|url| is_private(&url))
     }
 
     pub fn named(&self) -> Option<&'static Named> {
@@ -1900,6 +1915,15 @@ impl Prices {
 
     pub fn need_output_limit(&self) -> bool {
         self.media.is_none() && self.output_rate().is_some()
+    }
+
+    /// Whether text costs nothing, and nothing else has a price.
+    pub fn are_free(&self) -> bool {
+        self.media.is_none()
+            && (
+                self.input_micros_per_million,
+                self.output_micros_per_million,
+            ) == (0, 0)
     }
 
     pub fn has_output(&self) -> bool {

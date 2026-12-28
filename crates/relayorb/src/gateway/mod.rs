@@ -445,7 +445,7 @@ fn show_prices(config: &Config, ledger: &Ledger, json: bool) -> Result<()> {
                 continue;
             }
         };
-        if settings.is_local() && settings.prices.is_none() {
+        if route.has_no_limits() && settings.prices.is_none() {
             println!("  Free, on your own hardware");
             continue;
         }

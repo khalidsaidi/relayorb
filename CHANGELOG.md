@@ -13,6 +13,8 @@
 - `web_search_options` in chat completions uses the own search of Claude and OpenAI models, with the sources in `annotations`, streamed or not. Other models still use a search service.
 - Claude's web fetch, and code that Claude and OpenAI models run on their provider's machines, with the files it makes. `max_web_fetches` and `run_code` turn them on for a route.
 - The dashboard shows how often each model failed in the last 24 hours and how long its answers took, also at `/admin/api/performance`. **Requests** finds a request by its ID, here or at the provider.
+- Models and groups of the config file can be changed in the dashboard, without a restart, and put back.
+- A model server on your own network needs only its address: no price and no limits. One elsewhere needs only a price.
 - `/v1/responses/input_tokens`, and `/model/info` with the admin key.
 - `/v1/responses/compact`, and Claude's compaction in messages, both on request and at a threshold.
 - Google's image models on Gemini and Vertex AI, through `/v1/images/generations` and `/v1/images/edits`, charged by the tokens that Google counts. They are in beta.
@@ -30,6 +32,7 @@
 
 ### Changed
 
+- If a model or group in the dashboard has the name of one in the config file, the one from the dashboard counts. Before, it was left out with a warning.
 - When a model in a pool fails, the next one takes over at once. The same one is tried again only when all have failed.
 - A fallback that the budget can't cover is a 402 that says so, and not the provider's error. It waits first for what other requests hold.
 - `"base_url": "https://api.openai.com/v1"` means the same as no `base_url`, so prices, tools and new models work as they do without it.

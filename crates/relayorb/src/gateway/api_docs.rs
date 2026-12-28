@@ -625,6 +625,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
                 "[string]",
                 "Pools that can be changed here",
             ),
+            ("file_pools", "[string]", "Pools in the config file. Changing one here replaces it until the change is removed"),
             ("prices", "any", ""),
             ("warnings", "[string]", ""),
         ]],

@@ -22,6 +22,8 @@ relayorb gateway serve --config relayorb.json
 
 ## Routes {#routes}
 
+Routes and pools of this file can also be changed under **Models** in the dashboard, without a restart. The change counts instead of the file until you press **Put back**, also when the file changes later.
+
 A route is a model name that clients can use. It needs a `provider` and a `model`. The provider's usual key variable is used unless `key_env` names another. `*` at the end stands for every model of that provider with a known price.
 
 | Field | Meaning |

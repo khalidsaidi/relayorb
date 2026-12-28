@@ -646,6 +646,47 @@ impl List {
         }
     }
 
+    /// A route to a server that no price list covers, with the limits that are left out.
+    fn by_guess(&self, settings: &RouteSettings, day: i64) -> Option<Route> {
+        /// Holds a sensible amount for an answer, and is enough for most prompts.
+        const USUAL: (u32, u32) = (131_072, 16_384);
+        settings.other_url()?;
+        let set = settings.context_tokens;
+        let route = |context: u32, output: u32, prices: Prices| {
+            let output = settings.max_output_tokens.unwrap_or(output.min(context));
+            Route::new(settings.clone(), context, output, prices, None)
+        };
+        let is_free = |prices: &Prices| settings.on_own_network() && prices.are_free();
+        if let Some(prices) = settings.prices.as_ref().filter(|prices| !is_free(prices)) {
+            // What costs something needs a limit, and the server can have less.
+            return match (prices.input_rate(), prices.output_rate()) {
+                (Some(_), Some(_)) => Some(route(set.unwrap_or(USUAL.0), USUAL.1, prices.clone())),
+                _ => None,
+            };
+        }
+        if !settings.on_own_network() || settings.price_as.is_some() {
+            return None;
+        }
+        // Another gateway or a proxy can be there, with models that somebody pays for.
+        let there = RouteSettings {
+            base_url: None,
+            ..settings.clone()
+        };
+        let listed = self.find(&there).ok().filter(|_| settings.prices.is_none());
+        if let Some((_, _, model)) = listed {
+            let context = set.unwrap_or(model.context_tokens);
+            let prices = model.prices_on(day).clone();
+            return Some(route(context, model.max_output_tokens, prices));
+        }
+        // Claude's format always has a limit.
+        let output = match settings.provider {
+            Provider::Anthropic => USUAL.1,
+            _ => LOCAL_CONTEXT,
+        };
+        let prices = settings.prices.clone().unwrap_or_else(|| Prices::flat(0));
+        Some(route(set.unwrap_or(LOCAL_CONTEXT), output, prices))
+    }
+
     /// Fills in what a route left out. Values set by hand always win.
     pub fn resolve(&self, settings: &RouteSettings, day: i64) -> Result<Route> {
         if settings.is_local() {
@@ -668,10 +709,14 @@ impl List {
             // OpenAI's moderation is free. Without limits, the route takes nothing else.
             return Ok(Route::new(settings.clone(), 0, 0, Prices::flat(0), None));
         }
-        let found = if settings.uses_list() {
-            Some(self.find(settings)?)
-        } else {
-            None
+        let found = match settings.uses_list().then(|| self.find(settings)) {
+            None => None,
+            Some(Ok(found)) => Some(found),
+            Some(Err(reason)) => {
+                let route = self.by_guess(settings, day).ok_or(reason)?;
+                route.validate()?;
+                return Ok(route);
+            }
         };
         let model = found.as_ref().map(|(_, _, model)| *model);
         let warning = found.as_ref().and_then(|(entry, list, model)| {
@@ -979,6 +1024,7 @@ pub fn overview(config: &Config, priced: &Priced, state: &PriceState) -> serde_j
                     "prices": route.prices,
                     "from": if route.listing.is_some() { "price list" } else { "config" },
                     "listing": route.listing,
+                    "by_hand": route.settings().prices.is_some(),
                     "warning": route.warning,
                 }),
                 Err(reason) => serde_json::json!({"error": reason}),

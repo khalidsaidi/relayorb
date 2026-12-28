@@ -93,7 +93,9 @@ pub fn models(state: &Gateway, actor: &Actor) -> Result<Value> {
         routes.retain(|name, _| !from_pattern.contains(name));
     }
     let shown = |name: &String, route: &RouteSettings| {
-        let own = !state.file.routes.contains_key(name) && managed.routes.contains_key(name);
+        let in_file = state.file.routes.contains_key(name);
+        // One that can't be used leaves that of the file.
+        let own = (managed.routes.get(name)).is_some_and(|own| json!(own) == json!(route));
         json!({
             "name": name,
             "provider": route.provider,
@@ -106,14 +108,15 @@ pub fn models(state: &Gateway, actor: &Actor) -> Result<Value> {
                 check
             }),
             "managed": own,
+            "in_file": in_file,
             "stands_for": live.patterns.get(name).map(Vec::len),
             "models": live.patterns.get(name),
-            "settings": (own && actor.is_admin()).then(|| shown(route)),
+            "settings": actor.is_admin().then(|| shown(route)),
         })
     };
     let patterns = live.patterns.keys().filter_map(|name| {
         let file = state.file.routes.get(name);
-        Some(shown(name, file.or_else(|| managed.routes.get(name))?))
+        Some(shown(name, managed.routes.get(name).or(file)?))
     });
     let single = config
         .routes
@@ -125,7 +128,7 @@ pub fn models(state: &Gateway, actor: &Actor) -> Result<Value> {
     let own_pools: Vec<&String> = managed
         .pools
         .keys()
-        .filter(|name| !state.file.pools.contains_key(*name))
+        .filter(|name| !state.file.routes.contains_key(*name))
         .collect();
     let own_groups: Vec<&String> = managed
         .model_groups
@@ -142,6 +145,7 @@ pub fn models(state: &Gateway, actor: &Actor) -> Result<Value> {
         "prices": prices,
         "pools": config.pools,
         "managed_pools": own_pools,
+        "file_pools": state.file.pools.keys().collect::<Vec<_>>(),
         "model_groups": config.model_groups,
         "managed_model_groups": own_groups,
         "warnings": warnings,
@@ -249,7 +253,12 @@ pub async fn remove_addition(
         return forbidden();
     }
     change(StatusCode::OK, move || {
-        live::remove(&state.ledger, &actor, kind, &name)?;
+        let in_file = match kind {
+            "route" => state.file.routes.contains_key(&name),
+            "pool" => state.file.pools.contains_key(&name),
+            _ => false,
+        };
+        live::take_back(&state.ledger, &actor, kind, &name, in_file)?;
         state.reload()?;
         Ok(json!({"name":name}))
     })
