@@ -766,7 +766,7 @@ impl RouteSettings {
 
     /// The host in `base_url`.
     pub fn custom_host(&self) -> Option<String> {
-        let url = reqwest::Url::parse(self.base_url.as_deref()?).ok()?;
+        let url = reqwest::Url::parse(self.other_url()?).ok()?;
         url.host_str().map(str::to_owned)
     }
 

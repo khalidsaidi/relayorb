@@ -1381,8 +1381,8 @@ fn audio_in_chat_has_its_own_price_and_bounds() {
     );
     assert_eq!(sent.body["audio"]["voice"], "alloy");
     // A short budget shortens speech as well as text.
-    let less = sent.within(|demand| demand.output_tokens <= 1_000).unwrap();
-    assert_eq!(less.demand.media.audio_output_tokens, 1_000);
+    let less = sent.within(|demand| demand.output_tokens <= 5_000).unwrap();
+    assert_eq!(less.demand.media.audio_output_tokens, 5_000);
 
     // SDKs send back an earlier answer with everything it had.
     let again = json!({"messages":[{"role":"user","content":"hi"},
