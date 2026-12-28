@@ -80,6 +80,43 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=YOUR_RELAYORB_KEY 
 
 If your Claude Code settings file sets another address or key, that one wins. `relayorb claude` handles this without changing the file.
 
+## OpenCode {#opencode}
+
+Put this into `opencode.json` in your project or `~/.config/opencode`, with the models that you want to choose from:
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "relayorb": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "RelayOrb",
+      "options": { "baseURL": "http://127.0.0.1:8787/v1", "apiKey": "{env:RELAYORB_KEY}" },
+      "models": { "gpt-6-luna": {}, "claude-haiku-5-5": {} }
+    }
+  }
+}
+```
+
+```sh
+RELAYORB_KEY=YOUR_RELAYORB_KEY opencode -m relayorb/claude-haiku-5-5
+```
+
+Tested with OpenCode 1.19 on OpenAI and Claude models, with tools.
+
+## Editors and chat apps {#editors}
+
+These take any server with OpenAI's API. The steps are from each tool's documentation:
+
+| Tool | Where | What to enter |
+|---|---|---|
+| Copilot in VS Code | **Chat: Manage Language Models**, **Add Models**, **Custom Endpoint** | Your key, **Chat Completions**, and in the file that opens a model with `"url": "http://127.0.0.1:8787/v1/chat/completions"` and `"toolCalling": true`. Suggestions while you type still come from Copilot |
+| Copilot CLI | `~/.copilot/providers.json` | A provider with `"type": "openai"`, `"baseUrl": "http://127.0.0.1:8787/v1"` and your key, and the models by name |
+| Zed | **agent: open settings**, **Add Provider**, OpenAI-compatible | `http://127.0.0.1:8787/v1`, your key and the model names |
+| Cline | The gear icon, **OpenAI Compatible** | Base URL `http://127.0.0.1:8787/v1`, your key and a model |
+| Open WebUI | **Settings**, **Connections**, **+** | `http://127.0.0.1:8787/v1` and your key. From Docker, use `host.docker.internal` in place of `127.0.0.1` |
+| Claude Desktop | **Help**, **Troubleshooting**, **Enable Developer Mode**, then **Developer**, **Configure Third-Party Inference** | `http://127.0.0.1:8787` and your key |
+
 ## Gemini CLI and Google's SDKs {#gemini}
 
 Gemini CLI asks for Google's own sign-in until its `~/.gemini/settings.json` says otherwise:

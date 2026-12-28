@@ -15,6 +15,7 @@
 - The dashboard shows how often each model failed in the last 24 hours and how long its answers took, also at `/admin/api/performance`. **Requests** finds a request by its ID, here or at the provider.
 - Models and groups of the config file can be changed in the dashboard, without a restart, and put back.
 - A model server on your own network needs only its address: no price and no limits. One elsewhere needs only a price.
+- Setup guides for OpenCode, Copilot, Zed, Cline, Open WebUI and Claude Desktop.
 - `/v1/responses/input_tokens`, and `/model/info` with the admin key.
 - `/v1/responses/compact`, and Claude's compaction in messages, both on request and at a threshold.
 - Google's image models on Gemini and Vertex AI, through `/v1/images/generations` and `/v1/images/edits`, charged by the tokens that Google counts. They are in beta.
