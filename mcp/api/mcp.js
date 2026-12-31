@@ -217,7 +217,33 @@ function createServer() {
   return server;
 }
 
+const toolNames = new Set(["replay_gateway_denial", "build_gateway_config", "estimate_gateway_reservation"]);
+
+// An app's name and version, such as claude-code/2.1. Anything after the first space or odd character is dropped.
+function label(value) {
+  return typeof value === "string" ? (value.match(/^[A-Za-z0-9._/-]{1,60}/)?.[0] ?? "other") : "none";
+}
+
+// One line for each connection and tool call: which app and which tool. Never what was sent to the tool.
+async function logUse(request) {
+  try {
+    const body = await request.json();
+    const agent = label(request.headers.get("user-agent"));
+    for (const message of (Array.isArray(body) ? body : [body]).slice(0, 10)) {
+      if (message?.method === "initialize") {
+        console.log(JSON.stringify({ use: "connect", app: label(message.params?.clientInfo?.name?.replaceAll?.(" ", "-")), agent }));
+      } else if (message?.method === "tools/call") {
+        const tool = message.params?.name;
+        console.log(JSON.stringify({ use: "tool", tool: toolNames.has(tool) ? tool : "unknown", agent }));
+      }
+    }
+  } catch {
+    // The server answers a broken request itself.
+  }
+}
+
 export async function POST(request) {
+  await logUse(request.clone());
   const server = createServer();
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
   try {

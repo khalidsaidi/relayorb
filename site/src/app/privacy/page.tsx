@@ -67,9 +67,11 @@ export default function PrivacyPage() {
         </p>
         <p>
           Your MCP client sends the settings to our endpoint on Vercel. Vercel processes routine connection
-          metadata such as IP address, user agent and requested path to operate the service. Vercel retains
-          runtime logs for one hour on our Hobby plan. The companion does not store tool inputs or write
-          them to runtime logs. Use the local CLI to keep configuration and budget checks on your machine.
+          metadata such as IP address, user agent and requested path to operate the service. To see whether the
+          companion is used, we log the name of the app that connects, such as claude-code, and the name of the
+          tool it calls. Vercel keeps these runtime logs for about a day. The companion does not store tool
+          inputs or write them to runtime logs. Use the local CLI to keep configuration and budget checks on
+          your machine.
         </p>
       </section>
 
