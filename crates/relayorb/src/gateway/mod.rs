@@ -756,6 +756,9 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
         .await?;
     } else {
         new = start::make_admin_key(&config)?;
+        if start::running_at(db).is_none() {
+            start::fill(&config, db, !no_key_check).await?;
+        }
     }
     let path = config;
     let mut config = Config::read_with(&path, address.listen, address.allow_remote)?;
@@ -769,6 +772,7 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
             start::Answer::Another => return Err(start::port_taken(config.listen)),
             start::Answer::Gateway => {
                 start::explain(&config, config.listen, None, new);
+                start::explain_empty(&config, &Ledger::open(db)?);
                 eprintln!(
                     "It was running already. Stop it with: {} stop",
                     start::command()
@@ -798,6 +802,7 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
         }
         start::in_background(&path, db, config.listen, &flags).await?;
         start::explain(&config, config.listen, first, new);
+        start::explain_empty(&config, &Ledger::open(db)?);
         eprintln!(
             "It runs in the background. Stop it with: {} stop",
             start::command()
@@ -812,8 +817,9 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
         config,
         db,
         chosen.or(generated),
-        move |config, _, address| {
+        move |config, ledger, address| {
             start::explain(config, address, first, new);
+            start::explain_empty(config, ledger);
             if let Some(key) = shown {
                 eprintln!(
                     "  Dashboard        http://{}/admin\n  Admin key        {key} (until this \

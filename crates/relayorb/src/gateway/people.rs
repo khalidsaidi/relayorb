@@ -50,6 +50,8 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gateway_groups (
 
 const SESSION_MS: i64 = 12 * 3_600_000;
 const LINK_MS: i64 = 24 * 3_600_000;
+/// The command that makes these opens them right away.
+const ADMIN_LINK_MS: i64 = 15 * 60_000;
 
 /// What a user may do in the dashboard and its API.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
@@ -1017,10 +1019,7 @@ fn start_session(db: &mut Db, digest: &[u8; 32], member: &str, how: &str) -> Res
         user.is_some_and(|user| !user.disabled),
         "{member}'s access was turned off."
     );
-    db.execute(
-        "DELETE FROM gateway_sessions WHERE expires_ms < ?1",
-        args![now_ms()],
-    )?;
+    forget_expired(db)?;
     session(db, digest, "session", member, SESSION_MS)?;
     let detail = serde_json::json!({"with":how});
     record(db, member, "session.start", member, &detail)
@@ -1281,6 +1280,52 @@ impl Ledger {
         Ok(started.then_some(secret))
     }
 
+    /// Makes a secret that signs in once with the rights of the admin key, which has this
+    /// fingerprint. Another admin key ends the sessions of the one before.
+    pub fn admin_link(&self, admin_key: &[u8; 32]) -> Result<String> {
+        let secret = generate();
+        let (digest, whose) = (digest(&secret), hex(admin_key));
+        self.write(move |db| {
+            forget_expired(db)?;
+            session(db, &digest, "admin_link", &whose, ADMIN_LINK_MS)
+        })?;
+        Ok(secret)
+    }
+
+    /// Uses up such a link, and returns the secret of the session it starts.
+    pub fn sign_in_as_admin(&self, link: &str, admin_key: &[u8; 32]) -> Result<Option<String>> {
+        let (link, secret, whose) = (digest(link), generate(), hex(admin_key));
+        let digest = digest(&secret);
+        let started = self.write(move |db| {
+            let used = db.query(
+                "DELETE FROM gateway_sessions WHERE digest=?1 AND kind='admin_link'
+                 AND member=?2 AND expires_ms > ?3 RETURNING member",
+                args![&link, &whose, now_ms()],
+            )?;
+            if used.is_empty() {
+                return Ok(false);
+            }
+            session(db, &digest, "admin_session", &whose, SESSION_MS)?;
+            let detail = serde_json::json!({"with":"link"});
+            record(db, "admin key", "session.start", "admin key", &detail)?;
+            Ok(true)
+        })?;
+        Ok(started.then_some(secret))
+    }
+
+    /// Whether this is the session of someone who signed in with an admin link.
+    pub fn is_admin_session(&self, session: &[u8; 32], admin_key: &[u8; 32]) -> Result<bool> {
+        let args = args![session, &hex(admin_key), now_ms()];
+        self.read(|db| {
+            let found = db.query(
+                "SELECT member FROM gateway_sessions WHERE digest=?1 AND kind='admin_session'
+                 AND member=?2 AND expires_ms > ?3",
+                args,
+            )?;
+            Ok(!found.is_empty())
+        })
+    }
+
     /// The user that a session belongs to, with their current role and teams.
     pub fn session(&self, secret: &str) -> Result<Option<(String, User)>> {
         let args = args![&digest(secret), now_ms()];
@@ -1322,6 +1367,18 @@ fn session(db: &mut Db, digest: &[u8; 32], kind: &str, member: &str, lifetime: i
         args![digest, kind, member, now_ms() + lifetime],
     )?;
     Ok(())
+}
+
+fn forget_expired(db: &mut Db) -> Result<()> {
+    db.execute(
+        "DELETE FROM gateway_sessions WHERE expires_ms < ?1",
+        args![now_ms()],
+    )?;
+    Ok(())
+}
+
+fn hex(digest: &[u8; 32]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn end_sessions(db: &mut Db, member: &str) -> Result<()> {

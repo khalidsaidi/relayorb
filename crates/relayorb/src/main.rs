@@ -24,7 +24,7 @@ use clap::{Parser, Subcommand};
     name = "relayorb",
     version,
     about = "One gateway for AI models, tools and agents, and a recorder for MCP servers.",
-    after_help = "Examples:\n  relayorb start                                      set up a gateway and run it\n  relayorb claude --daily-usd 5                       Claude Code under a budget\n  relayorb gateway key create alice --daily-usd 5     a key for a person or an app\n  relayorb gateway import litellm config.yaml         convert a LiteLLM setup\n  relayorb record --name fs -- SERVER_COMMAND         record an MCP server\n\nDocs: https://relayorb.com/docs"
+    after_help = "Examples:\n  relayorb start                                      set up a gateway and run it\n  relayorb dashboard                                  open its dashboard, signed in\n  relayorb claude --daily-usd 5                       Claude Code under a budget\n  relayorb gateway key create alice --daily-usd 5     a key for a person or an app\n  relayorb gateway import litellm config.yaml         convert a LiteLLM setup\n  relayorb record --name fs -- SERVER_COMMAND         record an MCP server\n\nDocs: https://relayorb.com/docs"
 )]
 struct Cli {
     /// Database path [defaults: ~/.relayorb/gateway.db or ~/.relayorb/recordings.db]
@@ -50,6 +50,15 @@ enum Cmd {
         background: bool,
         #[command(flatten)]
         options: gateway::Start,
+    },
+    /// Open the dashboard of the gateway on this machine, signed in
+    Dashboard {
+        /// The gateway's config [default: the one that `relayorb start` uses]
+        #[arg(long, env = "RELAYORB_CONFIG")]
+        config: Option<PathBuf>,
+        /// Only print the link
+        #[arg(long)]
+        no_open: bool,
     },
     /// Stop the gateway on this machine
     Stop,
@@ -215,6 +224,12 @@ async fn run(mut cli: Cli) -> Result<i32> {
         } => {
             let config = gateway::start::config_path(config);
             gateway::start(config, options, background, &ledger)
+                .await
+                .map(|()| 0)
+        }
+        Cmd::Dashboard { config, no_open } => {
+            let config = gateway::start::config_path(config);
+            gateway::start::dashboard(&config, &ledger, !no_open)
                 .await
                 .map(|()| 0)
         }

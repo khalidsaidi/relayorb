@@ -32,13 +32,14 @@ use super::{
     mcp::{self, settings::Server},
     observe::added::Destination,
     people::Actor,
-    prices, saved_keys, scim,
+    prices, saved_keys, scim, start,
 };
 use crate::store::now_ms;
 
 pub fn router() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/admin/api/providers", get(providers))
+        .route("/admin/api/providers/{name}/connect", post(connect))
         .route("/admin/api/provider-keys", get(provider_keys))
         .route(
             "/admin/api/provider-keys/{name}",
@@ -160,6 +161,73 @@ async fn providers(
         return forbidden();
     }
     read(move || live::providers(&state.ledger, &state.file)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connect {
+    /// Left out for a key that is set where the gateway runs.
+    #[serde(default)]
+    key: Option<String>,
+}
+
+/// Saves a provider's key and adds its models, as `relayorb start` does with the keys it finds.
+async fn connect(
+    State(state): State<Arc<Gateway>>,
+    Extension(actor): Extension<Actor>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    if !actor.is_admin() {
+        return forbidden();
+    }
+    // The reason would repeat what was sent.
+    let Ok(Connect { key }) = serde_json::from_slice(&body) else {
+        return failure(StatusCode::BAD_REQUEST, r#"send {"key":"the key"}"#);
+    };
+    let Some((provider, title, variable)) = start::hosted().find(|(known, ..)| *known == name)
+    else {
+        let message = "This provider needs more than a key. Add its models one by one.";
+        return failure(StatusCode::BAD_REQUEST, message);
+    };
+    let key = key
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty());
+    if let Some(key) = &key {
+        let client = state.client.clone();
+        let check = start::works(&client, provider, key);
+        let check = tokio::time::timeout(std::time::Duration::from_secs(8), check).await;
+        if check == Ok(Some(false)) {
+            let message = format!("{title} refused this key. Check it there, and paste it again.");
+            return failure(StatusCode::BAD_REQUEST, &message);
+        }
+    }
+    change(StatusCode::OK, move || {
+        let list = prices::List::current(&state.ledger, Some(&state.file))?;
+        let new = start::starting_config(&list, false, &[provider], &[])?.routes;
+        match &key {
+            Some(key) => saved_keys::save(&state.ledger, &actor, &state.file, variable, key)?,
+            None => anyhow::ensure!(
+                crate::gateway::config::variable(variable).is_some(),
+                "enter a key for {title}"
+            ),
+        }
+        let there = live::config(&state.file, &state.ledger)?;
+        for (route, settings) in new {
+            let taken = there.routes.contains_key(&route) || there.pools.contains_key(&route);
+            if !taken {
+                live::save(&state.ledger, &actor, &state.file, &route, settings)?;
+            }
+        }
+        state.reload()?;
+        let config = state.config();
+        let models = config
+            .routes
+            .values()
+            .filter(|route| route.provider.name() == provider);
+        Ok(json!({"provider":provider,"models":models.count()}))
+    })
+    .await
 }
 
 async fn provider_keys(

@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.7.0
+
+### Added
+
+- RelayOrb starts without a provider key. The dashboard then asks for one, checks it and adds the provider's models, and **Models** can connect more providers the same way.
+- `relayorb dashboard` opens the dashboard, signed in, and starts the gateway if it isn't running. Its link works once, within 15 minutes.
+- Without a model, `relayorb claude` and `relayorb codex` open the dashboard to connect a provider, and go on by themselves after that.
+
+### Changed
+
+- When a coding agent such as Claude Code or Codex runs `relayorb start`, the output says where the new keys are instead of showing them.
+
+### Fixed
+
+- **Sign out** can be reached in the dashboard when the window isn't tall.
+
 ## v1.6.0
 
 ### Added

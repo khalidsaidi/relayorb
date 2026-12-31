@@ -13,7 +13,7 @@ use base64::{
 use serde_json::{json, Value};
 
 use super::{
-    config::Config,
+    config::{self, Config},
     ledger::{Admission, Caller, Claim, Ledger, Scope},
     people::{Actor, User},
     routing_tests::Harness,
@@ -106,6 +106,56 @@ impl Harness {
             .unwrap();
         (response.status(), response.json().await.unwrap())
     }
+}
+
+#[tokio::test]
+async fn an_admin_link_works_once_and_only_with_its_admin_key() {
+    let gateway = start(json!({})).await;
+    let ledger = &gateway.ledger;
+    let ours = config::digest("admin-key");
+    let link = ledger.admin_link(&ours).unwrap();
+    assert!(ledger
+        .sign_in_as_admin(&link, &config::digest("another"))
+        .unwrap()
+        .is_none());
+    let response = gateway.use_link(&link).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // No cookie, which other servers on this machine would get too.
+    assert!(!response.headers().contains_key("set-cookie"));
+    let key: Value = response.json().await.unwrap();
+    let key = key["key"].as_str().unwrap().to_owned();
+    assert_eq!(
+        gateway.use_link(&link).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let ask = |method: &str, path: &str, key: &str| {
+        gateway
+            .client
+            .request(method.parse().unwrap(), format!("{}{path}", gateway.url))
+            .bearer_auth(key)
+            .header("x-relayorb-request", "1")
+            .send()
+    };
+    let me = ask("GET", "/admin/api/me", &key).await.unwrap();
+    let me: Value = me.json().await.unwrap();
+    assert_eq!(
+        (me["role"].as_str(), &me["operator"]),
+        (Some("admin"), &json!(true))
+    );
+    // A link that wasn't used is no key, and a session is only for the dashboard.
+    let unused = ledger.admin_link(&ours).unwrap();
+    for (path, key) in [("/admin/api/me", &unused), ("/v1/models", &key)] {
+        let refused = ask("GET", path, key).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    // Another admin key ends it.
+    let other = config::digest("another");
+    assert!(!ledger
+        .is_admin_session(&config::digest(&key), &other)
+        .unwrap());
+    ask("DELETE", "/admin/api/session", &key).await.unwrap();
+    let after = ask("GET", "/admin/api/me", &key).await.unwrap();
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

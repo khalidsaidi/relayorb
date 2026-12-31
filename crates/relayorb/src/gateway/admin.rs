@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use super::{
     admin_limits, admin_setup,
     config::{self, App, Config},
-    http::{database, sent_key, Gateway},
+    http::{database, sent_key, sent_token, Gateway},
     keys::KeyRecord,
     ledger::{by_pool, By, Format, Ledger, RequestFilter, Scope, Totals, UsageFilter},
     observe::kept,
@@ -260,10 +260,17 @@ async fn identify(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let operator = state
-        .admin_key
-        .zip(sent_key(&headers))
-        .is_some_and(|(expected, actual)| config::matches_key(&expected, &actual));
+    let operator = match state.admin_key.zip(sent_key(&headers)) {
+        Some((expected, actual)) if config::matches_key(&expected, &actual) => true,
+        Some((expected, actual)) => {
+            let ledger = state.ledger.clone();
+            match database(move || ledger.is_admin_session(&actual, &expected)).await {
+                Ok(known) => known,
+                Err(_) => return unreadable(),
+            }
+        }
+        None => false,
+    };
     let actor = if operator {
         Actor::Operator("admin key")
     } else {
@@ -364,6 +371,23 @@ async fn sign_in(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: By
         Ok(link) => link,
         Err(refused) => return *refused,
     };
+    if let Some(admin_key) = state.admin_key {
+        let (ledger, link) = (state.ledger.clone(), link.clone());
+        match database(move || ledger.sign_in_as_admin(&link, &admin_key)).await {
+            // The page keeps this as it would the admin key itself. A cookie would go to every
+            // other server on this machine.
+            Ok(Some(secret)) => {
+                let mut response = Json(json!({"key":secret})).into_response();
+                let no_store = HeaderValue::from_static("no-store");
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, no_store);
+                return response;
+            }
+            Ok(None) => {}
+            Err(_) => return unreadable(),
+        }
+    }
     let ledger = state.ledger.clone();
     let session = database(move || ledger.sign_in_with_link(&link)).await;
     match session {
@@ -374,7 +398,7 @@ async fn sign_in(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: By
         ),
         Ok(None) => failure(
             StatusCode::UNAUTHORIZED,
-            "This link was used or has expired. Ask an admin for a new one.",
+            "This link was used or has expired. Ask an admin for a new one, or run `relayorb dashboard` where the gateway runs.",
         ),
         Err(_) => unreadable(),
     }
@@ -384,7 +408,11 @@ async fn sign_out(State(state): State<Arc<Gateway>>, headers: HeaderMap) -> Resp
     if !headers.contains_key(SAME_SITE_PROOF) {
         return forbidden();
     }
-    if let Some(secret) = sso::cookie(&headers, sso::SESSION) {
+    let sent = [
+        sso::cookie(&headers, sso::SESSION),
+        sent_token(&headers).map(str::to_owned),
+    ];
+    for secret in sent.into_iter().flatten() {
         let ledger = state.ledger.clone();
         if database(move || ledger.end_session(&secret)).await.is_err() {
             return unreadable();

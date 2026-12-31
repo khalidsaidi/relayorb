@@ -1010,6 +1010,8 @@ pub fn providers(ledger: &Ledger, file: &Config) -> Result<serde_json::Value> {
             "title": provider.title(),
             "key_env": key,
             "ready": ready,
+            // Whether a key is all it needs, so that the dashboard can add its models at once.
+            "connects": super::start::hosted().any(|(name, ..)| name == provider.name()),
             "outside": key.is_some_and(|name| config::set_outside(name).is_some()),
             "models": list.models(provider.name()).collect::<Vec<_>>(),
         })

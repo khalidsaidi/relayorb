@@ -66,7 +66,8 @@ struct Found {
     file: Option<PathBuf>,
 }
 
-fn hosted() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+/// The providers that need nothing but a key: name, title and the variable for the key.
+pub fn hosted() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
     providers::all().filter_map(|provider| {
         let variable = provider.usual_key()?;
         // The others need more than a key.
@@ -230,7 +231,8 @@ fn ask_for_key() -> Result<Option<Found>> {
     }
     eprintln!("No provider key found in the environment, .env, Claude Code or Codex.");
     let key = rpassword::prompt_password(
-        "Paste an API key from Anthropic, OpenAI, Google, Groq, xAI or OpenRouter (hidden): ",
+        "Paste an API key from Anthropic, OpenAI, Google, Groq, xAI or OpenRouter (hidden), or press \
+         Enter to add one in the dashboard: ",
     )?;
     let key = key.trim().to_owned();
     if key.is_empty() {
@@ -266,22 +268,22 @@ fn ask_for_key() -> Result<Option<Found>> {
 
 /// Whether the provider takes the key, from a call that costs nothing. `None` means that it
 /// can't be told, for instance offline.
-async fn works(client: &reqwest::Client, found: &Found) -> Option<bool> {
-    let request = match found.provider {
+pub async fn works(client: &reqwest::Client, provider: &str, key: &str) -> Option<bool> {
+    let request = match provider {
         "anthropic" => client
             .get("https://api.anthropic.com/v1/models")
-            .header("x-api-key", &found.key)
+            .header("x-api-key", key)
             .header("anthropic-version", "2023-06-01"),
         "openai" => client
             .get("https://api.openai.com/v1/models")
-            .bearer_auth(&found.key),
+            .bearer_auth(key),
         name => {
             let named = NAMED.iter().find(|named| named.name == name)?;
             let Some(format) = named.format else {
                 let url = format!("{}/models", named.base_url);
-                return answered(client.get(url).bearer_auth(&found.key)).await;
+                return answered(client.get(url).bearer_auth(key)).await;
             };
-            let (header, key) = format.key_header(&found.key.parse().ok()?).ok()?;
+            let (header, key) = format.key_header(&key.parse().ok()?).ok()?;
             client
                 .get(format!("{}{}", named.base_url, format.key_check()?))
                 .header(header, key)
@@ -420,40 +422,27 @@ pub fn config_path(named: Option<PathBuf>) -> PathBuf {
     })
 }
 
-/// Writes a config for the keys that this machine has.
-pub async fn set_up(
-    path: &Path,
-    db: &Path,
-    price_updates: bool,
-    check_keys: bool,
-    daily: Option<i64>,
-) -> Result<()> {
-    ensure!(daily != Some(0), "--daily-usd must be more than 0");
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    // What an earlier try left.
-    config::load_variables(path)?;
+/// What this machine has to start with.
+struct Usable {
+    /// Keys from files, by variable, to be kept next to the config.
+    copied: Vec<(&'static str, String)>,
+    providers: Vec<&'static str>,
+    local: Vec<(&'static str, &'static str, Vec<String>)>,
+}
+
+async fn usable_keys(check_keys: bool, may_ask: bool) -> Result<Usable> {
     let client = reqwest::Client::builder()
         .user_agent(super::USER_AGENT)
         .timeout(Duration::from_secs(4))
         .build()?;
     let mut found = find_keys();
     let local = local_models(&client).await;
-    if found.is_empty() && local.is_empty() {
+    if may_ask && found.is_empty() && local.is_empty() {
         found.extend(ask_for_key()?);
     }
-    ensure!(
-        !found.is_empty() || !local.is_empty(),
-        "no provider key found. Set one and run this again, for example:\n\n  \
-         export ANTHROPIC_API_KEY=sk-ant-...\n  export OPENAI_API_KEY=sk-...\n\n\
-         It also reads .env in this folder. `relayorb gateway providers` lists all the variables. \
-         Azure, Bedrock, Vertex and Cloudflare need a few more settings: \
-         https://relayorb.com/docs/providers"
-    );
     let checks = found.iter().map(|one| async {
         if check_keys {
-            works(&client, one).await
+            works(&client, one.provider, &one.key).await
         } else {
             None
         }
@@ -476,17 +465,76 @@ pub async fn set_up(
         }
         eprintln!("  {}: {}{place}", one.title, one.variable);
         if one.file.is_some() {
-            copied.push((one.variable, one.key.as_str()));
+            copied.push((one.variable, one.key.clone()));
         }
         usable.push(one.provider);
     }
     for (_, title, models) in &local {
         eprintln!("  {title}: {} running on this machine", models.len());
     }
-    ensure!(
-        !usable.is_empty() || !local.is_empty(),
-        "none of these keys work. Check them at the provider, then run this again"
-    );
+    if usable.is_empty() && local.is_empty() {
+        eprintln!("  None that works yet. You can add one in the dashboard");
+    }
+    Ok(Usable {
+        copied,
+        providers: usable,
+        local,
+    })
+}
+
+/// Looks again for keys when a gateway was set up without any. One set since then adds its
+/// provider's models to the config.
+pub async fn fill(path: &Path, db: &Path, check_keys: bool) -> Result<()> {
+    let config = Config::read(path)?;
+    let ledger = Ledger::open(db)?;
+    let all = super::live::config(&config, &ledger)?;
+    let is_ours = config.admin_key_env.as_deref() == Some(ADMIN_KEY);
+    if !is_ours || !all.routes.is_empty() || !all.pools.is_empty() || !config.apps.is_empty() {
+        return Ok(());
+    }
+    let found = usable_keys(check_keys, false).await?;
+    if found.providers.is_empty() && found.local.is_empty() {
+        return Ok(());
+    }
+    let list = List::current(&ledger, Some(&config))?;
+    let local = found.local.into_iter();
+    let local: Vec<_> = local.map(|(name, _, models)| (name, models)).collect();
+    let new = starting_config(&list, config.price_updates, &found.providers, &local)?;
+    // The rest of the file stays as it is written.
+    let mut file: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+    file["routes"] = json!(new.routes);
+    let copied = found.copied.iter();
+    let copied: Vec<_> = copied.map(|(name, key)| (*name, key.as_str())).collect();
+    remember(path, &copied)?;
+    config::load_variables(path)?;
+    let next = path.with_extension("json.new");
+    fs::write(&next, serde_json::to_string_pretty(&file)? + "\n")?;
+    fs::rename(&next, path)?;
+    Ok(())
+}
+
+/// Writes a config for the keys that this machine has. Without any, the gateway starts empty, and
+/// they are added in the dashboard.
+pub async fn set_up(
+    path: &Path,
+    db: &Path,
+    price_updates: bool,
+    check_keys: bool,
+    daily: Option<i64>,
+) -> Result<()> {
+    ensure!(daily != Some(0), "--daily-usd must be more than 0");
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    // What an earlier try left.
+    config::load_variables(path)?;
+    let Usable {
+        copied,
+        providers: usable,
+        local,
+    } = usable_keys(check_keys, true).await?;
+    let mut variables: Vec<(&str, &str)> = Vec::new();
+    variables.extend(copied.iter().map(|(name, key)| (*name, key.as_str())));
     let ledger = Ledger::open(db)?;
     let models: Vec<_> = local
         .into_iter()
@@ -495,7 +543,6 @@ pub async fn set_up(
     let list = List::current(&ledger, None)?;
     let config = starting_config(&list, price_updates, &usable, &models)?;
     let admin = keys::generate();
-    let mut variables = copied;
     if config::variable(ADMIN_KEY).is_none() {
         variables.push((ADMIN_KEY, &admin));
     }
@@ -572,6 +619,7 @@ pub fn reachable(address: SocketAddr) -> SocketAddr {
 /// A secret to show, or where it is. Logs of services and containers are read by others, so only
 /// a terminal shows one again after it was made.
 fn shown(variable: &str, key: String, new: bool) -> String {
+    let new = new && !for_an_agent();
     if env::var(variable).is_ok() {
         format!("the one in {variable}")
     } else if new || std::io::stderr().is_terminal() {
@@ -579,6 +627,119 @@ fn shown(variable: &str, key: String, new: bool) -> String {
     } else {
         format!("{variable} in the .env file next to the config")
     }
+}
+
+/// Whether a coding agent runs this. What it reads goes to a model, so it gets no secrets.
+fn for_an_agent() -> bool {
+    const SET_BY_AGENTS: [&str; 6] = [
+        "AI_AGENT",
+        "CLAUDECODE",
+        "CODEX_SANDBOX",
+        "CODEX_THREAD_ID",
+        "CURSOR_AGENT",
+        "GEMINI_CLI",
+    ];
+    SET_BY_AGENTS.iter().any(|name| env::var_os(name).is_some())
+}
+
+/// Shows a page in the user's browser, if there is one to show it in.
+fn open_in_browser(url: &str) -> bool {
+    let is_wsl = env::var_os("WSL_DISTRO_NAME").is_some();
+    let ways: &[&[&str]] = if cfg!(windows) || is_wsl {
+        // Not `cmd /c start`, which reads signs in the address.
+        &[&["rundll32.exe", "url.dll,FileProtocolHandler"]]
+    } else if cfg!(target_os = "macos") {
+        &[&["open"]]
+    } else if ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+    {
+        &[&["xdg-open"]]
+    } else {
+        &[]
+    };
+    ways.iter().any(|way| {
+        let started = std::process::Command::new(way[0])
+            .args(&way[1..])
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut opener) = started else {
+            return false;
+        };
+        // Some stay for as long as the browser is open.
+        for _ in 0..30 {
+            match opener.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => return false,
+            }
+        }
+        true
+    })
+}
+
+/// A link that opens the dashboard once, signed in as an admin.
+pub fn dashboard_link(config: &Config, ledger: &Ledger, address: SocketAddr) -> Result<String> {
+    let admin_key = config.admin_key_env.as_deref().and_then(config::variable);
+    let admin_key = admin_key.context(
+        "this gateway has no admin key, so its dashboard is off. Set admin_key_env in its config",
+    )?;
+    let secret = ledger.admin_link(&config::digest(&admin_key))?;
+    Ok(format!(
+        "http://{}{}",
+        reachable(address),
+        admin::link_path(&secret)
+    ))
+}
+
+/// Opens the dashboard, and says how to get there without a browser on this machine.
+pub fn show_dashboard(
+    config: &Config,
+    ledger: &Ledger,
+    address: SocketAddr,
+    open: bool,
+) -> Result<()> {
+    let link = dashboard_link(config, ledger, address)?;
+    if open && open_in_browser(&link) {
+        eprintln!("The dashboard is open in your browser. If you don't see it, open this link:");
+    } else {
+        eprintln!("Open the dashboard with this link:");
+    }
+    println!("{link}");
+    eprintln!("It works once, within 15 minutes.");
+    Ok(())
+}
+
+/// `relayorb dashboard`: starts the gateway if it isn't running, and opens its dashboard.
+pub async fn dashboard(path: &Path, db: &Path, open: bool) -> Result<()> {
+    ensure!(
+        path.exists(),
+        "RelayOrb isn't set up yet. Start it with: {} start --background",
+        command()
+    );
+    let config = Config::read_with(path, None, false)?;
+    let ledger = Ledger::open(db)?;
+    let address = serve_if_needed(path, db, running_at(db).unwrap_or(config.listen)).await?;
+    show_dashboard(&config, &ledger, address, open)
+}
+
+/// Starts the gateway in the background unless it runs already.
+pub async fn serve_if_needed(path: &Path, db: &Path, address: SocketAddr) -> Result<SocketAddr> {
+    match ask(address).await {
+        Answer::Gateway => {}
+        Answer::Another => return Err(port_taken(address)),
+        Answer::Nothing => {
+            in_background(path, db, address, &[]).await?;
+            eprintln!(
+                "Started RelayOrb in the background. Stop it with: {} stop",
+                command()
+            );
+        }
+    }
+    Ok(address)
 }
 
 fn installed(tool: &str) -> bool {
@@ -622,6 +783,18 @@ pub fn explain(config: &Config, address: SocketAddr, first: Option<String>, new:
          OpenAI SDKs      base URL http://{at}/v1 with your key\n  \
          Anthropic SDKs   base URL http://{at} with your key\n"
     );
+}
+
+/// Says how to go on when the gateway has no models yet.
+pub fn explain_empty(config: &Config, ledger: &Ledger) {
+    let is_empty = super::live::config(config, ledger).is_ok_and(|all| all.routes.is_empty());
+    if is_empty && config.admin_key_env.is_some() {
+        eprintln!(
+            "It has no models yet. Connect a provider in the dashboard, which this opens:\n\n  \
+             {} dashboard\n",
+            command()
+        );
+    }
 }
 
 /// What answers at an address.

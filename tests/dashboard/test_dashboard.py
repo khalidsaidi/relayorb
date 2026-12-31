@@ -11,7 +11,9 @@ import http.server
 import json
 import os
 import pathlib
+import pty
 import re
+import select
 import socket
 import subprocess
 import tempfile
@@ -596,6 +598,91 @@ class Dashboard(unittest.TestCase):
                 over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
                 self.assertLessEqual(over, 0, f"{name} scrolls sideways")
                 self.check(page, f"{name} ({theme})")
+
+
+class FirstUse(unittest.TestCase):
+    """Someone who has just installed RelayOrb and has no provider key on the machine."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.folder.cleanup)
+        home = self.home = pathlib.Path(self.folder.name)
+        tools = home / "bin"
+        tools.mkdir()
+        (tools / "claude").write_text('#!/bin/sh\necho "claude runs with $*"\n')
+        (tools / "claude").chmod(0o755)
+        # CLAUDECODE says that an agent runs the commands, so they show no secrets.
+        self.env = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(home), "CLAUDECODE": "1"}
+        self.address = f"127.0.0.1:{free_port()}"
+        self.addCleanup(self.run_it, "stop")
+
+    def run_it(self, *words, **env):
+        return subprocess.run([RELAYORB, *words], env={**self.env, **env}, cwd=self.home, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+
+    def start(self, **env):
+        started = self.run_it("start", "--background", "--listen", self.address, "--no-price-updates", "--no-key-check", **env)
+        self.assertEqual(started.returncode, 0, started.stdout)
+        self.assertNotIn("rk-", started.stdout)
+        return started.stdout
+
+    def link(self, **env):
+        said = self.run_it("dashboard", "--no-open", **env).stdout
+        return re.search(r"http://\S+#link=\S+", said)[0]
+
+    def test_a_key_that_is_set_later_is_found(self):
+        self.assertIn("no models yet", self.start())
+        self.run_it("stop")
+        self.assertNotIn("no models yet", self.start(ANTHROPIC_API_KEY="sk-ant-for-tests"))
+        routes = json.loads((self.home / ".relayorb/relayorb.json").read_text())["routes"]
+        self.assertEqual(list(routes), ["claude-*"])
+
+    def test_from_no_key_to_a_running_tool(self):
+        self.assertIn("relayorb dashboard", self.start())
+        self.run_it("stop")
+        config = self.home / ".relayorb/relayorb.json"
+        config.write_text(json.dumps({**json.loads(config.read_text()), "listen": self.address}))
+        # The key is set where the gateway runs, so that nothing is asked of the provider here.
+        link = self.link(ANTHROPIC_API_KEY="sk-ant-for-tests")
+        # `relayorb claude` waits for a provider, and then starts by itself.
+        ours, its = pty.openpty()
+        self.addCleanup(os.close, ours)
+        waiting = subprocess.Popen([RELAYORB, "claude", "hello"], env=self.env, cwd=self.home, stdin=its, stdout=its, stderr=its)
+        os.close(its)
+        self.addCleanup(waiting.wait)
+        self.addCleanup(waiting.kill)
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page()
+            page.set_default_timeout(10000)
+            page.goto(link)
+            expect(page.get_by_role("heading", name="Connect a provider to start")).to_be_visible()
+            self.assertEqual([rule["id"] for rule in Axe().run(page).response["violations"]], [])
+            # The start of a key says whose it is.
+            page.get_by_label("API key").fill("sk-or-something")
+            expect(page.get_by_label("Provider", exact=True)).to_have_value("openrouter")
+            page.get_by_label("API key").fill("")
+            page.get_by_label("Provider", exact=True).select_option("anthropic")
+            self.assertIsNone(waiting.poll())
+            page.get_by_role("button", name="Connect", exact=True).click()
+            expect(page.get_by_text("relayorb claude --daily-usd 10")).to_be_visible()
+            page.get_by_role("link", name="Models").click()
+            expect(page.get_by_text("claude-*")).to_be_visible()
+            page.reload()
+            expect(page.get_by_text("Signed in as admin")).to_be_visible()
+            page.get_by_role("button", name="Sign out").click()
+            expect(page.get_by_label("Admin key")).to_be_visible()
+            page.goto(link)
+            page.reload()
+            expect(page.get_by_label("Admin key")).to_be_visible()
+            browser.close()
+
+        said = b""
+        while b"claude runs with" not in said:
+            self.assertTrue(select.select([ours], [], [], 20)[0], said)
+            said += os.read(ours, 4096)
+        self.assertIn(b"hello", said)
 
 
 if __name__ == "__main__":
