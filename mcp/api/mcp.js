@@ -81,7 +81,7 @@ function replayDenial({ receipt, budget_micros, requests_per_minute }) {
 }
 
 function createServer() {
-  const server = new McpServer({ name: "relayorb", version: "1.6.0" });
+  const server = new McpServer({ name: "relayorb", version: "1.7.0" });
 
   server.registerTool("replay_gateway_denial", {
     title: replayTitle,
