@@ -78,8 +78,9 @@ Give the user the one that fits what they asked for:
   `relayorb codex --daily-usd 10`, in a new terminal. This session isn't limited, and the tools' own
   settings aren't changed.
 - Their own app: they press **New key** in the dashboard, which shows the key once with an example.
-  OpenAI SDKs use `http://127.0.0.1:8787/v1` and Anthropic SDKs `http://127.0.0.1:8787`. You can
-  change the address in their code and read the key from a variable such as `RELAYORB_KEY`.
+  Use the address that `relayorb start` printed, usually `http://127.0.0.1:8787`: Anthropic SDKs
+  take it as it is, OpenAI SDKs with `/v1` after it. You can change the address in their code and
+  read the key from a variable such as `RELAYORB_KEY`.
 - Sharing with a team, MCP tools, agents or guardrails: use the `relayorb` skill.
 
 End with what runs, the budget, the one command to use next, and that `relayorb stop` stops it.
