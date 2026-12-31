@@ -25,8 +25,8 @@ recordings out of hosted tool inputs.
 
 ## Start a gateway
 
-If no gateway runs on this machine yet, follow the `setup` skill. It installs RelayOrb, starts it
-and has the user connect a provider in the dashboard. Then:
+If no gateway runs on this machine yet, follow the `setup` skill. The user installs RelayOrb,
+then the skill starts it and has them connect a provider in the dashboard. Then:
 
 - `relayorb claude` and `relayorb codex` run those tools through the gateway, with a key and budget
   of their own. `--daily-usd 10` sets the budget, and `--model NAME` picks a model. The tool's own
