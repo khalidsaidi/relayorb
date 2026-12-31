@@ -24,5 +24,6 @@
     "destination": "https://relayorb.com/docs#gateway",
     "permanent": false
   }],
-  "functions": { "api/mcp.js": { "maxDuration": 10 } }
+  "functions": { "api/mcp.js": { "maxDuration": 10 }, "api/clean.js": { "maxDuration": 60 } },
+  "crons": [{ "path": "/api/clean", "schedule": "17 4 * * *" }]
 }
