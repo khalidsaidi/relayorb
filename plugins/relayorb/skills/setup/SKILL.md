@@ -1,7 +1,7 @@
 ---
 name: setup
 description: >-
-  Install RelayOrb and get it running on this machine, from nothing to a first working session. Use
+  Get RelayOrb running on this machine, from nothing to a first working session. Use
   when someone says "set up RelayOrb", "install RelayOrb" or "get started with RelayOrb", has just
   added this plugin, or wants what the gateway does (a spending limit for Claude Code, Codex or an
   app, one key for several providers) and has no gateway yet.
@@ -9,8 +9,8 @@ description: >-
 
 # Set up RelayOrb
 
-Do the steps yourself and check each one. The user does only one thing: paste a provider key into
-the dashboard in their browser. Say in one sentence what you are about to install and start, then go.
+The user does two things: install RelayOrb with the line in this plugin's README, and paste a
+provider key into the dashboard in their browser. Do the other steps yourself and check each one.
 
 ## Keys stay out of the chat
 
@@ -20,23 +20,23 @@ the dashboard in their browser. Say in one sentence what you are about to instal
 
 ## 1. Check the machine
 
-This needs a shell on the user's own computer. In a cloud session or a chat without a shell, give
-the user the commands of steps 2 and 3 to run at home, and stop there.
+This needs a shell on the user's own computer. In a cloud session or a chat without a shell, point
+the user to the [setup guide](https://relayorb.com/docs/start) for their own computer, and stop
+there.
 
-Run `relayorb --version`. If it is 1.7.0 or newer, go to step 3.
+Run `relayorb --version`.
 
-## 2. Install
+- 1.7.0 or newer: say that you will start the gateway in the background on this computer and open
+  its dashboard, and ask if that's fine.
+- Missing or older: the user installs it, not you. Point them to **Install** in the
+  [plugin's README](https://github.com/khalidsaidi/relayorb/tree/main/plugins/relayorb#install),
+  which has the line to run. In Claude Code they can run it here by typing `!` in front of it. Say
+  that afterwards you will start the gateway in the background and open its dashboard, and ask them
+  to tell you when to go on. Then check the version again.
 
-```sh
-npm install -g @khalidsaidi/relayorb@latest
-```
+Wait for the user's yes before step 2.
 
-- `EACCES`: don't use `sudo`. Write `npx -y @khalidsaidi/relayorb@latest` wherever these steps say
-  `relayorb`.
-- No Node.js on macOS or Linux: `curl -fsSL https://relayorb.com/install.sh | sh`. On Windows, the
-  zip is on the [releases page](https://github.com/khalidsaidi/relayorb/releases).
-
-## 3. Start
+## 2. Start
 
 ```sh
 relayorb start --background
@@ -46,9 +46,9 @@ It finds provider keys that are already on the machine, starts the gateway on `1
 makes a first key with $20 a day. Add `--daily-usd` if the user named an amount. When it says
 "another program uses" the address, run it again with the `--listen` that it suggests.
 
-If the output says that there are no models yet, go to step 4. Otherwise go to step 5.
+If the output says that there are no models yet, go to step 3. Otherwise go to step 4.
 
-## 4. Connect a provider
+## 3. Connect a provider
 
 ```sh
 relayorb dashboard
@@ -70,7 +70,7 @@ through Ollama or LM Studio, which `relayorb start` finds by itself.
 When they are done, run `relayorb gateway prices --config ~/.relayorb/relayorb.json`. It lists the
 models that work now.
 
-## 5. Use it
+## 4. Use it
 
 Give the user the one that fits what they asked for:
 

@@ -1,8 +1,8 @@
 {
   "name": "relayorb",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "displayName": "RelayOrb",
-  "description": "Say \"set up RelayOrb\" to install and start your own LLM gateway for Claude Code, Codex or your apps. Then manage keys and budgets, share MCP tools and A2A agents, explain refused requests, and record MCP servers.",
+  "description": "Say \"set up RelayOrb\" to get your own LLM gateway running for Claude Code, Codex or your apps. Then manage keys and budgets, share MCP tools and A2A agents, explain refused requests, and record MCP servers.",
   "author": {
     "name": "Khalid Saidi",
     "url": "https://github.com/khalidsaidi"
