@@ -756,6 +756,9 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
         .await?;
     } else {
         new = start::make_admin_key(&config)?;
+        if start::running_at(db).is_none() {
+            start::fill(&config, db, !no_key_check).await?;
+        }
     }
     let path = config;
     let mut config = Config::read_with(&path, address.listen, address.allow_remote)?;
@@ -769,6 +772,7 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
             start::Answer::Another => return Err(start::port_taken(config.listen)),
             start::Answer::Gateway => {
                 start::explain(&config, config.listen, None, new);
+                start::explain_empty(&path, &config, &Ledger::open(db)?);
                 eprintln!(
                     "It was running already. Stop it with: {} stop",
                     start::command()
@@ -798,6 +802,7 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
         }
         start::in_background(&path, db, config.listen, &flags).await?;
         start::explain(&config, config.listen, first, new);
+        start::explain_empty(&path, &config, &Ledger::open(db)?);
         eprintln!(
             "It runs in the background. Stop it with: {} stop",
             start::command()
@@ -807,17 +812,20 @@ pub async fn start(config: PathBuf, options: Start, background: bool, db: &Path)
     // A config without an admin key gets one that lasts until the gateway stops.
     let chosen = config::variable(start::ADMIN_KEY);
     let generated = (chosen.is_none() && config.admin_key_env.is_none()).then(keys::generate);
-    let shown = generated.clone();
+    let shown = generated.clone().map(|key| match start::for_an_agent() {
+        true => "not shown to agents. Set admin_key_env in the config to keep one".to_owned(),
+        false => format!("{key} (until this gateway stops)"),
+    });
     serve(
         config,
         db,
         chosen.or(generated),
-        move |config, _, address| {
+        move |config, ledger, address| {
             start::explain(config, address, first, new);
+            start::explain_empty(&path, config, ledger);
             if let Some(key) = shown {
                 eprintln!(
-                    "  Dashboard        http://{}/admin\n  Admin key        {key} (until this \
-                     gateway stops)\n",
+                    "  Dashboard        http://{}/admin\n  Admin key        {key}\n",
                     start::reachable(address)
                 );
             }

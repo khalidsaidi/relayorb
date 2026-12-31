@@ -1081,9 +1081,7 @@ pub async fn attempt(
     // Gemini and xAI answer a wrong key with 400, which clients read as their own mistake.
     if status == StatusCode::BAD_REQUEST
         && charge.route.named().is_some()
-        && message.is_some_and(|text| {
-            text.contains("valid API key") || text.contains("Incorrect API key")
-        })
+        && message.is_some_and(super::start::is_about_the_key)
     {
         status = StatusCode::UNAUTHORIZED;
         charge.observed.status(status.as_u16());

@@ -192,6 +192,71 @@ function form(title, fields, label, save, danger = false) {
 function confirm(title, explanation, label, act) {
   form(title, [text("p", explanation)], label, act, true);
 }
+// How the keys of some providers begin, the longest first.
+const KEY_STARTS = [["sk-ant-", "anthropic"], ["sk-or-", "openrouter"], ["gsk_", "groq"], ["AIza", "gemini"], ["xai-", "xai"], ["sk-proj-", "openai"]];
+const FIRST_PROVIDERS = ["anthropic", "openai", "gemini"];
+/** The fields to connect a provider, and what saves them. */
+async function connectFields() {
+  const all = (await api("providers")).filter((one) => one.connects);
+  const rank = (one) => (FIRST_PROVIDERS.indexOf(one.name) + 1) || 9;
+  all.sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
+  const provider = field("Provider", "provider", { options: all.map((one) => [one.name, one.title]), value: all[0].name });
+  const key = field("API key", "key", { type: "password", autocomplete: "new-password", spellcheck: false }, " ");
+  const select = $("select", provider), input = $("input", key);
+  const follow = () => {
+    const ready = all.find((one) => one.name === select.value).ready;
+    input.required = !ready;
+    $(".hint", key).textContent = ready ? "RelayOrb has a key already. Leave empty to use it." : "Saved encrypted on this gateway, and never shown again.";
+  };
+  select.addEventListener("change", follow);
+  input.addEventListener("input", () => {
+    const known = KEY_STARTS.find(([start]) => input.value.trim().startsWith(start));
+    if (known && all.some((one) => one.name === known[1])) { select.value = known[1]; follow(); }
+  });
+  follow();
+  const save = async () => {
+    const title = all.find((one) => one.name === select.value).title;
+    const { models } = await api(`providers/${path(select.value)}/connect`, "POST", { key: input.value.trim() || null });
+    input.value = "";
+    say(`Connected ${title}, with ${plural(models, "model")}`);
+  };
+  return { fields: el("div", { className: "fields" }, provider, key), save };
+}
+async function connectForm() {
+  const { fields, save } = await connectFields();
+  form("Connect a provider", [text("p", "Adds the provider's models. Azure, Bedrock, Vertex and your own servers need more settings: use Add model for those.", "hint"), fields], "Connect", save);
+}
+/** What a gateway without models shows first. */
+async function connectPanel() {
+  const { fields, save } = await connectFields();
+  const wrong = el("p", { className: "problem", role: "alert", hidden: true });
+  const submit = el("button", { className: "primary", textContent: "Connect" });
+  const node = el("form", { className: "panel", "aria-label": "Connect a provider" }, text("h2", "Connect a provider to start"),
+    text("p", "Paste an API key from a provider you use. Its models work at once, and the provider bills you as usual."), fields, wrong,
+    el("div", { className: "actions" }, submit, button("Add a model on your own server or cloud", () => routeForm(null), "plain")));
+  node.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    submit.textContent = "Checking the key…";
+    try {
+      await save();
+      justConnected = true;
+      await show();
+    } catch (error) {
+      wrong.textContent = error.message;
+      wrong.hidden = false;
+    }
+    submit.disabled = false;
+    submit.textContent = "Connect";
+  });
+  return node;
+}
+let justConnected = false;
+const nextSteps = () => el("section", { className: "panel" }, text("h2", "Use it"),
+  text("p", "Run Claude Code or Codex through RelayOrb, with a budget of their own:"),
+  copyable("Claude Code", "relayorb claude --daily-usd 10"), copyable("Codex", "relayorb codex --daily-usd 10"),
+  text("p", "For your own app, make a key. It comes with the address and an example."),
+  el("div", { className: "actions" }, button("New key", () => keyForm(null), "primary"), button("Try a model", () => { location.hash = "#/playground"; })));
 let hints = 0;
 function field(label, name, props = {}, hint = "") {
   const control = el(props.options ? "select" : props.rows ? "textarea" : "input", { name, ...props, options: undefined });
@@ -649,6 +714,10 @@ const NARROW = { team_member: ["member's share", "teams"], key_model: ["model of
   gateway_model: ["model", "settings"], provider: ["provider", "settings"], customer: ["customer", "customers"], tag: ["tag", "customers"] };
 async function overviewPage() {
   const [usage, teams, users, narrow, performance] = await Promise.all([api("usage?days=30&by=model"), api("teams"), api("users"), seesAll() ? api("budgets") : [], api("performance?hours=24")]);
+  if (admin() && !data.routes.length && !Object.keys(data.pools).length && !usage.length) {
+    const [servers, agents] = await Promise.all([mcpServers(), agentList()]);
+    if (!servers.length && !agents.length) return [top("Welcome to RelayOrb"), warnings(), await connectPanel()];
+  }
   const today = Math.floor(data.now_ms / DAY);
   const spent = (days) => usage.filter((row) => row.day > today - days).reduce((sum, row) => sum + row.spent_micros, 0);
   const candidates = [
@@ -667,6 +736,7 @@ async function overviewPage() {
   return [
     top(`${usd(spent(1))} today, ${usd(spent(30))} in 30 days`, canMakeKeys() ? button("New key", () => keyForm(null), "primary") : null),
     warnings(),
+    justConnected && !usage.length ? nextSteps() : null,
     first ? el("section", { className: "panel" }, text("h2", "Make your first key"),
       text("p", "Every app or person gets a key with a budget. RelayOrb stops requests before they pass it.")) : null,
     everything ? el("section", { className: "panel" }, text("h2", "The whole gateway"), gauge(everything, true)) : null,
@@ -1094,7 +1164,7 @@ async function modelsPage() {
   const groups = Object.entries(pools);
   const saved = admin() ? await api("provider-keys") : [];
   return [
-    top("Models", admin() ? [routes.length ? button("Check models", checkModels) : null, button("New group", () => poolForm(null)), button("Add model", () => routeForm(null), "primary")] : null),
+    top("Models", admin() ? [routes.length ? button("Check models", checkModels) : null, button("New group", () => poolForm(null)), button("Add model", () => routeForm(null)), button("Connect a provider", connectForm, "primary")] : null),
     el("section", { className: "panel" }, table([["Name"], ["Provider"], ["In, per million", "num"], ["Out, per million", "num"], ["Price"], [""]], routes.map((route) => {
       const price = priced[route.name] || {};
       const actions = admin() ? change("routes", route.name, () => routeForm(route), route.managed, route.in_file) : null;
@@ -2467,7 +2537,7 @@ async function open(refused = "") {
     return;
   }
   me = await response.json();
-  $("#who").textContent = me.operator ? "Signed in with the admin key" : me.name;
+  $("#who").textContent = me.operator ? "Signed in as admin" : me.name;
   $("#signin").hidden = true;
   $("#app").hidden = false;
   show();
@@ -2485,7 +2555,7 @@ $("#menu").addEventListener("click", () => {
   $("#menu").setAttribute("aria-expanded", opened);
 });
 $("#signout").addEventListener("click", async () => {
-  if (!me.operator) await api("session", "DELETE").catch(() => {});
+  await api("session", "DELETE").catch(() => {});
   signedOut();
 });
 $("#signin-key").addEventListener("submit", (event) => {
@@ -2506,7 +2576,7 @@ addEventListener("hashchange", () => {
 });
 // Stays current by itself, except while someone is filling something in.
 setInterval(() => {
-  const busy = document.querySelector("dialog[open], details[open]") || $("#view").contains(document.activeElement);
+  const busy = document.querySelector("dialog[open], details[open]") || $("#view input[type=password]")?.value || $("#view").contains(document.activeElement);
   if (me && !document.hidden && !busy && current() !== "playground") show();
 }, 15000);
 
@@ -2520,6 +2590,11 @@ async function start() {
     const answer = await response?.json().catch(() => ({}));
     adminKey = "";
     sessionStorage.removeItem("relayorb-admin");
+    // A link from `relayorb dashboard` gives a key for this tab. The others set a cookie.
+    if (answer?.key) {
+      adminKey = answer.key;
+      sessionStorage.setItem("relayorb-admin", adminKey);
+    }
     if (response?.ok) open(); else signedOut(answer?.error?.message || "The gateway doesn't answer.");
   } else {
     open();

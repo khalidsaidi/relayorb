@@ -93,6 +93,7 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
         "Changes work from the next request on. What is in the config file can only be changed there.",
         &[
             ("GET /admin/api/providers", Admin, "Lists providers, whether their keys are set, and the models with a known price", "", "[ProviderInfo]"),
+            ("POST /admin/api/providers/{name}/connect", Admin, "Checks and saves a provider's key, and adds the provider's models. For providers that need only a key", "Connect", "Connected"),
             ("GET /admin/api/provider-keys", Admin, "Lists the providers' keys that were entered here, without the keys themselves", "", "[SavedKey]"),
             ("PUT /admin/api/provider-keys/{name}", Admin, "Saves a provider's key under the name of its variable, such as OPENAI_API_KEY. It is encrypted, never shown again and works at once", "ProviderKey", "Name"),
             ("DELETE /admin/api/provider-keys/{name}", Admin, "Forgets such a key", "", "Name"),
@@ -165,7 +166,7 @@ const GROUPS: &[(&str, &str, &[Address])] = &[
             ("DELETE /admin/api/logging/destinations/{name}", Admin, "Removes such a place", "", "Name"),
             ("POST /admin/api/logging/test", Admin, "Sends a sample to every logging destination", "", "[Trial]"),
             ("GET /admin/api/sign-in", Anyone, "Says how people can sign in", "", "WaysToSignIn"),
-            ("POST /admin/api/session", Anyone, "Signs in with a link that an admin made. The answer sets a cookie", "Link", "any"),
+            ("POST /admin/api/session", Anyone, "Signs in with a link. For one that an admin made, the answer sets a cookie. For one from `relayorb dashboard`, it has a key to use as the admin key until it expires", "Link", "any"),
             ("DELETE /admin/api/session", Anyone, "Signs out", "", "any"),
             ("GET /openapi.json", Anyone, "This description", "", "any"),
         ],
@@ -865,6 +866,7 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
             ("title", "string", ""),
             ("key_env", "string?", "The variable with its key"),
             ("ready", "boolean", "Whether that is set"),
+            ("connects", "boolean", "Whether a key is all it needs"),
             ("outside", "boolean", "Whether it is set where the gateway runs, and not here"),
             ("models", "[string]", "Models with a known price"),
         ]],
@@ -872,6 +874,21 @@ const SCHEMAS: &[(&str, &[&[Field]])] = &[
     (
         "ProviderKey",
         &[&[("value", "string", "The key. Required")]],
+    ),
+    (
+        "Connect",
+        &[&[(
+            "key",
+            "string",
+            "The provider's key. Leave it out if it is set where the gateway runs",
+        )]],
+    ),
+    (
+        "Connected",
+        &[&[
+            ("provider", "string", ""),
+            ("models", "integer", "How many of its models work now"),
+        ]],
     ),
     (
         "SavedKey",
