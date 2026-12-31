@@ -15,7 +15,7 @@ Canonical source: https://relayorb.com/privacy
 
 ## Hosted MCP companion
 
-The companion uses the app label, selected routes, request limits, token prices and budget numbers to generate a configuration or calculate a reservation. Denial replay uses only the decision, limits, counts and money amounts from a receipt you choose to share. Receipts omit app and request identifiers. The companion discards tool inputs after responding. Use a generic label and keep API keys, prompts, responses and recordings on your machine. Your MCP client sends the inputs to the endpoint hosted on Vercel. Vercel processes routine connection metadata and retains runtime logs for one hour on our Hobby plan. The companion does not store tool inputs or write them to runtime logs. Use the local CLI to keep these checks on your machine.
+The companion uses the app label, selected routes, request limits, token prices and budget numbers to generate a configuration or calculate a reservation. Denial replay uses only the decision, limits, counts and money amounts from a receipt you choose to share. Receipts omit app and request identifiers. The companion discards tool inputs after responding. Use a generic label and keep API keys, prompts, responses and recordings on your machine. Your MCP client sends the inputs to the endpoint hosted on Vercel. Vercel processes routine connection metadata. To see whether the companion is used, we log the name of the app that connects, such as claude-code, and the name of the tool it calls. Vercel keeps these runtime logs for about a day. The companion does not store tool inputs or write them to runtime logs. Use the local CLI to keep these checks on your machine.
 
 ## Website analytics
 
