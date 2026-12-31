@@ -6,7 +6,7 @@ RelayOrb is one address for all your AI: models from 62 providers, MCP tools and
 
 ## Start it {#gateway}
 
-You need one key from a provider such as OpenAI or Anthropic. Then run:
+You need one API key from a provider such as OpenAI or Anthropic. A Claude or ChatGPT plan doesn't include one. Then run:
 
 ```sh title="Any system with Node.js"
 npm install -g @khalidsaidi/relayorb
@@ -24,7 +24,9 @@ relayorb start
 
 On Windows without Node.js, download the zip from [GitHub releases](https://github.com/khalidsaidi/relayorb/releases). There is also a [Docker image](#docker).
 
-RelayOrb looks for provider keys in your environment, in `.env` and `.env.local`, in Claude Code's and Codex's settings, and for a running Ollama or LM Studio. It asks for one if it finds none. Then it prints a dashboard address and a first key, which may spend $20 a day.
+RelayOrb looks for provider keys in your environment, in `.env` and `.env.local`, in Claude Code's and Codex's settings, and for a running Ollama or LM Studio. Then it prints a dashboard address and a first key, which may spend $20 a day.
+
+If it finds no provider key, connect a provider in the dashboard: `relayorb dashboard` opens it, signed in. Paste the key there, and the provider's models work at once.
 
 It runs until you press Ctrl-C. `relayorb start --background` gives you the terminal back, and `relayorb stop` stops it.
 
@@ -116,7 +118,7 @@ relayorb gateway usage
 
 The first command prints a key for Alice. The second shows what each key has spent and has left. Once a request could cost more than what is left, it is refused with status 402 before it reaches the provider. Read [how budgets hold](/docs/budgets).
 
-The dashboard at [127.0.0.1:8787/admin](http://127.0.0.1:8787/admin) does all of this too. Sign in with the admin key that `relayorb start` printed. It is also in `~/.relayorb/relayorb.env`.
+The dashboard at [127.0.0.1:8787/admin](http://127.0.0.1:8787/admin) does all of this too. `relayorb dashboard` opens it, signed in. On another machine, sign in with the admin key, which is in `~/.relayorb/relayorb.env`.
 
 Its **Playground** tries your models without code: chat with up to four side by side, or make images, speech, transcripts and videos. Each answer says what it took and cost, and **Code** shows the same request for curl, Python and JavaScript. It has a key of its own with $5 a day, so budgets and guardrails count there too.
 

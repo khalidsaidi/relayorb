@@ -11,7 +11,7 @@ COPY linux-${TARGETARCH}/relayorb /usr/local/bin/relayorb
 # A named volume mounted here inherits this ownership.
 COPY --chown=65532:65532 data /data
 # Where npx and uvx keep what they fetch.
-ENV HOME=/home/relayorb RELAYORB_DB=/data/gateway.db
+ENV HOME=/home/relayorb RELAYORB_DB=/data/gateway.db RELAYORB_CONFIG=/data/relayorb.json
 USER 65532:65532
 WORKDIR /data
 VOLUME /data

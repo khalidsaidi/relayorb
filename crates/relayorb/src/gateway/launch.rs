@@ -3,7 +3,7 @@
 
 use std::{
     collections::BTreeMap,
-    io::Write,
+    io::{IsTerminal, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -101,23 +101,41 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
     if !path.exists() {
         eprintln!("Setting up RelayOrb with the keys on this machine:\n");
         start::set_up(&path, db, true, true, None).await?;
+    } else if start::running_at(db).is_none() {
+        start::fill(&path, db, true).await?;
     }
     let config = Config::read_with(&path, None, false)?;
     let ledger = Ledger::open(db)?;
-    let all = live::config(&config, &ledger)?;
-    let list = List::current(&ledger, Some(&all))?;
-    let priced = Priced::load(&all, &ledger)?;
-    let Some(lineup) = Lineup::choose(&priced, &list) else {
-        bail!(
-            "{} needs a chat model. Set a provider's key, such as ANTHROPIC_API_KEY, then add the \
-             provider in the dashboard, or delete {} and run this again to set up from scratch",
-            tool.title(),
-            path.display()
-        );
+    let mut address = start::running_at(db).unwrap_or(config.listen);
+    let read = || -> Result<_> {
+        let all = live::config(&config, &ledger)?;
+        let list = List::current(&ledger, Some(&all))?;
+        let priced = Priced::load(&all, &ledger)?;
+        let lineup = Lineup::choose(&priced, &list);
+        Ok(lineup.map(|lineup| (all, priced, lineup)))
+    };
+    let (all, priced, lineup) = match read()? {
+        Some(found) => found,
+        None => {
+            // A script would leave a gateway behind, and a link in its log.
+            ensure!(
+                std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+                "{} needs a chat model. Set a provider's key, such as ANTHROPIC_API_KEY, or \
+                 connect a provider with: {} dashboard",
+                tool.title(),
+                start::command()
+            );
+            address = start::serve_if_needed(&path, db, address).await?;
+            eprintln!(
+                "\n{} needs a model. Connect a provider in the dashboard.\n",
+                tool.title()
+            );
+            start::show_dashboard(&ledger, db, address, true).await?;
+            wait_for_model(tool, read).await?
+        }
     };
     let models = Models::new(tool, &all, &priced, lineup, &launch.args);
     let key = own_key(tool, &path, &all, &ledger, launch.daily)?;
-    let address = start::running_at(db).unwrap_or(config.listen);
     match start::ask(address).await {
         Answer::Gateway => {}
         Answer::Another => return Err(start::port_taken(address)),
@@ -143,6 +161,22 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
         eprintln!("{line}");
     }
     Ok(status)
+}
+
+/// Waits until someone has connected a provider in the dashboard.
+async fn wait_for_model<T>(tool: Tool, read: impl Fn() -> Result<Option<T>>) -> Result<T> {
+    eprintln!("\n{} starts by itself after that.", tool.title());
+    for _ in 0..900 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if let Some(found) = read()? {
+            return Ok(found);
+        }
+    }
+    bail!(
+        "no provider was connected. Run `{} {}` when you have a key",
+        start::command(),
+        tool.program()
+    )
 }
 
 /// A model as `/v1/models` lists it.

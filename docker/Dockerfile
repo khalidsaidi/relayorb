@@ -6,7 +6,7 @@ COPY linux-${TARGETARCH}/relayorb /usr/local/bin/relayorb
 COPY --chown=65532:65532 data /data
 WORKDIR /data
 VOLUME /data
-ENV RELAYORB_DB=/data/gateway.db
+ENV RELAYORB_DB=/data/gateway.db RELAYORB_CONFIG=/data/relayorb.json
 EXPOSE 8787
 ENTRYPOINT ["relayorb"]
 CMD ["gateway", "quickstart", "--listen", "0.0.0.0:8787", "--allow-remote"]

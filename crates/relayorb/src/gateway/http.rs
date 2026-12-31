@@ -519,7 +519,7 @@ pub(super) fn sent_key(headers: &HeaderMap) -> Option<[u8; 32]> {
 }
 
 /// The key a client sent. Anthropic clients may use x-api-key.
-fn sent_token(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn sent_token(headers: &HeaderMap) -> Option<&str> {
     // An agent can have a key too, but it works on the budget of whoever gave it the pass.
     if let Some(pass) = headers.get(a2a::PASS_HEADER) {
         let pass = pass.to_str().unwrap_or_default().trim();

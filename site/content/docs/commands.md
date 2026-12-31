@@ -7,6 +7,7 @@ Add `--help` to any command for all of its options.
 | Command | What it does |
 |---|---|
 | `relayorb start [--background] [--listen ADDRESS] [--daily-usd 20]` | Set up a gateway from the keys on this machine, and run it |
+| `relayorb dashboard [--no-open]` | Open the dashboard, signed in. Starts the gateway if it isn't running |
 | `relayorb stop` | Stop the gateway on this machine |
 | `relayorb claude [--daily-usd 20] [--model NAME] [ARGUMENTS]` | Run Claude Code through the gateway, with a budget of its own |
 | `relayorb codex [--daily-usd 20] [--model NAME] [ARGUMENTS]` | Run Codex through the gateway, with a budget of its own |

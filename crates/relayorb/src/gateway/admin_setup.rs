@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use super::{
     admin::{change, failure, forbidden, read},
-    config::{Pool, RouteSettings},
+    config::{self, Pool, RouteSettings},
     guard::{
         settings::{Guardrail, Kind},
         walk::Place,
@@ -32,13 +32,14 @@ use super::{
     mcp::{self, settings::Server},
     observe::added::Destination,
     people::Actor,
-    prices, saved_keys, scim,
+    prices, saved_keys, scim, start,
 };
 use crate::store::now_ms;
 
 pub fn router() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/admin/api/providers", get(providers))
+        .route("/admin/api/providers/{name}/connect", post(connect))
         .route("/admin/api/provider-keys", get(provider_keys))
         .route(
             "/admin/api/provider-keys/{name}",
@@ -160,6 +161,80 @@ async fn providers(
         return forbidden();
     }
     read(move || live::providers(&state.ledger, &state.file)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connect {
+    /// Left out for a key that is set where the gateway runs.
+    #[serde(default)]
+    key: Option<String>,
+}
+
+/// Saves a provider's key and adds its models, as `relayorb start` does with the keys it finds.
+async fn connect(
+    State(state): State<Arc<Gateway>>,
+    Extension(actor): Extension<Actor>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    if !actor.is_admin() {
+        return forbidden();
+    }
+    // The reason would repeat what was sent.
+    let Ok(Connect { key }) = serde_json::from_slice(&body) else {
+        return failure(StatusCode::BAD_REQUEST, r#"send {"key":"the key"}"#);
+    };
+    let Some((provider, title, variable)) = start::hosted().find(|(known, ..)| *known == name)
+    else {
+        let message = "This provider needs more than a key. Add its models one by one.";
+        return failure(StatusCode::BAD_REQUEST, message);
+    };
+    let key = key
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty());
+    let Some(used) = key.clone().or_else(|| config::variable(variable)) else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            &format!("Enter a key for {title}."),
+        );
+    };
+    if let Some(host) = key.is_none().then(|| start::goes_with(provider)).flatten() {
+        let message = format!(
+            "The {variable} where the gateway runs goes with {host}, so it isn't sent to {title}. \
+             Use Add model for {host}."
+        );
+        return failure(StatusCode::BAD_REQUEST, &message);
+    }
+    if start::works(provider, &used).await == Some(false) {
+        let message = match key {
+            Some(_) => format!("{title} refused this key. Check it there, and paste it again."),
+            None => format!("{title} refused the {variable} that is set where the gateway runs. Replace it there."),
+        };
+        return failure(StatusCode::BAD_REQUEST, &message);
+    }
+    change(StatusCode::OK, move || {
+        let list = prices::List::current(&state.ledger, Some(&state.file))?;
+        let new = start::starting_config(&list, false, &[provider], &[])?.routes;
+        let names: Vec<String> = new.keys().cloned().collect();
+        let key = key.as_deref().map(|key| (variable, key));
+        live::connect(&state.ledger, &actor, &state.file, key, new)?;
+        state.reload()?;
+        let config = state.config();
+        let models = config
+            .routes
+            .values()
+            .filter(|route| route.provider.name() == provider)
+            .count();
+        anyhow::ensure!(
+            models > 0,
+            "{title}'s models weren't added, because something else is already named {}. Rename \
+             that, or use Add model with other names",
+            names.join(", ")
+        );
+        Ok(json!({"provider":provider,"models":models}))
+    })
+    .await
 }
 
 async fn provider_keys(

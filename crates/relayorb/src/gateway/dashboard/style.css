@@ -55,7 +55,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 #signin .button { text-align: center; }
 
 #app { display: grid; grid-template-columns: 208px minmax(0, 1fr); min-height: 100vh; }
-#app > header { display: flex; flex-direction: column; gap: 22px; padding: 24px 14px 20px; position: sticky; top: 0; height: 100vh; }
+#app > header { display: flex; flex-direction: column; gap: 22px; padding: 24px 14px 20px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
 .brand { color: var(--ink); text-decoration: none; font-weight: 700; font-size: 19px; letter-spacing: -0.02em; padding: 0 10px; }
 #menu { display: none; }
 #nav { display: grid; gap: 2px; }

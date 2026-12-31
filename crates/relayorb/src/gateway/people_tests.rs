@@ -13,8 +13,9 @@ use base64::{
 use serde_json::{json, Value};
 
 use super::{
-    config::Config,
+    config::{self, Config},
     ledger::{Admission, Caller, Claim, Ledger, Scope},
+    live,
     people::{Actor, User},
     routing_tests::Harness,
 };
@@ -106,6 +107,81 @@ impl Harness {
             .unwrap();
         (response.status(), response.json().await.unwrap())
     }
+}
+
+#[tokio::test]
+async fn an_admin_link_works_once_and_only_with_its_admin_key() {
+    let gateway = start(json!({})).await;
+    let ledger = &gateway.ledger;
+    let link = ledger.admin_link().unwrap();
+    assert!(ledger.is_admin_link(&link).unwrap());
+    let response = gateway.use_link(&link).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // No cookie, which other servers on this machine would get too.
+    assert!(!response.headers().contains_key("set-cookie"));
+    let key: Value = response.json().await.unwrap();
+    let key = key["key"].as_str().unwrap().to_owned();
+    assert_eq!(
+        gateway.use_link(&link).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let ask = |method: &str, path: &str, key: &str| {
+        gateway
+            .client
+            .request(method.parse().unwrap(), format!("{}{path}", gateway.url))
+            .bearer_auth(key)
+            .header("x-relayorb-request", "1")
+            .send()
+    };
+    let me = ask("GET", "/admin/api/me", &key).await.unwrap();
+    let me: Value = me.json().await.unwrap();
+    assert_eq!(
+        (me["role"].as_str(), &me["operator"]),
+        (Some("admin"), &json!(true))
+    );
+    // A link that wasn't used is no key, and a session is only for the dashboard.
+    let unused = ledger.admin_link().unwrap();
+    for (path, key) in [("/admin/api/me", &unused), ("/v1/models", &key)] {
+        let refused = ask("GET", path, key).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    // Another admin key ends it.
+    let other = config::digest("another");
+    assert!(!ledger
+        .is_admin_session(&config::digest(&key), &other)
+        .unwrap());
+    ask("DELETE", "/admin/api/session", &key).await.unwrap();
+    let after = ask("GET", "/admin/api/me", &key).await.unwrap();
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[test]
+fn connecting_a_provider_leaves_what_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&dir.path().join("test.db")).unwrap();
+    let route = |more: Value| {
+        let mut route = json!({"provider":"anthropic","model":"claude-*"});
+        route
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        serde_json::from_value::<config::RouteSettings>(route).unwrap()
+    };
+    let file: Config =
+        serde_json::from_value(json!({"admin_key_env":"RELAYORB_ADMIN_KEY","routes":{}})).unwrap();
+    let actor = Actor::Operator("test");
+    let own = route(json!({"max_output_tokens":1_000}));
+    live::save(&ledger, &actor, &file, "claude-*", own).unwrap();
+    let new = |names: &[&str]| {
+        let names = names
+            .iter()
+            .map(|name| ((*name).to_owned(), route(json!({}))));
+        names.collect()
+    };
+    live::connect(&ledger, &actor, &file, None, new(&["claude-*", "more-*"])).unwrap();
+    let saved = ledger.read(live::Managed::read).unwrap().routes;
+    assert_eq!(saved["claude-*"].max_output_tokens, Some(1_000));
+    assert_eq!(saved.len(), 2);
 }
 
 #[tokio::test]
