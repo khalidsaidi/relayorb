@@ -9,7 +9,8 @@ for await (const blobs of all()) {
     if (it.day < since) continue;
     const seen = visitors.get(it.visitor)
       ?? { visitor: it.visitor, country: it.country, network: it.network, apps: new Set(), days: new Set(), connects: 0, tools: 0 };
-    seen.apps.add(it.agent);
+    // Some apps only name themselves when they connect, and send a general agent such as node.
+    seen.apps.add(it.use === "connect" && !["none", "other"].includes(it.what) ? `${it.what} (${it.agent})` : it.agent);
     seen.days.add(it.day);
     if (it.use === "tool") seen.tools += 1; else seen.connects += 1;
     visitors.set(it.visitor, seen);
