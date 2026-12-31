@@ -1280,27 +1280,40 @@ impl Ledger {
         Ok(started.then_some(secret))
     }
 
-    /// Makes a secret that signs in once with the rights of the admin key, which has this
-    /// fingerprint. Another admin key ends the sessions of the one before.
-    pub fn admin_link(&self, admin_key: &[u8; 32]) -> Result<String> {
+    /// Makes a secret that signs in once with the rights of the admin key. Whoever can write to
+    /// the ledger has those rights anyway.
+    pub fn admin_link(&self) -> Result<String> {
         let secret = generate();
-        let (digest, whose) = (digest(&secret), hex(admin_key));
+        let digest = digest(&secret);
         self.write(move |db| {
             forget_expired(db)?;
-            session(db, &digest, "admin_link", &whose, ADMIN_LINK_MS)
+            session(db, &digest, "admin_link", "", ADMIN_LINK_MS)
         })?;
         Ok(secret)
     }
 
-    /// Uses up such a link, and returns the secret of the session it starts.
+    /// Whether nobody has used such a link yet.
+    pub fn is_admin_link(&self, link: &str) -> Result<bool> {
+        let args = args![&digest(link)];
+        self.read(|db| {
+            let found = db.query(
+                "SELECT member FROM gateway_sessions WHERE digest=?1 AND kind='admin_link'",
+                args,
+            )?;
+            Ok(!found.is_empty())
+        })
+    }
+
+    /// Uses up such a link, and returns the secret of the session it starts. The session lasts as
+    /// long as the gateway has this admin key.
     pub fn sign_in_as_admin(&self, link: &str, admin_key: &[u8; 32]) -> Result<Option<String>> {
         let (link, secret, whose) = (digest(link), generate(), hex(admin_key));
         let digest = digest(&secret);
         let started = self.write(move |db| {
             let used = db.query(
                 "DELETE FROM gateway_sessions WHERE digest=?1 AND kind='admin_link'
-                 AND member=?2 AND expires_ms > ?3 RETURNING member",
-                args![&link, &whose, now_ms()],
+                 AND expires_ms > ?2 RETURNING member",
+                args![&link, now_ms()],
             )?;
             if used.is_empty() {
                 return Ok(false);

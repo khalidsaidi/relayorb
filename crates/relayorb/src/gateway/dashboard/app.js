@@ -713,8 +713,11 @@ const NARROW = { team_member: ["member's share", "teams"], key_model: ["model of
   organization: ["organization", "organizations"], organization_model: ["model of an organization", "organizations"],
   gateway_model: ["model", "settings"], provider: ["provider", "settings"], customer: ["customer", "customers"], tag: ["tag", "customers"] };
 async function overviewPage() {
-  if (admin() && !data.routes.length && !Object.keys(data.pools).length) return [top("Welcome to RelayOrb"), warnings(), await connectPanel()];
   const [usage, teams, users, narrow, performance] = await Promise.all([api("usage?days=30&by=model"), api("teams"), api("users"), seesAll() ? api("budgets") : [], api("performance?hours=24")]);
+  if (admin() && !data.routes.length && !Object.keys(data.pools).length && !usage.length) {
+    const [servers, agents] = await Promise.all([mcpServers(), agentList()]);
+    if (!servers.length && !agents.length) return [top("Welcome to RelayOrb"), warnings(), await connectPanel()];
+  }
   const today = Math.floor(data.now_ms / DAY);
   const spent = (days) => usage.filter((row) => row.day > today - days).reduce((sum, row) => sum + row.spent_micros, 0);
   const candidates = [

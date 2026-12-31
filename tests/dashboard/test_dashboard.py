@@ -612,7 +612,8 @@ class FirstUse(unittest.TestCase):
         (tools / "claude").write_text('#!/bin/sh\necho "claude runs with $*"\n')
         (tools / "claude").chmod(0o755)
         # CLAUDECODE says that an agent runs the commands, so they show no secrets.
-        self.env = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(home), "CLAUDECODE": "1"}
+        # Through a proxy that isn't there, no provider can be asked whether a key works.
+        self.env = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(home), "CLAUDECODE": "1", "HTTPS_PROXY": "http://127.0.0.1:9"}
         self.address = f"127.0.0.1:{free_port()}"
         self.addCleanup(self.run_it, "stop")
 
@@ -636,6 +637,44 @@ class FirstUse(unittest.TestCase):
         self.assertNotIn("no models yet", self.start(ANTHROPIC_API_KEY="sk-ant-for-tests"))
         routes = json.loads((self.home / ".relayorb/relayorb.json").read_text())["routes"]
         self.assertEqual(list(routes), ["claude-*"])
+
+    def test_a_config_of_ones_own_stays_as_it_is(self):
+        folder = self.home / ".relayorb"
+        folder.mkdir()
+        config = folder / "relayorb.json"
+        server = {"admin_key_env": "RELAYORB_ADMIN_KEY", "mcp_servers": {"notes": {"url": "http://127.0.0.1:9/mcp"}}}
+        pattern = {"admin_key_env": "RELAYORB_ADMIN_KEY", "routes": {"nebius/*": {"provider": "nebius", "model": "*"}}}
+        for own in (server, pattern):
+            config.write_text(json.dumps(own))
+            self.start(ANTHROPIC_API_KEY="sk-ant-for-tests", NEBIUS_API_KEY="for-tests")
+            self.run_it("stop")
+            self.assertEqual(json.loads(config.read_text()), own)
+
+    def test_the_browser_gets_the_link_and_the_output_does_not(self):
+        self.start()
+        opener = self.home / "bin/xdg-open"
+        opener.write_text("""#!/usr/bin/env python3
+import json, os, re, sys, urllib.request
+page = open(sys.argv[1]).read()
+base, link = re.search(r"url=(http://[^/]+)/admin#link=([\\w-]+)", page).groups()
+assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o600
+urllib.request.urlopen(base + "/admin/api/session", json.dumps({"link": link}).encode())
+""")
+        opener.chmod(0o755)
+        opened = self.run_it("dashboard", DISPLAY=":0").stdout
+        self.assertIn("open in your browser", opened)
+        self.assertNotIn("#link=", opened)
+        self.assertEqual(list(self.home.glob("*.html")), [])
+        opener.write_text("#!/bin/sh\nexit 1\n")
+        self.assertIn("#link=", self.run_it("dashboard", DISPLAY=":0").stdout)
+
+    def test_a_script_without_a_model_leaves_nothing_behind(self):
+        self.run_it("start", "--help")
+        said = self.run_it("claude", "-p", "hello")
+        self.assertNotEqual(said.returncode, 0)
+        self.assertIn("needs a chat model", said.stdout)
+        self.assertNotIn("#link=", said.stdout)
+        self.assertIn("No gateway is running", self.run_it("stop").stdout)
 
     def test_from_no_key_to_a_running_tool(self):
         self.assertIn("relayorb dashboard", self.start())

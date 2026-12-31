@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::{
     cloud::AwsAccount,
     config::{self, Config},
-    db::args,
+    db::{args, Db},
     hidden,
     ledger::Ledger,
     live::{Managed, KEY_PREFIX},
@@ -41,6 +41,12 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 pub fn save(ledger: &Ledger, actor: &Actor, file: &Config, name: &str, value: &str) -> Result<()> {
+    let (name, sealed) = seal(file, name, value)?;
+    ledger.write_as(actor, move |db, actor| put_down(db, actor, &name, &sealed))
+}
+
+/// Checks a key and encrypts it.
+pub fn seal(file: &Config, name: &str, value: &str) -> Result<(String, String)> {
     check_name(name)?;
     let value = value.trim();
     ensure!(
@@ -54,24 +60,25 @@ pub fn save(ledger: &Ledger, actor: &Actor, file: &Config, name: &str, value: &s
         "{name} is set where the gateway runs, and that one counts. Change it there"
     );
     hidden::use_key(file);
-    let sealed = hidden::seal_strictly(value)?;
-    let name = name.to_owned();
-    ledger.write_as(actor, move |db, actor| {
-        let known = Managed::read(db)?.keys.contains_key(&name);
-        db.execute(
-            "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,?4)
-             ON CONFLICT (kind, name) DO UPDATE SET settings=excluded.settings, removed_ms=NULL",
-            args![KIND, &name, json!(sealed).to_string(), now_ms()],
-        )?;
-        let action = if known { "change" } else { "add" };
-        record(
-            db,
-            actor.name(),
-            &format!("{KIND}.{action}"),
-            &name,
-            &json!({}),
-        )
-    })
+    Ok((name.to_owned(), hidden::seal_strictly(value)?))
+}
+
+/// Saves an encrypted key.
+pub fn put_down(db: &mut Db, actor: &Actor, name: &str, sealed: &str) -> Result<()> {
+    let known = Managed::read(db)?.keys.contains_key(name);
+    db.execute(
+        "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,?4)
+         ON CONFLICT (kind, name) DO UPDATE SET settings=excluded.settings, removed_ms=NULL",
+        args![KIND, name, json!(sealed).to_string(), now_ms()],
+    )?;
+    let action = if known { "change" } else { "add" };
+    record(
+        db,
+        actor.name(),
+        &format!("{KIND}.{action}"),
+        name,
+        &json!({}),
+    )
 }
 
 pub fn remove(ledger: &Ledger, actor: &Actor, file: &Config, name: &str) -> Result<()> {

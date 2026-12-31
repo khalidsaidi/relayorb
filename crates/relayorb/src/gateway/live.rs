@@ -854,63 +854,109 @@ pub fn save<T: Addition>(
     settings.check(name, file, &List::current(ledger, Some(file))?)?;
     let (name, file) = (name.to_owned(), file.clone());
     ledger.write_as(actor, move |db, actor| {
-        let mut managed = Managed::read(db)?;
-        if let Some(rival) = T::RIVAL {
-            ensure!(
-                !managed
-                    .rows
-                    .iter()
-                    .any(|(kind, there, _)| kind == rival && *there == name),
-                "a {rival} is already named {name}"
-            );
-        }
-        if T::RIVAL.is_some() {
-            ensure!(
-                !file.model_groups.contains_key(&name) && !managed.model_groups.contains_key(&name),
-                "an access list is already named {name}"
-            );
-        }
-        let before = managed
-            .rows
-            .iter()
-            .find(|(kind, there, _)| kind == T::KIND && *there == name)
-            .map(|(.., settings)| serde_json::from_str::<serde_json::Value>(settings))
-            .transpose()?
-            .or_else(|| T::in_file(&file, &name));
-        let mut after = serde_json::to_value(&settings)?;
-        hidden::settle(before.as_ref(), &mut after)?;
-        let settings: T = serde_json::from_value(after.clone())?;
-        let mut config = file.clone();
-        config.routes.extend(managed.routes.clone());
-        config.pools.extend(managed.pools.clone());
-        config.guardrails.extend(managed.guardrails.clone());
-        config.mcp_servers.extend(managed.mcp_servers.clone());
-        config.agents.extend(managed.agents.clone());
-        let groups = managed.model_groups.iter();
-        let groups = groups.map(|(name, group)| (name.clone(), group.routes.clone()));
-        config.model_groups.extend(groups);
-        settings.check_all(&name, &mut config)?;
-        settings.put(&mut managed, &name);
-        config.routes.extend(managed.routes);
-        config.pools.extend(managed.pools);
-        if T::RIVAL.is_some() {
-            config.check(&name)?;
-        }
-        db.execute(
-            "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,?4)
+        put_down(db, actor, &file, name, settings)
+    })
+}
+
+/// Saves what was checked already.
+fn put_down<T: Addition>(
+    db: &mut Db,
+    actor: &Actor,
+    file: &Config,
+    name: String,
+    settings: T,
+) -> Result<()> {
+    let mut managed = Managed::read(db)?;
+    if let Some(rival) = T::RIVAL {
+        ensure!(
+            !managed
+                .rows
+                .iter()
+                .any(|(kind, there, _)| kind == rival && *there == name),
+            "a {rival} is already named {name}"
+        );
+    }
+    if T::RIVAL.is_some() {
+        ensure!(
+            !file.model_groups.contains_key(&name) && !managed.model_groups.contains_key(&name),
+            "an access list is already named {name}"
+        );
+    }
+    let before = managed
+        .rows
+        .iter()
+        .find(|(kind, there, _)| kind == T::KIND && *there == name)
+        .map(|(.., settings)| serde_json::from_str::<serde_json::Value>(settings))
+        .transpose()?
+        .or_else(|| T::in_file(file, &name));
+    let mut after = serde_json::to_value(&settings)?;
+    hidden::settle(before.as_ref(), &mut after)?;
+    let settings: T = serde_json::from_value(after.clone())?;
+    let mut config = file.clone();
+    config.routes.extend(managed.routes.clone());
+    config.pools.extend(managed.pools.clone());
+    config.guardrails.extend(managed.guardrails.clone());
+    config.mcp_servers.extend(managed.mcp_servers.clone());
+    config.agents.extend(managed.agents.clone());
+    let groups = managed.model_groups.iter();
+    let groups = groups.map(|(name, group)| (name.clone(), group.routes.clone()));
+    config.model_groups.extend(groups);
+    settings.check_all(&name, &mut config)?;
+    settings.put(&mut managed, &name);
+    config.routes.extend(managed.routes);
+    config.pools.extend(managed.pools);
+    if T::RIVAL.is_some() {
+        config.check(&name)?;
+    }
+    db.execute(
+        "INSERT INTO gateway_groups (kind, name, settings, created_ms) VALUES (?1,?2,?3,?4)
              ON CONFLICT (kind, name) DO UPDATE SET settings=excluded.settings, removed_ms=NULL",
-            args![T::KIND, &name, after.to_string(), now_ms()],
-        )?;
-        let action = if before.is_none() { "add" } else { "change" };
-        let detail = serde_json::json!({"before":before.map(hidden::for_log),
+        args![T::KIND, &name, after.to_string(), now_ms()],
+    )?;
+    let action = if before.is_none() { "add" } else { "change" };
+    let detail = serde_json::json!({"before":before.map(hidden::for_log),
             "after":hidden::for_log(after)});
-        record(
-            db,
-            actor.name(),
-            &format!("{}.{action}", T::KIND),
-            &name,
-            &detail,
-        )
+    record(
+        db,
+        actor.name(),
+        &format!("{}.{action}", T::KIND),
+        &name,
+        &detail,
+    )
+}
+
+/// Saves a provider's key, if there is a new one, with the routes to its models, all at once.
+/// Routes that are there already stay as they are.
+pub fn connect(
+    ledger: &Ledger,
+    actor: &Actor,
+    file: &Config,
+    key: Option<(&str, &str)>,
+    routes: BTreeMap<String, RouteSettings>,
+) -> Result<()> {
+    let list = List::current(ledger, Some(file))?;
+    for (name, settings) in &routes {
+        settings.check(name, file, &list)?;
+    }
+    let sealed = key.map(|(name, value)| saved_keys::seal(file, name, value));
+    let (sealed, file) = (sealed.transpose()?, file.clone());
+    ledger.write_as(actor, move |db, actor| {
+        if let Some((name, sealed)) = sealed {
+            saved_keys::put_down(db, actor, &name, &sealed)?;
+        }
+        let managed = Managed::read(db)?;
+        for (name, settings) in routes {
+            let taken = file.routes.contains_key(&name)
+                || file.pools.contains_key(&name)
+                || file.model_groups.contains_key(&name)
+                || managed.routes.contains_key(&name)
+                || managed.pools.contains_key(&name)
+                || managed.model_groups.contains_key(&name);
+            if !taken {
+                put_down(db, actor, &file, name, settings)?;
+            }
+        }
+        Ok(())
     })
 }
 

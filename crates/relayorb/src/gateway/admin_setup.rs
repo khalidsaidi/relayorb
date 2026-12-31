@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use super::{
     admin::{change, failure, forbidden, read},
-    config::{Pool, RouteSettings},
+    config::{self, Pool, RouteSettings},
     guard::{
         settings::{Guardrail, Kind},
         walk::Place,
@@ -193,39 +193,46 @@ async fn connect(
     let key = key
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty());
-    if let Some(key) = &key {
-        let client = state.client.clone();
-        let check = start::works(&client, provider, key);
-        let check = tokio::time::timeout(std::time::Duration::from_secs(8), check).await;
-        if check == Ok(Some(false)) {
-            let message = format!("{title} refused this key. Check it there, and paste it again.");
-            return failure(StatusCode::BAD_REQUEST, &message);
-        }
+    let Some(used) = key.clone().or_else(|| config::variable(variable)) else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            &format!("Enter a key for {title}."),
+        );
+    };
+    if let Some(host) = key.is_none().then(|| start::goes_with(provider)).flatten() {
+        let message = format!(
+            "The {variable} where the gateway runs goes with {host}, so it isn't sent to {title}. \
+             Use Add model for {host}."
+        );
+        return failure(StatusCode::BAD_REQUEST, &message);
+    }
+    if start::works(provider, &used).await == Some(false) {
+        let message = match key {
+            Some(_) => format!("{title} refused this key. Check it there, and paste it again."),
+            None => format!("{title} refused the {variable} that is set where the gateway runs. Replace it there."),
+        };
+        return failure(StatusCode::BAD_REQUEST, &message);
     }
     change(StatusCode::OK, move || {
         let list = prices::List::current(&state.ledger, Some(&state.file))?;
         let new = start::starting_config(&list, false, &[provider], &[])?.routes;
-        match &key {
-            Some(key) => saved_keys::save(&state.ledger, &actor, &state.file, variable, key)?,
-            None => anyhow::ensure!(
-                crate::gateway::config::variable(variable).is_some(),
-                "enter a key for {title}"
-            ),
-        }
-        let there = live::config(&state.file, &state.ledger)?;
-        for (route, settings) in new {
-            let taken = there.routes.contains_key(&route) || there.pools.contains_key(&route);
-            if !taken {
-                live::save(&state.ledger, &actor, &state.file, &route, settings)?;
-            }
-        }
+        let names: Vec<String> = new.keys().cloned().collect();
+        let key = key.as_deref().map(|key| (variable, key));
+        live::connect(&state.ledger, &actor, &state.file, key, new)?;
         state.reload()?;
         let config = state.config();
         let models = config
             .routes
             .values()
-            .filter(|route| route.provider.name() == provider);
-        Ok(json!({"provider":provider,"models":models.count()}))
+            .filter(|route| route.provider.name() == provider)
+            .count();
+        anyhow::ensure!(
+            models > 0,
+            "{title}'s models weren't added, because something else is already named {}. Rename \
+             that, or use Add model with other names",
+            names.join(", ")
+        );
+        Ok(json!({"provider":provider,"models":models}))
     })
     .await
 }

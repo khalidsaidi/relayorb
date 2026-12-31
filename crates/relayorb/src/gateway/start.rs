@@ -268,7 +268,8 @@ fn ask_for_key() -> Result<Option<Found>> {
 
 /// Whether the provider takes the key, from a call that costs nothing. `None` means that it
 /// can't be told, for instance offline.
-pub async fn works(client: &reqwest::Client, provider: &str, key: &str) -> Option<bool> {
+pub async fn works(provider: &str, key: &str) -> Option<bool> {
+    let client = checking_client().ok()?;
     let request = match provider {
         "anthropic" => client
             .get("https://api.anthropic.com/v1/models")
@@ -276,6 +277,10 @@ pub async fn works(client: &reqwest::Client, provider: &str, key: &str) -> Optio
             .header("anthropic-version", "2023-06-01"),
         "openai" => client
             .get("https://api.openai.com/v1/models")
+            .bearer_auth(key),
+        // Anyone may list its models.
+        "openrouter" => client
+            .get("https://openrouter.ai/api/v1/key")
             .bearer_auth(key),
         name => {
             let named = NAMED.iter().find(|named| named.name == name)?;
@@ -292,6 +297,13 @@ pub async fn works(client: &reqwest::Client, provider: &str, key: &str) -> Optio
     answered(request).await
 }
 
+fn checking_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(super::USER_AGENT)
+        .timeout(Duration::from_secs(4))
+        .build()
+}
+
 async fn answered(request: reqwest::RequestBuilder) -> Option<bool> {
     let response = request.send().await.ok()?;
     match response.status().as_u16() {
@@ -300,9 +312,21 @@ async fn answered(request: reqwest::RequestBuilder) -> Option<bool> {
             let why = response.text().await.unwrap_or_default();
             (!why.contains("missing_permissions")).then_some(false)
         }
+        // Gemini and xAI.
+        400 => is_about_the_key(&response.text().await.unwrap_or_default()).then_some(false),
         200 => Some(true),
         _ => None,
     }
+}
+
+/// Whether a provider says with status 400 that the key is wrong.
+pub fn is_about_the_key(message: &str) -> bool {
+    message.contains("valid API key") || message.contains("Incorrect API key")
+}
+
+/// The other server that the key where the gateway runs is for, if it says so.
+pub fn goes_with(provider: &str) -> Option<String> {
+    elsewhere(provider, base_url(provider, config::variable), Vec::new())
 }
 
 /// The models of servers on this machine, by provider name.
@@ -431,10 +455,7 @@ struct Usable {
 }
 
 async fn usable_keys(check_keys: bool, may_ask: bool) -> Result<Usable> {
-    let client = reqwest::Client::builder()
-        .user_agent(super::USER_AGENT)
-        .timeout(Duration::from_secs(4))
-        .build()?;
+    let client = checking_client()?;
     let mut found = find_keys();
     let local = local_models(&client).await;
     if may_ask && found.is_empty() && local.is_empty() {
@@ -442,7 +463,7 @@ async fn usable_keys(check_keys: bool, may_ask: bool) -> Result<Usable> {
     }
     let checks = found.iter().map(|one| async {
         if check_keys {
-            works(&client, one.provider, &one.key).await
+            works(one.provider, &one.key).await
         } else {
             None
         }
@@ -482,14 +503,12 @@ async fn usable_keys(check_keys: bool, may_ask: bool) -> Result<Usable> {
     })
 }
 
-/// Looks again for keys when a gateway was set up without any. One set since then adds its
-/// provider's models to the config.
+/// Looks again for keys when a gateway was set up without any and has nothing else either. One set
+/// since then adds its provider's models to the config.
 pub async fn fill(path: &Path, db: &Path, check_keys: bool) -> Result<()> {
     let config = Config::read(path)?;
     let ledger = Ledger::open(db)?;
-    let all = super::live::config(&config, &ledger)?;
-    let is_ours = config.admin_key_env.as_deref() == Some(ADMIN_KEY);
-    if !is_ours || !all.routes.is_empty() || !all.pools.is_empty() || !config.apps.is_empty() {
+    if !is_untouched(&config, &ledger.read(super::live::Managed::read)?) {
         return Ok(());
     }
     let found = usable_keys(check_keys, false).await?;
@@ -497,20 +516,45 @@ pub async fn fill(path: &Path, db: &Path, check_keys: bool) -> Result<()> {
         return Ok(());
     }
     let list = List::current(&ledger, Some(&config))?;
+    if let Err(err) = add_models(path, &config, &list, found) {
+        eprintln!(
+            "  Could not add their models to {}: {err:#}. Connect the provider in the dashboard",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Whether a config is still what `set_up` writes when it finds no keys.
+fn is_untouched(config: &Config, managed: &super::live::Managed) -> bool {
+    config.admin_key_env.as_deref() == Some(ADMIN_KEY)
+        && config.routes.is_empty()
+        && config.pools.is_empty()
+        && config.apps.is_empty()
+        && config.mcp_servers.is_empty()
+        && config.agents.is_empty()
+        && config.pass_through.is_empty()
+        && managed.rows.is_empty()
+}
+
+fn add_models(path: &Path, config: &Config, list: &List, found: Usable) -> Result<()> {
     let local = found.local.into_iter();
     let local: Vec<_> = local.map(|(name, _, models)| (name, models)).collect();
-    let new = starting_config(&list, config.price_updates, &found.providers, &local)?;
-    // The rest of the file stays as it is written.
-    let mut file: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+    let new = starting_config(list, config.price_updates, &found.providers, &local)?;
+    // It may be a link to a file elsewhere. The rest of it stays as it is written.
+    let real = fs::canonicalize(path)?;
+    let mut file: Value = serde_json::from_str(&fs::read_to_string(&real)?)?;
     file["routes"] = json!(new.routes);
+    let next = real.with_extension("json.new");
+    fs::write(&next, serde_json::to_string_pretty(&file)? + "\n")?;
     let copied = found.copied.iter();
     let copied: Vec<_> = copied.map(|(name, key)| (*name, key.as_str())).collect();
-    remember(path, &copied)?;
-    config::load_variables(path)?;
-    let next = path.with_extension("json.new");
-    fs::write(&next, serde_json::to_string_pretty(&file)? + "\n")?;
-    fs::rename(&next, path)?;
-    Ok(())
+    let kept = remember(path, &copied).and_then(|()| Ok(fs::rename(&next, &real)?));
+    if kept.is_err() {
+        let _ = fs::remove_file(&next);
+    }
+    kept?;
+    config::load_variables(path)
 }
 
 /// Writes a config for the keys that this machine has. Without any, the gateway starts empty, and
@@ -619,10 +663,9 @@ pub fn reachable(address: SocketAddr) -> SocketAddr {
 /// A secret to show, or where it is. Logs of services and containers are read by others, so only
 /// a terminal shows one again after it was made.
 fn shown(variable: &str, key: String, new: bool) -> String {
-    let new = new && !for_an_agent();
     if env::var(variable).is_ok() {
         format!("the one in {variable}")
-    } else if new || std::io::stderr().is_terminal() {
+    } else if !for_an_agent() && (new || std::io::stderr().is_terminal()) {
         key
     } else {
         format!("{variable} in the .env file next to the config")
@@ -630,7 +673,7 @@ fn shown(variable: &str, key: String, new: bool) -> String {
 }
 
 /// Whether a coding agent runs this. What it reads goes to a model, so it gets no secrets.
-fn for_an_agent() -> bool {
+pub fn for_an_agent() -> bool {
     const SET_BY_AGENTS: [&str; 6] = [
         "AI_AGENT",
         "CLAUDECODE",
@@ -642,72 +685,109 @@ fn for_an_agent() -> bool {
     SET_BY_AGENTS.iter().any(|name| env::var_os(name).is_some())
 }
 
-/// Shows a page in the user's browser, if there is one to show it in.
-fn open_in_browser(url: &str) -> bool {
-    let is_wsl = env::var_os("WSL_DISTRO_NAME").is_some();
-    let ways: &[&[&str]] = if cfg!(windows) || is_wsl {
-        // Not `cmd /c start`, which reads signs in the address.
-        &[&["rundll32.exe", "url.dll,FileProtocolHandler"]]
-    } else if cfg!(target_os = "macos") {
-        &[&["open"]]
-    } else if ["DISPLAY", "WAYLAND_DISPLAY"]
+/// Shows the dashboard in the user's browser, if there is one to show it in. True once the page has
+/// used the link.
+async fn open_in_browser(url: &str, is_used: impl Fn() -> bool) -> bool {
+    let has_screen = ["DISPLAY", "WAYLAND_DISPLAY"]
         .iter()
-        .any(|name| env::var_os(name).is_some())
-    {
-        &[&["xdg-open"]]
-    } else {
-        &[]
-    };
-    ways.iter().any(|way| {
-        let started = std::process::Command::new(way[0])
-            .args(&way[1..])
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let Ok(mut opener) = started else {
+        .any(|name| env::var_os(name).is_some());
+    // Kept until the browser has read it.
+    let mut page = None;
+    let mut opener = if cfg!(windows) || env::var_os("WSL_DISTRO_NAME").is_some() {
+        // Not `cmd /c start`, which reads signs in the address.
+        let mut opener = std::process::Command::new("rundll32.exe");
+        opener.args(["url.dll,FileProtocolHandler", url]);
+        opener
+    } else if cfg!(target_os = "macos") || has_screen {
+        // Everyone on this machine can see arguments, so the link goes into a file.
+        let Ok(file) = Page::write(url) else {
             return false;
         };
-        // Some stay for as long as the browser is open.
-        for _ in 0..30 {
-            match opener.try_wait() {
-                Ok(Some(status)) => return status.success(),
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                Err(_) => return false,
-            }
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let mut opener = std::process::Command::new(program);
+        opener.arg(&file.0);
+        page = Some(file);
+        opener
+    } else {
+        return false;
+    };
+    opener
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let Ok(mut opener) = opener.spawn() else {
+        return false;
+    };
+    let mut used = false;
+    // Some openers stay for as long as the browser is open.
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        used = is_used();
+        let failed = matches!(opener.try_wait(), Ok(Some(status)) if !status.success());
+        if used || failed {
+            break;
         }
-        true
-    })
+    }
+    drop(page);
+    used
 }
 
-/// A link that opens the dashboard once, signed in as an admin.
-pub fn dashboard_link(config: &Config, ledger: &Ledger, address: SocketAddr) -> Result<String> {
-    let admin_key = config.admin_key_env.as_deref().and_then(config::variable);
-    let admin_key = admin_key.context(
-        "this gateway has no admin key, so its dashboard is off. Set admin_key_env in its config",
-    )?;
-    let secret = ledger.admin_link(&config::digest(&admin_key))?;
-    Ok(format!(
-        "http://{}{}",
-        reachable(address),
-        admin::link_path(&secret)
-    ))
+/// A page that only this user can read, and that leads to another. It's gone when this is.
+struct Page(PathBuf);
+
+impl Page {
+    fn write(url: &str) -> Result<Self> {
+        // Browsers in a sandbox can't read hidden folders, nor /tmp.
+        let name = format!("relayorb-dashboard-{}.html", std::process::id());
+        let path = home().join(name);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path)?;
+        let page = Self(path);
+        write!(
+            file,
+            "<!doctype html><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\">\
+             <meta http-equiv=\"refresh\" content=\"0;url={url}\"><title>RelayOrb</title>"
+        )?;
+        Ok(page)
+    }
 }
 
-/// Opens the dashboard, and says how to get there without a browser on this machine.
-pub fn show_dashboard(
-    config: &Config,
+impl Drop for Page {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Opens the dashboard, signed in as an admin. Without a browser on this machine, prints a link
+/// that does it.
+pub async fn show_dashboard(
     ledger: &Ledger,
+    db: &Path,
     address: SocketAddr,
     open: bool,
 ) -> Result<()> {
-    let link = dashboard_link(config, ledger, address)?;
-    if open && open_in_browser(&link) {
-        eprintln!("The dashboard is open in your browser. If you don't see it, open this link:");
-    } else {
-        eprintln!("Open the dashboard with this link:");
+    if let Some(version) = older_version(db) {
+        bail!(
+            "the gateway that is running is {version}. Update it first:\n\n  {0} stop\n  {0} start \
+             --background",
+            command()
+        );
     }
+    let secret = ledger.admin_link()?;
+    let link = format!("http://{}{}", reachable(address), admin::link_path(&secret));
+    let is_used = || matches!(ledger.is_admin_link(&secret), Ok(false));
+    if open && open_in_browser(&link, is_used).await {
+        eprintln!("The dashboard is open in your browser.");
+        return Ok(());
+    }
+    eprintln!("Open the dashboard with this link:");
     println!("{link}");
     eprintln!("It works once, within 15 minutes.");
     Ok(())
@@ -720,10 +800,10 @@ pub async fn dashboard(path: &Path, db: &Path, open: bool) -> Result<()> {
         "RelayOrb isn't set up yet. Start it with: {} start --background",
         command()
     );
-    let config = Config::read_with(path, None, false)?;
-    let ledger = Ledger::open(db)?;
-    let address = serve_if_needed(path, db, running_at(db).unwrap_or(config.listen)).await?;
-    show_dashboard(&config, &ledger, address, open)
+    let config = Config::read_with(path, None, true)?;
+    let address = running_at(db).unwrap_or(config.listen);
+    let address = serve_if_needed(path, db, address).await?;
+    show_dashboard(&Ledger::open(db)?, db, address, open).await
 }
 
 /// Starts the gateway in the background unless it runs already.
@@ -786,12 +866,20 @@ pub fn explain(config: &Config, address: SocketAddr, first: Option<String>, new:
 }
 
 /// Says how to go on when the gateway has no models yet.
-pub fn explain_empty(config: &Config, ledger: &Ledger) {
-    let is_empty = super::live::config(config, ledger).is_ok_and(|all| all.routes.is_empty());
+pub fn explain_empty(path: &Path, config: &Config, ledger: &Ledger) {
+    let is_empty = super::live::config(config, ledger).is_ok_and(|all| {
+        all.routes.is_empty() && all.mcp_servers.is_empty() && all.agents.is_empty()
+    });
+    // It looks for this one by itself.
+    let named = env::var_os("RELAYORB_CONFIG").is_some_and(|named| Path::new(&named) == path);
+    let which = match named || path == usual_config() {
+        true => String::new(),
+        false => format!(" --config {}", path.display()),
+    };
     if is_empty && config.admin_key_env.is_some() {
         eprintln!(
             "It has no models yet. Connect a provider in the dashboard, which this opens:\n\n  \
-             {} dashboard\n",
+             {} dashboard{which}\n",
             command()
         );
     }
@@ -885,7 +973,14 @@ pub struct Running(PathBuf);
 impl Running {
     pub fn note(db: &Path, address: SocketAddr) -> Self {
         let path = pid_file(db);
-        let _ = fs::write(&path, format!("{}\n{address}\n", std::process::id()));
+        let _ = fs::write(
+            &path,
+            format!(
+                "{}\n{address}\n{}\n",
+                std::process::id(),
+                env!("CARGO_PKG_VERSION")
+            ),
+        );
         Self(path)
     }
 }
@@ -906,6 +1001,17 @@ pub fn running_at(db: &Path) -> Option<SocketAddr> {
     let noted = fs::read_to_string(pid_file(db)).ok()?;
     let address = noted.lines().nth(1)?.parse().ok()?;
     (!is_free(db)).then_some(address)
+}
+
+/// The version of the gateway that serves this ledger, if it's too old for links from here.
+/// Before 1.7.0 they didn't note it.
+fn older_version(db: &Path) -> Option<String> {
+    running_at(db)?;
+    let noted = fs::read_to_string(pid_file(db)).ok()?;
+    match noted.lines().nth(2) {
+        Some(_) => None,
+        None => Some("older than 1.7.0".to_owned()),
+    }
 }
 
 pub async fn stop(db: &Path) -> Result<()> {

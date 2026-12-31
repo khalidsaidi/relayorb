@@ -387,6 +387,17 @@ async fn sign_in(State(state): State<Arc<Gateway>>, headers: HeaderMap, body: By
             Ok(None) => {}
             Err(_) => return unreadable(),
         }
+    } else {
+        let (ledger, link) = (state.ledger.clone(), link.clone());
+        if matches!(
+            database(move || ledger.is_admin_link(&link)).await,
+            Ok(true)
+        ) {
+            return failure(
+                StatusCode::UNAUTHORIZED,
+                "This gateway has no admin key. Set admin_key_env in its config, and start it again.",
+            );
+        }
     }
     let ledger = state.ledger.clone();
     let session = database(move || ledger.sign_in_with_link(&link)).await;

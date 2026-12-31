@@ -117,12 +117,20 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
     let (all, priced, lineup) = match read()? {
         Some(found) => found,
         None => {
+            // A script would leave a gateway behind, and a link in its log.
+            ensure!(
+                std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+                "{} needs a chat model. Set a provider's key, such as ANTHROPIC_API_KEY, or \
+                 connect a provider with: {} dashboard",
+                tool.title(),
+                start::command()
+            );
             address = start::serve_if_needed(&path, db, address).await?;
             eprintln!(
                 "\n{} needs a model. Connect a provider in the dashboard.\n",
                 tool.title()
             );
-            start::show_dashboard(&config, &ledger, address, true)?;
+            start::show_dashboard(&ledger, db, address, true).await?;
             wait_for_model(tool, read).await?
         }
     };
@@ -155,13 +163,8 @@ pub async fn run(launch: Launch, db: &Path) -> Result<i32> {
     Ok(status)
 }
 
-/// Waits until someone has connected a provider in the dashboard. What a script starts doesn't wait.
+/// Waits until someone has connected a provider in the dashboard.
 async fn wait_for_model<T>(tool: Tool, read: impl Fn() -> Result<Option<T>>) -> Result<T> {
-    let again = format!("{} {}", start::command(), tool.program());
-    ensure!(
-        std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
-        "after that, run `{again}` again"
-    );
     eprintln!("\n{} starts by itself after that.", tool.title());
     for _ in 0..900 {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -169,7 +172,11 @@ async fn wait_for_model<T>(tool: Tool, read: impl Fn() -> Result<Option<T>>) -> 
             return Ok(found);
         }
     }
-    bail!("no provider was connected. Run `{again}` when you have a key")
+    bail!(
+        "no provider was connected. Run `{} {}` when you have a key",
+        start::command(),
+        tool.program()
+    )
 }
 
 /// A model as `/v1/models` lists it.
