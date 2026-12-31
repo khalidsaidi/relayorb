@@ -13,7 +13,7 @@ description: >-
 # RelayOrb
 
 Use the [docs](https://relayorb.com/docs), also as [one Markdown file](https://relayorb.com/llms-full.txt),
-for RelayOrb 1.6.0. Give the user a command to run locally, or their specific config.
+for RelayOrb 1.7.0. Give the user a command to run locally, or their specific config.
 Ask for `relayorb --version` when it matters. Keep credentials in environment variables
 and use sanitized excerpts of logs, configuration, and usage output.
 
@@ -25,17 +25,18 @@ recordings out of hosted tool inputs.
 
 ## Start a gateway
 
-1. Install with `npm install -g @khalidsaidi/relayorb`, or use the Docker image
-   `ghcr.io/khalidsaidi/relayorb`.
-2. For Claude Code or Codex, run `relayorb claude` or `relayorb codex`. It finds the
-   user's provider keys, starts a gateway in the background and gives the tool a key with
-   its own budget. `--daily-usd 10` sets the budget, and `--model NAME` picks a model.
-   The tool's own settings aren't changed, so only sessions started this way are limited.
-   This needs an API key from a provider. Someone signed in with a Claude or ChatGPT plan
-   pays through the plan, which RelayOrb doesn't limit.
-3. For everything else, run `relayorb start`. It prints the dashboard address, the admin key
-   and a first key with $20 a day once, and serves on `127.0.0.1:8787`. The configuration
-   is `~/.relayorb/relayorb.json`, and `relayorb stop` stops the gateway.
+If no gateway runs on this machine yet, follow the `setup` skill. It installs RelayOrb, starts it
+and has the user connect a provider in the dashboard. Then:
+
+- `relayorb claude` and `relayorb codex` run those tools through the gateway, with a key and budget
+  of their own. `--daily-usd 10` sets the budget, and `--model NAME` picks a model. The tool's own
+  settings aren't changed, so only sessions started this way are limited. This needs an API key
+  from a provider. Someone signed in with a Claude or ChatGPT plan pays through the plan, which
+  RelayOrb doesn't limit.
+- `relayorb dashboard` opens the dashboard, signed in. **Models**, **Connect a provider** checks a
+  key and adds that provider's models.
+- `relayorb start --background` starts the gateway on `127.0.0.1:8787`, and `relayorb stop` stops it.
+  The configuration is `~/.relayorb/relayorb.json`.
 
 A route needs a provider and a model, for example
 `"claude-haiku": { "provider": "anthropic", "model": "claude-haiku-5-5" }`. The
