@@ -1,4 +1,4 @@
-// Configure the RelayOrb GA4 property so everything the site sends shows up in reports.
+// Configure the RelayOrb GA4 property so everything the site and the plugin's server send shows up in reports.
 // Idempotent: safe to re-run after adding events or parameters.
 //
 //   GA_ACCESS_TOKEN=$(gcloud auth print-access-token \
@@ -7,7 +7,7 @@
 //
 // GA4 keeps custom event parameters but hides them from every report until a matching
 // custom dimension exists, and registration is not retroactive. Register every parameter
-// that src/lib/analytics.ts and the components send.
+// that src/lib/analytics.ts, the components and mcp/lib/analytics.js send.
 
 const PROPERTY = "properties/518390148"; // relayorb
 const STREAM = `${PROPERTY}/dataStreams/13245111896`; // RelayOrb Web, G-BPSWSX3X3B
@@ -27,6 +27,10 @@ const DIMENSIONS = [
   ["max_scroll", "Max scroll percent", "Deepest scroll on the page at read_complete / page_exit"],
   ["section", "Page section", "data-analytics-section that came into view"],
   ["choice", "Consent choice", "accepted or rejected"],
+  ["agent_app", "Agent app", "App that connected to the plugin's server, such as claude-code"],
+  ["agent_version", "Agent version", "Version of that app"],
+  ["agent_tool", "Agent tool", "Tool that the agent used"],
+  ["visitor_type", "Visitor type", "computer, claude_cloud (Anthropic's servers) or server (data centers)"],
   ["metric_name", "Web Vital", "LCP, INP, CLS, FCP, TTFB"],
   ["metric_rating", "Web Vital rating", "good, needs-improvement, poor"],
 ];
@@ -35,7 +39,7 @@ const METRICS = [
   ["metric_value", "Web Vital value", "Milliseconds (CLS x1000)", "STANDARD"],
 ];
 
-const KEY_EVENTS = ["install_copy", "github_click", "read_complete"];
+const KEY_EVENTS = ["install_copy", "github_click", "read_complete", "agent_tool_use"];
 
 const token = process.env.GA_ACCESS_TOKEN;
 if (!token) {

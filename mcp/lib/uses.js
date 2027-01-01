@@ -4,6 +4,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { reverse } from "node:dns/promises";
 import { isIPv4, isIPv6 } from "node:net";
 import { del, list, put } from "@vercel/blob";
+import { send } from "./analytics.js";
 
 export const keepDays = 90;
 const folder = "uses/";
@@ -70,10 +71,13 @@ export async function record(uses, headers) {
     const kind = await networkKind(ip);
     const visitor = visitorCode(ip, process.env.VISITOR_SECRET);
     const now = new Date().toISOString();
-    await Promise.all(uses.map(({ use, what, agent }) => {
+    const saved = uses.map(({ use, what, agent }) => {
       const fields = [now.slice(11, 19).replaceAll(":", ""), use, what, agent, country, kind, visitor, randomBytes(3).toString("hex")];
       return put(`${folder}${now.slice(0, 10)}/${fields.join(",")}`, "1", { access: "private", contentType: "text/plain" });
-    }));
+    });
+    const results = await Promise.allSettled([...saved, send(uses, { country, kind, visitor }, headers)]);
+    const failed = results.find(({ status }) => status === "rejected");
+    if (failed) throw failed.reason;
   } catch (error) {
     // Counting must never get in the way of an answer.
     console.error("The use was not recorded:", error?.name);

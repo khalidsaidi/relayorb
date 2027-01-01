@@ -78,6 +78,14 @@ export default function PrivacyPage() {
           secret key, so we can tell that a visitor came back. We don&apos;t store the IP address itself, and we
           don&apos;t use the code to find out who someone is. Records are deleted after 90 days.
         </p>
+        <p>
+          We also send each connection and tool call to Google Analytics: the name and version of the app, the
+          name of the tool, the country, the kind of network, and a different code for the visitor. Google
+          doesn&apos;t get the IP address or anything you send to the tools, and ad features are off. We send
+          nothing to Google when your app sends the Do Not Track or Global Privacy Control header. To stop all of
+          this, disconnect the relayorb server in your app, for example with <code>/mcp</code> in Claude Code.
+          The plugin&apos;s skills work without it.
+        </p>
       </section>
 
       <section className="mt-8 space-y-4 text-soft" data-analytics-section="privacy_intro">
