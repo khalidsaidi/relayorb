@@ -1,7 +1,7 @@
 {
  "format": 3,
- "published": "2026-12-28T00:31:35Z",
- "revised": "2026-12-28T00:31:35Z",
+ "published": "2027-01-02T12:17:49Z",
+ "revised": "2027-01-02T12:17:49Z",
  "providers": {
   "openai": {
    "source": "https://developers.openai.com/api/docs/pricing",
@@ -4647,7 +4647,7 @@
   },
   "openrouter": {
    "source": "https://openrouter.ai/models",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "aion-labs/aion-2.0": {
      "context_tokens": 131072,
@@ -5264,11 +5264,11 @@
     },
     "deepseek/deepseek-v4-pro": {
      "context_tokens": 1048576,
-     "max_output_tokens": 393216,
+     "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 890000,
-      "output_micros_per_million": 1506900,
-      "cache_read_micros_per_million": 200000
+      "input_micros_per_million": 1300000,
+      "output_micros_per_million": 2600000,
+      "cache_read_micros_per_million": 100000
      }
     },
     "deepseek/deepseek-v4-pro-0813": {
@@ -5284,18 +5284,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 50000,
-      "output_micros_per_million": 240000,
-      "cache_read_micros_per_million": 18000
+      "input_micros_per_million": 130000,
+      "output_micros_per_million": 590000,
+      "cache_read_micros_per_million": 2000
      }
     },
     "deepseek/deepseek-v4.1-flash-1017": {
      "context_tokens": 1048576,
-     "max_output_tokens": 393216,
+     "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 98000,
-      "output_micros_per_million": 294000,
-      "cache_read_micros_per_million": 2900
+      "input_micros_per_million": 40000,
+      "output_micros_per_million": 300000,
+      "cache_read_micros_per_million": 11100
      }
     },
     "deepseek/deepseek-v4.1-flash-1017:tee": {
@@ -5305,15 +5305,6 @@
       "input_micros_per_million": 300000,
       "output_micros_per_million": 1200000,
       "cache_read_micros_per_million": 6000
-     }
-    },
-    "deepseek/deepseek-v4.1-flash-1214": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 943718,
-     "prices": {
-      "input_micros_per_million": 20000,
-      "output_micros_per_million": 100000,
-      "cache_read_micros_per_million": 18000
      }
     },
     "deepseek/deepseek-v4.1-flash-1214:tee": {
@@ -5354,24 +5345,6 @@
       "web_search_micros_per_call": 14000
      }
     },
-    "google/gemini-2.5-pro-preview": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 65536,
-     "prices": {
-      "input_micros_per_million": 1250000,
-      "output_micros_per_million": 10000000,
-      "cache_read_micros_per_million": 125000,
-      "cache_write_micros_per_million": 1625000,
-      "web_search_micros_per_call": 14000,
-      "long_context": {
-       "above_input_tokens": 199999,
-       "input_micros_per_million": 2500000,
-       "output_micros_per_million": 15000000,
-       "cache_read_micros_per_million": 250000,
-       "cache_write_micros_per_million": 2875000
-      }
-     }
-    },
     "google/gemini-3-flash-preview": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
@@ -5384,17 +5357,6 @@
      }
     },
     "google/gemini-3.1-flash-lite": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 65536,
-     "prices": {
-      "input_micros_per_million": 250000,
-      "output_micros_per_million": 1500000,
-      "cache_read_micros_per_million": 25000,
-      "cache_write_micros_per_million": 333334,
-      "web_search_micros_per_call": 14000
-     }
-    },
-    "google/gemini-3.1-flash-lite-preview": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
@@ -5467,10 +5429,10 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000,
-      "cache_write_micros_per_million": 791667,
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000,
+      "cache_write_micros_per_million": 1583334,
       "web_search_micros_per_call": 14000
      }
     },
@@ -5478,10 +5440,10 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000,
-      "cache_write_micros_per_million": 791667,
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000,
+      "cache_write_micros_per_million": 1583334,
       "web_search_micros_per_call": 14000
      }
     },
@@ -5489,10 +5451,10 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 825000,
-      "output_micros_per_million": 4125000,
-      "cache_read_micros_per_million": 82500,
-      "cache_write_micros_per_million": 866667,
+      "input_micros_per_million": 1650000,
+      "output_micros_per_million": 8250000,
+      "cache_read_micros_per_million": 165000,
+      "cache_write_micros_per_million": 1733334,
       "web_search_micros_per_call": 14000
      }
     },
@@ -5573,19 +5535,20 @@
     },
     "google/gemma-3-4b-it": {
      "context_tokens": 131072,
-     "max_output_tokens": 16384,
+     "max_output_tokens": 117964,
      "prices": {
-      "input_micros_per_million": 50000,
-      "output_micros_per_million": 100000
+      "input_micros_per_million": 40000,
+      "output_micros_per_million": 50000,
+      "cache_read_micros_per_million": 20000
      }
     },
     "google/gemma-4-26b-a4b-it": {
      "context_tokens": 262144,
      "max_output_tokens": 235929,
      "prices": {
-      "input_micros_per_million": 56250,
-      "output_micros_per_million": 168750,
-      "cache_read_micros_per_million": 28125
+      "input_micros_per_million": 32878,
+      "output_micros_per_million": 120553,
+      "cache_read_micros_per_million": 9225
      }
     },
     "google/gemma-4-26b-a4b-it:free": {
@@ -5609,9 +5572,9 @@
      "context_tokens": 262144,
      "max_output_tokens": 16384,
      "prices": {
-      "input_micros_per_million": 49000,
-      "output_micros_per_million": 82000,
-      "cache_read_micros_per_million": 25000
+      "input_micros_per_million": 83000,
+      "output_micros_per_million": 140000,
+      "cache_read_micros_per_million": 42000
      }
     },
     "google/gemma-4-31b-it:free": {
@@ -5652,9 +5615,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 75000,
-      "output_micros_per_million": 225000,
-      "cache_read_micros_per_million": 15000
+      "input_micros_per_million": 400000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 80000
      }
     },
     "inclusionai/ling-3.2-air": {
@@ -5755,10 +5718,11 @@
     },
     "meta-llama/llama-3.1-8b-instruct": {
      "context_tokens": 131072,
-     "max_output_tokens": 16384,
+     "max_output_tokens": 117964,
      "prices": {
-      "input_micros_per_million": 20000,
-      "output_micros_per_million": 40000
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 80000,
+      "cache_read_micros_per_million": 25000
      }
     },
     "meta-llama/llama-3.2-3b-instruct": {
@@ -5814,7 +5778,7 @@
     },
     "meta/muse-ember-1.1": {
      "context_tokens": 1048576,
-     "max_output_tokens": 943718,
+     "max_output_tokens": 524288,
      "prices": {
       "input_micros_per_million": 70000,
       "output_micros_per_million": 350000,
@@ -5823,11 +5787,11 @@
     },
     "meta/muse-glimmer-1.5": {
      "context_tokens": 1048576,
-     "max_output_tokens": 65536,
+     "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 290000,
+      "input_micros_per_million": 300000,
       "output_micros_per_million": 1200000,
-      "cache_read_micros_per_million": 39000
+      "cache_read_micros_per_million": 40000
      }
     },
     "meta/muse-glimmer-1.5:tee": {
@@ -5892,15 +5856,8 @@
      "prices": {
       "input_micros_per_million": 4000000,
       "output_micros_per_million": 20000000,
-      "cache_read_micros_per_million": 200000
-     }
-    },
-    "microsoft/phi-4": {
-     "context_tokens": 16384,
-     "max_output_tokens": 14745,
-     "prices": {
-      "input_micros_per_million": 70000,
-      "output_micros_per_million": 140000
+      "cache_read_micros_per_million": 200000,
+      "web_search_micros_per_call": 2500
      }
     },
     "minimax/minimax-m2.5": {
@@ -5938,15 +5895,6 @@
       "cache_read_micros_per_million": 50000
      }
     },
-    "mistralai/codestral-2508": {
-     "context_tokens": 256000,
-     "max_output_tokens": 204800,
-     "prices": {
-      "input_micros_per_million": 300000,
-      "output_micros_per_million": 900000,
-      "cache_read_micros_per_million": 30000
-     }
-    },
     "mistralai/ministral-14b-2512": {
      "context_tokens": 262144,
      "max_output_tokens": 209715,
@@ -5978,18 +5926,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 84000,
-      "output_micros_per_million": 240000,
-      "cache_read_micros_per_million": 10000
+      "input_micros_per_million": 168000,
+      "output_micros_per_million": 480000,
+      "cache_read_micros_per_million": 20000
      }
     },
     "mistralai/mistral-5-nano": {
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 42000,
-      "output_micros_per_million": 120000,
-      "cache_read_micros_per_million": 5000
+      "input_micros_per_million": 84000,
+      "output_micros_per_million": 240000,
+      "cache_read_micros_per_million": 10000
      }
     },
     "mistralai/mistral-large-2512": {
@@ -5997,7 +5945,8 @@
      "max_output_tokens": 209715,
      "prices": {
       "input_micros_per_million": 500000,
-      "output_micros_per_million": 1500000
+      "output_micros_per_million": 1500000,
+      "cache_read_micros_per_million": 50000
      }
     },
     "mistralai/mistral-large-4-0": {
@@ -6014,7 +5963,8 @@
      "max_output_tokens": 209715,
      "prices": {
       "input_micros_per_million": 1500000,
-      "output_micros_per_million": 7500000
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000
      }
     },
     "mistralai/mistral-nemo": {
@@ -7012,11 +6962,10 @@
     },
     "openai/gpt-oss-safeguard-20b": {
      "context_tokens": 131072,
-     "max_output_tokens": 65536,
+     "max_output_tokens": 117964,
      "prices": {
-      "input_micros_per_million": 170000,
-      "output_micros_per_million": 360000,
-      "cache_read_micros_per_million": 90000
+      "input_micros_per_million": 70000,
+      "output_micros_per_million": 200000
      }
     },
     "openrouter/free": {
@@ -7147,11 +7096,10 @@
     },
     "qwen/qwen3-235b-a22b-2507": {
      "context_tokens": 262144,
-     "max_output_tokens": 235929,
+     "max_output_tokens": 16384,
      "prices": {
-      "input_micros_per_million": 140000,
-      "output_micros_per_million": 800000,
-      "cache_read_micros_per_million": 50000
+      "input_micros_per_million": 90000,
+      "output_micros_per_million": 550000
      }
     },
     "qwen/qwen3-30b-a3b": {
@@ -7164,10 +7112,11 @@
     },
     "qwen/qwen3-30b-a3b-instruct-2507": {
      "context_tokens": 262144,
-     "max_output_tokens": 235929,
+     "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 90000,
-      "output_micros_per_million": 300000
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 320000,
+      "cache_read_micros_per_million": 50000
      }
     },
     "qwen/qwen3-30b-a3b-instruct-2507:tee": {
@@ -7291,10 +7240,10 @@
     },
     "qwen/qwen3.5-27b": {
      "context_tokens": 262144,
-     "max_output_tokens": 81920,
+     "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 260000,
-      "output_micros_per_million": 2600000
+      "input_micros_per_million": 195000,
+      "output_micros_per_million": 1560000
      }
     },
     "qwen/qwen3.5-27b:tee": {
@@ -7373,11 +7322,10 @@
     },
     "qwen/qwen3.6-27b": {
      "context_tokens": 262144,
-     "max_output_tokens": 32768,
+     "max_output_tokens": 81920,
      "prices": {
-      "input_micros_per_million": 450000,
-      "output_micros_per_million": 3200000,
-      "cache_read_micros_per_million": 100000
+      "input_micros_per_million": 320000,
+      "output_micros_per_million": 3200000
      }
     },
     "qwen/qwen3.6-27b:tee": {
@@ -7570,11 +7518,11 @@
     },
     "reflection/beam-1.0-501b-a23b": {
      "context_tokens": 1048576,
-     "max_output_tokens": 131072,
+     "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 125000,
-      "output_micros_per_million": 400000,
-      "cache_read_micros_per_million": 15000
+      "input_micros_per_million": 260000,
+      "output_micros_per_million": 1000000,
+      "cache_read_micros_per_million": 40000
      }
     },
     "rekaai/reka-edge": {
@@ -7616,6 +7564,15 @@
       "input_micros_per_million": 200000,
       "output_micros_per_million": 600000,
       "cache_read_micros_per_million": 20000
+     }
+    },
+    "river/river-1-base": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 500000,
+      "output_micros_per_million": 2500000,
+      "cache_read_micros_per_million": 50000
      }
     },
     "sakana/fugu-max": {
@@ -7721,7 +7678,7 @@
     },
     "stepfun/step-5": {
      "context_tokens": 1048576,
-     "max_output_tokens": 64000,
+     "max_output_tokens": 943718,
      "prices": {
       "input_micros_per_million": 1000000,
       "output_micros_per_million": 2700000,
@@ -7763,11 +7720,11 @@
     },
     "tencent/hy4-flash": {
      "context_tokens": 1048576,
-     "max_output_tokens": 471859,
+     "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 35000,
-      "output_micros_per_million": 140500,
-      "cache_read_micros_per_million": 1500
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 200000,
+      "cache_read_micros_per_million": 3000
      }
     },
     "tencent/hy4.1-flash": {
@@ -7843,11 +7800,10 @@
     },
     "thinkingmachines/inkling-2-small": {
      "context_tokens": 1048576,
-     "max_output_tokens": 943718,
+     "max_output_tokens": 40960,
      "prices": {
-      "input_micros_per_million": 150000,
-      "output_micros_per_million": 500000,
-      "cache_read_micros_per_million": 30000
+      "input_micros_per_million": 190000,
+      "output_micros_per_million": 1500000
      }
     },
     "thinkingmachines/inkling-2-small:tee": {
@@ -7875,6 +7831,15 @@
       "input_micros_per_million": 30000,
       "output_micros_per_million": 120000,
       "cache_read_micros_per_million": 3000
+     }
+    },
+    "upstage/solar-mini4": {
+     "context_tokens": 524288,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 200000,
+      "cache_read_micros_per_million": 5000
      }
     },
     "upstage/solar-pro-4-contributor": {
@@ -8074,11 +8039,11 @@
     },
     "z-ai/glm-5.1": {
      "context_tokens": 204800,
-     "max_output_tokens": 65535,
+     "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 1950000,
-      "output_micros_per_million": 6200000,
-      "cache_read_micros_per_million": 312000
+      "input_micros_per_million": 1190000,
+      "output_micros_per_million": 3740000,
+      "cache_read_micros_per_million": 600000
      }
     },
     "z-ai/glm-5.1:tee": {
@@ -8094,18 +8059,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 620000,
-      "output_micros_per_million": 2420000,
-      "cache_read_micros_per_million": 140000
+      "input_micros_per_million": 65000,
+      "output_micros_per_million": 5200000,
+      "cache_read_micros_per_million": 55000
      }
     },
     "z-ai/glm-5.3": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 450000,
-      "output_micros_per_million": 2000000,
-      "cache_read_micros_per_million": 0
+      "input_micros_per_million": 77400,
+      "output_micros_per_million": 1554000,
+      "cache_read_micros_per_million": 76500
      }
     },
     "z-ai/glm-5.3-flash": {
@@ -8177,6 +8142,15 @@
       "input_micros_per_million": 1400000,
       "output_micros_per_million": 4400000,
       "cache_read_micros_per_million": 260000
+     }
+    },
+    "z-ai/glm-5.4:tee": {
+     "context_tokens": 262144,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 1400000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 259980
      }
     },
     "z-ai/glm-5v-turbo": {
@@ -8671,7 +8645,7 @@
   },
   "deepinfra": {
    "source": "https://api.deepinfra.com/v1/openai/models",
-   "checked": "2026-12-26",
+   "checked": "2027-01-02",
    "models": {
     "BAAI/bge-base-en-v1.5": {
      "context_tokens": 512,
@@ -9226,8 +9200,8 @@
      "context_tokens": 1000000,
      "max_output_tokens": 1000000,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000
      }
     },
     "google/gemma-3-12b-it": {
@@ -9270,14 +9244,6 @@
       "output_micros_per_million": 400000
      }
     },
-    "google/gemma-4-31B-it-Ultra": {
-     "context_tokens": 131072,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 270000,
-      "output_micros_per_million": 760000
-     }
-    },
     "google/gemma-4-31B-it-turbo": {
      "context_tokens": 262144,
      "max_output_tokens": 262144,
@@ -9285,15 +9251,6 @@
       "input_micros_per_million": 90000,
       "output_micros_per_million": 340000,
       "cache_read_micros_per_million": 50000
-     }
-    },
-    "inclusionAI/Ling-3.2-flash": {
-     "context_tokens": 262144,
-     "max_output_tokens": 262144,
-     "prices": {
-      "input_micros_per_million": 300000,
-      "output_micros_per_million": 900000,
-      "cache_read_micros_per_million": 60000
      }
     },
     "inclusionAI/Ling-3.3-flash": {
@@ -9515,14 +9472,6 @@
       "cache_read_micros_per_million": 18500
      }
     },
-    "openai/gpt-oss-120b-Ultra": {
-     "context_tokens": 131072,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 200000,
-      "output_micros_per_million": 950000
-     }
-    },
     "openai/gpt-oss-20b": {
      "context_tokens": 131072,
      "max_output_tokens": 131072,
@@ -9530,6 +9479,14 @@
       "input_micros_per_million": 30000,
       "output_micros_per_million": 140000,
       "cache_read_micros_per_million": 15000
+     }
+    },
+    "salesforce-sovereign-intelligence/SOV-Omni-1-Mini": {
+     "context_tokens": 32768,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 200000,
+      "output_micros_per_million": 400000
      }
     },
     "sentence-transformers/all-MiniLM-L12-v2": {
@@ -9603,15 +9560,6 @@
       "input_micros_per_million": 834000,
       "output_micros_per_million": 2501000,
       "cache_read_micros_per_million": 42000
-     }
-    },
-    "tencent/Hy4-flash": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
-     "prices": {
-      "input_micros_per_million": 70000,
-      "output_micros_per_million": 281000,
-      "cache_read_micros_per_million": 3000
      }
     },
     "tencent/Hy4.1-flash": {
@@ -9739,7 +9687,7 @@
   },
   "fireworks": {
    "source": "https://docs.fireworks.ai/serverless/pricing",
-   "checked": "2026-12-26",
+   "checked": "2027-01-02",
    "models": {
     "accounts/fireworks/models/ember-1": {
      "context_tokens": 1064960,
@@ -9876,6 +9824,15 @@
       "cache_read_micros_per_million": 120000
      }
     },
+    "accounts/fireworks/models/nemotron-3p5-super-vl": {
+     "context_tokens": 1064960,
+     "max_output_tokens": 1064960,
+     "prices": {
+      "input_micros_per_million": 200000,
+      "output_micros_per_million": 500000,
+      "cache_read_micros_per_million": 40000
+     }
+    },
     "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b": {
      "context_tokens": 268288,
      "max_output_tokens": 268288,
@@ -9911,12 +9868,21 @@
       "output_micros_per_million": 500000,
       "cache_read_micros_per_million": 30000
      }
+    },
+    "accounts/fireworks/models/ultramarine-1p5-flash": {
+     "context_tokens": 1064960,
+     "max_output_tokens": 1064960,
+     "prices": {
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1000000,
+      "cache_read_micros_per_million": 30000
+     }
     }
    }
   },
   "friendli": {
    "source": "https://api.friendli.ai/serverless/v1/models",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "google/gemma-4-31B-it": {
      "context_tokens": 262144,
@@ -9926,22 +9892,13 @@
       "output_micros_per_million": 400000
      }
     },
-    "zai-org/GLM-5.2": {
+    "zai-org/GLM-5.3": {
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
      "prices": {
       "input_micros_per_million": 1400000,
       "output_micros_per_million": 4400000,
       "cache_read_micros_per_million": 260000
-     }
-    },
-    "zai-org/GLM-5.3": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
-     "prices": {
-      "input_micros_per_million": 1260000,
-      "output_micros_per_million": 3960000,
-      "cache_read_micros_per_million": 234000
      }
     },
     "zai-org/GLM-5.3-Flash": {
@@ -9957,9 +9914,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
      "prices": {
-      "input_micros_per_million": 1260000,
-      "output_micros_per_million": 3960000,
-      "cache_read_micros_per_million": 234000
+      "input_micros_per_million": 1190000,
+      "output_micros_per_million": 3740000,
+      "cache_read_micros_per_million": 221000
      }
     }
    }
@@ -10236,7 +10193,7 @@
   },
   "huggingface": {
    "source": "https://router.huggingface.co/v1/models",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "Amazon-FMR/Ergo:amazon-bedrock": {
      "context_tokens": 1048568,
@@ -10245,15 +10202,6 @@
       "input_micros_per_million": 1000000,
       "output_micros_per_million": 3000000,
       "cache_read_micros_per_million": 30000
-     }
-    },
-    "Amazon-FMR/Ergo:doubleword": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 900000,
-      "output_micros_per_million": 2700000,
-      "cache_read_micros_per_million": 29700
      }
     },
     "Amazon-FMR/Ergo:inference-net": {
@@ -10269,17 +10217,8 @@
      "context_tokens": 1048576,
      "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 1000000,
-      "output_micros_per_million": 2673000,
-      "cache_read_micros_per_million": 30000
-     }
-    },
-    "Amazon-FMR/Ergo:primalabs": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 943718,
-     "prices": {
-      "input_micros_per_million": 1000000,
-      "output_micros_per_million": 3000000,
+      "input_micros_per_million": 818000,
+      "output_micros_per_million": 2452000,
       "cache_read_micros_per_million": 30000
      }
     },
@@ -10393,15 +10332,6 @@
       "input_micros_per_million": 150000,
       "output_micros_per_million": 600000,
       "cache_read_micros_per_million": 15000
-     }
-    },
-    "MiniMaxAI/MiniMax-M3.1-Flash:doubleword": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 110000,
-      "output_micros_per_million": 480000,
-      "cache_read_micros_per_million": 11000
      }
     },
     "MiniMaxAI/MiniMax-M3.1-Flash:fireworks-ai": {
@@ -10528,15 +10458,6 @@
       "output_micros_per_million": 1000000
      }
     },
-    "Qwen/Qwen2.5-VL-72B-Instruct:parasail": {
-     "context_tokens": 128000,
-     "max_output_tokens": 115200,
-     "prices": {
-      "input_micros_per_million": 800000,
-      "output_micros_per_million": 1000000,
-      "cache_read_micros_per_million": 400000
-     }
-    },
     "Qwen/Qwen3-14B:deepinfra": {
      "context_tokens": 40960,
      "max_output_tokens": 16384,
@@ -10647,6 +10568,15 @@
       "cache_read_micros_per_million": 110000
      }
     },
+    "Qwen/Qwen3-VL-235B-A22B-Instruct:doubleword": {
+     "context_tokens": 262144,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 220000,
+      "output_micros_per_million": 1500000,
+      "cache_read_micros_per_million": 44000
+     }
+    },
     "Qwen/Qwen3-VL-235B-A22B-Instruct:parasail": {
      "context_tokens": 262144,
      "max_output_tokens": 235929,
@@ -10740,14 +10670,6 @@
       "input_micros_per_million": 85000,
       "output_micros_per_million": 125000,
       "cache_read_micros_per_million": 76500
-     }
-    },
-    "Qwen/Qwen3.5-9B:together": {
-     "context_tokens": 262144,
-     "max_output_tokens": 235929,
-     "prices": {
-      "input_micros_per_million": 170000,
-      "output_micros_per_million": 250000
      }
     },
     "Qwen/Qwen3.6-27B:deepinfra": {
@@ -10865,6 +10787,15 @@
       "cache_read_micros_per_million": 37500
      }
     },
+    "Qwen/Qwen3.8-27B:doubleword": {
+     "context_tokens": 262144,
+     "max_output_tokens": 65536,
+     "prices": {
+      "input_micros_per_million": 110000,
+      "output_micros_per_million": 1240000,
+      "cache_read_micros_per_million": 33000
+     }
+    },
     "Qwen/Qwen3.8-27B:inferact-vllm": {
      "context_tokens": 262144,
      "max_output_tokens": 235929,
@@ -10914,9 +10845,9 @@
      "context_tokens": 262144,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 240000,
-      "output_micros_per_million": 2200000,
-      "cache_read_micros_per_million": 50000
+      "input_micros_per_million": 228000,
+      "output_micros_per_million": 2094000,
+      "cache_read_micros_per_million": 48000
      }
     },
     "Qwen/Qwen3.8-27B:reka": {
@@ -10968,9 +10899,27 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 60000,
-      "output_micros_per_million": 360000,
-      "cache_read_micros_per_million": 3000
+      "input_micros_per_million": 48000,
+      "output_micros_per_million": 288000,
+      "cache_read_micros_per_million": 2400
+     }
+    },
+    "Qwen/Qwen4-35B-A3B:dekallm": {
+     "context_tokens": 262144,
+     "max_output_tokens": 235929,
+     "prices": {
+      "input_micros_per_million": 30000,
+      "output_micros_per_million": 180000,
+      "cache_read_micros_per_million": 1500
+     }
+    },
+    "Qwen/Qwen4-35B-A3B:doubleword": {
+     "context_tokens": 262144,
+     "max_output_tokens": 65536,
+     "prices": {
+      "input_micros_per_million": 40000,
+      "output_micros_per_million": 240000,
+      "cache_read_micros_per_million": 2000
      }
     },
     "Qwen/Qwen4-35B-A3B:featherless-ai": {
@@ -10982,21 +10931,12 @@
       "cache_read_micros_per_million": 2250
      }
     },
-    "Qwen/Qwen4-35B-A3B:inworld": {
-     "context_tokens": 983040,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 60000,
-      "output_micros_per_million": 360000,
-      "cache_read_micros_per_million": 3000
-     }
-    },
     "Qwen/Qwen4-35B-A3B:io-net": {
      "context_tokens": 262144,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 30000,
-      "output_micros_per_million": 180000,
+      "input_micros_per_million": 60000,
+      "output_micros_per_million": 100000,
       "cache_read_micros_per_million": 1500
      }
     },
@@ -11096,6 +11036,15 @@
       "cache_read_micros_per_million": 50000
      }
     },
+    "XiaomiMiMo/MiMo-V2.6-Flash-RL:deepinfra": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 140000,
+      "output_micros_per_million": 280000,
+      "cache_read_micros_per_million": 2800
+     }
+    },
     "XiaomiMiMo/MiMo-V2.6-Flash-RL:featherless-ai": {
      "context_tokens": 1048576,
      "max_output_tokens": 32768,
@@ -11109,9 +11058,9 @@
      "context_tokens": 1000000,
      "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 140000,
-      "output_micros_per_million": 280000,
-      "cache_read_micros_per_million": 2800
+      "input_micros_per_million": 70000,
+      "output_micros_per_million": 140000,
+      "cache_read_micros_per_million": 1400
      }
     },
     "XiaomiMiMo/MiMo-V2.6-Pro-RL:deepinfra": {
@@ -11136,9 +11085,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 2640000,
-      "output_micros_per_million": 5280000,
-      "cache_read_micros_per_million": 24000
+      "input_micros_per_million": 792000,
+      "output_micros_per_million": 1584000,
+      "cache_read_micros_per_million": 7200
      }
     },
     "deepseek-ai/DeepSeek-R1-0528:deepinfra": {
@@ -11193,6 +11142,15 @@
       "input_micros_per_million": 630000,
       "output_micros_per_million": 1120000,
       "cache_read_micros_per_million": 70000
+     }
+    },
+    "deepseek-ai/DeepSeek-V3.2:inworld": {
+     "context_tokens": 163840,
+     "max_output_tokens": 147456,
+     "prices": {
+      "input_micros_per_million": 1350000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 280000
      }
     },
     "deepseek-ai/DeepSeek-V3:deepinfra": {
@@ -11397,8 +11355,8 @@
      "max_output_tokens": 943718,
      "prices": {
       "input_micros_per_million": 900000,
-      "output_micros_per_million": 3100000,
-      "cache_read_micros_per_million": 87300
+      "output_micros_per_million": 2080000,
+      "cache_read_micros_per_million": 113500
      }
     },
     "deepseek-ai/DeepSeek-V4-Pro:azure": {
@@ -11421,20 +11379,11 @@
     },
     "deepseek-ai/DeepSeek-V4-Pro:inworld": {
      "context_tokens": 1048576,
-     "max_output_tokens": 131072,
+     "max_output_tokens": 943718,
      "prices": {
       "input_micros_per_million": 1300000,
       "output_micros_per_million": 2600000,
       "cache_read_micros_per_million": 100000
-     }
-    },
-    "deepseek-ai/DeepSeek-V4-Pro:relace": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 393216,
-     "prices": {
-      "input_micros_per_million": 890000,
-      "output_micros_per_million": 1506900,
-      "cache_read_micros_per_million": 200000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:anyscale": {
@@ -11450,18 +11399,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 390000,
-      "output_micros_per_million": 1560000,
-      "cache_read_micros_per_million": 9100
-     }
-    },
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017:cloudflare": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 943718,
-     "prices": {
-      "input_micros_per_million": 75000,
-      "output_micros_per_million": 300000,
-      "cache_read_micros_per_million": 3000
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 7000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:cohere": {
@@ -11513,9 +11453,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 110000,
-      "output_micros_per_million": 440000,
-      "cache_read_micros_per_million": 4400
+      "input_micros_per_million": 140000,
+      "output_micros_per_million": 560000,
+      "cache_read_micros_per_million": 9800
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:fireworks-ai": {
@@ -11531,7 +11471,7 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 300000,
+      "input_micros_per_million": 200000,
       "output_micros_per_million": 450000,
       "cache_read_micros_per_million": 3000
      }
@@ -11543,15 +11483,6 @@
       "input_micros_per_million": 70000,
       "output_micros_per_million": 567000,
       "cache_read_micros_per_million": 7000
-     }
-    },
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017:inworld": {
-     "context_tokens": 524288,
-     "max_output_tokens": 393216,
-     "prices": {
-      "input_micros_per_million": 180000,
-      "output_micros_per_million": 720000,
-      "cache_read_micros_per_million": 3600
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:makora": {
@@ -11588,6 +11519,15 @@
       "input_micros_per_million": 60000,
       "output_micros_per_million": 280000,
       "cache_read_micros_per_million": 1000
+     }
+    },
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017:morph": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 190000,
+      "output_micros_per_million": 240000,
+      "cache_read_micros_per_million": 14000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:near-ai": {
@@ -11630,9 +11570,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 105000,
-      "output_micros_per_million": 420000,
-      "cache_read_micros_per_million": 2100
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 300000,
+      "cache_read_micros_per_million": 3000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:primeintellect": {
@@ -11689,48 +11629,40 @@
       "cache_read_micros_per_million": 4000
      }
     },
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017:venice": {
-     "context_tokens": 1000000,
-     "max_output_tokens": 262144,
-     "prices": {
-      "input_micros_per_million": 132000,
-      "output_micros_per_million": 534000,
-      "cache_read_micros_per_million": 3600
-     }
-    },
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:wafer": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 52000,
+      "input_micros_per_million": 40000,
       "output_micros_per_million": 300000,
-      "cache_read_micros_per_million": 14400
+      "cache_read_micros_per_million": 11100
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:anyscale": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 90000,
-      "output_micros_per_million": 360000,
-      "cache_read_micros_per_million": 1800
+      "input_micros_per_million": 135000,
+      "output_micros_per_million": 316800,
+      "cache_read_micros_per_million": 2700
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:baseten": {
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 192500,
-      "output_micros_per_million": 770000,
-      "cache_read_micros_per_million": 3900
+      "input_micros_per_million": 250000,
+      "output_micros_per_million": 1000000,
+      "cache_read_micros_per_million": 5000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:cloudflare": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 125000,
-      "output_micros_per_million": 200000
+      "input_micros_per_million": 150000,
+      "output_micros_per_million": 120000,
+      "cache_read_micros_per_million": 3800
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:cohere": {
@@ -11800,9 +11732,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 50000,
-      "output_micros_per_million": 300000,
-      "cache_read_micros_per_million": 2000
+      "input_micros_per_million": 70000,
+      "output_micros_per_million": 120000,
+      "cache_read_micros_per_million": 9100
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:featherless-ai": {
@@ -11836,7 +11768,7 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 120000,
+      "input_micros_per_million": 100000,
       "output_micros_per_million": 500000,
       "cache_read_micros_per_million": 3000
      }
@@ -11854,9 +11786,9 @@
      "context_tokens": 1040000,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 140000,
-      "output_micros_per_million": 220000,
-      "cache_read_micros_per_million": 6000
+      "input_micros_per_million": 147000,
+      "output_micros_per_million": 161000,
+      "cache_read_micros_per_million": 7000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:inworld": {
@@ -11874,16 +11806,7 @@
      "prices": {
       "input_micros_per_million": 110000,
       "output_micros_per_million": 100000,
-      "cache_read_micros_per_million": 14000
-     }
-    },
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214:krea": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 393216,
-     "prices": {
-      "input_micros_per_million": 75000,
-      "output_micros_per_million": 400000,
-      "cache_read_micros_per_million": 1500
+      "cache_read_micros_per_million": 12000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:makora": {
@@ -11917,9 +11840,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 45000,
-      "output_micros_per_million": 270000,
-      "cache_read_micros_per_million": 2000
+      "input_micros_per_million": 170000,
+      "output_micros_per_million": 110000,
+      "cache_read_micros_per_million": 9000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:parasail": {
@@ -11944,8 +11867,8 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 57500,
-      "output_micros_per_million": 450000,
+      "input_micros_per_million": 90000,
+      "output_micros_per_million": 300000,
       "cache_read_micros_per_million": 4920
      }
     },
@@ -11960,7 +11883,7 @@
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:perplexity": {
      "context_tokens": 1048576,
-     "max_output_tokens": 65536,
+     "max_output_tokens": 393216,
      "prices": {
       "input_micros_per_million": 105000,
       "output_micros_per_million": 420000,
@@ -11971,14 +11894,14 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 20000,
-      "output_micros_per_million": 100000,
-      "cache_read_micros_per_million": 18000
+      "input_micros_per_million": 30000,
+      "output_micros_per_million": 190000,
+      "cache_read_micros_per_million": 10000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:primeintellect": {
      "context_tokens": 1048576,
-     "max_output_tokens": 131072,
+     "max_output_tokens": 393216,
      "prices": {
       "input_micros_per_million": 120000,
       "output_micros_per_million": 480000,
@@ -12016,27 +11939,27 @@
      "context_tokens": 1048576,
      "max_output_tokens": 384000,
      "prices": {
-      "input_micros_per_million": 90000,
-      "output_micros_per_million": 240000,
-      "cache_read_micros_per_million": 600
+      "input_micros_per_million": 68400,
+      "output_micros_per_million": 228000,
+      "cache_read_micros_per_million": 1710
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:tenstorrent": {
      "context_tokens": 1048576,
      "max_output_tokens": 393211,
      "prices": {
-      "input_micros_per_million": 100000,
-      "output_micros_per_million": 400000,
-      "cache_read_micros_per_million": 10000
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 800000,
+      "cache_read_micros_per_million": 5000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:together": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 60000,
-      "output_micros_per_million": 240000,
-      "cache_read_micros_per_million": 1200
+      "input_micros_per_million": 90000,
+      "output_micros_per_million": 360000,
+      "cache_read_micros_per_million": 1500
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash-1214:venice": {
@@ -12052,9 +11975,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 36000,
-      "output_micros_per_million": 350000,
-      "cache_read_micros_per_million": 10000
+      "input_micros_per_million": 72000,
+      "output_micros_per_million": 175000,
+      "cache_read_micros_per_million": 20000
      }
     },
     "deepseek-ai/DeepSeek-V4.1-Flash:baseten": {
@@ -12147,6 +12070,15 @@
       "cache_read_micros_per_million": 6000
      }
     },
+    "deepseek-ai/DeepSeek-V4.1-Flash:primeintellect": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 93000,
+      "output_micros_per_million": 371000,
+      "cache_read_micros_per_million": 2000
+     }
+    },
     "deepseek-ai/DeepSeek-V4.1-Flash:reka": {
      "context_tokens": 1048576,
      "max_output_tokens": 393216,
@@ -12189,7 +12121,7 @@
      "prices": {
       "input_micros_per_million": 50000,
       "output_micros_per_million": 240000,
-      "cache_read_micros_per_million": 18000
+      "cache_read_micros_per_million": 24000
      }
     },
     "dphn/Dolphin-Mistral-24B-Venice-Edition:venice": {
@@ -12310,15 +12242,6 @@
       "cache_read_micros_per_million": 40000
      }
     },
-    "google/gemma-4-26B-A4B-it:inworld": {
-     "context_tokens": 262144,
-     "max_output_tokens": 235929,
-     "prices": {
-      "input_micros_per_million": 45500,
-      "output_micros_per_million": 221000,
-      "cache_read_micros_per_million": 22750
-     }
-    },
     "google/gemma-4-26B-A4B-it:io-net": {
      "context_tokens": 262142,
      "max_output_tokens": 32768,
@@ -12359,9 +12282,9 @@
      "context_tokens": 262144,
      "max_output_tokens": 32768,
      "prices": {
-      "input_micros_per_million": 100000,
-      "output_micros_per_million": 360000,
-      "cache_read_micros_per_million": 50000
+      "input_micros_per_million": 36000,
+      "output_micros_per_million": 129000,
+      "cache_read_micros_per_million": 18000
      }
     },
     "google/gemma-4-31B-it:amazon-bedrock": {
@@ -12409,7 +12332,7 @@
     },
     "google/gemma-4-31B-it:friendli": {
      "context_tokens": 262144,
-     "max_output_tokens": 8192,
+     "max_output_tokens": 32768,
      "prices": {
       "input_micros_per_million": 140000,
       "output_micros_per_million": 400000
@@ -12469,15 +12392,6 @@
       "cache_read_micros_per_million": 75000
      }
     },
-    "google/gemma-4-31B-it:open-inference": {
-     "context_tokens": 65536,
-     "max_output_tokens": 65024,
-     "prices": {
-      "input_micros_per_million": 100000,
-      "output_micros_per_million": 340000,
-      "cache_read_micros_per_million": 100000
-     }
-    },
     "google/gemma-4-31B-it:parasail": {
      "context_tokens": 262144,
      "max_output_tokens": 235929,
@@ -12491,9 +12405,17 @@
      "context_tokens": 262144,
      "max_output_tokens": 16384,
      "prices": {
-      "input_micros_per_million": 49000,
-      "output_micros_per_million": 82000,
-      "cache_read_micros_per_million": 25000
+      "input_micros_per_million": 83000,
+      "output_micros_per_million": 140000,
+      "cache_read_micros_per_million": 42000
+     }
+    },
+    "google/gemma-4-31B-it:sambanova": {
+     "context_tokens": 131072,
+     "max_output_tokens": 117964,
+     "prices": {
+      "input_micros_per_million": 380000,
+      "output_micros_per_million": 1150000
      }
     },
     "ibm-granite/granite-4.2-8b:coreweave": {
@@ -12589,14 +12511,6 @@
       "cache_read_micros_per_million": 710000
      }
     },
-    "meta-llama/Llama-3.3-70B-Instruct:deepinfra": {
-     "context_tokens": 131072,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 100000,
-      "output_micros_per_million": 320000
-     }
-    },
     "meta-llama/Llama-3.3-70B-Instruct:groq": {
      "context_tokens": 131072,
      "max_output_tokens": 32768,
@@ -12659,12 +12573,21 @@
      }
     },
     "meta-models/Muse-Glimmer-1.5-30B:io-net": {
-     "context_tokens": 262144,
+     "context_tokens": 524288,
+     "max_output_tokens": 471859,
+     "prices": {
+      "input_micros_per_million": 260000,
+      "output_micros_per_million": 1080000,
+      "cache_read_micros_per_million": 35000
+     }
+    },
+    "meta-models/Muse-Glimmer-1.5-30B:nextbit": {
+     "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 290000,
-      "output_micros_per_million": 1200000,
-      "cache_read_micros_per_million": 39000
+      "input_micros_per_million": 270000,
+      "output_micros_per_million": 1080000,
+      "cache_read_micros_per_million": 36000
      }
     },
     "meta-models/Muse-Glimmer-1.5-30B:primeintellect": {
@@ -12730,14 +12653,6 @@
       "cache_read_micros_per_million": 150000
      }
     },
-    "microsoft/phi-4:deepinfra": {
-     "context_tokens": 16384,
-     "max_output_tokens": 14745,
-     "prices": {
-      "input_micros_per_million": 70000,
-      "output_micros_per_million": 140000
-     }
-    },
     "mistralai/Mistral-Large-4-1T-A52B:mistral": {
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
@@ -12751,18 +12666,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 105000,
-      "output_micros_per_million": 300000,
-      "cache_read_micros_per_million": 12500
+      "input_micros_per_million": 210000,
+      "output_micros_per_million": 600000,
+      "cache_read_micros_per_million": 25000
      }
     },
     "mistralai/NemoChonk-Nano-95B-A7B-Preview:mistral": {
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 52500,
-      "output_micros_per_million": 150000,
-      "cache_read_micros_per_million": 6250
+      "input_micros_per_million": 105000,
+      "output_micros_per_million": 300000,
+      "cache_read_micros_per_million": 12500
      }
     },
     "moonshotai/Kimi-K2.5:amazon-bedrock": {
@@ -12833,7 +12748,7 @@
      "prices": {
       "input_micros_per_million": 570000,
       "output_micros_per_million": 3410000,
-      "cache_read_micros_per_million": 150000
+      "cache_read_micros_per_million": 140000
      }
     },
     "moonshotai/Kimi-K2.6:parasail": {
@@ -12918,15 +12833,6 @@
       "cache_read_micros_per_million": 190000
      }
     },
-    "moonshotai/Kimi-K3.1-Pro:doubleword": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 943718,
-     "prices": {
-      "input_micros_per_million": 1650000,
-      "output_micros_per_million": 8250000,
-      "cache_read_micros_per_million": 165000
-     }
-    },
     "moonshotai/Kimi-K3.1-Pro:featherless-ai": {
      "context_tokens": 262144,
      "max_output_tokens": 32768,
@@ -12958,18 +12864,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 1410000,
-      "output_micros_per_million": 7087000,
-      "cache_read_micros_per_million": 141000
+      "input_micros_per_million": 1480000,
+      "output_micros_per_million": 7441000,
+      "cache_read_micros_per_million": 148000
      }
     },
     "moonshotai/Kimi-K3.1-Pro:io-net": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 1700000,
-      "output_micros_per_million": 8000000,
-      "cache_read_micros_per_million": 170000
+      "input_micros_per_million": 1360000,
+      "output_micros_per_million": 6400000,
+      "cache_read_micros_per_million": 136000
      }
     },
     "moonshotai/Kimi-K3.1-Pro:kt": {
@@ -12994,18 +12900,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 863000,
-      "output_micros_per_million": 5611000,
-      "cache_read_micros_per_million": 107000
-     }
-    },
-    "moonshotai/Kimi-K3.1-Pro:ornn": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 943718,
-     "prices": {
-      "input_micros_per_million": 660000,
-      "output_micros_per_million": 4010000,
-      "cache_read_micros_per_million": 59000
+      "input_micros_per_million": 750000,
+      "output_micros_per_million": 5800000,
+      "cache_read_micros_per_million": 74000
      }
     },
     "moonshotai/Kimi-K3.1-Pro:parasail": {
@@ -13021,18 +12918,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 2411000,
-      "output_micros_per_million": 12054000,
-      "cache_read_micros_per_million": 240000
+      "input_micros_per_million": 2049000,
+      "output_micros_per_million": 10246000,
+      "cache_read_micros_per_million": 204000
      }
     },
     "moonshotai/Kimi-K3.1-Pro:primalabs": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 1600000,
-      "output_micros_per_million": 8000000,
-      "cache_read_micros_per_million": 160000
+      "input_micros_per_million": 990000,
+      "output_micros_per_million": 7000000,
+      "cache_read_micros_per_million": 100000
      }
     },
     "moonshotai/Kimi-K3.1-Pro:reka": {
@@ -13066,9 +12963,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 1200000,
-      "output_micros_per_million": 8500000,
-      "cache_read_micros_per_million": 50000
+      "input_micros_per_million": 540000,
+      "output_micros_per_million": 6500000,
+      "cache_read_micros_per_million": 110000
      }
     },
     "moonshotai/Kimi-K3.1-Pro:tenstorrent": {
@@ -13084,9 +12981,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 2000000,
-      "output_micros_per_million": 10000000,
-      "cache_read_micros_per_million": 200000
+      "input_micros_per_million": 1000000,
+      "output_micros_per_million": 5000000,
+      "cache_read_micros_per_million": 100000
      }
     },
     "moonshotai/Kimi-K3.1-Pro:wafer": {
@@ -13094,7 +12991,7 @@
      "max_output_tokens": 943718,
      "prices": {
       "input_micros_per_million": 540000,
-      "output_micros_per_million": 8100000,
+      "output_micros_per_million": 6500000,
       "cache_read_micros_per_million": 117000
      }
     },
@@ -13229,9 +13126,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 398000,
+      "input_micros_per_million": 517000,
       "output_micros_per_million": 10656000,
-      "cache_read_micros_per_million": 187000
+      "cache_read_micros_per_million": 243000
      }
     },
     "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8:deepinfra": {
@@ -13341,6 +13238,15 @@
       "cache_read_micros_per_million": 20000
      }
     },
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16:fireworks-ai": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 200000,
+      "output_micros_per_million": 500000,
+      "cache_read_micros_per_million": 40000
+     }
+    },
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16:primalabs": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
@@ -13380,9 +13286,9 @@
      "context_tokens": 128072,
      "max_output_tokens": 115264,
      "prices": {
-      "input_micros_per_million": 77000,
-      "output_micros_per_million": 385000,
-      "cache_read_micros_per_million": 77000
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 500000,
+      "cache_read_micros_per_million": 100000
      }
     },
     "openai/gpt-oss-120b:cerebras": {
@@ -13468,9 +13374,17 @@
      "context_tokens": 131072,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 105000,
-      "output_micros_per_million": 225000,
-      "cache_read_micros_per_million": 95000
+      "input_micros_per_million": 95000,
+      "output_micros_per_million": 203000,
+      "cache_read_micros_per_million": 85000
+     }
+    },
+    "openai/gpt-oss-120b:sambanova": {
+     "context_tokens": 131072,
+     "max_output_tokens": 117964,
+     "prices": {
+      "input_micros_per_million": 140000,
+      "output_micros_per_million": 950000
      }
     },
     "openai/gpt-oss-20b:amazon-bedrock": {
@@ -13479,6 +13393,15 @@
      "prices": {
       "input_micros_per_million": 70000,
       "output_micros_per_million": 300000
+     }
+    },
+    "openai/gpt-oss-20b:coreweave": {
+     "context_tokens": 131072,
+     "max_output_tokens": 117964,
+     "prices": {
+      "input_micros_per_million": 30000,
+      "output_micros_per_million": 130000,
+      "cache_read_micros_per_million": 30000
      }
     },
     "openai/gpt-oss-20b:deepinfra": {
@@ -13570,6 +13493,15 @@
       "cache_read_micros_per_million": 15000
      }
     },
+    "riverai-org/River-1-Base:river": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 500000,
+      "output_micros_per_million": 2500000,
+      "cache_read_micros_per_million": 50000
+     }
+    },
     "tencent/Hy4-flash:deepinfra": {
      "context_tokens": 1048576,
      "max_output_tokens": 131072,
@@ -13619,9 +13551,9 @@
      "context_tokens": 262144,
      "max_output_tokens": 32768,
      "prices": {
-      "input_micros_per_million": 75000,
-      "output_micros_per_million": 225000,
-      "cache_read_micros_per_million": 2250
+      "input_micros_per_million": 55000,
+      "output_micros_per_million": 165000,
+      "cache_read_micros_per_million": 1650
      }
     },
     "tencent/Hy4:deepinfra": {
@@ -13646,9 +13578,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 64000,
      "prices": {
-      "input_micros_per_million": 1042500,
-      "output_micros_per_million": 3126250,
-      "cache_read_micros_per_million": 52500
+      "input_micros_per_million": 417000,
+      "output_micros_per_million": 1250500,
+      "cache_read_micros_per_million": 21000
      }
     },
     "thinkingmachines/Inkling-2-Mini:deepinfra": {
@@ -13704,6 +13636,15 @@
       "cache_read_micros_per_million": 100
      }
     },
+    "thinkingmachines/Inkling-2-Small:coreweave": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1000000,
+      "cache_read_micros_per_million": 29000
+     }
+    },
     "thinkingmachines/Inkling-2-Small:deepinfra": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
@@ -13744,8 +13685,8 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 150000,
-      "output_micros_per_million": 500000,
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1000000,
       "cache_read_micros_per_million": 30000
      }
     },
@@ -13847,13 +13788,13 @@
       "cache_read_micros_per_million": 105000
      }
     },
-    "zai-org/GLM-5.2:friendli": {
+    "zai-org/GLM-5.2:doubleword": {
      "context_tokens": 1048576,
-     "max_output_tokens": 943718,
+     "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 1400000,
-      "output_micros_per_million": 4400000,
-      "cache_read_micros_per_million": 260000
+      "input_micros_per_million": 750000,
+      "output_micros_per_million": 2250000,
+      "cache_read_micros_per_million": 120000
      }
     },
     "zai-org/GLM-5.2:parasail": {
@@ -13878,18 +13819,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 7000,
-      "output_micros_per_million": 5800000,
-      "cache_read_micros_per_million": 6000
+      "input_micros_per_million": 65000,
+      "output_micros_per_million": 5200000,
+      "cache_read_micros_per_million": 55000
      }
     },
     "zai-org/GLM-5.3-Flash:baseten": {
      "context_tokens": 1048576,
      "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 115500,
-      "output_micros_per_million": 385000,
-      "cache_read_micros_per_million": 23100
+      "input_micros_per_million": 150000,
+      "output_micros_per_million": 500000,
+      "cache_read_micros_per_million": 30000
      }
     },
     "zai-org/GLM-5.3-Flash:cohere": {
@@ -13932,9 +13873,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 100000,
-      "output_micros_per_million": 500000,
-      "cache_read_micros_per_million": 30000
+      "input_micros_per_million": 80000,
+      "output_micros_per_million": 400000,
+      "cache_read_micros_per_million": 24000
      }
     },
     "zai-org/GLM-5.3-Flash:digitalocean": {
@@ -13952,7 +13893,7 @@
      "prices": {
       "input_micros_per_million": 100000,
       "output_micros_per_million": 340000,
-      "cache_read_micros_per_million": 18000
+      "cache_read_micros_per_million": 30000
      }
     },
     "zai-org/GLM-5.3-Flash:fireworks-ai": {
@@ -14013,9 +13954,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 140000,
-      "output_micros_per_million": 250000,
-      "cache_read_micros_per_million": 50000
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 120000,
+      "cache_read_micros_per_million": 30000
      }
     },
     "zai-org/GLM-5.3-Flash:kt": {
@@ -14063,6 +14004,15 @@
       "cache_read_micros_per_million": 30000
      }
     },
+    "zai-org/GLM-5.3-Flash:morph": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 400000,
+      "output_micros_per_million": 1300000,
+      "cache_read_micros_per_million": 80000
+     }
+    },
     "zai-org/GLM-5.3-Flash:near-ai": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
@@ -14076,9 +14026,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 100000,
-      "output_micros_per_million": 380000,
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 450000,
       "cache_read_micros_per_million": 15000
+     }
+    },
+    "zai-org/GLM-5.3-Flash:ornn": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 58000,
+      "output_micros_per_million": 200000,
+      "cache_read_micros_per_million": 13000
      }
     },
     "zai-org/GLM-5.3-Flash:parasail": {
@@ -14176,17 +14135,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 1078000,
-      "output_micros_per_million": 3388000,
-      "cache_read_micros_per_million": 107800
+      "input_micros_per_million": 1400000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 140000
      }
     },
     "zai-org/GLM-5.3:cloudflare": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 450000,
-      "output_micros_per_million": 2000000
+      "input_micros_per_million": 750000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 60000
      }
     },
     "zai-org/GLM-5.3:cohere": {
@@ -14212,7 +14172,7 @@
      "max_output_tokens": 943718,
      "prices": {
       "input_micros_per_million": 560000,
-      "output_micros_per_million": 1780000,
+      "output_micros_per_million": 1790000,
       "cache_read_micros_per_million": 100000
      }
     },
@@ -14256,9 +14216,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 1260000,
-      "output_micros_per_million": 3960000,
-      "cache_read_micros_per_million": 234000
+      "input_micros_per_million": 1400000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 260000
      }
     },
     "zai-org/GLM-5.3:inceptron": {
@@ -14274,9 +14234,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 336000,
-      "output_micros_per_million": 1960000,
-      "cache_read_micros_per_million": 89000
+      "input_micros_per_million": 352000,
+      "output_micros_per_million": 2058000,
+      "cache_read_micros_per_million": 93000
      }
     },
     "zai-org/GLM-5.3:mistral": {
@@ -14428,9 +14388,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 1260000,
-      "output_micros_per_million": 3960000,
-      "cache_read_micros_per_million": 234000
+      "input_micros_per_million": 1190000,
+      "output_micros_per_million": 3740000,
+      "cache_read_micros_per_million": 221000
      }
     },
     "zai-org/GLM-5.4:inferact-vllm": {
@@ -14482,18 +14442,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 1120000,
-      "output_micros_per_million": 4400000,
-      "cache_read_micros_per_million": 180000
-     }
-    },
-    "zai-org/GLM-5.4:ornn": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 943718,
-     "prices": {
-      "input_micros_per_million": 1000000,
-      "output_micros_per_million": 3500000,
-      "cache_read_micros_per_million": 220000
+      "input_micros_per_million": 700000,
+      "output_micros_per_million": 1050000,
+      "cache_read_micros_per_million": 145000
      }
     },
     "zai-org/GLM-5.4:parasail": {
@@ -14518,14 +14469,23 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 1200000,
-      "output_micros_per_million": 4000000,
-      "cache_read_micros_per_million": 220000
+      "input_micros_per_million": 890000,
+      "output_micros_per_million": 2000000,
+      "cache_read_micros_per_million": 165000
      }
     },
     "zai-org/GLM-5.4:primeintellect": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 1200000,
+      "output_micros_per_million": 4000000,
+      "cache_read_micros_per_million": 220000
+     }
+    },
+    "zai-org/GLM-5.4:reka": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 262144,
      "prices": {
       "input_micros_per_million": 1200000,
       "output_micros_per_million": 4000000,
@@ -14539,6 +14499,15 @@
       "input_micros_per_million": 1120000,
       "output_micros_per_million": 3520000,
       "cache_read_micros_per_million": 208000
+     }
+    },
+    "zai-org/GLM-5.4:venice": {
+     "context_tokens": 1000000,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 1400000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 260000
      }
     },
     "zai-org/GLM-5.4:wafer": {
@@ -14637,16 +14606,8 @@
   },
   "mistral": {
    "source": "https://docs.mistral.ai/getting-started/models/models_overview/",
-   "checked": "2026-12-26",
+   "checked": "2027-01-02",
    "models": {
-    "codestral-2508": {
-     "context_tokens": 128000,
-     "max_output_tokens": 128000,
-     "prices": {
-      "input_micros_per_million": 300000,
-      "output_micros_per_million": 900000
-     }
-    },
     "codestral-embed": {
      "context_tokens": 8000,
      "max_output_tokens": 1,
@@ -14663,14 +14624,6 @@
       "output_micros_per_million": 150000
      }
     },
-    "codestral-latest": {
-     "context_tokens": 128000,
-     "max_output_tokens": 128000,
-     "prices": {
-      "input_micros_per_million": 300000,
-      "output_micros_per_million": 900000
-     }
-    },
     "deepseek-v4-1-flash-1017": {
      "context_tokens": 1000000,
      "max_output_tokens": 128000,
@@ -14678,6 +14631,24 @@
       "input_micros_per_million": 300000,
       "output_micros_per_million": 1200000,
       "cache_read_micros_per_million": 7000
+     }
+    },
+    "glm-5-latest": {
+     "context_tokens": 1000000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 1400000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 140000
+     }
+    },
+    "glm-5-latest-short": {
+     "context_tokens": 1000000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 1400000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 140000
      }
     },
     "ministral-14b-2512": {
@@ -14928,7 +14899,7 @@
   },
   "moonshot": {
    "source": "https://platform.kimi.ai/docs/pricing/chat",
-   "checked": "2026-12-26",
+   "checked": "2027-01-02",
    "models": {
     "kimi-k3": {
      "context_tokens": 1048576,
@@ -14962,12 +14933,23 @@
       "cache_write_micros_per_million": 4000000,
       "cache_write_1h_micros_per_million": 8000000
      }
+    },
+    "kimi-k3.2-flash": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 6000,
+      "cache_write_micros_per_million": 300000,
+      "cache_write_1h_micros_per_million": 600000
+     }
     }
    }
   },
   "novita": {
    "source": "https://api.novita.ai/v3/openai/models",
-   "checked": "2026-12-26",
+   "checked": "2027-01-02",
    "models": {
     "deepseek/deepseek-v4-flash-0731": {
      "context_tokens": 1048576,
@@ -14976,15 +14958,6 @@
       "input_micros_per_million": 440000,
       "output_micros_per_million": 1320000,
       "cache_read_micros_per_million": 28000
-     }
-    },
-    "deepseek/deepseek-v4-pro": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 393216,
-     "prices": {
-      "input_micros_per_million": 1600000,
-      "output_micros_per_million": 3200000,
-      "cache_read_micros_per_million": 135000
      }
     },
     "deepseek/deepseek-v4-pro-0813": {
@@ -15032,6 +15005,15 @@
       "cache_read_micros_per_million": 60000
      }
     },
+    "inclusionai/ling-3.3-flash": {
+     "context_tokens": 1000000,
+     "max_output_tokens": 262144,
+     "prices": {
+      "input_micros_per_million": 350000,
+      "output_micros_per_million": 1400000,
+      "cache_read_micros_per_million": 35000
+     }
+    },
     "mindai/macaron-v1-tall": {
      "context_tokens": 262144,
      "max_output_tokens": 32768,
@@ -15048,15 +15030,6 @@
       "input_micros_per_million": 825000,
       "output_micros_per_million": 2475000,
       "cache_read_micros_per_million": 165000
-     }
-    },
-    "moonshotai/kimi-k2.6": {
-     "context_tokens": 262144,
-     "max_output_tokens": 262144,
-     "prices": {
-      "input_micros_per_million": 800000,
-      "output_micros_per_million": 3400000,
-      "cache_read_micros_per_million": 160000
      }
     },
     "moonshotai/kimi-k3": {
@@ -15090,14 +15063,6 @@
       "cache_read_micros_per_million": 200000,
       "cache_write_micros_per_million": 4000000,
       "cache_write_1h_micros_per_million": 8000000
-     }
-    },
-    "qwen/qwen-mt-plus": {
-     "context_tokens": 16384,
-     "max_output_tokens": 8192,
-     "prices": {
-      "input_micros_per_million": 259000,
-      "output_micros_per_million": 775000
      }
     },
     "qwen/qwen3.5-27b": {
@@ -15168,15 +15133,6 @@
       "cache_write_1h_micros_per_million": 2827000
      }
     },
-    "stepfun/step-3.7-flash": {
-     "context_tokens": 262144,
-     "max_output_tokens": 256000,
-     "prices": {
-      "input_micros_per_million": 200000,
-      "output_micros_per_million": 1150000,
-      "cache_read_micros_per_million": 40000
-     }
-    },
     "stepfun/step-5": {
      "context_tokens": 1000000,
      "max_output_tokens": 64000,
@@ -15186,31 +15142,13 @@
       "cache_read_micros_per_million": 100000
      }
     },
-    "stepfun/step-5-preview": {
-     "context_tokens": 1000000,
-     "max_output_tokens": 64000,
-     "prices": {
-      "input_micros_per_million": 1000000,
-      "output_micros_per_million": 2700000,
-      "cache_read_micros_per_million": 100000
-     }
-    },
-    "tencent/hy3": {
-     "context_tokens": 262144,
-     "max_output_tokens": 262144,
-     "prices": {
-      "input_micros_per_million": 140000,
-      "output_micros_per_million": 580000,
-      "cache_read_micros_per_million": 35000
-     }
-    },
     "tencent/hy4": {
      "context_tokens": 1000000,
      "max_output_tokens": 64000,
      "prices": {
-      "input_micros_per_million": 417000,
-      "output_micros_per_million": 1250500,
-      "cache_read_micros_per_million": 21000
+      "input_micros_per_million": 834000,
+      "output_micros_per_million": 2501000,
+      "cache_read_micros_per_million": 42000
      }
     },
     "tencent/hy4-flash": {
@@ -15238,24 +15176,6 @@
       "input_micros_per_million": 435000,
       "output_micros_per_million": 870000,
       "cache_read_micros_per_million": 3600
-     }
-    },
-    "zai-org/glm-4.5-air": {
-     "context_tokens": 131072,
-     "max_output_tokens": 98304,
-     "prices": {
-      "input_micros_per_million": 130000,
-      "output_micros_per_million": 850000,
-      "cache_read_micros_per_million": 25000
-     }
-    },
-    "zai-org/glm-4.6": {
-     "context_tokens": 204800,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 550000,
-      "output_micros_per_million": 2200000,
-      "cache_read_micros_per_million": 110000
      }
     },
     "zai-org/glm-4.7": {
@@ -15343,7 +15263,7 @@
   },
   "perplexity": {
    "source": "https://docs.perplexity.ai/docs/orchestrator/models.md",
-   "checked": "2026-12-26",
+   "checked": "2027-01-02",
    "models": {
     "amazon/ergo-1.0": {
      "context_tokens": 1000000,
@@ -15895,7 +15815,7 @@
     },
     "perplexity/deepseek-v4.1-flash-1214": {
      "context_tokens": 1048576,
-     "max_output_tokens": 65536,
+     "max_output_tokens": 393216,
      "prices": {
       "input_micros_per_million": 300000,
       "output_micros_per_million": 1200000,
@@ -16096,7 +16016,7 @@
   },
   "together": {
    "source": "https://docs.together.ai/docs/serverless/models",
-   "checked": "2026-12-26",
+   "checked": "2027-01-02",
    "models": {
     "MiniMaxAI/MiniMax-M3.1-Flash": {
      "context_tokens": 1048576,
@@ -16173,8 +16093,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
      "prices": {
-      "input_micros_per_million": 60000,
-      "output_micros_per_million": 240000
+      "input_micros_per_million": 75000,
+      "output_micros_per_million": 300000,
+      "cache_read_micros_per_million": 1500
      }
     },
     "elorian-labs/glimpse-1.0": {
@@ -16298,7 +16219,7 @@
   },
   "vercel": {
    "source": "https://ai-gateway.vercel.sh/v1/models",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "alibaba/qwen-3-14b": {
      "context_tokens": 40960,
@@ -16500,15 +16421,6 @@
       "input_micros_per_million": 150000,
       "output_micros_per_million": 470000,
       "cache_read_micros_per_million": 16000
-     }
-    },
-    "alibaba/qwen4-35b-a3b": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 262144,
-     "prices": {
-      "input_micros_per_million": 60000,
-      "output_micros_per_million": 360000,
-      "cache_read_micros_per_million": 3000
      }
     },
     "alibaba/qwen4-max": {
@@ -17006,27 +16918,27 @@
      "context_tokens": 1000000,
      "max_output_tokens": 64000,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000
      }
     },
     "google/gemini-3.7-flash": {
      "context_tokens": 1000000,
      "max_output_tokens": 65535,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000
      }
     },
     "google/gemini-3.8-flash": {
      "context_tokens": 1000000,
      "max_output_tokens": 65535,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000
      }
     },
     "google/gemini-4-argon": {
@@ -17138,15 +17050,6 @@
       "input_micros_per_million": 1000000,
       "output_micros_per_million": 5200000,
       "cache_read_micros_per_million": 200000
-     }
-    },
-    "inception/mercury-3": {
-     "context_tokens": 1000000,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 100000,
-      "output_micros_per_million": 350000,
-      "cache_read_micros_per_million": 10000
      }
     },
     "inclusionai/ling-3.0-flash": {
@@ -17417,15 +17320,6 @@
       "cache_read_micros_per_million": 50000
      }
     },
-    "mistral/codestral": {
-     "context_tokens": 128000,
-     "max_output_tokens": 4000,
-     "prices": {
-      "input_micros_per_million": 300000,
-      "output_micros_per_million": 900000,
-      "cache_read_micros_per_million": 30000
-     }
-    },
     "mistral/codestral-embed": {
      "context_tokens": 8192,
      "max_output_tokens": 1,
@@ -17550,12 +17444,11 @@
     },
     "moonshotai/kimi-k3.2-flash": {
      "context_tokens": 1048576,
-     "max_output_tokens": 1048576,
+     "max_output_tokens": 943718,
      "prices": {
       "input_micros_per_million": 300000,
       "output_micros_per_million": 1200000,
-      "cache_read_micros_per_million": 6000,
-      "cache_write_micros_per_million": 300000
+      "cache_read_micros_per_million": 6000
      }
     },
     "morph/morph-v3-fast": {
@@ -18363,6 +18256,15 @@
       "cache_write_micros_per_million": 7500000
      }
     },
+    "river/river-1-base": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 500000,
+      "output_micros_per_million": 2500000,
+      "cache_read_micros_per_million": 50000
+     }
+    },
     "sakana/fugu-max": {
      "context_tokens": 1000000,
      "max_output_tokens": 1000000,
@@ -18568,6 +18470,15 @@
      "prices": {
       "input_micros_per_million": 74000,
       "output_micros_per_million": 295000
+     }
+    },
+    "tencent/hy4": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 834000,
+      "output_micros_per_million": 2501000,
+      "cache_read_micros_per_million": 42000
      }
     },
     "tencent/hy4-flash": {
@@ -18787,7 +18698,7 @@
   },
   "aihubmix": {
    "source": "https://aihubmix.com/api/v1/models",
-   "checked": "2026-12-27",
+   "checked": "2027-01-02",
    "models": {
     "agnes-2.5-flash": {
      "context_tokens": 512000,
@@ -19357,6 +19268,15 @@
       "output_micros_per_million": 10000000
      }
     },
+    "coze-2-2-turbo": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 262144,
+     "prices": {
+      "input_micros_per_million": 441200,
+      "output_micros_per_million": 2206000,
+      "cache_read_micros_per_million": 22060
+     }
+    },
     "daisyrose-27b": {
      "context_tokens": 262144,
      "max_output_tokens": 262144,
@@ -19672,27 +19592,27 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 825000,
-      "output_micros_per_million": 4125000,
-      "cache_read_micros_per_million": 82500
+      "input_micros_per_million": 1650000,
+      "output_micros_per_million": 8250000,
+      "cache_read_micros_per_million": 165000
      }
     },
     "gemini-3.7-flash": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000
      }
     },
     "gemini-3.8-flash": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000
      }
     },
     "gemini-4-argon": {
@@ -20177,23 +20097,6 @@
       }
      }
     },
-    "gpt-5.6-sol-disc": {
-     "context_tokens": 1050000,
-     "max_output_tokens": 128000,
-     "prices": {
-      "input_micros_per_million": 4000000,
-      "output_micros_per_million": 20000000,
-      "cache_read_micros_per_million": 400000,
-      "cache_write_micros_per_million": 5000000,
-      "long_context": {
-       "above_input_tokens": 272000,
-       "input_micros_per_million": 8000000,
-       "output_micros_per_million": 30000000,
-       "cache_read_micros_per_million": 800000,
-       "cache_write_micros_per_million": 10000000
-      }
-     }
-    },
     "gpt-5.6-terra": {
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
@@ -20581,6 +20484,15 @@
       "cache_write_micros_per_million": 5000000
      }
     },
+    "kimi-k3.2-flash": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 330000,
+      "output_micros_per_million": 1320000,
+      "cache_read_micros_per_million": 6600
+     }
+    },
     "ling-3.1-flash": {
      "context_tokens": 1000000,
      "max_output_tokens": 1000000,
@@ -20757,9 +20669,9 @@
      "context_tokens": 1000000,
      "max_output_tokens": 393216,
      "prices": {
-      "input_micros_per_million": 37500,
-      "output_micros_per_million": 150000,
-      "cache_read_micros_per_million": 800
+      "input_micros_per_million": 41200,
+      "output_micros_per_million": 165000,
+      "cache_read_micros_per_million": 880
      }
     },
     "qwen3.5-122b-a10b": {
@@ -21039,7 +20951,7 @@
   },
   "chutes": {
    "source": "https://llm.chutes.ai/v1/models",
-   "checked": "2026-12-27",
+   "checked": "2027-01-02",
    "models": {
     "Amazon-FMR/Ergo-TEE": {
      "context_tokens": 1048576,
@@ -21409,12 +21321,21 @@
       "output_micros_per_million": 4107000,
       "cache_read_micros_per_million": 261000
      }
+    },
+    "zai-org/GLM-5.4-TEE": {
+     "context_tokens": 262144,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 1400000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 259980
+     }
     }
    }
   },
   "featherless": {
    "source": "https://api.featherless.ai/v1/models",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "Amazon-FMR/Ergo": {
      "context_tokens": 262144,
@@ -21428,32 +21349,8 @@
      "context_tokens": 32768,
      "max_output_tokens": 32768,
      "prices": {
-      "input_micros_per_million": 300000,
-      "output_micros_per_million": 1200000
-     }
-    },
-    "HauhauCS/Muse-Glimmer-1.5-30B-Uncensored-HauhauCS-Aggressive-BF16": {
-     "context_tokens": 131072,
-     "max_output_tokens": 131072,
-     "prices": {
       "input_micros_per_million": 1200000,
-      "output_micros_per_million": 4400000
-     }
-    },
-    "LumineResearch/Lumine2": {
-     "context_tokens": 32768,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 431200,
-      "output_micros_per_million": 1120000
-     }
-    },
-    "OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED": {
-     "context_tokens": 131072,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 1200000,
-      "output_micros_per_million": 4400000
+      "output_micros_per_million": 4800000
      }
     },
     "OBLITERATUS/Qwen3.8-27B-OBLITERATED": {
@@ -21480,7 +21377,7 @@
       "output_micros_per_million": 80000
      }
     },
-    "Qwen/Qwen3-0.6B": {
+    "Qwen/Qwen2.5-1.5B-Instruct": {
      "context_tokens": 32768,
      "max_output_tokens": 32768,
      "prices": {
@@ -21488,12 +21385,12 @@
       "output_micros_per_million": 80000
      }
     },
-    "Qwen/Qwen3-4B-Instruct-2507": {
+    "Qwen/Qwen3-0.6B": {
      "context_tokens": 32768,
      "max_output_tokens": 32768,
      "prices": {
-      "input_micros_per_million": 400000,
-      "output_micros_per_million": 800000
+      "input_micros_per_million": 40000,
+      "output_micros_per_million": 80000
      }
     },
     "Qwen/Qwen3-8B": {
@@ -21510,6 +21407,14 @@
      "prices": {
       "input_micros_per_million": 160000,
       "output_micros_per_million": 1150000
+     }
+    },
+    "Qwen/Qwen3-Embedding-0.6B": {
+     "context_tokens": 32768,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 10000,
+      "output_micros_per_million": 20000
      }
     },
     "Qwen/Qwen3.5-4B": {
@@ -21564,16 +21469,16 @@
      "context_tokens": 131072,
      "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 300000,
-      "output_micros_per_million": 1100000
+      "input_micros_per_million": 1200000,
+      "output_micros_per_million": 4400000
      }
     },
-    "deepseek-ai/DeepSeek-V4-Flash": {
+    "XingChen-AGI/Xing4.1-Flash": {
      "context_tokens": 262144,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 140000,
-      "output_micros_per_million": 280000
+      "input_micros_per_million": 1000000,
+      "output_micros_per_million": 4000000
      }
     },
     "deepseek-ai/DeepSeek-V4-Pro": {
@@ -21606,6 +21511,14 @@
      "prices": {
       "input_micros_per_million": 100000,
       "output_micros_per_million": 600000
+     }
+    },
+    "google/gemma-3-12b-it": {
+     "context_tokens": 32768,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 150000
      }
     },
     "google/gemma-3-4b-it": {
@@ -21648,28 +21561,12 @@
       "output_micros_per_million": 200000
      }
     },
-    "google/medgemma-4b-it": {
-     "context_tokens": 32768,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 200000,
-      "output_micros_per_million": 400000
-     }
-    },
     "huihui-ai/Huihui-Qwen3.8-27B-abliterated": {
      "context_tokens": 32768,
      "max_output_tokens": 32768,
      "prices": {
       "input_micros_per_million": 1600000,
       "output_micros_per_million": 12000000
-     }
-    },
-    "inclusionAI/Ling-3.2-air": {
-     "context_tokens": 262144,
-     "max_output_tokens": 262144,
-     "prices": {
-      "input_micros_per_million": 500000,
-      "output_micros_per_million": 1000000
      }
     },
     "meta-llama/Llama-3.1-8B": {
@@ -21688,14 +21585,6 @@
       "output_micros_per_million": 320000
      }
     },
-    "meta-llama/Llama-3.2-1B": {
-     "context_tokens": 32768,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 108000,
-      "output_micros_per_million": 804000
-     }
-    },
     "meta-llama/Llama-3.2-1B-Instruct": {
      "context_tokens": 32768,
      "max_output_tokens": 32768,
@@ -21710,6 +21599,14 @@
      "prices": {
       "input_micros_per_million": 50900,
       "output_micros_per_million": 335000
+     }
+    },
+    "meta-llama/Meta-Llama-3-8B": {
+     "context_tokens": 8192,
+     "max_output_tokens": 8192,
+     "prices": {
+      "input_micros_per_million": 370000,
+      "output_micros_per_million": 380000
      }
     },
     "meta-llama/Meta-Llama-3-8B-Instruct": {
@@ -21752,14 +21649,6 @@
       "output_micros_per_million": 10000000
      }
     },
-    "nokeepai/Muse-Glimmer-1.5-30B-Unbound": {
-     "context_tokens": 131072,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 1200000,
-      "output_micros_per_million": 4400000
-     }
-    },
     "openai/gpt-oss-120b": {
      "context_tokens": 131072,
      "max_output_tokens": 131072,
@@ -21784,6 +21673,14 @@
       "output_micros_per_million": 300000
      }
     },
+    "zai-org/GLM-4.7-Flash": {
+     "context_tokens": 202752,
+     "max_output_tokens": 202752,
+     "prices": {
+      "input_micros_per_million": 65300,
+      "output_micros_per_million": 400000
+     }
+    },
     "zai-org/GLM-5.3": {
      "context_tokens": 262144,
      "max_output_tokens": 32768,
@@ -21799,12 +21696,20 @@
       "input_micros_per_million": 150000,
       "output_micros_per_million": 500000
      }
+    },
+    "zai-org/GLM-5.4": {
+     "context_tokens": 262144,
+     "max_output_tokens": 262144,
+     "prices": {
+      "input_micros_per_million": 1000000,
+      "output_micros_per_million": 4000000
+     }
     }
    }
   },
   "inference_net": {
    "source": "https://api.inference.net/v1/models",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "claude-fable-5": {
      "context_tokens": 1000000,
@@ -21972,9 +21877,9 @@
      "context_tokens": 1040000,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 140000,
-      "output_micros_per_million": 220000,
-      "cache_read_micros_per_million": 6000
+      "input_micros_per_million": 147000,
+      "output_micros_per_million": 161000,
+      "cache_read_micros_per_million": 7000
      }
     },
     "deepseek-v4.1-flash-1214-cyber": {
@@ -22132,9 +22037,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 336000,
-      "output_micros_per_million": 1960000,
-      "cache_read_micros_per_million": 89000
+      "input_micros_per_million": 352000,
+      "output_micros_per_million": 2058000,
+      "cache_read_micros_per_million": 93000
      }
     },
     "glm-5.3-flash": {
@@ -22150,9 +22055,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
      "prices": {
-      "input_micros_per_million": 319200,
-      "output_micros_per_million": 1862000,
-      "cache_read_micros_per_million": 84550
+      "input_micros_per_million": 334400,
+      "output_micros_per_million": 1955100,
+      "cache_read_micros_per_million": 88350
      }
     },
     "glm-5.4": {
@@ -22453,9 +22358,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
      "prices": {
-      "input_micros_per_million": 1410000,
-      "output_micros_per_million": 7087000,
-      "cache_read_micros_per_million": 141000
+      "input_micros_per_million": 1480000,
+      "output_micros_per_million": 7441000,
+      "cache_read_micros_per_million": 148000
      }
     },
     "moonshotai/kimi-k3.1-pro-fast": {
@@ -22471,9 +22376,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
      "prices": {
-      "input_micros_per_million": 1128000,
-      "output_micros_per_million": 5669600,
-      "cache_read_micros_per_million": 112800
+      "input_micros_per_million": 1184000,
+      "output_micros_per_million": 5952800,
+      "cache_read_micros_per_million": 118400
      }
     },
     "qwen3-14b": {
@@ -22774,9 +22679,18 @@
   },
   "morph": {
    "source": "https://www.morphllm.com/api/models/json?prices=list",
-   "checked": "2026-12-27",
+   "checked": "2027-01-02",
    "models": {
     "morph-dsv41flash": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 800000,
+      "cache_read_micros_per_million": 8000
+     }
+    },
+    "morph-dsv41flash-1017": {
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
      "prices": {
@@ -22940,7 +22854,7 @@
   },
   "nanogpt": {
    "source": "https://nano-gpt.com/api/v1/models?detailed=true",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "Doctor-Shotgun/MS3.2-24B-Magnum-Diamond": {
      "context_tokens": 32768,
@@ -23230,15 +23144,6 @@
       "cache_read_micros_per_million": 246500
      }
     },
-    "TEE/deepseek-v4.1-flash": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 384000,
-     "prices": {
-      "input_micros_per_million": 600000,
-      "output_micros_per_million": 1450000,
-      "cache_read_micros_per_million": 10000
-     }
-    },
     "TEE/deepseek-v4.1-flash-1214": {
      "context_tokens": 1048576,
      "max_output_tokens": 393216,
@@ -23356,6 +23261,15 @@
       "cache_read_micros_per_million": 260000
      }
     },
+    "TEE/glm-5.4": {
+     "context_tokens": 262144,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 1400000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 259980
+     }
+    },
     "TEE/gpt-oss-120b": {
      "context_tokens": 131072,
      "max_output_tokens": 16384,
@@ -23369,9 +23283,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 150000,
-      "output_micros_per_million": 600000,
-      "cache_read_micros_per_million": 15000
+      "input_micros_per_million": 600000,
+      "output_micros_per_million": 2400000,
+      "cache_read_micros_per_million": 60000
      }
     },
     "TEE/inkling-2-small": {
@@ -23426,6 +23340,15 @@
       "input_micros_per_million": 30000,
       "output_micros_per_million": 30000,
       "cache_read_micros_per_million": 15000
+     }
+    },
+    "TEE/muse-glimmer-1.5": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 65536,
+     "prices": {
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 39000
      }
     },
     "TEE/qwen3-30b-a3b-instruct-2507": {
@@ -23652,7 +23575,7 @@
      }
     },
     "amazon/ergo-1.0": {
-     "context_tokens": 1000000,
+     "context_tokens": 1048576,
      "max_output_tokens": 131072,
      "prices": {
       "input_micros_per_million": 1000000,
@@ -24052,7 +23975,7 @@
      "prices": {
       "input_micros_per_million": 100000,
       "output_micros_per_million": 200000,
-      "cache_read_micros_per_million": 15000
+      "cache_read_micros_per_million": 10000
      }
     },
     "arnict/deepseek-v4.1-flash-1214-uncensored:thinking": {
@@ -24061,7 +23984,7 @@
      "prices": {
       "input_micros_per_million": 100000,
       "output_micros_per_million": 200000,
-      "cache_read_micros_per_million": 15000
+      "cache_read_micros_per_million": 10000
      }
     },
     "astorias/kimi-k3.1-pro-uncensored": {
@@ -24091,6 +24014,14 @@
       "cache_read_micros_per_million": 130000
      }
     },
+    "bsc-lt/alia-40b-instruct": {
+     "context_tokens": 65536,
+     "max_output_tokens": 65536,
+     "prices": {
+      "input_micros_per_million": 360000,
+      "output_micros_per_million": 720000
+     }
+    },
     "bytedance-seed/seed-2-1-turbo": {
      "context_tokens": 262144,
      "max_output_tokens": 262144,
@@ -24107,6 +24038,16 @@
       "input_micros_per_million": 500000,
       "output_micros_per_million": 3000000,
       "cache_read_micros_per_million": 250000
+     }
+    },
+    "bytedance/doubao-seed-2.1-pro": {
+     "context_tokens": 256000,
+     "max_output_tokens": 256000,
+     "prices": {
+      "input_micros_per_million": 1200000,
+      "output_micros_per_million": 6000000,
+      "cache_read_micros_per_million": 240000,
+      "cache_write_micros_per_million": 3500
      }
     },
     "bytedance/doubao-seed-character": {
@@ -24162,15 +24103,6 @@
       "cache_read_micros_per_million": 1428000
      }
     },
-    "command-a-reasoning-08-2025": {
-     "context_tokens": 256000,
-     "max_output_tokens": 8192,
-     "prices": {
-      "input_micros_per_million": 2500000,
-      "output_micros_per_million": 10000000,
-      "cache_read_micros_per_million": 1250000
-     }
-    },
     "coralbricks/deepseek-v4.1-flash-abliterated": {
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
@@ -24189,6 +24121,14 @@
       "cache_read_micros_per_million": 9900
      }
     },
+    "daily-co/phonellm-mini-alpha-2": {
+     "context_tokens": 262140,
+     "max_output_tokens": 262140,
+     "prices": {
+      "input_micros_per_million": 60005,
+      "output_micros_per_million": 240000
+     }
+    },
     "dealignai/deepseek-v4.1-flash-1214-uncensored": {
      "context_tokens": 262144,
      "max_output_tokens": 128000,
@@ -24205,15 +24145,6 @@
       "input_micros_per_million": 150000,
       "output_micros_per_million": 600000,
       "cache_read_micros_per_million": 10000
-     }
-    },
-    "dealignai/qwen4-35b-a3b-abliterated": {
-     "context_tokens": 262144,
-     "max_output_tokens": 128000,
-     "prices": {
-      "input_micros_per_million": 50000,
-      "output_micros_per_million": 160000,
-      "cache_read_micros_per_million": 7500
      }
     },
     "deepseek-ai/DeepSeek-R1-0528": {
@@ -24508,9 +24439,10 @@
      "context_tokens": 1048576,
      "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 300000,
-      "output_micros_per_million": 1250000,
-      "cache_read_micros_per_million": 55000
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 550000,
+      "cache_read_micros_per_million": 30000,
+      "cache_write_micros_per_million": 300000
      }
     },
     "deepseek/deepseek-v4.1-flash-1214-uncensored": {
@@ -24542,13 +24474,13 @@
       "cache_read_micros_per_million": 3000
      }
     },
-    "deepseek/deepseek-v4.1-flash-uncensored:thinking": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 65536,
+    "deepseek/deepseek-v4.1-flash-abliterated-fast": {
+     "context_tokens": 262144,
+     "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 313500,
-      "output_micros_per_million": 1254000,
-      "cache_read_micros_per_million": 46750
+      "input_micros_per_million": 136000,
+      "output_micros_per_million": 480000,
+      "cache_read_micros_per_million": 16000
      }
     },
     "deepseek/deepseek-v4.1-flash:thinking": {
@@ -24841,30 +24773,30 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000,
-      "cache_write_micros_per_million": 41667
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000,
+      "cache_write_micros_per_million": 83334
      }
     },
     "google/gemini-3.7-flash": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000,
-      "cache_write_micros_per_million": 41667
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000,
+      "cache_write_micros_per_million": 83334
      }
     },
     "google/gemini-3.8-flash": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000,
-      "cache_write_micros_per_million": 41667
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000,
+      "cache_write_micros_per_million": 83334
      }
     },
     "google/gemini-4-argon": {
@@ -24951,11 +24883,19 @@
       "cache_read_micros_per_million": 52800
      }
     },
+    "hauhaucs/qwen3.6-35b-a3b-uncensored-hauhaucs-aggressive": {
+     "context_tokens": 32768,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 180000,
+      "output_micros_per_million": 1200000
+     }
+    },
     "heabsy/cyberheabsy": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 1500000,
+      "input_micros_per_million": 1500030,
       "output_micros_per_million": 4500000,
       "cache_read_micros_per_million": 275000
      }
@@ -25075,57 +25015,20 @@
       "cache_read_micros_per_million": 350000
      }
     },
+    "ibm-granite/granite-4.0-h-micro": {
+     "context_tokens": 131000,
+     "max_output_tokens": 131000,
+     "prices": {
+      "input_micros_per_million": 17000,
+      "output_micros_per_million": 112000
+     }
+    },
     "ibm-granite/granite-4.2-8b": {
      "context_tokens": 131072,
      "max_output_tokens": 131072,
      "prices": {
       "input_micros_per_million": 60000,
       "output_micros_per_million": 150000,
-      "cache_read_micros_per_million": 15000
-     }
-    },
-    "inception/mercury-2.5-preview": {
-     "context_tokens": 260000,
-     "max_output_tokens": 50000,
-     "prices": {
-      "input_micros_per_million": 40000,
-      "output_micros_per_million": 150000,
-      "cache_read_micros_per_million": 4000
-     }
-    },
-    "inception/mercury-3": {
-     "context_tokens": 1000000,
-     "max_output_tokens": 131072,
-     "prices": {
-      "input_micros_per_million": 100000,
-      "output_micros_per_million": 350000,
-      "cache_read_micros_per_million": 10000
-     }
-    },
-    "inclusionai/ling-3.0-flash": {
-     "context_tokens": 262144,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 75000,
-      "output_micros_per_million": 220000,
-      "cache_read_micros_per_million": 15000
-     }
-    },
-    "inclusionai/ling-3.0-flash-vl": {
-     "context_tokens": 262144,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 80000,
-      "output_micros_per_million": 240000,
-      "cache_read_micros_per_million": 16000
-     }
-    },
-    "inclusionai/ling-3.0-flash:thinking": {
-     "context_tokens": 262144,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 75000,
-      "output_micros_per_million": 220000,
       "cache_read_micros_per_million": 15000
      }
     },
@@ -25227,6 +25130,24 @@
       "cache_read_micros_per_million": 25000
      }
     },
+    "logitshq/deepseek-v4.1-flash-abliterated": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 393216,
+     "prices": {
+      "input_micros_per_million": 120000,
+      "output_micros_per_million": 450000,
+      "cache_read_micros_per_million": 19000
+     }
+    },
+    "logitshq/kimi-k3.1-pro-abliterated": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 262144,
+     "prices": {
+      "input_micros_per_million": 4000000,
+      "output_micros_per_million": 15000000,
+      "cache_read_micros_per_million": 400000
+     }
+    },
     "longcat-2.0": {
      "context_tokens": 1000000,
      "max_output_tokens": 131072,
@@ -25281,15 +25202,6 @@
       "cache_read_micros_per_million": 330000
      }
     },
-    "lyber/hy4.1-flash-abliterated": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 262144,
-     "prices": {
-      "input_micros_per_million": 50000,
-      "output_micros_per_million": 200000,
-      "cache_read_micros_per_million": 2000
-     }
-    },
     "lyber/kimi-k3.1-pro-abliterated": {
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
@@ -25333,24 +25245,6 @@
       "input_micros_per_million": 787500,
       "output_micros_per_million": 3097500,
       "cache_read_micros_per_million": 15750
-     }
-    },
-    "mercury-2": {
-     "context_tokens": 128000,
-     "max_output_tokens": 50000,
-     "prices": {
-      "input_micros_per_million": 250000,
-      "output_micros_per_million": 750000,
-      "cache_read_micros_per_million": 25000
-     }
-    },
-    "mercury-coder-small": {
-     "context_tokens": 32768,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 250000,
-      "output_micros_per_million": 1000000,
-      "cache_read_micros_per_million": 125000
      }
     },
     "meta-llama/llama-3.1-8b-instruct": {
@@ -25593,7 +25487,7 @@
      "prices": {
       "input_micros_per_million": 400000,
       "output_micros_per_million": 2000000,
-      "cache_read_micros_per_million": 200000
+      "cache_read_micros_per_million": 40000
      }
     },
     "mistral-code-latest": {
@@ -25619,8 +25513,8 @@
      "max_output_tokens": 65536,
      "prices": {
       "input_micros_per_million": 400000,
-      "output_micros_per_million": 1400000,
-      "cache_read_micros_per_million": 200000
+      "output_micros_per_million": 2000000,
+      "cache_read_micros_per_million": 40000
      }
     },
     "mistralai/devstral-small-2505": {
@@ -25672,18 +25566,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 105000,
-      "output_micros_per_million": 300000,
-      "cache_read_micros_per_million": 12500
+      "input_micros_per_million": 210000,
+      "output_micros_per_million": 600000,
+      "cache_read_micros_per_million": 25000
      }
     },
     "mistralai/mistral-5-nano": {
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 52500,
-      "output_micros_per_million": 150000,
-      "cache_read_micros_per_million": 6250
+      "input_micros_per_million": 105000,
+      "output_micros_per_million": 300000,
+      "cache_read_micros_per_million": 12500
      }
     },
     "mistralai/mistral-large-4": {
@@ -25775,14 +25669,6 @@
       "cache_read_micros_per_million": 220000
      }
     },
-    "moonshotai/Kimi-K2-Instruct-0905": {
-     "context_tokens": 262144,
-     "max_output_tokens": 98304,
-     "prices": {
-      "input_micros_per_million": 600000,
-      "output_micros_per_million": 2500000
-     }
-    },
     "moonshotai/kimi-k2.5": {
      "context_tokens": 256000,
      "max_output_tokens": 65536,
@@ -25828,22 +25714,13 @@
       "cache_read_micros_per_million": 120000
      }
     },
-    "moonshotai/kimi-k2.7-code-highspeed": {
-     "context_tokens": 262144,
-     "max_output_tokens": 65536,
-     "prices": {
-      "input_micros_per_million": 1900000,
-      "output_micros_per_million": 8000000,
-      "cache_read_micros_per_million": 380000
-     }
-    },
     "moonshotai/kimi-k3": {
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
      "prices": {
-      "input_micros_per_million": 450000,
-      "output_micros_per_million": 10656000,
-      "cache_read_micros_per_million": 187000
+      "input_micros_per_million": 2000000,
+      "output_micros_per_million": 10000000,
+      "cache_read_micros_per_million": 200000
      }
     },
     "moonshotai/kimi-k3.1-pro": {
@@ -25886,6 +25763,24 @@
       "cache_read_micros_per_million": 140000,
       "cache_write_micros_per_million": 1400000,
       "cache_write_1h_micros_per_million": 2800000
+     }
+    },
+    "mrfakename/deepseek-v4.1-flash-1214-abliterated": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 157500,
+      "output_micros_per_million": 630000,
+      "cache_read_micros_per_million": 10500
+     }
+    },
+    "mrfakename/deepseek-v4.1-flash-1214-abliterated:thinking": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 157500,
+      "output_micros_per_million": 630000,
+      "cache_read_micros_per_million": 10500
      }
     },
     "nanogpt/coding-router": {
@@ -25933,6 +25828,15 @@
       "cache_read_micros_per_million": 28000
      }
     },
+    "nipux/blitz-1": {
+     "context_tokens": 262144,
+     "max_output_tokens": 262144,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 530000,
+      "cache_read_micros_per_million": 106000
+     }
+    },
     "nodecode/cyber-v1": {
      "context_tokens": 1048576,
      "max_output_tokens": 131072,
@@ -25964,15 +25868,6 @@
       "input_micros_per_million": 357000,
       "output_micros_per_million": 408000,
       "cache_read_micros_per_million": 178500
-     }
-    },
-    "nvidia/nemotron-3-nano-30b-a3b": {
-     "context_tokens": 262144,
-     "max_output_tokens": 262144,
-     "prices": {
-      "input_micros_per_million": 60000,
-      "output_micros_per_million": 240000,
-      "cache_read_micros_per_million": 12000
      }
     },
     "nvidia/nemotron-3-super-120b-a12b": {
@@ -26060,9 +25955,9 @@
      "context_tokens": 1000000,
      "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 1000000,
-      "output_micros_per_million": 5000000,
-      "cache_read_micros_per_million": 100000
+      "input_micros_per_million": 2000000,
+      "output_micros_per_million": 10000000,
+      "cache_read_micros_per_million": 200000
      }
     },
     "openai/gpt-4.1": {
@@ -26692,11 +26587,12 @@
      }
     },
     "openai/gpt-oss-safeguard-20b": {
-     "context_tokens": 131072,
-     "max_output_tokens": 65536,
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
      "prices": {
-      "input_micros_per_million": 75000,
-      "output_micros_per_million": 300000
+      "input_micros_per_million": 70000,
+      "output_micros_per_million": 200000,
+      "cache_read_micros_per_million": 70000
      }
     },
     "openai/gpt-sol-latest": {
@@ -26742,6 +26638,24 @@
       "cache_read_micros_per_million": 7500000
      }
     },
+    "openuncensored/deepseek-rsi": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 600000,
+      "output_micros_per_million": 2250000,
+      "cache_read_micros_per_million": 30000
+     }
+    },
+    "openuncensored/deepseek-rsi:thinking": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 600000,
+      "output_micros_per_million": 2250000,
+      "cache_read_micros_per_million": 30000
+     }
+    },
     "openuncensored/deepseek-v4.1-flash-1214-uncensored": {
      "context_tokens": 1048576,
      "max_output_tokens": 131072,
@@ -26758,6 +26672,24 @@
       "input_micros_per_million": 120000,
       "output_micros_per_million": 450000,
       "cache_read_micros_per_million": 19000
+     }
+    },
+    "openuncensored/muse-glimmer-1.5-30b-uncensored": {
+     "context_tokens": 262144,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 225000,
+      "output_micros_per_million": 900000,
+      "cache_read_micros_per_million": 45000
+     }
+    },
+    "openuncensored/nemochonk-nano-95b-a7b-uncensored": {
+     "context_tokens": 262144,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 225000,
+      "output_micros_per_million": 900000,
+      "cache_read_micros_per_million": 45000
      }
     },
     "orca/orcacyber-ergo-1.0": {
@@ -27460,7 +27392,7 @@
      "prices": {
       "input_micros_per_million": 250000,
       "output_micros_per_million": 1500000,
-      "cache_read_micros_per_million": 180000
+      "cache_read_micros_per_million": 125000
      }
     },
     "qwen/qwen3.8-27b-fimi": {
@@ -27496,7 +27428,7 @@
      "prices": {
       "input_micros_per_million": 250000,
       "output_micros_per_million": 1500000,
-      "cache_read_micros_per_million": 180000
+      "cache_read_micros_per_million": 125000
      }
     },
     "qwen/qwen3.8-27b-synthia": {
@@ -27602,6 +27534,15 @@
       "cache_read_micros_per_million": 20000
      }
     },
+    "qwen/qwen4-35b-a3b-fp8-abliterated": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 147000,
+      "output_micros_per_million": 892500,
+      "cache_read_micros_per_million": 10500
+     }
+    },
     "qwen/qwen4-35b-a3b-uncensored": {
      "context_tokens": 262144,
      "max_output_tokens": 32768,
@@ -27683,6 +27624,15 @@
       "output_micros_per_million": 3000000
      }
     },
+    "river/river-1-base": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 1000000,
+      "output_micros_per_million": 5000000,
+      "cache_read_micros_per_million": 100000
+     }
+    },
     "routerhub/gemma-4-26b-uncensored": {
      "context_tokens": 262144,
      "max_output_tokens": 65536,
@@ -27717,6 +27667,14 @@
       "input_micros_per_million": 250000,
       "output_micros_per_million": 1500000,
       "cache_read_micros_per_million": 25000
+     }
+    },
+    "salesforce-sovereign-intelligence/sov-omni-1-mini": {
+     "context_tokens": 32768,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 200000,
+      "output_micros_per_million": 400000
      }
     },
     "sarvam-105b": {
@@ -27791,13 +27749,12 @@
       "cache_read_micros_per_million": 50000
      }
     },
-    "tencent/hy3": {
-     "context_tokens": 262144,
+    "synth-2.6-flash-r": {
+     "context_tokens": 128000,
      "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 140000,
-      "output_micros_per_million": 580000,
-      "cache_read_micros_per_million": 35000
+      "input_micros_per_million": 30000,
+      "output_micros_per_million": 100000
      }
     },
     "tencent/hy4": {
@@ -27851,7 +27808,7 @@
      "prices": {
       "input_micros_per_million": 300000,
       "output_micros_per_million": 1000000,
-      "cache_read_micros_per_million": 100
+      "cache_read_micros_per_million": 30000
      }
     },
     "thinkingmachines/inkling:thinking": {
@@ -28074,8 +28031,8 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 500000,
-      "output_micros_per_million": 1500000,
+      "input_micros_per_million": 500010,
+      "output_micros_per_million": 1500030,
       "cache_read_micros_per_million": 275000
      }
     },
@@ -28448,6 +28405,15 @@
       "cache_read_micros_per_million": 156000
      }
     },
+    "z-ai/glm-5.4-uncensored": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 131072,
+     "prices": {
+      "input_micros_per_million": 1980000,
+      "output_micros_per_million": 5500000,
+      "cache_read_micros_per_million": 330000
+     }
+    },
     "z-ai/glm-5.4:thinking": {
      "context_tokens": 1048576,
      "max_output_tokens": 131072,
@@ -28497,7 +28463,7 @@
   },
   "nous": {
    "source": "https://inference-api.nousresearch.com/v1/models",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "aion-labs/aion-2.0": {
      "context_tokens": 131072,
@@ -29063,24 +29029,6 @@
       "web_search_micros_per_call": 14000
      }
     },
-    "google/gemini-2.5-pro-preview": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 65536,
-     "prices": {
-      "input_micros_per_million": 1250000,
-      "output_micros_per_million": 10000000,
-      "cache_read_micros_per_million": 125000,
-      "cache_write_micros_per_million": 1625000,
-      "web_search_micros_per_call": 14000,
-      "long_context": {
-       "above_input_tokens": 199999,
-       "input_micros_per_million": 2500000,
-       "output_micros_per_million": 15000000,
-       "cache_read_micros_per_million": 250000,
-       "cache_write_micros_per_million": 2875000
-      }
-     }
-    },
     "google/gemini-3-flash-preview": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
@@ -29093,17 +29041,6 @@
      }
     },
     "google/gemini-3.1-flash-lite": {
-     "context_tokens": 1048576,
-     "max_output_tokens": 65536,
-     "prices": {
-      "input_micros_per_million": 250000,
-      "output_micros_per_million": 1500000,
-      "cache_read_micros_per_million": 25000,
-      "cache_write_micros_per_million": 333300,
-      "web_search_micros_per_call": 14000
-     }
-    },
-    "google/gemini-3.1-flash-lite-preview": {
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
@@ -29176,10 +29113,10 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000,
-      "cache_write_micros_per_million": 791700,
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000,
+      "cache_write_micros_per_million": 1583300,
       "web_search_micros_per_call": 14000
      }
     },
@@ -29187,10 +29124,10 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000,
-      "cache_write_micros_per_million": 791700,
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000,
+      "cache_write_micros_per_million": 1583300,
       "web_search_micros_per_call": 14000
      }
     },
@@ -29198,10 +29135,10 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 825000,
-      "output_micros_per_million": 4125000,
-      "cache_read_micros_per_million": 82500,
-      "cache_write_micros_per_million": 866700,
+      "input_micros_per_million": 1650000,
+      "output_micros_per_million": 8250000,
+      "cache_read_micros_per_million": 165000,
+      "cache_write_micros_per_million": 1733300,
       "web_search_micros_per_call": 14000
      }
     },
@@ -29276,9 +29213,9 @@
      "context_tokens": 262144,
      "max_output_tokens": 235929,
      "prices": {
-      "input_micros_per_million": 56200,
-      "output_micros_per_million": 168700,
-      "cache_read_micros_per_million": 28100
+      "input_micros_per_million": 32900,
+      "output_micros_per_million": 120600,
+      "cache_read_micros_per_million": 9200
      }
     },
     "google/gemma-4-26b-a4b-it:tee": {
@@ -29294,9 +29231,9 @@
      "context_tokens": 262144,
      "max_output_tokens": 16384,
      "prices": {
-      "input_micros_per_million": 49000,
-      "output_micros_per_million": 82000,
-      "cache_read_micros_per_million": 25000
+      "input_micros_per_million": 83000,
+      "output_micros_per_million": 140000,
+      "cache_read_micros_per_million": 42000
      }
     },
     "google/gemma-4-31b-it:tee": {
@@ -29321,9 +29258,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 75000,
-      "output_micros_per_million": 225000,
-      "cache_read_micros_per_million": 15000
+      "input_micros_per_million": 400000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 80000
      }
     },
     "inclusionai/ling-3.2-air": {
@@ -29392,8 +29329,9 @@
      "context_tokens": 131072,
      "max_output_tokens": 16384,
      "prices": {
-      "input_micros_per_million": 20000,
-      "output_micros_per_million": 40000
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 80000,
+      "cache_read_micros_per_million": 25000
      }
     },
     "meta-llama/llama-3.3-70b-instruct": {
@@ -29442,11 +29380,11 @@
     },
     "meta/muse-glimmer-1.5": {
      "context_tokens": 1048576,
-     "max_output_tokens": 65536,
+     "max_output_tokens": 471859,
      "prices": {
-      "input_micros_per_million": 290000,
+      "input_micros_per_million": 300000,
       "output_micros_per_million": 1200000,
-      "cache_read_micros_per_million": 39000
+      "cache_read_micros_per_million": 40000
      }
     },
     "meta/muse-glimmer-1.5:tee": {
@@ -29501,7 +29439,8 @@
      "prices": {
       "input_micros_per_million": 4000000,
       "output_micros_per_million": 20000000,
-      "cache_read_micros_per_million": 200000
+      "cache_read_micros_per_million": 200000,
+      "web_search_micros_per_call": 2500
      }
     },
     "minimax/minimax-m2.5": {
@@ -29539,15 +29478,6 @@
       "cache_read_micros_per_million": 50000
      }
     },
-    "mistralai/codestral-2508": {
-     "context_tokens": 256000,
-     "max_output_tokens": 204800,
-     "prices": {
-      "input_micros_per_million": 300000,
-      "output_micros_per_million": 900000,
-      "cache_read_micros_per_million": 30000
-     }
-    },
     "mistralai/ministral-14b-2512": {
      "context_tokens": 262144,
      "max_output_tokens": 209715,
@@ -29579,18 +29509,18 @@
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 84000,
-      "output_micros_per_million": 240000,
-      "cache_read_micros_per_million": 10000
+      "input_micros_per_million": 168000,
+      "output_micros_per_million": 480000,
+      "cache_read_micros_per_million": 20000
      }
     },
     "mistralai/mistral-5-nano": {
      "context_tokens": 1048576,
      "max_output_tokens": 262144,
      "prices": {
-      "input_micros_per_million": 42000,
-      "output_micros_per_million": 120000,
-      "cache_read_micros_per_million": 5000
+      "input_micros_per_million": 84000,
+      "output_micros_per_million": 240000,
+      "cache_read_micros_per_million": 10000
      }
     },
     "mistralai/mistral-large-2512": {
@@ -29598,7 +29528,8 @@
      "max_output_tokens": 209715,
      "prices": {
       "input_micros_per_million": 500000,
-      "output_micros_per_million": 1500000
+      "output_micros_per_million": 1500000,
+      "cache_read_micros_per_million": 50000
      }
     },
     "mistralai/mistral-large-4-0": {
@@ -29615,7 +29546,8 @@
      "max_output_tokens": 209715,
      "prices": {
       "input_micros_per_million": 1500000,
-      "output_micros_per_million": 7500000
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000
      }
     },
     "mistralai/mistral-nemo": {
@@ -30364,9 +30296,8 @@
      "context_tokens": 131072,
      "max_output_tokens": 117964,
      "prices": {
-      "input_micros_per_million": 170000,
-      "output_micros_per_million": 360000,
-      "cache_read_micros_per_million": 90000
+      "input_micros_per_million": 70000,
+      "output_micros_per_million": 200000
      }
     },
     "ornith/ornith-1.5-122b": {
@@ -30459,9 +30390,8 @@
      "context_tokens": 262144,
      "max_output_tokens": 16384,
      "prices": {
-      "input_micros_per_million": 140000,
-      "output_micros_per_million": 800000,
-      "cache_read_micros_per_million": 50000
+      "input_micros_per_million": 90000,
+      "output_micros_per_million": 550000
      }
     },
     "qwen/qwen3-30b-a3b": {
@@ -30476,8 +30406,9 @@
      "context_tokens": 262144,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 90000,
-      "output_micros_per_million": 300000
+      "input_micros_per_million": 100000,
+      "output_micros_per_million": 320000,
+      "cache_read_micros_per_million": 50000
      }
     },
     "qwen/qwen3-30b-a3b-instruct-2507:tee": {
@@ -30587,8 +30518,8 @@
      "context_tokens": 262144,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 260000,
-      "output_micros_per_million": 2600000
+      "input_micros_per_million": 195000,
+      "output_micros_per_million": 1560000
      }
     },
     "qwen/qwen3.5-27b:tee": {
@@ -30669,9 +30600,8 @@
      "context_tokens": 262144,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 450000,
-      "output_micros_per_million": 3200000,
-      "cache_read_micros_per_million": 100000
+      "input_micros_per_million": 320000,
+      "output_micros_per_million": 3200000
      }
     },
     "qwen/qwen3.6-27b:tee": {
@@ -30858,9 +30788,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 125000,
-      "output_micros_per_million": 400000,
-      "cache_read_micros_per_million": 15000
+      "input_micros_per_million": 260000,
+      "output_micros_per_million": 1000000,
+      "cache_read_micros_per_million": 40000
      }
     },
     "rekaai/reka-edge": {
@@ -30941,7 +30871,7 @@
     },
     "tencent/hy4": {
      "context_tokens": 1048576,
-     "max_output_tokens": 65536,
+     "max_output_tokens": 64000,
      "prices": {
       "input_micros_per_million": 166800,
       "output_micros_per_million": 500200,
@@ -30952,9 +30882,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 471859,
      "prices": {
-      "input_micros_per_million": 35000,
-      "output_micros_per_million": 140500,
-      "cache_read_micros_per_million": 1500
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 200000,
+      "cache_read_micros_per_million": 3000
      }
     },
     "tencent/hy4.1-flash": {
@@ -31004,11 +30934,10 @@
     },
     "thinkingmachines/inkling-2-small": {
      "context_tokens": 1048576,
-     "max_output_tokens": 943718,
+     "max_output_tokens": 40960,
      "prices": {
-      "input_micros_per_million": 150000,
-      "output_micros_per_million": 500000,
-      "cache_read_micros_per_million": 30000
+      "input_micros_per_million": 190000,
+      "output_micros_per_million": 1500000
      }
     },
     "thinkingmachines/inkling-2-small:tee": {
@@ -31190,9 +31119,9 @@
      "context_tokens": 202752,
      "max_output_tokens": 131072,
      "prices": {
-      "input_micros_per_million": 1950000,
-      "output_micros_per_million": 6200000,
-      "cache_read_micros_per_million": 312000
+      "input_micros_per_million": 1190000,
+      "output_micros_per_million": 3740000,
+      "cache_read_micros_per_million": 600000
      }
     },
     "z-ai/glm-5.1:tee": {
@@ -31297,6 +31226,15 @@
     "z-ai/glm-5.4": {
      "context_tokens": 1048576,
      "max_output_tokens": 943718,
+     "prices": {
+      "input_micros_per_million": 1400000,
+      "output_micros_per_million": 4400000,
+      "cache_read_micros_per_million": 260000
+     }
+    },
+    "z-ai/glm-5.4:tee": {
+     "context_tokens": 262144,
+     "max_output_tokens": 131072,
      "prices": {
       "input_micros_per_million": 1400000,
       "output_micros_per_million": 4400000,
@@ -31450,7 +31388,7 @@
   },
   "poe": {
    "source": "https://api.poe.com/v1/models",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "claude-haiku-4.5": {
      "context_tokens": 192000,
@@ -31994,15 +31932,6 @@
       "output_micros_per_million": 979800
      }
     },
-    "mercury-3-vercel": {
-     "context_tokens": 1000000,
-     "max_output_tokens": 1000000,
-     "prices": {
-      "input_micros_per_million": 101000,
-      "output_micros_per_million": 353500,
-      "cache_read_micros_per_million": 10100
-     }
-    },
     "mimo-v2.6-flash": {
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
@@ -32342,7 +32271,7 @@
   },
   "publicai": {
    "source": "https://api.publicai.co/v1/models",
-   "checked": "2026-12-27",
+   "checked": "2027-01-02",
    "models": {
     "BSC-LT/ALIA-40b-instruct": {
      "context_tokens": 65536,
@@ -32391,12 +32320,20 @@
       "input_micros_per_million": 500000,
       "output_micros_per_million": 2000000
      }
+    },
+    "swiss-ai/apertus-v1.5-70b": {
+     "context_tokens": 262144,
+     "max_output_tokens": 262144,
+     "prices": {
+      "input_micros_per_million": 820000,
+      "output_micros_per_million": 2920000
+     }
     }
    }
   },
   "requesty": {
    "source": "https://router.requesty.ai/v1/models",
-   "checked": "2026-12-27",
+   "checked": "2027-01-02",
    "models": {
     "alibaba/qwen-max": {
      "context_tokens": 32768,
@@ -33251,16 +33188,16 @@
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 4000000,
-      "output_micros_per_million": 20000000,
-      "cache_read_micros_per_million": 400000,
-      "cache_write_micros_per_million": 5000000,
+      "input_micros_per_million": 5000000,
+      "output_micros_per_million": 30000000,
+      "cache_read_micros_per_million": 500000,
+      "cache_write_micros_per_million": 6250000,
       "long_context": {
        "above_input_tokens": 272000,
-       "input_micros_per_million": 8000000,
-       "output_micros_per_million": 30000000,
-       "cache_read_micros_per_million": 800000,
-       "cache_write_micros_per_million": 10000000
+       "input_micros_per_million": 10000000,
+       "output_micros_per_million": 45000000,
+       "cache_read_micros_per_million": 1000000,
+       "cache_write_micros_per_million": 12500000
       }
      }
     },
@@ -33268,16 +33205,16 @@
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 4400000,
-      "output_micros_per_million": 22000000,
-      "cache_read_micros_per_million": 440000,
-      "cache_write_micros_per_million": 5500000,
+      "input_micros_per_million": 5500000,
+      "output_micros_per_million": 33000000,
+      "cache_read_micros_per_million": 550000,
+      "cache_write_micros_per_million": 6875000,
       "long_context": {
        "above_input_tokens": 272000,
-       "input_micros_per_million": 8800000,
-       "output_micros_per_million": 33000000,
-       "cache_read_micros_per_million": 880000,
-       "cache_write_micros_per_million": 11000000
+       "input_micros_per_million": 11000000,
+       "output_micros_per_million": 49500000,
+       "cache_read_micros_per_million": 1100000,
+       "cache_write_micros_per_million": 13750000
       }
      }
     },
@@ -33285,16 +33222,16 @@
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 4400000,
-      "output_micros_per_million": 22000000,
-      "cache_read_micros_per_million": 440000,
-      "cache_write_micros_per_million": 5500000,
+      "input_micros_per_million": 5500000,
+      "output_micros_per_million": 33000000,
+      "cache_read_micros_per_million": 550000,
+      "cache_write_micros_per_million": 6875000,
       "long_context": {
        "above_input_tokens": 272000,
-       "input_micros_per_million": 8800000,
-       "output_micros_per_million": 33000000,
-       "cache_read_micros_per_million": 880000,
-       "cache_write_micros_per_million": 11000000
+       "input_micros_per_million": 11000000,
+       "output_micros_per_million": 49500000,
+       "cache_read_micros_per_million": 1100000,
+       "cache_write_micros_per_million": 13750000
       }
      }
     },
@@ -33302,16 +33239,16 @@
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 4400000,
-      "output_micros_per_million": 22000000,
-      "cache_read_micros_per_million": 440000,
-      "cache_write_micros_per_million": 5500000,
+      "input_micros_per_million": 6000000,
+      "output_micros_per_million": 36000000,
+      "cache_read_micros_per_million": 600000,
+      "cache_write_micros_per_million": 7500000,
       "long_context": {
        "above_input_tokens": 272000,
-       "input_micros_per_million": 8800000,
-       "output_micros_per_million": 33000000,
-       "cache_read_micros_per_million": 880000,
-       "cache_write_micros_per_million": 11000000
+       "input_micros_per_million": 12000000,
+       "output_micros_per_million": 54000000,
+       "cache_read_micros_per_million": 1200000,
+       "cache_write_micros_per_million": 15000000
       }
      }
     },
@@ -33319,16 +33256,16 @@
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 4400000,
-      "output_micros_per_million": 22000000,
-      "cache_read_micros_per_million": 440000,
-      "cache_write_micros_per_million": 5500000,
+      "input_micros_per_million": 6000000,
+      "output_micros_per_million": 36000000,
+      "cache_read_micros_per_million": 600000,
+      "cache_write_micros_per_million": 7500000,
       "long_context": {
        "above_input_tokens": 272000,
-       "input_micros_per_million": 8800000,
-       "output_micros_per_million": 33000000,
-       "cache_read_micros_per_million": 880000,
-       "cache_write_micros_per_million": 11000000
+       "input_micros_per_million": 12000000,
+       "output_micros_per_million": 54000000,
+       "cache_read_micros_per_million": 1200000,
+       "cache_write_micros_per_million": 15000000
       }
      }
     },
@@ -33336,16 +33273,16 @@
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 4400000,
-      "output_micros_per_million": 22000000,
-      "cache_read_micros_per_million": 440000,
-      "cache_write_micros_per_million": 5500000,
+      "input_micros_per_million": 5500000,
+      "output_micros_per_million": 33000000,
+      "cache_read_micros_per_million": 550000,
+      "cache_write_micros_per_million": 6875000,
       "long_context": {
        "above_input_tokens": 272000,
-       "input_micros_per_million": 8800000,
-       "output_micros_per_million": 33000000,
-       "cache_read_micros_per_million": 880000,
-       "cache_write_micros_per_million": 11000000
+       "input_micros_per_million": 11000000,
+       "output_micros_per_million": 49500000,
+       "cache_read_micros_per_million": 1100000,
+       "cache_write_micros_per_million": 13750000
       }
      }
     },
@@ -33353,16 +33290,16 @@
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 4400000,
-      "output_micros_per_million": 22000000,
-      "cache_read_micros_per_million": 440000,
-      "cache_write_micros_per_million": 5500000,
+      "input_micros_per_million": 5500000,
+      "output_micros_per_million": 33000000,
+      "cache_read_micros_per_million": 550000,
+      "cache_write_micros_per_million": 6875000,
       "long_context": {
        "above_input_tokens": 272000,
-       "input_micros_per_million": 8800000,
-       "output_micros_per_million": 33000000,
-       "cache_read_micros_per_million": 880000,
-       "cache_write_micros_per_million": 11000000
+       "input_micros_per_million": 11000000,
+       "output_micros_per_million": 49500000,
+       "cache_read_micros_per_million": 1100000,
+       "cache_write_micros_per_million": 13750000
       }
      }
     },
@@ -33370,16 +33307,16 @@
      "context_tokens": 1050000,
      "max_output_tokens": 128000,
      "prices": {
-      "input_micros_per_million": 4400000,
-      "output_micros_per_million": 22000000,
-      "cache_read_micros_per_million": 440000,
-      "cache_write_micros_per_million": 5500000,
+      "input_micros_per_million": 5500000,
+      "output_micros_per_million": 33000000,
+      "cache_read_micros_per_million": 550000,
+      "cache_write_micros_per_million": 6875000,
       "long_context": {
        "above_input_tokens": 272000,
-       "input_micros_per_million": 8800000,
-       "output_micros_per_million": 33000000,
-       "cache_read_micros_per_million": 880000,
-       "cache_write_micros_per_million": 11000000
+       "input_micros_per_million": 11000000,
+       "output_micros_per_million": 49500000,
+       "cache_read_micros_per_million": 1100000,
+       "cache_write_micros_per_million": 13750000
       }
      }
     },
@@ -36516,14 +36453,6 @@
       "output_micros_per_million": 1440000
      }
     },
-    "bedrock/minimax-m2.5@eu-south-1": {
-     "context_tokens": 128000,
-     "max_output_tokens": 16000,
-     "prices": {
-      "input_micros_per_million": 360000,
-      "output_micros_per_million": 1440000
-     }
-    },
     "bedrock/minimax-m2.5@eu-west-1": {
      "context_tokens": 128000,
      "max_output_tokens": 16000,
@@ -37427,6 +37356,15 @@
       "cache_read_micros_per_million": 120000
      }
     },
+    "deepinfra/muse-glimmer-1.5": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 40000
+     }
+    },
     "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": {
      "context_tokens": 262144,
      "max_output_tokens": 262144,
@@ -37766,6 +37704,15 @@
       "cache_write_micros_per_million": 2000000
      }
     },
+    "fireworks/kimi-k3.2-flash": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 6000
+     }
+    },
     "fireworks/minimax-m3": {
      "context_tokens": 512000,
      "max_output_tokens": 512000,
@@ -38021,7 +37968,7 @@
      "max_output_tokens": 65535,
      "prices": {
       "input_micros_per_million": 1500000,
-      "output_micros_per_million": 7000000,
+      "output_micros_per_million": 7500000,
       "cache_read_micros_per_million": 150000
      }
     },
@@ -38029,9 +37976,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65535,
      "prices": {
-      "input_micros_per_million": 375000,
-      "output_micros_per_million": 1875000,
-      "cache_read_micros_per_million": 37500
+      "input_micros_per_million": 750000,
+      "output_micros_per_million": 3750000,
+      "cache_read_micros_per_million": 75000
      }
     },
     "google/gemini-4-hydrogen": {
@@ -38434,6 +38381,16 @@
       "output_micros_per_million": 20000000,
       "cache_read_micros_per_million": 200000,
       "cache_write_micros_per_million": 4000000
+     }
+    },
+    "moonshot/kimi-k3.2-flash": {
+     "context_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "prices": {
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1200000,
+      "cache_read_micros_per_million": 6000,
+      "cache_write_micros_per_million": 300000
      }
     },
     "nebius/beam-1.0-501b-a23b": {
@@ -40883,7 +40840,7 @@
      "max_output_tokens": 65535,
      "prices": {
       "input_micros_per_million": 1500000,
-      "output_micros_per_million": 7000000,
+      "output_micros_per_million": 7500000,
       "cache_read_micros_per_million": 150000
      }
     },
@@ -40891,45 +40848,45 @@
      "context_tokens": 1048576,
      "max_output_tokens": 65535,
      "prices": {
-      "input_micros_per_million": 375000,
-      "output_micros_per_million": 1875000,
-      "cache_read_micros_per_million": 37500
+      "input_micros_per_million": 750000,
+      "output_micros_per_million": 3750000,
+      "cache_read_micros_per_million": 75000
      }
     },
     "vertex/gemini-3.7-flash": {
      "context_tokens": 1048576,
      "max_output_tokens": 65535,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000
      }
     },
     "vertex/gemini-3.7-flash@eu": {
      "context_tokens": 1048576,
      "max_output_tokens": 65535,
      "prices": {
-      "input_micros_per_million": 825000,
-      "output_micros_per_million": 4125000,
-      "cache_read_micros_per_million": 82500
+      "input_micros_per_million": 1650000,
+      "output_micros_per_million": 8250000,
+      "cache_read_micros_per_million": 165000
      }
     },
     "vertex/gemini-3.8-flash": {
      "context_tokens": 1048576,
      "max_output_tokens": 65535,
      "prices": {
-      "input_micros_per_million": 750000,
-      "output_micros_per_million": 3750000,
-      "cache_read_micros_per_million": 75000
+      "input_micros_per_million": 1500000,
+      "output_micros_per_million": 7500000,
+      "cache_read_micros_per_million": 150000
      }
     },
     "vertex/gemini-3.8-flash@eu": {
      "context_tokens": 1048576,
      "max_output_tokens": 65535,
      "prices": {
-      "input_micros_per_million": 825000,
-      "output_micros_per_million": 4125000,
-      "cache_read_micros_per_million": 82500
+      "input_micros_per_million": 1650000,
+      "output_micros_per_million": 8250000,
+      "cache_read_micros_per_million": 165000
      }
     },
     "vertex/gemini-4-argon": {
@@ -41494,7 +41451,7 @@
   },
   "venice": {
    "source": "https://api.venice.ai/api/v1/models",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "abliteration-abliterated-model-large-flash": {
      "context_tokens": 1000000,
@@ -41781,15 +41738,6 @@
       "cache_read_micros_per_million": 130000
      }
     },
-    "deepseek-v4-1-flash-1017": {
-     "context_tokens": 1000000,
-     "max_output_tokens": 262144,
-     "prices": {
-      "input_micros_per_million": 220000,
-      "output_micros_per_million": 890000,
-      "cache_read_micros_per_million": 6000
-     }
-    },
     "deepseek-v4-1-flash-1017-ultrafast": {
      "context_tokens": 1000000,
      "max_output_tokens": 131072,
@@ -41998,27 +41946,27 @@
      "context_tokens": 1000000,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 937500,
-      "output_micros_per_million": 4687500,
-      "cache_read_micros_per_million": 93750
+      "input_micros_per_million": 1875000,
+      "output_micros_per_million": 9375000,
+      "cache_read_micros_per_million": 187500
      }
     },
     "gemini-3-7-flash": {
      "context_tokens": 1000000,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 937500,
-      "output_micros_per_million": 4687500,
-      "cache_read_micros_per_million": 93750
+      "input_micros_per_million": 1875000,
+      "output_micros_per_million": 9375000,
+      "cache_read_micros_per_million": 187500
      }
     },
     "gemini-3-8-flash": {
      "context_tokens": 1000000,
      "max_output_tokens": 65536,
      "prices": {
-      "input_micros_per_million": 937500,
-      "output_micros_per_million": 4687500,
-      "cache_read_micros_per_million": 93750
+      "input_micros_per_million": 1875000,
+      "output_micros_per_million": 9375000,
+      "cache_read_micros_per_million": 187500
      }
     },
     "gemini-3-flash-preview": {
@@ -42189,9 +42137,9 @@
      "context_tokens": 1048576,
      "max_output_tokens": 64000,
      "prices": {
-      "input_micros_per_million": 1042500,
-      "output_micros_per_million": 3126250,
-      "cache_read_micros_per_million": 52500
+      "input_micros_per_million": 834000,
+      "output_micros_per_million": 2501000,
+      "cache_read_micros_per_million": 42000
      }
     },
     "inkling-2-mini": {
@@ -43068,7 +43016,7 @@
   },
   "wandb": {
    "source": "https://wandb.ai/site/pricing/inference/",
-   "checked": "2026-12-27",
+   "checked": "2027-01-02",
    "models": {
     "MiniMaxAI/MiniMax-M3": {
      "context_tokens": 268288,
@@ -43257,6 +43205,15 @@
       "input_micros_per_million": 260000,
       "output_micros_per_million": 1000000,
       "cache_read_micros_per_million": 40000
+     }
+    },
+    "thinkingmachines/Inkling-2-Small": {
+     "context_tokens": 1074176,
+     "max_output_tokens": 1074176,
+     "prices": {
+      "input_micros_per_million": 300000,
+      "output_micros_per_million": 1000000,
+      "cache_read_micros_per_million": 29000
      }
     },
     "zai-org/GLM-5.2": {
@@ -45079,6 +45036,845 @@
     }
    }
   },
+  "replicate": {
+   "source": "https://replicate.com/pricing",
+   "checked": "2027-01-02",
+   "models": {
+    "alibaba/qwen-image-3": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "alibaba/qwen-image-3-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-1.1-pro-ultra": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 60000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-dev": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 25000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-kontext-max": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-kontext-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 55000
+       }
+      }
+     }
+    },
+    "black-forest-labs/flux-schnell": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 3000
+       }
+      }
+     }
+    },
+    "bria/fibo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "bria/image-3.2": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "bytedance/seedream-3": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "bytedance/seedream-4": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "bytedance/seedream-4.5": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "bytedance/seedream-5-lite": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 35000
+       }
+      }
+     }
+    },
+    "google/nano-banana": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 39000
+       }
+      }
+     }
+    },
+    "google/nano-banana-2-lite": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 34000
+       }
+      }
+     }
+    },
+    "ibm-granite/granite-3.3-8b-instruct": {
+     "context_tokens": 131072,
+     "max_output_tokens": 8192,
+     "prices": {
+      "input_micros_per_million": 30000,
+      "output_micros_per_million": 250000
+     }
+    },
+    "ibm-granite/granite-4.1-8b": {
+     "context_tokens": 131072,
+     "max_output_tokens": 8192,
+     "prices": {
+      "input_micros_per_million": 60000,
+      "output_micros_per_million": 250000
+     }
+    },
+    "ibm-granite/granite-4.2-8b": {
+     "context_tokens": 131072,
+     "max_output_tokens": 8192,
+     "prices": {
+      "input_micros_per_million": 60000,
+      "output_micros_per_million": 250000
+     }
+    },
+    "ideogram-ai/ideogram-v2": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v2-turbo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 50000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v2a": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v2a-turbo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 25000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v3-balanced": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 60000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v3-quality": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 90000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v3-turbo": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v4-balanced": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 60000
+       }
+      }
+     }
+    },
+    "ideogram-ai/ideogram-v4-quality": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 100000
+       }
+      }
+     }
+    },
+    "meta/meta-llama-3-70b-instruct": {
+     "context_tokens": 8192,
+     "max_output_tokens": 4096,
+     "prices": {
+      "input_micros_per_million": 650000,
+      "output_micros_per_million": 2750000
+     }
+    },
+    "meta/meta-llama-3-8b-instruct": {
+     "context_tokens": 8192,
+     "max_output_tokens": 4096,
+     "prices": {
+      "input_micros_per_million": 50000,
+      "output_micros_per_million": 250000
+     }
+    },
+    "minimax/image-01": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 10000
+       }
+      }
+     }
+    },
+    "openai/gpt-4.1": {
+     "context_tokens": 1047576,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 2000000,
+      "output_micros_per_million": 8000000
+     }
+    },
+    "openai/gpt-4.1-mini": {
+     "context_tokens": 1047576,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 400000,
+      "output_micros_per_million": 1600000
+     }
+    },
+    "openai/gpt-4o": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 10000000
+     }
+    },
+    "openai/gpt-4o-mini": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 150000,
+      "output_micros_per_million": 600000
+     }
+    },
+    "openai/gpt-5.2": {
+     "context_tokens": 200000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 1750000,
+      "output_micros_per_million": 14000000
+     }
+    },
+    "openai/gpt-5.4": {
+     "context_tokens": 200000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 15000000
+     }
+    },
+    "openai/gpt-5.6-luna": {
+     "context_tokens": 200000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 200000,
+      "output_micros_per_million": 1200000
+     }
+    },
+    "openai/gpt-5.6-sol": {
+     "context_tokens": 200000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 2000000,
+      "output_micros_per_million": 10000000
+     }
+    },
+    "openai/gpt-5.6-terra": {
+     "context_tokens": 200000,
+     "max_output_tokens": 128000,
+     "prices": {
+      "input_micros_per_million": 2500000,
+      "output_micros_per_million": 15000000
+     }
+    },
+    "openai/gpt-oss-120b": {
+     "context_tokens": 131072,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 180000,
+      "output_micros_per_million": 720000
+     }
+    },
+    "openai/gpt-oss-20b": {
+     "context_tokens": 131072,
+     "max_output_tokens": 32768,
+     "prices": {
+      "input_micros_per_million": 90000,
+      "output_micros_per_million": 360000
+     }
+    },
+    "prunaai/flux-fast": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 5000
+       }
+      }
+     }
+    },
+    "prunaai/hidream-l1-fast": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 5000
+       }
+      }
+     }
+    },
+    "prunaai/p-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 5000
+       }
+      }
+     }
+    },
+    "prunaai/wan-2.2-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 20000
+       }
+      }
+     }
+    },
+    "quiverai/arrow-1.1": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 200000
+       }
+      }
+     }
+    },
+    "quiverai/arrow-1.1-max": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 250000
+       }
+      }
+     }
+    },
+    "qwen/qwen-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 25000
+       }
+      }
+     }
+    },
+    "qwen/qwen-image-2": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 35000
+       }
+      }
+     }
+    },
+    "qwen/qwen-image-2-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 75000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v3": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v3-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 250000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4-pro-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 300000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4-styles-pro-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 120000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4.1": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4.1-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 250000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4.1-pro-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 250000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4.1-svg": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "recraft-ai/recraft-v4.1-utility": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 40000
+       }
+      }
+     }
+    },
+    "tencent/hunyuan-image-3": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 80000
+       }
+      }
+     }
+    },
+    "wan-video/wan-2.7-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "wan-video/wan-2.7-image-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 30000
+       }
+      }
+     }
+    },
+    "xai/grok-imagine-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "any": 20000
+       }
+      }
+     }
+    }
+   }
+  },
+  "black_forest_labs": {
+   "source": "https://bfl.ai/pricing",
+   "checked": "2026-12-27",
+   "models": {
+    "flux-3-image": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 41000,
+        "768x768": 41000,
+        "1024x768": 48000,
+        "768x1024": 48000,
+        "1280x720": 48000,
+        "720x1280": 48000,
+        "1024x1024": 48000,
+        "1536x1024": 70000,
+        "1024x1536": 70000,
+        "1792x1024": 70000,
+        "1024x1792": 70000,
+        "1920x1080": 70000,
+        "1080x1920": 70000,
+        "2048x2048": 100000
+       }
+      }
+     }
+    },
+    "flux-3-image-klein": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 8000,
+        "768x768": 8000,
+        "1024x768": 9000,
+        "768x1024": 9000,
+        "1280x720": 9000,
+        "720x1280": 9000,
+        "1024x1024": 9000,
+        "1536x1024": 11000,
+        "1024x1536": 11000,
+        "1792x1024": 11000,
+        "1024x1792": 11000,
+        "1920x1080": 11000,
+        "1080x1920": 11000,
+        "2048x2048": 14000
+       }
+      }
+     }
+    },
+    "flux-2-max": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 70000,
+        "768x768": 70000,
+        "1024x768": 70000,
+        "768x1024": 70000,
+        "1280x720": 70000,
+        "720x1280": 70000,
+        "1024x1024": 70000,
+        "1536x1024": 100000,
+        "1024x1536": 100000,
+        "1792x1024": 100000,
+        "1024x1792": 100000,
+        "1920x1080": 100000,
+        "1080x1920": 100000,
+        "2048x2048": 160000
+       }
+      }
+     }
+    },
+    "flux-2-klein-9b": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 15000,
+        "768x768": 15000,
+        "1024x768": 15000,
+        "768x1024": 15000,
+        "1280x720": 15000,
+        "720x1280": 15000,
+        "1024x1024": 15000,
+        "1536x1024": 17000,
+        "1024x1536": 17000,
+        "1792x1024": 17000,
+        "1024x1792": 17000,
+        "1920x1080": 17000,
+        "1080x1920": 17000,
+        "2048x2048": 21000
+       }
+      }
+     }
+    },
+    "flux-2-klein-4b": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 14000,
+        "768x768": 14000,
+        "1024x768": 14000,
+        "768x1024": 14000,
+        "1280x720": 14000,
+        "720x1280": 14000,
+        "1024x1024": 14000,
+        "1536x1024": 15000,
+        "1024x1536": 15000,
+        "1792x1024": 15000,
+        "1024x1792": 15000,
+        "1920x1080": 15000,
+        "1080x1920": 15000,
+        "2048x2048": 17000
+       }
+      }
+     }
+    },
+    "flux-2-pro": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 30000,
+        "768x768": 30000,
+        "1024x768": 30000,
+        "768x1024": 30000,
+        "1280x720": 30000,
+        "720x1280": 30000,
+        "1024x1024": 30000,
+        "1536x1024": 45000,
+        "1024x1536": 45000,
+        "1792x1024": 45000,
+        "1024x1792": 45000,
+        "1920x1080": 45000,
+        "1080x1920": 45000,
+        "2048x2048": 75000
+       }
+      }
+     }
+    },
+    "flux-2-flex": {
+     "prices": {
+      "media": {
+       "micros_per_image": {
+        "512x512": 50000,
+        "768x768": 50000,
+        "1024x768": 50000,
+        "768x1024": 50000,
+        "1280x720": 50000,
+        "720x1280": 50000,
+        "1024x1024": 50000,
+        "1536x1024": 100000,
+        "1024x1536": 100000,
+        "1792x1024": 100000,
+        "1024x1792": 100000,
+        "1920x1080": 100000,
+        "1080x1920": 100000,
+        "2048x2048": 200000
+       }
+      }
+     }
+    }
+   }
+  },
+  "watsonx": {
+   "source": "https://www.ibm.com/products/watsonx-ai/pricing",
+   "checked": "2026-12-27",
+   "models": {
+    "ibm/granite-4-h-small": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 63600,
+      "output_micros_per_million": 265000
+     }
+    },
+    "ibm/granite-embedding-278m-multilingual": {
+     "context_tokens": 512,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 106000
+     }
+    },
+    "ibm/slate-125m-english-rtrvr-v2": {
+     "context_tokens": 512,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 106000
+     }
+    },
+    "ibm/slate-30m-english-rtrvr-v2": {
+     "context_tokens": 512,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 106000
+     }
+    },
+    "intfloat/multilingual-e5-large": {
+     "context_tokens": 512,
+     "max_output_tokens": 1,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 106000
+     }
+    },
+    "meta-llama/llama-3-3-70b-instruct": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 752600,
+      "output_micros_per_million": 752600
+     }
+    },
+    "meta-llama/llama-4-maverick-17b-128e-instruct-fp8": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 371000,
+      "output_micros_per_million": 1484000
+     }
+    },
+    "mistralai/mistral-medium-2505": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 3180000,
+      "output_micros_per_million": 9500000
+     }
+    },
+    "mistralai/mistral-small-3-1-24b-instruct-2503": {
+     "context_tokens": 128000,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 106000,
+      "output_micros_per_million": 318000
+     }
+    },
+    "openai/gpt-oss-120b": {
+     "context_tokens": 131072,
+     "max_output_tokens": 16384,
+     "prices": {
+      "input_micros_per_million": 159000,
+      "output_micros_per_million": 636000
+     }
+    }
+   }
+  },
   "assemblyai": {
    "source": "https://www.assemblyai.com/pricing",
    "checked": "2026-12-28",
@@ -45094,7 +45890,7 @@
   },
   "databricks": {
    "source": "https://www.databricks.com/product/pricing/foundation-model-serving",
-   "checked": "2026-12-28",
+   "checked": "2027-01-02",
    "models": {
     "databricks-bge-large-en": {
      "context_tokens": 512,
@@ -45230,7 +46026,7 @@
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
      "prices": {
-      "input_micros_per_million": 4399934,
+      "input_micros_per_million": 4400011,
       "output_micros_per_million": 21999978,
       "cache_read_micros_per_million": 439978
      }
@@ -45417,7 +46213,7 @@
      "context_tokens": 1048576,
      "max_output_tokens": 1048576,
      "prices": {
-      "input_micros_per_million": 4399934,
+      "input_micros_per_million": 4400011,
       "output_micros_per_million": 21999978,
       "cache_read_micros_per_million": 439978
      }
@@ -46514,704 +47310,6 @@
      "prices": {
       "input_micros_per_million": 120000,
       "output_micros_per_million": 120000
-     }
-    }
-   }
-  },
-  "replicate": {
-   "source": "https://replicate.com/pricing",
-   "checked": "2026-12-27",
-   "models": {
-    "black-forest-labs/flux-1.1-pro-ultra": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 60000
-       }
-      }
-     }
-    },
-    "black-forest-labs/flux-dev": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 25000
-       }
-      }
-     }
-    },
-    "black-forest-labs/flux-kontext-max": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 80000
-       }
-      }
-     }
-    },
-    "black-forest-labs/flux-kontext-pro": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 40000
-       }
-      }
-     }
-    },
-    "black-forest-labs/flux-pro": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 55000
-       }
-      }
-     }
-    },
-    "black-forest-labs/flux-schnell": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 3000
-       }
-      }
-     }
-    },
-    "bria/fibo": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 40000
-       }
-      }
-     }
-    },
-    "bria/image-3.2": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 40000
-       }
-      }
-     }
-    },
-    "bytedance/seedream-3": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 30000
-       }
-      }
-     }
-    },
-    "bytedance/seedream-4": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 30000
-       }
-      }
-     }
-    },
-    "bytedance/seedream-4.5": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 40000
-       }
-      }
-     }
-    },
-    "bytedance/seedream-5-lite": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 35000
-       }
-      }
-     }
-    },
-    "google/nano-banana": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 39000
-       }
-      }
-     }
-    },
-    "ibm-granite/granite-3.3-8b-instruct": {
-     "context_tokens": 131072,
-     "max_output_tokens": 8192,
-     "prices": {
-      "input_micros_per_million": 30000,
-      "output_micros_per_million": 250000
-     }
-    },
-    "ideogram-ai/ideogram-v2": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 80000
-       }
-      }
-     }
-    },
-    "ideogram-ai/ideogram-v2-turbo": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 50000
-       }
-      }
-     }
-    },
-    "ideogram-ai/ideogram-v2a": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 40000
-       }
-      }
-     }
-    },
-    "ideogram-ai/ideogram-v2a-turbo": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 25000
-       }
-      }
-     }
-    },
-    "ideogram-ai/ideogram-v3-balanced": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 60000
-       }
-      }
-     }
-    },
-    "ideogram-ai/ideogram-v3-quality": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 90000
-       }
-      }
-     }
-    },
-    "ideogram-ai/ideogram-v3-turbo": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 30000
-       }
-      }
-     }
-    },
-    "meta/meta-llama-3-70b-instruct": {
-     "context_tokens": 8192,
-     "max_output_tokens": 4096,
-     "prices": {
-      "input_micros_per_million": 650000,
-      "output_micros_per_million": 2750000
-     }
-    },
-    "meta/meta-llama-3-8b-instruct": {
-     "context_tokens": 8192,
-     "max_output_tokens": 4096,
-     "prices": {
-      "input_micros_per_million": 50000,
-      "output_micros_per_million": 250000
-     }
-    },
-    "minimax/image-01": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 10000
-       }
-      }
-     }
-    },
-    "openai/gpt-4.1": {
-     "context_tokens": 1047576,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 2000000,
-      "output_micros_per_million": 8000000
-     }
-    },
-    "openai/gpt-4.1-mini": {
-     "context_tokens": 1047576,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 400000,
-      "output_micros_per_million": 1600000
-     }
-    },
-    "openai/gpt-4o": {
-     "context_tokens": 128000,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 2500000,
-      "output_micros_per_million": 10000000
-     }
-    },
-    "openai/gpt-4o-mini": {
-     "context_tokens": 128000,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 150000,
-      "output_micros_per_million": 600000
-     }
-    },
-    "openai/gpt-5.2": {
-     "context_tokens": 200000,
-     "max_output_tokens": 128000,
-     "prices": {
-      "input_micros_per_million": 1750000,
-      "output_micros_per_million": 14000000
-     }
-    },
-    "openai/gpt-5.6-luna": {
-     "context_tokens": 200000,
-     "max_output_tokens": 128000,
-     "prices": {
-      "input_micros_per_million": 1000000,
-      "output_micros_per_million": 6000000
-     }
-    },
-    "openai/gpt-5.6-sol": {
-     "context_tokens": 200000,
-     "max_output_tokens": 128000,
-     "prices": {
-      "input_micros_per_million": 2000000,
-      "output_micros_per_million": 10000000
-     }
-    },
-    "openai/gpt-5.6-terra": {
-     "context_tokens": 200000,
-     "max_output_tokens": 128000,
-     "prices": {
-      "input_micros_per_million": 2500000,
-      "output_micros_per_million": 15000000
-     }
-    },
-    "openai/gpt-oss-120b": {
-     "context_tokens": 131072,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 180000,
-      "output_micros_per_million": 720000
-     }
-    },
-    "openai/gpt-oss-20b": {
-     "context_tokens": 131072,
-     "max_output_tokens": 32768,
-     "prices": {
-      "input_micros_per_million": 90000,
-      "output_micros_per_million": 360000
-     }
-    },
-    "prunaai/flux-fast": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 5000
-       }
-      }
-     }
-    },
-    "prunaai/hidream-l1-fast": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 5000
-       }
-      }
-     }
-    },
-    "prunaai/p-image": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 5000
-       }
-      }
-     }
-    },
-    "prunaai/wan-2.2-image": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 20000
-       }
-      }
-     }
-    },
-    "quiverai/arrow-1.1": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 200000
-       }
-      }
-     }
-    },
-    "quiverai/arrow-1.1-max": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 250000
-       }
-      }
-     }
-    },
-    "qwen/qwen-image": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 25000
-       }
-      }
-     }
-    },
-    "recraft-ai/recraft-v3": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 40000
-       }
-      }
-     }
-    },
-    "recraft-ai/recraft-v3-svg": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 80000
-       }
-      }
-     }
-    },
-    "recraft-ai/recraft-v4-pro": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 250000
-       }
-      }
-     }
-    },
-    "recraft-ai/recraft-v4-pro-svg": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 300000
-       }
-      }
-     }
-    },
-    "recraft-ai/recraft-v4-styles-pro-svg": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 120000
-       }
-      }
-     }
-    },
-    "recraft-ai/recraft-v4-svg": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 80000
-       }
-      }
-     }
-    },
-    "tencent/hunyuan-image-3": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 80000
-       }
-      }
-     }
-    },
-    "wan-video/wan-2.7-image": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 30000
-       }
-      }
-     }
-    },
-    "wan-video/wan-2.7-image-pro": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 30000
-       }
-      }
-     }
-    },
-    "xai/grok-imagine-image": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "any": 20000
-       }
-      }
-     }
-    }
-   }
-  },
-  "watsonx": {
-   "source": "https://www.ibm.com/products/watsonx-ai/pricing",
-   "checked": "2026-12-27",
-   "models": {
-    "ibm/granite-4-h-small": {
-     "context_tokens": 131072,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 63600,
-      "output_micros_per_million": 265000
-     }
-    },
-    "ibm/granite-embedding-278m-multilingual": {
-     "context_tokens": 512,
-     "max_output_tokens": 1,
-     "prices": {
-      "input_micros_per_million": 106000,
-      "output_micros_per_million": 106000
-     }
-    },
-    "ibm/slate-125m-english-rtrvr-v2": {
-     "context_tokens": 512,
-     "max_output_tokens": 1,
-     "prices": {
-      "input_micros_per_million": 106000,
-      "output_micros_per_million": 106000
-     }
-    },
-    "ibm/slate-30m-english-rtrvr-v2": {
-     "context_tokens": 512,
-     "max_output_tokens": 1,
-     "prices": {
-      "input_micros_per_million": 106000,
-      "output_micros_per_million": 106000
-     }
-    },
-    "intfloat/multilingual-e5-large": {
-     "context_tokens": 512,
-     "max_output_tokens": 1,
-     "prices": {
-      "input_micros_per_million": 106000,
-      "output_micros_per_million": 106000
-     }
-    },
-    "meta-llama/llama-3-3-70b-instruct": {
-     "context_tokens": 131072,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 752600,
-      "output_micros_per_million": 752600
-     }
-    },
-    "meta-llama/llama-4-maverick-17b-128e-instruct-fp8": {
-     "context_tokens": 131072,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 371000,
-      "output_micros_per_million": 1484000
-     }
-    },
-    "mistralai/mistral-medium-2505": {
-     "context_tokens": 131072,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 3180000,
-      "output_micros_per_million": 9500000
-     }
-    },
-    "mistralai/mistral-small-3-1-24b-instruct-2503": {
-     "context_tokens": 128000,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 106000,
-      "output_micros_per_million": 318000
-     }
-    },
-    "openai/gpt-oss-120b": {
-     "context_tokens": 131072,
-     "max_output_tokens": 16384,
-     "prices": {
-      "input_micros_per_million": 159000,
-      "output_micros_per_million": 636000
-     }
-    }
-   }
-  },
-  "black_forest_labs": {
-   "source": "https://bfl.ai/pricing",
-   "checked": "2026-12-27",
-   "models": {
-    "flux-3-image": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "512x512": 41000,
-        "768x768": 41000,
-        "1024x768": 48000,
-        "768x1024": 48000,
-        "1280x720": 48000,
-        "720x1280": 48000,
-        "1024x1024": 48000,
-        "1536x1024": 70000,
-        "1024x1536": 70000,
-        "1792x1024": 70000,
-        "1024x1792": 70000,
-        "1920x1080": 70000,
-        "1080x1920": 70000,
-        "2048x2048": 100000
-       }
-      }
-     }
-    },
-    "flux-3-image-klein": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "512x512": 8000,
-        "768x768": 8000,
-        "1024x768": 9000,
-        "768x1024": 9000,
-        "1280x720": 9000,
-        "720x1280": 9000,
-        "1024x1024": 9000,
-        "1536x1024": 11000,
-        "1024x1536": 11000,
-        "1792x1024": 11000,
-        "1024x1792": 11000,
-        "1920x1080": 11000,
-        "1080x1920": 11000,
-        "2048x2048": 14000
-       }
-      }
-     }
-    },
-    "flux-2-max": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "512x512": 70000,
-        "768x768": 70000,
-        "1024x768": 70000,
-        "768x1024": 70000,
-        "1280x720": 70000,
-        "720x1280": 70000,
-        "1024x1024": 70000,
-        "1536x1024": 100000,
-        "1024x1536": 100000,
-        "1792x1024": 100000,
-        "1024x1792": 100000,
-        "1920x1080": 100000,
-        "1080x1920": 100000,
-        "2048x2048": 160000
-       }
-      }
-     }
-    },
-    "flux-2-klein-9b": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "512x512": 15000,
-        "768x768": 15000,
-        "1024x768": 15000,
-        "768x1024": 15000,
-        "1280x720": 15000,
-        "720x1280": 15000,
-        "1024x1024": 15000,
-        "1536x1024": 17000,
-        "1024x1536": 17000,
-        "1792x1024": 17000,
-        "1024x1792": 17000,
-        "1920x1080": 17000,
-        "1080x1920": 17000,
-        "2048x2048": 21000
-       }
-      }
-     }
-    },
-    "flux-2-klein-4b": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "512x512": 14000,
-        "768x768": 14000,
-        "1024x768": 14000,
-        "768x1024": 14000,
-        "1280x720": 14000,
-        "720x1280": 14000,
-        "1024x1024": 14000,
-        "1536x1024": 15000,
-        "1024x1536": 15000,
-        "1792x1024": 15000,
-        "1024x1792": 15000,
-        "1920x1080": 15000,
-        "1080x1920": 15000,
-        "2048x2048": 17000
-       }
-      }
-     }
-    },
-    "flux-2-pro": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "512x512": 30000,
-        "768x768": 30000,
-        "1024x768": 30000,
-        "768x1024": 30000,
-        "1280x720": 30000,
-        "720x1280": 30000,
-        "1024x1024": 30000,
-        "1536x1024": 45000,
-        "1024x1536": 45000,
-        "1792x1024": 45000,
-        "1024x1792": 45000,
-        "1920x1080": 45000,
-        "1080x1920": 45000,
-        "2048x2048": 75000
-       }
-      }
-     }
-    },
-    "flux-2-flex": {
-     "prices": {
-      "media": {
-       "micros_per_image": {
-        "512x512": 50000,
-        "768x768": 50000,
-        "1024x768": 50000,
-        "768x1024": 50000,
-        "1280x720": 50000,
-        "720x1280": 50000,
-        "1024x1024": 50000,
-        "1536x1024": 100000,
-        "1024x1536": 100000,
-        "1792x1024": 100000,
-        "1024x1792": 100000,
-        "1920x1080": 100000,
-        "1080x1920": 100000,
-        "2048x2048": 200000
-       }
-      }
      }
     }
    }
